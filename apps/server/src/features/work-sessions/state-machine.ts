@@ -1,12 +1,16 @@
 import type { IssueStatus, ResumeDisposition, WorkSessionStatus } from "@orrery/contract";
 import { defineStateMachine } from "../../platform/state-machine.ts";
 
-export const workSessionMachine = defineStateMachine<WorkSessionStatus>("WorkSession", {
-  active: ["active", "completed", "released", "expired"],
-  completed: [],
-  released: [],
-  expired: [],
-});
+export const workSessionMachine = defineStateMachine<WorkSessionStatus>(
+  "WorkSession",
+  {
+    active: ["active", "completed", "released", "expired"],
+    completed: [],
+    released: [],
+    expired: [],
+  },
+  { initial: ["active"] },
+);
 
 export function effectiveWorkSessionStatus(
   stored: WorkSessionStatus,

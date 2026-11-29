@@ -9,8 +9,9 @@
     "build": "pnpm --filter @orrery/web build",
     "gen": "pnpm --filter @orrery/server gen",
     "db:generate": "pnpm --filter @orrery/server db:generate",
-    "check": "oxfmt --check && oxlint --type-aware && pnpm -r typecheck",
+    "check": "node scripts/render-statecharts.mjs --check && oxfmt --check && oxlint --type-aware && pnpm -r typecheck",
     "fix": "oxfmt && oxlint --type-aware --fix",
+    "statecharts": "node scripts/render-statecharts.mjs",
     "test": "node --test scripts/*.test.mjs && pnpm --filter !@orrery/e2e -r test",
     "test:e2e": "pnpm --filter @orrery/e2e test"
   },

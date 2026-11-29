@@ -8,10 +8,14 @@ import { defineStateMachine } from "../../platform/state-machine.ts";
  */
 export const RUN_STALE_AFTER_SECONDS = 30 * 60;
 
-export const runMachine = defineStateMachine<RunStatus>("Run", {
-  active: ["active", "ended"],
-  ended: ["active", "ended"],
-});
+export const runMachine = defineStateMachine<RunStatus>(
+  "Run",
+  {
+    active: ["active", "ended"],
+    ended: ["active", "ended"],
+  },
+  { initial: ["active"] },
+);
 
 /** Events that prove the harness is still alive (an explicit end is not one). */
 export function observesRunLiveness(event: RunEventType, hasCheckIn: boolean): boolean {

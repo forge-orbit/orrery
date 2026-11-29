@@ -36,6 +36,7 @@ import { errorSummary } from "../../platform/errors.ts";
 import type { Logger } from "../../platform/log.ts";
 import { decryptSecret, encryptSecret } from "../../platform/secrets.ts";
 import type { WorkActor } from "../projects/index.ts";
+import { deliveryOutcome, nextDeliveryState } from "./state-machine.ts";
 
 export const MAX_WEBHOOKS_PER_WORKSPACE = 20;
 export const MAX_DELIVERY_ATTEMPTS = 5;
@@ -820,10 +821,11 @@ export function createWebhooksService(deps: WebhooksDeps): WebhooksService {
         exhausted || delay === null
           ? delivery.nextAttemptAt
           : sql`statement_timestamp() + make_interval(secs => ${delay / 1000})`;
+      const status = nextDeliveryState("delivering", deliveryOutcome({ ok: false, exhausted }));
       const [updatedDelivery] = await tx
         .update(webhookDeliveries)
         .set({
-          status: exhausted ? "failed" : "pending",
+          status,
           nextAttemptAt: nextAttemptExpr,
           lockedUntil: null,
           lastStatusCode: result.status ?? null,

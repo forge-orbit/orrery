@@ -55,7 +55,7 @@ import {
 import type { NotifyActivity } from "../notifications/index.ts";
 import type { EnqueueIssueCommand } from "../runners/index.ts";
 import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
-import { ProjectsError, type WorkActor } from "../projects/index.ts";
+import { ProjectsError, issueWorkTarget, type WorkActor } from "../projects/index.ts";
 import { decideReacquire, resumeDispositionFor, workSessionMachine } from "./state-machine.ts";
 
 export type SessionsErrorKind =
@@ -1183,10 +1183,14 @@ export function createSessionsService({
         }
 
         const done = issueOutcome === "done";
+        const issueStatus = issueWorkTarget(
+          "in_progress",
+          done ? "complete_done" : "handoff_review",
+        );
         await tx
           .update(issues)
           .set({
-            status: done ? "done" : "review",
+            status: issueStatus,
             closedAt: done ? sql`statement_timestamp()` : null,
             updatedAt: sql`statement_timestamp()`,
           })
