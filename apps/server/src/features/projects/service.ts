@@ -2296,7 +2296,7 @@ export function createProjectsService({
           project.deletedAt !== null,
           project.purgedAt !== null,
         );
-        if (!canRestoreFromTrash(trashState, project.trashExpired)) {
+        if (project.purgedAt !== null || project.trashExpired) {
           throw new ProjectsError("project_purged");
         }
         trashMachine.assertTransition(trashState, "live");
@@ -3006,7 +3006,7 @@ export function createProjectsService({
           current.deletedAt !== null,
           current.purgedAt !== null,
         );
-        if (!canRestoreFromTrash(trashState, expired !== undefined)) {
+        if (current.purgedAt !== null || expired !== undefined) {
           throw new ProjectsError("issue_purged");
         }
         trashMachine.assertTransition(trashState, "live");
