@@ -21,6 +21,7 @@ export {
   projectAccessCeilingInTransaction,
 } from "./service.ts";
 export { ProjectsError } from "./service.ts";
+export { issueWorkTarget } from "./state-machine.ts";
 export type {
   IssueSessionGate,
   ProjectsErrorKind,

@@ -78,6 +78,13 @@ import {
   workSessions,
 } from "../../db/schema.ts";
 import type { SessionAccount } from "../accounts/index.ts";
+import {
+  canChangeIssueStatus,
+  canRestoreFromTrash,
+  closedAtAction,
+  effectiveTrashState,
+  trashMachine,
+} from "./state-machine.ts";
 import { attachmentHolderKey, type AttachmentSeams } from "../attachments/index.ts";
 import { extractMentionHandles, newlyAddedMentions } from "../notifications/index.ts";
 import type { NotifyActivity } from "../notifications/index.ts";
@@ -2285,9 +2292,14 @@ export function createProjectsService({
         if (project.deletedAt === null || project.deletedByHumanId === null) {
           throw new ProjectsError("project_not_found");
         }
-        if (project.purgedAt !== null || project.trashExpired) {
+        const trashState = effectiveTrashState(
+          project.deletedAt !== null,
+          project.purgedAt !== null,
+        );
+        if (!canRestoreFromTrash(trashState, project.trashExpired)) {
           throw new ProjectsError("project_purged");
         }
+        trashMachine.assertTransition(trashState, "live");
 
         await tx
           .update(projects)
@@ -2942,6 +2954,10 @@ export function createProjectsService({
           throw new ProjectsError("issue_active_session_exists");
         }
         const current = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
+        trashMachine.assertTransition(
+          effectiveTrashState(current.deletedAt !== null, current.purgedAt !== null),
+          "trashed",
+        );
         await tx
           .update(issues)
           .set({
@@ -2986,9 +3002,14 @@ export function createProjectsService({
           .from(issues)
           .where(and(eq(issues.id, issueId), sql`${issues.deletedAt} <= ${THIRTY_DAYS_AGO}`))
           .limit(1);
-        if (current.purgedAt !== null || expired !== undefined) {
+        const trashState = effectiveTrashState(
+          current.deletedAt !== null,
+          current.purgedAt !== null,
+        );
+        if (!canRestoreFromTrash(trashState, expired !== undefined)) {
           throw new ProjectsError("issue_purged");
         }
+        trashMachine.assertTransition(trashState, "live");
         const [restored] = await tx
           .update(issues)
           .set({
@@ -3637,7 +3658,7 @@ export function createProjectsService({
         const terminalNow = isTerminalIssueStatus(status);
         const wasTerminal = isTerminalIssueStatus(currentStatus);
 
-        if (statusChanged && currentNeedsInput && status !== IssueStatus.enum.todo) {
+        if (statusChanged && !canChangeIssueStatus(currentStatus, status, currentNeedsInput)) {
           throw new ProjectsError("issue_needs_input");
         }
 
@@ -3662,11 +3683,13 @@ export function createProjectsService({
           );
         }
 
-        const closedAt = terminalNow
-          ? wasTerminal
-            ? currentClosedAt
-            : sql`statement_timestamp()`
-          : null;
+        const nextClosedAt = closedAtAction(status, wasTerminal);
+        const closedAt =
+          nextClosedAt === "set_now"
+            ? sql`statement_timestamp()`
+            : nextClosedAt === "keep"
+              ? currentClosedAt
+              : null;
         const [updated] = await tx
           .update(issues)
           .set({
@@ -4383,6 +4406,10 @@ export function createProjectsService({
           actor,
           ProjectAccessLevel.enum.contribute,
         );
+        trashMachine.assertTransition(
+          effectiveTrashState(current.deletedAt !== null, current.purgedAt !== null),
+          "trashed",
+        );
         // Attachment references stay until purge: the 24-hour unreferenced sweep
         // would otherwise break images on an entry restored on day 2.
         await tx
@@ -4438,9 +4465,14 @@ export function createProjectsService({
             ),
           )
           .limit(1);
-        if (current.purgedAt !== null || expired !== undefined) {
+        const trashState = effectiveTrashState(
+          current.deletedAt !== null,
+          current.purgedAt !== null,
+        );
+        if (!canRestoreFromTrash(trashState, expired !== undefined)) {
           throw new ProjectsError("knowledge_entry_purged");
         }
+        trashMachine.assertTransition(trashState, "live");
         await tx
           .update(knowledgeEntries)
           .set({

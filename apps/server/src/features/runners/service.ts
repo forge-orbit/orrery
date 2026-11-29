@@ -108,6 +108,13 @@ import {
 } from "../work-sessions/index.ts";
 import { createCommandNotifier } from "./notifier.ts";
 import {
+  canAcceptDispatch,
+  canApproveDeviceCode,
+  canPreviewDeviceCode,
+  dispatchTarget,
+  effectiveDeviceCodeState,
+} from "./state-machine.ts";
+import {
   allocateCommandSeqs,
   cancelDispatchesForRunners,
   enqueueRunnerCommand,
@@ -1307,6 +1314,7 @@ function createStreamHelpers(deps: RunnersDeps) {
           // Absent from the active list (even when still `active` because the
           // disconnect sweep has not run yet), or the claim ended/expired:
           // never assume the write did not happen, and require a human.
+          if (row.state !== "uncertain") dispatchTarget(row.state, "disconnected");
           await tx
             .update(runnerDispatches)
             .set({
@@ -2110,11 +2118,13 @@ export function createRunnersService(deps: RunnersDeps) {
             isNull(runnerDeviceCodes.approvedAt),
           ),
         );
-      if (
-        row === undefined ||
-        !row.notExpired ||
-        row.code.failedAttempts >= MAX_FAILED_VERIFIER_ATTEMPTS
-      ) {
+      if (row === undefined) throw new RunnersError("device_code_invalid");
+      const state = effectiveDeviceCodeState({
+        approved: row.code.approvedAt !== null,
+        used: row.code.usedAt !== null,
+        expired: !row.notExpired,
+      });
+      if (!canPreviewDeviceCode(state) || row.code.failedAttempts >= MAX_FAILED_VERIFIER_ATTEMPTS) {
         throw new RunnersError("device_code_invalid");
       }
       return {
@@ -2176,7 +2186,13 @@ export function createRunnersService(deps: RunnersDeps) {
             .where(eq(runnerDeviceCodeAttempts.humanId, human.humanId));
           return { error: "device_code_invalid" as const };
         }
-        if (!row.notExpired) return { error: "device_code_expired" as const };
+        const state = effectiveDeviceCodeState({
+          approved: row.code.approvedAt !== null,
+          used: row.code.usedAt !== null,
+          expired: !row.notExpired,
+        });
+        if (state === "expired") return { error: "device_code_expired" as const };
+        if (!canApproveDeviceCode(state)) return { error: "device_code_invalid" as const };
 
         await tx
           .update(runnerDeviceCodes)
@@ -2201,10 +2217,14 @@ export function createRunnersService(deps: RunnersDeps) {
           .where(eq(runnerDeviceCodes.deviceCodeHash, tokenHash(input.deviceCode)))
           .for("update");
         if (row === undefined) return { error: "device_code_invalid" as const };
-        if (row.code.usedAt !== null) return { error: "device_code_used" as const };
-        if (!row.notExpired) return { error: "device_code_expired" as const };
-        if (row.code.approvedAt === null || row.code.humanId === null)
-          return { error: "device_code_pending" as const };
+        const state = effectiveDeviceCodeState({
+          approved: row.code.approvedAt !== null && row.code.humanId !== null,
+          used: row.code.usedAt !== null,
+          expired: !row.notExpired,
+        });
+        if (state === "used") return { error: "device_code_used" as const };
+        if (state === "expired") return { error: "device_code_expired" as const };
+        if (state !== "approved") return { error: "device_code_pending" as const };
         if (row.code.failedAttempts >= MAX_FAILED_VERIFIER_ATTEMPTS)
           return { error: "too_many_attempts" as const };
 
@@ -2219,6 +2239,7 @@ export function createRunnersService(deps: RunnersDeps) {
         }
 
         const humanId = row.code.humanId;
+        if (humanId === null) return { error: "device_code_pending" as const };
         const [human] = await tx
           .select({ deactivatedAt: humans.deactivatedAt })
           .from(humans)
@@ -3418,7 +3439,7 @@ export function createRunnersService(deps: RunnersDeps) {
             .limit(1)
             .for("update");
           if (dispatch === undefined) throw new RunnersError("dispatch_not_found");
-          if (dispatch.state !== "pending") {
+          if (!canAcceptDispatch(dispatch.state)) {
             // A redelivered dispatch command (the ack had not committed) must be
             // idempotent: reuse the existing Run and Work session, never claim a
             // second one. A fresh fenced token is minted for this same scope.
