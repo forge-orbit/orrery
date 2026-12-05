@@ -190,7 +190,28 @@ export async function cancelDispatchesForRunners(
     tx,
     dispatches.map((row) => row.id),
   );
-  for (const row of dispatches) {
+  // The unlocked select above may be stale by the time the locks land: a
+  // concurrent settlement (human resolution, lazy end) can have ended a
+  // dispatch in between. Re-read under the locks we now hold and only cancel
+  // dispatches that are still open — `ended` is absorbing and must never be
+  // re-ended or receive a fresh cancel command.
+  const stillOpen = await tx
+    .select({ id: runnerDispatches.id, state: runnerDispatches.state })
+    .from(runnerDispatches)
+    .where(
+      inArray(
+        runnerDispatches.id,
+        dispatches.map((row) => row.id),
+      ),
+    );
+  const openIds = new Set(
+    stillOpen
+      .filter((row) => (activeStates as readonly string[]).includes(row.state))
+      .map((row) => row.id),
+  );
+  const openDispatches = dispatches.filter((row) => openIds.has(row.id));
+  if (openDispatches.length === 0) return 0;
+  for (const row of openDispatches) {
     const payload: CancelCommandPayload = {
       dispatchId: row.id,
       dispatchAttemptId: row.dispatchAttemptId,
@@ -210,12 +231,15 @@ export async function cancelDispatchesForRunners(
     .update(runnerDispatches)
     .set({ state: "ended", endedAt: sql`statement_timestamp()`, needsHumanResolution: false })
     .where(
-      inArray(
-        runnerDispatches.id,
-        dispatches.map((row) => row.id),
+      and(
+        inArray(
+          runnerDispatches.id,
+          openDispatches.map((row) => row.id),
+        ),
+        inArray(runnerDispatches.state, [...activeStates]),
       ),
     );
-  return dispatches.length;
+  return openDispatches.length;
 }
 
 /**
@@ -241,6 +265,18 @@ export async function enqueueCommandForIssue(tx: DbTransaction, input: IssueComm
     .limit(1);
   if (dispatch === undefined) return;
 
+  // Lock in the global order (runner, then dispatch) and re-read the state:
+  // the unlocked select above may already be stale, and a just-ended dispatch
+  // must not receive a fresh cancel/input_resolved command.
+  const seqs = await allocateCommandSeqs(tx, [dispatch.runnerId]);
+  await lockDispatchRows(tx, [dispatch.id]);
+  const [fresh] = await tx
+    .select({ state: runnerDispatches.state })
+    .from(runnerDispatches)
+    .where(eq(runnerDispatches.id, dispatch.id))
+    .limit(1);
+  if (fresh === undefined || !(activeStates as readonly string[]).includes(fresh.state)) return;
+
   if (input.kind === "cancel") {
     // A repeated Stop request must not produce a second unacknowledged cancel.
     const [pendingCancel] = await tx
@@ -262,11 +298,13 @@ export async function enqueueCommandForIssue(tx: DbTransaction, input: IssueComm
       issueId: dispatch.issueId,
       reason: input.reason,
     };
-    await enqueueRunnerCommand(tx, {
+    await insertRunnerCommand(tx, {
       runnerId: dispatch.runnerId,
       dispatch: { id: dispatch.id, dispatchAttemptId: dispatch.dispatchAttemptId },
+      seq: seqs.next(dispatch.runnerId),
       kind: "cancel",
       payload,
+      dispatchLocked: true,
     });
     return;
   }
@@ -279,10 +317,12 @@ export async function enqueueCommandForIssue(tx: DbTransaction, input: IssueComm
     resolution: input.resolution,
     answer: input.answer ?? "",
   };
-  await enqueueRunnerCommand(tx, {
+  await insertRunnerCommand(tx, {
     runnerId: dispatch.runnerId,
     dispatch: { id: dispatch.id, dispatchAttemptId: dispatch.dispatchAttemptId },
+    seq: seqs.next(dispatch.runnerId),
     kind: "input_resolved",
     payload,
+    dispatchLocked: true,
   });
 }

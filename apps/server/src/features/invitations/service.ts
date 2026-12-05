@@ -95,10 +95,18 @@ async function requireActiveAdministratorInTx(tx: DbTransaction, humanId: string
 }
 
 async function recordDelivery(db: PostgresJsDatabase, id: string, delivery: InvitationDelivery) {
+  // Delivery is itself a one-shot lifecycle (unknown -> sent | failed): only
+  // the first recording may stamp it, never sent -> failed or failed -> sent.
   await db
     .update(invitations)
     .set({ deliveryStatus: delivery, deliveryAttemptedAt: sql`statement_timestamp()` })
-    .where(and(eq(invitations.id, id), eq(invitations.status, InvitationStatus.enum.pending)));
+    .where(
+      and(
+        eq(invitations.id, id),
+        eq(invitations.status, InvitationStatus.enum.pending),
+        isNull(invitations.deliveryStatus),
+      ),
+    );
 }
 
 async function expireDueInstallationInvitations(db: PostgresJsDatabase) {
@@ -385,7 +393,11 @@ export function createInvitationsService({
 
           if (row.status === InvitationStatus.enum.pending) {
             const superseded = supersedeTargetForPending(row.live);
-            await tx
+            // The deadline is DB time and can cross between the locked read
+            // above and this write. Guard the write on the same predicate so
+            // an effectively-expired row is stamped expired, never revoked
+            // after its deadline; the row lock makes status itself stable.
+            const supersededRows = await tx
               .update(invitations)
               .set(
                 superseded === "revoked"
@@ -398,7 +410,31 @@ export function createInvitationsService({
                       expiredAt: invitations.expiresAt,
                     },
               )
-              .where(eq(invitations.id, invitationId));
+              .where(
+                and(
+                  eq(invitations.id, invitationId),
+                  eq(invitations.status, InvitationStatus.enum.pending),
+                  superseded === "revoked"
+                    ? gt(invitations.expiresAt, sql`statement_timestamp()`)
+                    : lte(invitations.expiresAt, sql`statement_timestamp()`),
+                ),
+              )
+              .returning({ id: invitations.id });
+            if (supersededRows.length === 0 && superseded === "revoked") {
+              await tx
+                .update(invitations)
+                .set({
+                  status: InvitationStatus.enum.expired,
+                  expiredAt: invitations.expiresAt,
+                })
+                .where(
+                  and(
+                    eq(invitations.id, invitationId),
+                    eq(invitations.status, InvitationStatus.enum.pending),
+                    lte(invitations.expiresAt, sql`statement_timestamp()`),
+                  ),
+                );
+            }
           }
 
           await tx.insert(invitations).values({

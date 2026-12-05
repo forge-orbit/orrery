@@ -266,8 +266,12 @@ describe("password recovery", () => {
     expect(refused).toMatchObject({ kind: "reset_token_invalid" });
 
     const rows = await database.db.select().from(passwordResetTokens);
+    const byHash = new Map(rows.map((row) => [row.tokenHash, row]));
 
-    expect(rows.every((row) => row.usedAt !== null)).toBe(true);
+    // The redeemed link is used; the already-expired link stays expired
+    // rather than being rewritten as used by the sibling retirement sweep.
+    expect(byHash.get(tokenHash(before))?.usedAt).not.toBeNull();
+    expect(byHash.get(tokenHash(after))?.usedAt).toBeNull();
   });
 
   it("refuses a reused or fabricated token and changes the password exactly once", async () => {

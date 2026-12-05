@@ -739,7 +739,7 @@ describe("retry, circuit breaker, test events, and maintenance", () => {
     });
   });
 
-  it("recovers stale delivering leases without inflating the attempt count", async () => {
+  it("recovers stale delivering leases, counting the reclaim as an attempt", async () => {
     const owner = await insertHuman();
     const ws = await personalWorkspace(owner.id);
     const receiver = await startReceiver();
@@ -756,8 +756,34 @@ describe("retry, circuit breaker, test events, and maintenance", () => {
         .where(eq(webhookDeliveries.webhookId, hook.id));
       await service.drain();
       const [row] = await database.db.select().from(webhookDeliveries);
-      expect(row?.attemptCount).toBe(3);
+      expect(row?.attemptCount).toBe(4);
       expect(row?.status).toBe("delivered");
+    } finally {
+      await receiver.close();
+    }
+  });
+
+  it("fails a stale delivering lease already at the attempt cap without posting", async () => {
+    const owner = await insertHuman();
+    const ws = await personalWorkspace(owner.id);
+    const receiver = await startReceiver();
+    try {
+      const hook = await createHook(humanActor(owner.id), ws.id, { url: receiver.url });
+      await service.test(humanActor(owner.id), ws.id, hook.id);
+      await database.db
+        .update(webhookDeliveries)
+        .set({
+          status: "delivering",
+          attemptCount: 5,
+          lockedUntil: sql`statement_timestamp() - interval '1 minute'`,
+        })
+        .where(eq(webhookDeliveries.webhookId, hook.id));
+      await service.drain();
+      const [row] = await database.db.select().from(webhookDeliveries);
+      expect(row?.status).toBe("failed");
+      expect(row?.attemptCount).toBe(5);
+      expect(row?.lockedUntil).toBeNull();
+      expect(receiver.received).toHaveLength(0);
     } finally {
       await receiver.close();
     }

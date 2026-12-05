@@ -99,7 +99,7 @@ ActiveMembershipRequiresActiveAccount ==
 SessionRequiresActiveAccount ==
   (session = "active") => (account = "active")
 
-RemovedMembershipCannotAccept ==
-  (membership = "removed") => (membership /= "active")
+\* Removed is terminal in this model: no action leads out of it (the code
+\* deletes the membership row, so rejoining is a fresh row, not this slot).
 
 =============================================================================
