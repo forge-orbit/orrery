@@ -693,6 +693,8 @@ export interface WorkspacesService {
 }
 
 async function recordDelivery(db: PostgresJsDatabase, id: string, delivery: InvitationDelivery) {
+  // Delivery is itself a one-shot lifecycle (unknown -> sent | failed): only
+  // the first recording may stamp it, never sent -> failed or failed -> sent.
   await db
     .update(workspaceInvitations)
     .set({ deliveryStatus: delivery, deliveryAttemptedAt: sql`statement_timestamp()` })
@@ -700,6 +702,7 @@ async function recordDelivery(db: PostgresJsDatabase, id: string, delivery: Invi
       and(
         eq(workspaceInvitations.id, id),
         eq(workspaceInvitations.status, InvitationStatus.enum.pending),
+        isNull(workspaceInvitations.deliveryStatus),
       ),
     );
 }
@@ -1148,10 +1151,22 @@ export function createWorkspacesService({
             ) {
               throw new WorkspacesError("invitation_pending");
             }
+            // Re-assert the live-pending shape at write time: decline takes
+            // no lock, so the row may have been declined (or its deadline
+            // crossed) since the blocking read. Terminal states are absorbing
+            // and must never be overwritten to revoked. Zero rows here is
+            // fine: the sweeps below expire a crossed deadline, and a declined
+            // row no longer blocks the fresh insert.
             await tx
               .update(workspaceInvitations)
               .set({ status: InvitationStatus.enum.revoked, revokedAt: sql`statement_timestamp()` })
-              .where(eq(workspaceInvitations.id, blocking.id));
+              .where(
+                and(
+                  eq(workspaceInvitations.id, blocking.id),
+                  eq(workspaceInvitations.status, InvitationStatus.enum.pending),
+                  gt(workspaceInvitations.expiresAt, sql`statement_timestamp()`),
+                ),
+              );
           }
 
           await tx
@@ -1328,7 +1343,11 @@ export function createWorkspacesService({
 
           if (row.status === InvitationStatus.enum.pending) {
             const superseded = supersedeTargetForPending(row.live);
-            await tx
+            // The deadline is DB time and can cross between the locked read
+            // above and this write. Guard the write on the same predicate so
+            // an effectively-expired row is stamped expired, never revoked
+            // after its deadline; the row lock makes status itself stable.
+            const supersededRows = await tx
               .update(workspaceInvitations)
               .set(
                 superseded === "revoked"
@@ -1341,7 +1360,31 @@ export function createWorkspacesService({
                       expiredAt: workspaceInvitations.expiresAt,
                     },
               )
-              .where(eq(workspaceInvitations.id, invitationId));
+              .where(
+                and(
+                  eq(workspaceInvitations.id, invitationId),
+                  eq(workspaceInvitations.status, InvitationStatus.enum.pending),
+                  superseded === "revoked"
+                    ? gt(workspaceInvitations.expiresAt, sql`statement_timestamp()`)
+                    : lte(workspaceInvitations.expiresAt, sql`statement_timestamp()`),
+                ),
+              )
+              .returning({ id: workspaceInvitations.id });
+            if (supersededRows.length === 0 && superseded === "revoked") {
+              await tx
+                .update(workspaceInvitations)
+                .set({
+                  status: InvitationStatus.enum.expired,
+                  expiredAt: workspaceInvitations.expiresAt,
+                })
+                .where(
+                  and(
+                    eq(workspaceInvitations.id, invitationId),
+                    eq(workspaceInvitations.status, InvitationStatus.enum.pending),
+                    lte(workspaceInvitations.expiresAt, sql`statement_timestamp()`),
+                  ),
+                );
+            }
           }
 
           await tx.insert(workspaceInvitations).values({
@@ -1437,7 +1480,14 @@ export function createWorkspacesService({
             status: InvitationStatus.enum.expired,
             expiredAt: workspaceInvitations.expiresAt,
           })
-          .where(eq(workspaceInvitations.id, invitationId));
+          .where(
+            and(
+              eq(workspaceInvitations.workspaceId, workspaceId),
+              eq(workspaceInvitations.id, invitationId),
+              eq(workspaceInvitations.status, InvitationStatus.enum.pending),
+              lte(workspaceInvitations.expiresAt, sql`statement_timestamp()`),
+            ),
+          );
         return false;
       });
       if (!didRevoke) throw new WorkspacesError("invitation_not_pending");

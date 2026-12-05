@@ -43,5 +43,16 @@ describe("run state machine", () => {
     expect(nextChildRunStatus("child_started")).toBe("active");
     expect(nextChildRunStatus("child_ended")).toBe("ended");
     expect(nextChildRunStatus("run_heartbeat")).toBe("active");
+    expect(nextChildRunStatus("run_ended")).toBe("ended");
+  });
+
+  it("keeps an ended child ended for parent observations and ends it on run_ended", () => {
+    expect(nextChildRunStatus("run_heartbeat", "ended")).toBe("ended");
+    expect(nextChildRunStatus("run_started", "ended")).toBe("ended");
+    expect(nextChildRunStatus("run_ended", "active")).toBe("ended");
+    expect(nextChildRunStatus("child_ended", "active")).toBe("ended");
+    // Only an explicit child_started restarts an ended child.
+    expect(nextChildRunStatus("child_started", "ended")).toBe("active");
+    expect(nextChildRunStatus("run_heartbeat", "active")).toBe("active");
   });
 });

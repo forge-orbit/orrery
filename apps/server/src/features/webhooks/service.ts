@@ -1159,7 +1159,22 @@ export function createWebhooksService(deps: WebhooksDeps): WebhooksService {
           .for("update", { skipLocked: true });
         const result: typeof due = [];
         for (const row of due) {
-          const attemptCount = row.status === "pending" ? row.attemptCount + 1 : row.attemptCount;
+          // Every claim that will POST counts as an attempt — including a
+          // stale-`delivering` reclaim, whose previous worker died before
+          // finalizing. Not counting reclaims would let a repeatedly dying
+          // drain POST without bound while attemptCount never advances. A
+          // delivery already at the cap when its lease goes stale is failed
+          // here instead of being posted past the bound.
+          if (row.status === "delivering" && row.attemptCount >= MAX_DELIVERY_ATTEMPTS) {
+            await tx
+              .update(webhookDeliveries)
+              .set({ status: "failed", lockedUntil: null, lastError: "attempts_exhausted" })
+              .where(
+                and(eq(webhookDeliveries.id, row.id), eq(webhookDeliveries.status, "delivering")),
+              );
+            continue;
+          }
+          const attemptCount = row.attemptCount + 1;
           const [claimedRow] = await tx
             .update(webhookDeliveries)
             .set({

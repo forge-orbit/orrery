@@ -6,7 +6,7 @@ import {
   type Actor,
   type HistoryEvent,
 } from "@orrery/contract";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DbTransaction } from "../../platform/db.ts";
@@ -339,6 +339,8 @@ async function loadInstallationEvents(db: Db): Promise<HistoryEvent[]> {
       acceptedAt: invitations.acceptedAt,
       declinedAt: invitations.declinedAt,
       expiredAt: invitations.expiredAt,
+      expiresAt: invitations.expiresAt,
+      isExpired: sql<boolean>`${invitations.expiresAt} <= statement_timestamp()`,
       revokedAt: invitations.revokedAt,
       inviterId: inviter.id,
       inviterEmail: inviter.email,
@@ -377,8 +379,13 @@ async function loadInstallationEvents(db: Db): Promise<HistoryEvent[]> {
       add(INSTALLATION_TYPE.accepted, row.acceptedAt, inviteeActor, inviterActor);
     if (row.status === InvitationStatus.enum.declined)
       add(INSTALLATION_TYPE.declined, row.declinedAt, inviteeActor, inviterActor);
-    if (row.status === InvitationStatus.enum.expired)
-      add(INSTALLATION_TYPE.expired, row.expiredAt, inviterActor, inviteeActor);
+    // A pending row past its deadline is effectively expired even before a
+    // list/revoke materializes it; history must not show it as still live.
+    if (
+      row.status === InvitationStatus.enum.expired ||
+      (row.status === InvitationStatus.enum.pending && row.isExpired)
+    )
+      add(INSTALLATION_TYPE.expired, row.expiredAt ?? row.expiresAt, inviterActor, inviteeActor);
     if (row.status === InvitationStatus.enum.revoked)
       add(INSTALLATION_TYPE.revoked, row.revokedAt, inviterActor, inviteeActor);
   }

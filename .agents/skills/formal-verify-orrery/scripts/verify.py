@@ -703,7 +703,7 @@ def extract_code_facts() -> dict[str, Any]:
         ]
     )
     m14_child_link = (
-        "await recordChild(tx, identity, row.id, input, observedAt)" in report_fn
+        "await recordChild(tx, identity, row.id, RunStatus.parse(row.status), input, observedAt)" in report_fn
         and "childRunId," in child_fn
         and "agentId," in child_fn
         and "one_child_per_run_and_reported_identity" in children_table

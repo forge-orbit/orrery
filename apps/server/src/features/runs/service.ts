@@ -10,7 +10,7 @@ import {
   type RunReportInput,
   type RunReportResponse,
 } from "@orrery/contract";
-import { and, desc, eq, gt, inArray, isNull, lte, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lte, notExists, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import {
   agents,
@@ -155,26 +155,33 @@ async function humanCanReadWorkspace(
 
 async function applyChildUpdate(
   tx: DbTransaction,
-  childId: string,
+  existing: ChildRow,
   model: string | null,
-  ended: boolean,
+  target: RunStatus,
   at: Date,
 ): Promise<void> {
-  await tx
-    .update(runChildren)
-    .set({
-      ...(model !== null ? { model } : {}),
-      ...(ended
-        ? { status: RunStatus.enum.ended, endedAt: at }
-        : { status: RunStatus.enum.active, endedAt: null }),
-    })
-    .where(eq(runChildren.id, childId));
+  const patch: Partial<typeof runChildren.$inferInsert> = {};
+  if (model !== null) patch.model = model;
+  if (target === RunStatus.enum.ended && existing.status !== RunStatus.enum.ended) {
+    patch.status = RunStatus.enum.ended;
+    // A client-reported end time must never precede the child's start.
+    patch.endedAt = laterDate(existing.startedAt, at);
+  } else if (target === RunStatus.enum.active && existing.status === RunStatus.enum.ended) {
+    // An explicit child_started restarts the same child identity: it is a new
+    // start, so the start time moves with it instead of staying stale.
+    patch.status = RunStatus.enum.active;
+    patch.startedAt = at;
+    patch.endedAt = null;
+  }
+  if (Object.keys(patch).length === 0) return;
+  await tx.update(runChildren).set(patch).where(eq(runChildren.id, existing.id));
 }
 
 async function recordChild(
   tx: DbTransaction,
   identity: AgentIdentity,
   runId: string,
+  parentStatus: RunStatus,
   input: RunReportInput,
   observedAt: string,
 ): Promise<void> {
@@ -183,7 +190,13 @@ async function recordChild(
   const agentType = child.agentType ?? input.agentType ?? null;
   const childRunId = child.runId ?? null;
   const model = child.model ?? null;
-  const childStatus = nextChildRunStatus(input.event);
+  // An ended parent can never hold an active child: whichever event carried
+  // the child payload, the child is settled as ended under it.
+  const parentEnded = parentStatus === RunStatus.enum.ended;
+  // Insert-path default only. Updates to an existing row must derive their
+  // target from that row's current status (see below), or a parent heartbeat
+  // would resurrect an already-ended child.
+  const childStatus = parentEnded ? RunStatus.enum.ended : nextChildRunStatus(input.event);
   const ended = childStatus === RunStatus.enum.ended;
   const at = new Date(observedAt);
 
@@ -216,7 +229,34 @@ async function recordChild(
   if (!anonymous) {
     const [existing] = await tx.select().from(runChildren).where(match).limit(1).for("update");
     if (existing !== undefined) {
-      await applyChildUpdate(tx, existing.id, model, ended, at);
+      const target = parentEnded
+        ? RunStatus.enum.ended
+        : nextChildRunStatus(input.event, RunStatus.parse(existing.status));
+      await applyChildUpdate(tx, existing, model, target, at);
+      return;
+    }
+  } else if (input.event === "child_ended" && agentType !== null) {
+    // Anonymous children have no stable identity to match on start, so every
+    // child_started inserts its own row. An end report can still settle the
+    // oldest still-active row of the same agent type (FIFO) instead of
+    // leaving it active forever beside a separate ended observation.
+    const [oldestActive] = await tx
+      .select()
+      .from(runChildren)
+      .where(
+        and(
+          eq(runChildren.runId, runId),
+          eq(runChildren.agentType, agentType),
+          isNull(runChildren.agentId),
+          isNull(runChildren.childRunId),
+          eq(runChildren.status, RunStatus.enum.active),
+        ),
+      )
+      .orderBy(asc(runChildren.startedAt))
+      .limit(1)
+      .for("update");
+    if (oldestActive !== undefined) {
+      await applyChildUpdate(tx, oldestActive, model, RunStatus.enum.ended, at);
       return;
     }
   }
@@ -238,7 +278,12 @@ async function recordChild(
     .returning();
   if (created === undefined && !anonymous) {
     const [raced] = await tx.select().from(runChildren).where(match).limit(1).for("update");
-    if (raced !== undefined) await applyChildUpdate(tx, raced.id, model, ended, at);
+    if (raced !== undefined) {
+      const target = parentEnded
+        ? RunStatus.enum.ended
+        : nextChildRunStatus(input.event, RunStatus.parse(raced.status));
+      await applyChildUpdate(tx, raced, model, target, at);
+    }
   }
 }
 
@@ -421,6 +466,26 @@ export function createRunsService({ db }: RunsDeps): RunsService {
           .returning();
         row = updated ?? row;
 
+        if (input.event === "run_ended") {
+          // An explicitly ended run settles its children too, exactly like the
+          // stale-expiry sweep does; otherwise active children leak forever
+          // under a terminal parent that no expiry will ever visit again.
+          await tx
+            .update(runChildren)
+            .set({
+              status: RunStatus.enum.ended,
+              endedAt: sql`greatest(${runs.endedAt}, ${runChildren.startedAt})`,
+            })
+            .from(runs)
+            .where(
+              and(
+                eq(runChildren.runId, row.id),
+                eq(runChildren.runId, runs.id),
+                eq(runChildren.status, RunStatus.enum.active),
+              ),
+            );
+        }
+
         if (modelChanged && !inserted) {
           await tx.insert(runModelChanges).values({
             id: randomUUID(),
@@ -436,7 +501,7 @@ export function createRunsService({ db }: RunsDeps): RunsService {
           input.event === "child_started" ||
           input.event === "child_ended"
         ) {
-          await recordChild(tx, identity, row.id, input, observedAt);
+          await recordChild(tx, identity, row.id, RunStatus.parse(row.status), input, observedAt);
         }
 
         return {

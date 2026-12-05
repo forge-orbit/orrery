@@ -112,10 +112,19 @@ async function changePasswordAndSignOut(
 ) {
   await accounts.setPasswordHash(humanId, passwordHash, tx);
   await accounts.invalidateBrowserSessions(humanId, tx);
+  // Retire only still-live links: an already-expired token stays expired
+  // rather than being rewritten as used, so the audit trail keeps the
+  // distinction between "expired unused" and "redeemed/retired".
   await tx
     .update(passwordResetTokens)
     .set({ usedAt: sql`now()` })
-    .where(and(eq(passwordResetTokens.humanId, humanId), isNull(passwordResetTokens.usedAt)));
+    .where(
+      and(
+        eq(passwordResetTokens.humanId, humanId),
+        isNull(passwordResetTokens.usedAt),
+        gt(passwordResetTokens.expiresAt, sql`statement_timestamp()`),
+      ),
+    );
   await tx.insert(accountRecoveryEvents).values({ id: randomUUID(), humanId, type });
 }
 
@@ -128,22 +137,45 @@ export function createRecoveryService({
 }: RecoveryDeps): RecoveryService {
   return {
     async requestReset(email) {
-      const account = await accounts.accountByEmail(email);
+      const token = randomBytes(32).toString("base64url");
+      const id = randomUUID();
+      // Check-and-insert atomically under a share lock on the human row:
+      // deactivation takes the same row FOR UPDATE, so a token can never be
+      // minted for an account that deactivated between the check and insert.
+      const issued = await db.transaction(async (tx) => {
+        const [account] = await tx
+          .select({
+            humanId: humans.id,
+            email: humans.email,
+            emailVerifiedAt: humans.emailVerifiedAt,
+            deactivatedAt: humans.deactivatedAt,
+          })
+          .from(humans)
+          .where(eq(humans.email, email))
+          .limit(1)
+          .for("share");
+        if (
+          account !== undefined &&
+          account.emailVerifiedAt !== null &&
+          account.deactivatedAt === null
+        ) {
+          await tx.insert(passwordResetTokens).values({
+            id,
+            humanId: account.humanId,
+            tokenHash: tokenHash(token),
+            expiresAt: sql`now() + make_interval(secs => ${RESET_TTL_SECONDS})`,
+          });
+          return account;
+        }
+        return null;
+      });
 
-      if (account !== null && account.emailVerifiedAt !== null && account.deactivatedAt === null) {
-        const token = randomBytes(32).toString("base64url");
-        const id = randomUUID();
-        await db.insert(passwordResetTokens).values({
-          id,
-          humanId: account.humanId,
-          tokenHash: tokenHash(token),
-          expiresAt: sql`now() + make_interval(secs => ${RESET_TTL_SECONDS})`,
-        });
+      if (issued !== null) {
         try {
-          await deliver(resetMail(account.email, token, publicUrl));
+          await deliver(resetMail(issued.email, token, publicUrl));
           await db.insert(accountRecoveryEvents).values({
             id: randomUUID(),
-            humanId: account.humanId,
+            humanId: issued.humanId,
             type: "password_reset_requested",
           });
         } catch (error) {

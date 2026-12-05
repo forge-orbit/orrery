@@ -57,20 +57,25 @@ Expire ==
   /\ session' = "none"
   /\ UNCHANGED <<needsInput, trashed, purged, closedAt>>
 
-Pause ==
+Ask ==
   /\ issueStatus = "in_progress"
   /\ session = "live"
   /\ ~needsInput
+  /\ needsInput' = TRUE
+  /\ UNCHANGED <<issueStatus, session, trashed, purged, closedAt>>
+
+Pause ==
+  /\ issueStatus = "in_progress"
+  /\ session = "live"
+  /\ needsInput
   /\ issueStatus' = "todo"
   /\ session' = "none"
-  /\ needsInput' = TRUE
-  /\ UNCHANGED <<trashed, purged, closedAt>>
+  /\ UNCHANGED <<needsInput, trashed, purged, closedAt>>
 
 Answer ==
   /\ needsInput
   /\ needsInput' = FALSE
-  /\ session' = "none"
-  /\ UNCHANGED <<issueStatus, trashed, purged, closedAt>>
+  /\ UNCHANGED <<issueStatus, session, trashed, purged, closedAt>>
 
 CompleteReview ==
   /\ issueStatus = "in_progress"
@@ -83,6 +88,7 @@ CompleteReview ==
 CompleteDone ==
   /\ issueStatus = "in_progress"
   /\ session = "live"
+  /\ ~needsInput
   /\ issueStatus' = "done"
   /\ session' = "none"
   /\ closedAt' = TRUE
@@ -112,6 +118,7 @@ Cancel ==
 CancelActive ==
   /\ issueStatus = "in_progress"
   /\ session = "live"
+  /\ ~needsInput
   /\ issueStatus' = "cancelled"
   /\ session' = "none"
   /\ closedAt' = TRUE
@@ -145,7 +152,7 @@ Done ==
   /\ UNCHANGED vars
 
 Next ==
-  \/ Refine \/ Claim \/ Release \/ Expire \/ Pause \/ Answer
+  \/ Refine \/ Claim \/ Release \/ Expire \/ Ask \/ Pause \/ Answer
   \/ CompleteReview \/ CompleteDone \/ SendBack \/ AcceptReview
   \/ Cancel \/ CancelActive \/ Reopen
   \/ Trash \/ Restore \/ Purge \/ Done
@@ -164,11 +171,14 @@ TypeOK ==
 ClosedAtMatchesStatus ==
   closedAt <=> (issueStatus \in Terminal)
 
-NeedsInputOnlyTodo ==
-  needsInput => (issueStatus = "todo")
+NeedsInputOnlyTodoOrInProgress ==
+  needsInput => (issueStatus \in {"todo", "in_progress"})
+
+NeedsInputInProgressRequiresLiveSession ==
+  (needsInput /\ issueStatus = "in_progress") => (session = "live")
 
 LiveSessionOnlyInProgress ==
-  (session = "live") => (issueStatus = "in_progress" /\ ~needsInput)
+  (session = "live") => (issueStatus = "in_progress")
 
 TrashedHasNoLiveSession ==
   trashed => (session = "none")

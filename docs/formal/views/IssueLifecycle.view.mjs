@@ -2,8 +2,8 @@ export const title = "Issue lifecycle";
 
 export const state = (v) => {
   const workflow = (() => {
-    if (v.needsInput) return "Waiting for a Human";
     if (v.issueStatus === "in_progress") return "In progress";
+    if (v.needsInput) return "Waiting for a Human";
     return {
       backlog: "Backlog",
       todo: "Ready",
@@ -22,6 +22,7 @@ export const step = (action) => {
     Claim: "an agent claims it [while Ready]",
     Release: "the agent releases the claim",
     Expire: "the five-minute lease expires",
+    Ask: "an agent asks a Human a question",
     Pause: "the question reaches the one-hour deadline",
     Answer: "a Human answers the question",
     CompleteReview: "the agent completes it for review",

@@ -866,14 +866,25 @@ async function acceptInTransaction(
       ),
     );
 
-  transferAuthorizationMachine.assertTransition("pending", "accepted");
-  await tx
+  transferAuthorizationMachine.assertTransition(row.status, "accepted");
+  // The authorization row is locked, but its deadline is DB-time wall clock
+  // and may have crossed during the body above. Re-assert liveness in the
+  // write itself; zero rows rolls the whole move back as transfer_invalid.
+  const [acceptedRow] = await tx
     .update(projectTransferAuthorizations)
     .set({
       status: "accepted",
       acceptedAt: sql`statement_timestamp()`,
     })
-    .where(eq(projectTransferAuthorizations.id, auth.id));
+    .where(
+      and(
+        eq(projectTransferAuthorizations.id, auth.id),
+        eq(projectTransferAuthorizations.status, "pending"),
+        gt(projectTransferAuthorizations.expiresAt, sql`statement_timestamp()`),
+      ),
+    )
+    .returning({ id: projectTransferAuthorizations.id });
+  if (acceptedRow === undefined) throw new TransfersError("transfer_invalid");
 
   transferAuthorizationMachine.assertTransition("pending", "revoked");
   await tx
@@ -887,6 +898,8 @@ async function acceptInTransaction(
         eq(projectTransferAuthorizations.projectId, auth.projectId),
         eq(projectTransferAuthorizations.status, "pending"),
         ne(projectTransferAuthorizations.id, auth.id),
+        // Already-expired rivals are effectively expired, not revoked.
+        gt(projectTransferAuthorizations.expiresAt, sql`statement_timestamp()`),
       ),
     );
 

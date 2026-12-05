@@ -578,6 +578,72 @@ describe("runs service against real Postgres", () => {
     expect(stored?.endedAt?.toISOString()).toBe(stale.toISOString());
   });
 
+  it("ends active children on an explicit run end and never resurrects an ended child on heartbeat", async () => {
+    await bootstrap();
+    const created = await report({
+      event: "run_started",
+      runKey: { harness: "codex", nativeSessionId: "explicit-end-with-child" },
+    });
+    const runId = created.runId ?? "";
+    const childRef = { agentId: "explicit-child", agentType: "default" };
+    await report({
+      event: "child_started",
+      runId,
+      agentId: childRef.agentId,
+      agentType: childRef.agentType,
+    });
+    await report({ event: "run_ended", runId });
+
+    let run = (await listedRuns()).find((entry) => entry.id === runId);
+    expect(run).toMatchObject({ status: "ended", endedReason: "reported" });
+    expect(run?.children).toHaveLength(1);
+    expect(run?.children[0]?.status).toBe("ended");
+    expect(run?.children[0]?.endedAt).not.toBeNull();
+
+    // A later parent heartbeat still carrying the child's identity is an
+    // observation, not a restart: the ended child stays ended.
+    await report({ event: "run_heartbeat", runId, child: { ...childRef } });
+    run = (await listedRuns()).find((entry) => entry.id === runId);
+    expect(run?.status).toBe("ended");
+    expect(run?.children).toHaveLength(1);
+    expect(run?.children[0]?.status).toBe("ended");
+  });
+
+  it("does not resurrect an ended child on a heartbeat while the parent stays active", async () => {
+    await bootstrap();
+    const created = await report({
+      event: "run_started",
+      runKey: { harness: "codex", nativeSessionId: "heartbeat-keeps-child-ended" },
+    });
+    const runId = created.runId ?? "";
+    const childRef = { agentId: "ended-child", agentType: "default" };
+    await report({
+      event: "child_started",
+      runId,
+      agentId: childRef.agentId,
+      agentType: childRef.agentType,
+    });
+    await report({
+      event: "child_ended",
+      runId,
+      agentId: childRef.agentId,
+      agentType: childRef.agentType,
+    });
+
+    let run = (await listedRuns()).find((entry) => entry.id === runId);
+    expect(run?.status).toBe("active");
+    expect(run?.children).toHaveLength(1);
+    expect(run?.children[0]?.status).toBe("ended");
+
+    await report({ event: "run_heartbeat", runId, child: { ...childRef } });
+
+    run = (await listedRuns()).find((entry) => entry.id === runId);
+    expect(run?.status).toBe("active");
+    expect(run?.children).toHaveLength(1);
+    expect(run?.children[0]?.status).toBe("ended");
+    expect(run?.children[0]?.endedAt).not.toBeNull();
+  });
+
   it("keeps a stale heartbeat active while a work session lease is live, then expires it", async () => {
     await bootstrap();
     const created = await report({

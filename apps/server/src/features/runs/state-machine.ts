@@ -42,6 +42,16 @@ export function nextRunStatus(
   return current;
 }
 
-export function nextChildRunStatus(event: RunEventType): RunStatus {
-  return event === "child_ended" ? "ended" : "active";
+/**
+ * Child transitions are state-dependent, like the parent's: an explicit
+ * `child_started` (re)starts the child, `child_ended`/`run_ended` end it, and
+ * any other observation (parent heartbeat or start carrying child metadata)
+ * leaves its status unchanged — a heartbeat must never resurrect an ended
+ * child. `current` defaults to `active` for a first observation being
+ * inserted, where only the ending events end it.
+ */
+export function nextChildRunStatus(event: RunEventType, current: RunStatus = "active"): RunStatus {
+  if (event === "child_ended" || event === "run_ended") return "ended";
+  if (event === "child_started") return "active";
+  return current;
 }

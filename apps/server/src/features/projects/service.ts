@@ -2237,6 +2237,9 @@ export function createProjectsService({
             and(
               eq(projectTransferAuthorizations.projectId, projectId),
               eq(projectTransferAuthorizations.status, "pending"),
+              // An authorization past its deadline is effectively expired,
+              // not revoked; leave its stored state for the derived view.
+              gt(projectTransferAuthorizations.expiresAt, sql`statement_timestamp()`),
             ),
           );
         await tx

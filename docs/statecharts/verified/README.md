@@ -17,8 +17,8 @@ stateDiagram-v2
       s2: In progress
       s3: Cancelled
       s4: In review
-      s5: Waiting for a Human
-      s6: Done
+      s5: Done
+      s6: Waiting for a Human
       [*] --> s0
       [*] --> s1
       s0 --> s1: you refine it into Ready [when Live]
@@ -28,14 +28,14 @@ stateDiagram-v2
       s2 --> s1: the five-minute lease expires or the agent releases the claim
       s2 --> s3: you cancel it during work
       s2 --> s4: the agent completes it for review
-      s2 --> s5: the question reaches the one-hour deadline
-      s2 --> s6: the agent completes it as done
+      s2 --> s5: the agent completes it as done
       s3 --> s1: you reopen it [when Live]
+      s2 --> s6: the five-minute lease expires or the question reaches the one-hour deadline or the agent releases the claim
       s4 --> s1: you send it back for rework [when Live]
       s4 --> s3: you cancel it [when Live]
-      s4 --> s6: you accept the review [when Live]
-      s5 --> s1: a Human answers the question
-      s6 --> s1: you reopen it [when Live]
+      s4 --> s5: you accept the review [when Live]
+      s5 --> s1: you reopen it [when Live]
+      s6 --> s1: a Human answers the question
     }
     --
     state "Trash" as r1 {
@@ -128,7 +128,7 @@ stateDiagram-v2
   s0 --> s2: the event is out of scope or disabled
   s1 --> s3: the endpoint answers 2xx
   s1 --> s0: the attempt fails and is retried
-  s1 --> s2: the last attempt fails
+  s1 --> s2: the last attempt fails or the stale delivery is already exhausted
 ```
 
 [TLA+ spec](../formal/WebhookDelivery.tla) · [view](../formal/views/WebhookDelivery.view.mjs)

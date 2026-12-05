@@ -185,6 +185,9 @@ export function createDeactivationService({ db }: DeactivationDeps): Deactivatio
             and(
               eq(projectTransferAuthorizations.authorizedByHumanId, humanId),
               eq(projectTransferAuthorizations.status, "pending"),
+              // An authorization past its deadline is effectively expired,
+              // not revoked; leave its stored state for the derived view.
+              gt(projectTransferAuthorizations.expiresAt, sql`statement_timestamp()`),
             ),
           );
 

@@ -606,7 +606,7 @@ async function endDispatchesWithoutLiveSession(
   tx: DbTransaction,
   where: SQL | undefined,
 ): Promise<void> {
-  await tx
+  const ended = await tx
     .update(runnerDispatches)
     .set({ state: "ended", endedAt: sql`statement_timestamp()` })
     .where(
@@ -624,6 +624,23 @@ async function endDispatchesWithoutLiveSession(
             sql`exists (select 1 from ${runnerCommands} rc where rc.dispatch_id = ${runnerDispatches.id} and rc.kind = 'dispatch' and rc.expires_at <= statement_timestamp())`,
           ),
         ),
+      ),
+    )
+    .returning({ id: runnerDispatches.id });
+  if (ended.length === 0) return;
+  // Settling an accepted attempt must also fence its credential: a dispatch
+  // token is live only while its dispatch is open, so an ended dispatch must
+  // never keep an unrevoked secret that a hash-only consumer could accept.
+  await tx
+    .update(dispatchTokens)
+    .set({ revokedAt: sql`statement_timestamp()` })
+    .where(
+      and(
+        inArray(
+          dispatchTokens.dispatchId,
+          ended.map((row) => row.id),
+        ),
+        isNull(dispatchTokens.revokedAt),
       ),
     );
 }
@@ -917,12 +934,18 @@ async function rollUpSessionById(
   } finally {
     if (discard !== undefined) {
       // Claim still-pending rows before the blob delete, then let the shared
-      // sweep finish the discarded row exactly once.
-      await db
+      // sweep finish the discarded row exactly once. If the committing
+      // transaction actually succeeded and only the driver surfaced an error
+      // afterwards, the row is `active` and bound to the session: the claim
+      // matches nothing and the live blob must stay (mirrors the avatar path).
+      const claimed = await db
         .update(storedObjects)
         .set({ status: "deleted", deletedAt: sql`statement_timestamp()` })
-        .where(and(eq(storedObjects.id, discard.id), eq(storedObjects.status, "pending")));
-      await discardObject(db, objectStore, discard, isDeleted);
+        .where(and(eq(storedObjects.id, discard.id), eq(storedObjects.status, "pending")))
+        .returning({ id: storedObjects.id });
+      if (claimed.length > 0) {
+        await discardObject(db, objectStore, discard, isDeleted);
+      }
     }
   }
 }
@@ -3466,6 +3489,18 @@ export function createRunnersService(deps: RunnersDeps) {
                 .limit(1);
               if (existingSession !== undefined && existingRun !== undefined) {
                 const retrySecret = newDispatchToken();
+                // Fence the superseded secret before minting its replacement:
+                // at most one dispatch token may be live for an attempt, or a
+                // leaked first token would stay valid for the whole dispatch.
+                await tx
+                  .update(dispatchTokens)
+                  .set({ revokedAt: sql`statement_timestamp()` })
+                  .where(
+                    and(
+                      eq(dispatchTokens.dispatchId, dispatchId),
+                      isNull(dispatchTokens.revokedAt),
+                    ),
+                  );
                 await tx.insert(dispatchTokens).values({
                   id: randomUUID(),
                   tokenHash: tokenHash(retrySecret),
