@@ -199,38 +199,26 @@ npx @forge-orbit/orrery-runner --help
 
 See the [Local agent runner guide](docs/guides/local-runner.md) for all flags, permission rules, and security details.
 
-### Option 2: Connect Claude Code, Codex, or Cursor over MCP
+### Option 2: Connect coding harnesses over MCP and lifecycle hooks
 
-Create an agent in the Orrery web UI, issue a workspace-scoped API key, and export two environment variables in your shell:
+Use the official interactive installer from [`forge-orbit/orrery-integrations`](https://github.com/forge-orbit/orrery-integrations) to detect installed harnesses, write `~/.config/orrery/config.json` plus a `0600` `agent.key` (avoiding raw keys in shell profiles), install `/mcp` plus automatic run-lifecycle hooks, and verify `/mcp` connectivity in one step (requires Node.js 22+):
 
 ```sh
-export ORRERY_URL="https://orrery.example.com"
-export ORRERY_API_KEY="<API key>"
+npx @forge-orbit/orrery-integrations
 ```
 
-Install the official plugin from [`forge-orbit/orrery-integrations`](https://github.com/forge-orbit/orrery-integrations) to configure `/mcp` and automatic run-lifecycle hooks together:
+It supports **Claude Code**, **Codex CLI**, **Cursor (Grok Build)**, **Devin CLI & Desktop**, **Devin Cloud**, **Gemini CLI**, **Google Antigravity**, **Pi**, **OpenCode V2**, and **Hermes Agent**. Scripted flags (`--list`, `--harness`, `--all-detected`, `--dry-run`, `--key-env`, `--key-stdin`, `--key-file`) are also supported.
 
-- **Claude Code:**
-  ```text
-  /plugin marketplace add forge-orbit/orrery-integrations
-  /plugin install orrery@forge-orbit
-  ```
-- **Codex CLI:**
-  ```sh
-  codex plugin marketplace add forge-orbit/orrery-integrations
-  codex plugin add orrery@forge-orbit
-  ```
-  Review and trust the plugin hooks in `/hooks`.
-
-If you only want the static `/mcp` tools without run-reporting hooks:
+If you prefer manual per-harness installation or only want the static `/mcp` tools without run-reporting hooks:
 
 ```sh
 claude mcp add --transport http orrery https://orrery.example.com/mcp \
   --header "Authorization: Bearer <API key>"
 ```
 
-See the setup guides for Cursor, manual hooks, and verification details:
+See the setup guides and the integrations repository for manual configuration, credential precedence, and verification details:
 
+- [Orrery Integrations (`forge-orbit/orrery-integrations`)](https://github.com/forge-orbit/orrery-integrations)
 - [Connect an agent](docs/guides/connect-agent.md)
 - [Claude Code run reporting](docs/guides/claude-code-runs.md)
 - [Codex CLI run reporting](docs/guides/codex-run-reporting.md)

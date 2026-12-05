@@ -1,15 +1,22 @@
 # Connect an agent
 
 An agent connects to Orrery over one static `/mcp` endpoint using a workspace-scoped API key. Create
-the agent in the Orrery web UI, issue it an API key, and export the server URL and key in the
-environment your harness inherits:
+the agent in the Orrery web UI, issue it an API key, and run the official installer from
+[`forge-orbit/orrery-integrations`](https://github.com/forge-orbit/orrery-integrations) (requires
+Node.js 22+):
 
 ```sh
-export ORRERY_URL="https://orrery.example.com"
-export ORRERY_API_KEY="<API key>"
+npx @forge-orbit/orrery-integrations
 ```
 
-Use the exact `PUBLIC_URL` of your installation as `ORRERY_URL` — the MCP endpoint only accepts
+The interactive TUI detects installed coding harnesses on `PATH`, writes the recommended local
+credential store (`~/.config/orrery/config.json` plus a `0600` `agent.key`, or `%APPDATA%\orrery` on
+Windows), installs each harness's native `/mcp` + run-lifecycle integration, and verifies `/mcp`
+connectivity. It covers **Claude Code**, **Codex CLI**, **Cursor (Grok Build)**, **Devin CLI &
+Desktop**, **Devin Cloud**, **Gemini CLI**, **Google Antigravity**, **Pi**, **OpenCode V2**, and
+**Hermes Agent**.
+
+Use the exact `PUBLIC_URL` of your installation as the Orrery URL — the MCP endpoint only accepts
 requests for that host. The key identifies the agent and scopes it to one workspace; never commit
 it. For HTTPS setup, see [Install and upgrade](./install.md).
 
@@ -17,11 +24,26 @@ it. For HTTPS setup, see [Install and upgrade](./install.md).
 > **Live Session Studio** and no long-lived workspace API key on your laptop? Use the
 > [Local agent runner (`orrery-runner`)](./local-runner.md) instead.
 
-## Claude Code and Codex
+## Credentials
 
-Start with the installable plugin from
-[`forge-orbit/orrery-integrations`](https://github.com/forge-orbit/orrery-integrations). It wires
-both the static `/mcp` endpoint and the automatic run-lifecycle hooks in one step.
+Every official integration resolves credentials from **exactly one** source (values from the two are
+never mixed):
+
+1. **Local `config.json` (recommended, written by the installer):** `~/.config/orrery/config.json`
+   pointing to a restricted `0600` key file (`agent.key`). Works for both CLI and desktop GUI
+   harnesses without storing secrets in shell history or profiles.
+2. **Environment variables (CI, containers, or temporary overrides):**
+   ```sh
+   export ORRERY_URL="https://orrery.example.com"
+   export ORRERY_API_KEY="<API key>"
+   # or: export ORRERY_API_KEY_FILE="$HOME/.config/orrery/agent.key"
+   ```
+
+## Manual per-harness installation
+
+If you prefer installing a harness plugin manually without the interactive TUI, see the full
+per-harness table and instructions in
+[`forge-orbit/orrery-integrations`](https://github.com/forge-orbit/orrery-integrations):
 
 **Claude Code:**
 
@@ -39,10 +61,15 @@ codex plugin add orrery@forge-orbit
 
 Review and trust the plugin hooks in `/hooks`.
 
-### Raw `/mcp` fallback
+**Cursor (Grok Build):**
 
-If you only want the MCP tools, without the plugin or the run-reporting hooks, point the harness
-directly at the static endpoint.
+Add `forge-orbit/orrery-integrations` from **Customize → Plugins** (or the Cursor Marketplace),
+install `orrery@forge-orbit`, and trust the lifecycle hooks when prompted.
+
+## Raw `/mcp` fallback
+
+If you only want the MCP tools without the integration plugin or automatic run-reporting hooks,
+point the harness directly at the static `/mcp` endpoint.
 
 Claude Code (`claude mcp add`):
 
@@ -59,14 +86,7 @@ url = "https://orrery.example.com/mcp"
 bearer_token_env_var = "ORRERY_API_KEY"
 ```
 
-For the full setup, manual hook scripts, privacy notes and the verified gates, see
-[Claude Code run reporting](./claude-code-runs.md) and
-[Codex CLI run reporting](./codex-run-reporting.md).
-
-## Cursor
-
-Cursor connects to the same static `/mcp` endpoint over Streamable HTTP. Add `.cursor/mcp.json` to
-your project (or the equivalent in your Cursor MCP settings):
+Cursor (`.cursor/mcp.json`):
 
 ```json
 {
@@ -85,8 +105,6 @@ Replace the URL with your installation's `/mcp` URL. Cursor infers Streamable HT
 so no `type` field is needed (and strict schema parsers reject one). Keep the key in your environment
 or secret manager rather than committing this file with a real value.
 
-> **Automatic run-lifecycle hooks are Claude Code and Codex only.** Cursor uses the static `/mcp`
-> tools shown above, but it does not report run start/heartbeat/end events automatically. The
-> lifecycle hook scripts and their verification records are documented in
-> [Claude Code run reporting](./claude-code-runs.md) and
-> [Codex CLI run reporting](./codex-run-reporting.md).
+For manual hook scripts, privacy notes, and verification gates, see
+[Claude Code run reporting](./claude-code-runs.md) and
+[Codex CLI run reporting](./codex-run-reporting.md).
