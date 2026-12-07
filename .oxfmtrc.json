@@ -5,6 +5,9 @@
     "apps/web/src/astryx-themes.ts",
     "apps/web/src/themes/orrery/orrery.css",
     "apps/web/src/themes/orrery/orrery.js",
-    "apps/web/src/themes/orrery/orrery*.d.ts"
+    "apps/web/src/themes/orrery/orrery*.d.ts",
+    "apps/web/src/themes/direction-b/direction-b.css",
+    "apps/web/src/themes/direction-b/direction-b.js",
+    "apps/web/src/themes/direction-b/direction-b*.d.ts"
   ]
 }

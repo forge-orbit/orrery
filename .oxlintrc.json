@@ -146,7 +146,8 @@
     "contract/**",
     "**/routeTree.gen.ts",
     "apps/web/src/astryx-themes.ts",
-    "apps/web/src/themes/orrery/orrery.*"
+    "apps/web/src/themes/orrery/orrery.*",
+    "apps/web/src/themes/direction-b/direction-b.*"
   ],
   "overrides": [
     {
