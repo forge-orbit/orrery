@@ -15,7 +15,7 @@ import {
 } from "@orrery/contract";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Plus } from "lucide-react";
+import { Check } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
 import {
@@ -36,7 +36,6 @@ import {
 } from "../features/projects/index.ts";
 import { workspaceMembersQuery, workspaceQuery } from "../features/workspaces/index.ts";
 import { TextField } from "../lib/fields.tsx";
-import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 
 const STATUSES: IssueStatus[] = ["backlog", "todo", "in_progress", "review", "done", "cancelled"];
@@ -210,6 +209,16 @@ function NewIssuePage() {
             label: PRIORITY_LABELS[option],
           }))}
         />
+        <MultiSelector
+          label="Labels"
+          id="new-issue-labels"
+          width="100%"
+          triggerDisplay="labels"
+          value={labelIds}
+          onChange={setLabelIds}
+          options={labels.map((label) => ({ value: label.id, label: label.name }))}
+          placeholder="Add a label"
+        />
         <Selector
           label="Assignee"
           id="new-issue-assignee"
@@ -223,16 +232,6 @@ function NewIssuePage() {
               label: candidate.label,
             })),
           ]}
-        />
-        <MultiSelector
-          label="Labels"
-          id="new-issue-labels"
-          width="100%"
-          triggerDisplay="labels"
-          value={labelIds}
-          onChange={setLabelIds}
-          options={labels.map((label) => ({ value: label.id, label: label.name }))}
-          placeholder="No labels"
         />
         <Selector
           label="Parent issue"
@@ -273,10 +272,11 @@ function NewIssuePage() {
   );
 
   const main = (
-    <form data-new-issue-form="" onSubmit={(event) => void handleSubmit(event)}>
+    <form id="new-issue-form" data-new-issue-form="" onSubmit={(event) => void handleSubmit(event)}>
       <Stack gap={4} width="100%">
         <TextField
-          label="Issue title"
+          label="Title"
+          placeholder="Short, specific title"
           id="new-issue-title"
           htmlName="title"
           value={title}
@@ -288,6 +288,7 @@ function NewIssuePage() {
         <Stack data-new-issue-body="" gap={1.5} width="100%">
           <IssueMentionTextArea
             label="Description"
+            placeholder="What should be true when this is done? Agents read this, so be explicit."
             id="new-issue-body"
             htmlName="body"
             value={body}
@@ -299,22 +300,6 @@ function NewIssuePage() {
         </Stack>
         {rail}
         {error !== undefined && <Banner status="error" role="alert" title={error} />}
-        <Stack direction="horizontal" hAlign="start" gap={2}>
-          <Button
-            type="submit"
-            label="Create issue"
-            icon={<Icon icon={Plus} />}
-            variant="primary"
-            isDisabled={submitting || !canContribute}
-            isLoading={submitting}
-          />
-          <Button
-            type="button"
-            label="Cancel"
-            variant="secondary"
-            onClick={() => void navigate({ to: "/projects/$projectId", params: { projectId } })}
-          />
-        </Stack>
       </Stack>
     </form>
   );
@@ -322,19 +307,21 @@ function NewIssuePage() {
   return (
     <Stack gap={4} data-new-issue-page="">
       <PageHeader
-        breadcrumbs={[
-          <Link
-            key="project"
-            to="/projects/$projectId"
-            params={{ projectId }}
-            color="secondary"
-            weight="medium"
-          >
-            Back to {project.name}
-          </Link>,
-        ]}
         title="New issue"
-        badge={project.key}
+        subtitle="Short and specific works best. Agents read this."
+        actions={
+          canContribute ? (
+            <Button
+              type="submit"
+              form="new-issue-form"
+              label="Create issue"
+              icon={<Icon icon={Check} />}
+              variant="primary"
+              isDisabled={submitting}
+              isLoading={submitting}
+            />
+          ) : undefined
+        }
       />
       {main}
     </Stack>

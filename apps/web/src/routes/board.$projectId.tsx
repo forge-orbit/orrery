@@ -1,8 +1,7 @@
-import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
-import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
@@ -95,12 +94,15 @@ const COLUMN_STATUS_DOTS: Record<IssueStatus, StatusDotVariant> = {
 
 const EMPTY_LANE_HINTS: Record<IssueStatus, string> = {
   backlog: "Nothing in the backlog.",
-  todo: "Nothing queued. Drop an issue here to line it up.",
+  todo: "Nothing queued. Drop an issue here to line it up for an agent.",
   in_progress: "Nothing in progress.",
   review: "Nothing to review.",
   done: "Nothing finished yet.",
   cancelled: "Nothing cancelled.",
 };
+
+const COUNT_WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+const sayCount = (count: number) => COUNT_WORDS[count] ?? String(count);
 
 const DRAG_THRESHOLD_PX = 6;
 
@@ -141,7 +143,6 @@ function BoardPage() {
   const navigate = useNavigate();
   const { projectId } = Route.useParams();
   const { data: project } = useSuspenseQuery(projectQuery(projectId));
-  const { data: workspace } = useSuspenseQuery(workspaceQuery(project.workspaceId));
   const { data: issues } = useSuspenseQuery({ ...issuesQuery(projectId), refetchInterval: 4000 });
   const { data: labels } = useSuspenseQuery(projectLabelsQuery(projectId));
   const { data: sessions } = useSuspenseQuery(activeSessionsQuery(project.workspaceId));
@@ -168,7 +169,7 @@ function BoardPage() {
   }>();
 
   // Stacked rows need no tall drop area; side by side columns do.
-  const isStacked = useMediaQuery("(max-width: 75rem)");
+  const isStacked = useMediaQuery("(max-width: 40rem)");
   const boardRef = useRef<HTMLElement>(null);
   const pendingDragRef = useRef<PendingDrag | undefined>(undefined);
   const dragStateRef = useRef<DragState | undefined>(undefined);
@@ -183,11 +184,15 @@ function BoardPage() {
       .map((session) => [session.issueId, session]),
   );
   const needsInputCount = issues.filter((issue) => issue.needsInput).length;
-  const filters: { id: BoardFilter; label: string; count: number }[] = [
-    { id: "all", label: "All issues", count: issues.length },
-    { id: "needs-input", label: "Needs input", count: needsInputCount },
-    { id: "ready", label: "Ready to claim", count: readyIds.size },
-  ];
+  type FilterItem = { id: BoardFilter; label: string; count: number };
+  const filters = (
+    [
+      { id: "all", label: "All issues", count: issues.length },
+      { id: "needs-input", label: "Needs input", count: needsInputCount },
+      { id: "ready", label: "Ready to claim", count: readyIds.size },
+      // The design shows two filters; "Needs input" joins them only while something needs input.
+    ] satisfies FilterItem[]
+  ).filter((item) => item.id !== "needs-input" || item.count > 0 || filter === "needs-input");
   const normalizedSearch = searchQuery.trim().toLowerCase();
   const visible = issues.filter((issue) => {
     if (filter === "needs-input" && !issue.needsInput) return false;
@@ -301,7 +306,11 @@ function BoardPage() {
     const board = boardRef.current;
     if (board === null) return undefined;
     const columnNodes = board.querySelectorAll<HTMLElement>("[data-board-status]");
-    // Columns wrap onto further rows, so take the lowest one under the pointer.
+    // Dragging against an edge brings the columns beyond it into view.
+    const bounds = board.getBoundingClientRect();
+    if (clientX > bounds.right - 48) board.scrollLeft += 16;
+    else if (clientX < bounds.left + 48) board.scrollLeft -= 16;
+    // Columns only stack on phones, so take the lowest one under the pointer.
     let matchedColumn: HTMLElement | undefined;
     for (const columnNode of columnNodes) {
       const rect = columnNode.getBoundingClientRect();
@@ -504,22 +513,9 @@ function BoardPage() {
   return (
     <Stack width="100%" gap={6} data-board-page="">
       <Stack direction="vertical" gap={4}>
+        {/* As in the design: the sidebar already says which project this is. */}
         <PageHeader
-          breadcrumbs={[
-            <Link
-              key="workspace"
-              to="/workspaces/$workspaceId"
-              params={{ workspaceId: workspace.id }}
-              color="secondary"
-            >
-              {workspace.name}
-            </Link>,
-            <Link key="project" to="/projects/$projectId" params={{ projectId }} color="secondary">
-              {project.name}
-            </Link>,
-          ]}
           title="Board"
-          badge={project.key}
           statusToken={
             sessionsByIssue.size > 0 ? (
               <Token
@@ -533,7 +529,7 @@ function BoardPage() {
           subtitle={`${(columns.review ?? []).length} in review. ${
             needsInputCount === 0
               ? "Nothing is waiting on you."
-              : `${needsInputCount} waiting on you.`
+              : `${sayCount(needsInputCount)} ${needsInputCount === 1 ? "is" : "are"} waiting on you.`
           }`}
           actions={
             canContribute && issues.length > 0 ? (
@@ -555,10 +551,11 @@ function BoardPage() {
           <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
             <Stack
               direction="horizontal"
-              gap={1}
+              gap={0.5}
               wrap="wrap"
               role="group"
               aria-label="Filter issues"
+              data-board-filters=""
             >
               {filters.map(({ id, label, count }) => (
                 <ToggleButton
@@ -570,7 +567,10 @@ function BoardPage() {
                   data-board-ready-count={id === "ready" ? String(count) : undefined}
                   onPressedChange={(pressed) => setFilter(pressed ? id : "all")}
                 >
-                  {label} <Badge label={count} />
+                  {label}{" "}
+                  <Text as="span" type="supporting" color="secondary">
+                    {count}
+                  </Text>
                 </ToggleButton>
               ))}
             </Stack>
@@ -586,9 +586,8 @@ function BoardPage() {
                 id="board-search"
                 label="Search issues"
                 isLabelHidden
-                size="sm"
-                width="13rem"
-                placeholder="Search issues…"
+                width="13.75rem"
+                placeholder="Search issues"
                 value={searchQuery}
                 onChange={setSearchQuery}
               />
@@ -597,13 +596,12 @@ function BoardPage() {
                 isLabelHidden
                 id="board-assignee-filter"
                 variant="secondary"
-                size="sm"
                 value={assigneeFilter}
                 onChange={(value) =>
                   setAssigneeFilter(value === "unassigned" || value === "human" ? value : "all")
                 }
                 options={[
-                  { value: "all", label: "Any assignee" },
+                  { value: "all", label: "Assignee" },
                   { value: "unassigned", label: "Unassigned" },
                   { value: "human", label: "Human" },
                 ]}
@@ -613,13 +611,12 @@ function BoardPage() {
                 isLabelHidden
                 id="board-priority-filter"
                 variant="secondary"
-                size="sm"
                 value={priorityFilter}
                 onChange={(value) =>
                   setPriorityFilter(value === "all" ? "all" : IssuePriority.parse(value))
                 }
                 options={[
-                  { value: "all", label: "Any priority" },
+                  { value: "all", label: "Priority" },
                   ...IssuePriority.options.map((priority) => ({
                     value: priority,
                     label: PRIORITY_LABELS[priority],
@@ -631,11 +628,10 @@ function BoardPage() {
                 isLabelHidden
                 id="board-label-filter"
                 variant="secondary"
-                size="sm"
                 value={labelFilter}
                 onChange={setLabelFilter}
                 options={[
-                  { value: "all", label: "Any label" },
+                  { value: "all", label: "Label" },
                   ...labels.map((label) => ({ value: label.id, label: label.name })),
                 ]}
               />
@@ -895,23 +891,22 @@ function BoardPage() {
         </>
       )}
 
-      <Drawer
+      <Dialog
         isOpen={panelOpen}
         onOpenChange={setPanelOpen}
         purpose="info"
-        label="Session preview"
+        aria-label="Session preview"
         width="29rem"
       >
         <Layout
           height="auto"
           header={
-            <DrawerHeader
+            <DialogHeader
               title={inspected?.title ?? "Session preview"}
               subtitle={
                 inspected === undefined ? project.name : `${project.key}-${inspected.number}`
               }
               onOpenChange={setPanelOpen}
-              hasDivider
             />
           }
         >
@@ -949,7 +944,7 @@ function BoardPage() {
             )}
           </LayoutContent>
         </Layout>
-      </Drawer>
+      </Dialog>
     </Stack>
   );
 }

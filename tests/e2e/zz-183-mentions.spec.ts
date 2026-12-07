@@ -122,7 +122,7 @@ test("autocompletes @mentions and renders them as badges outside code and emails
   await editor.press("Escape");
   await expect(listbox).toBeHidden();
 
-  await page.getByLabel("Issue title").fill("A mention");
+  await page.getByLabel("Title", { exact: true }).fill("A mention");
   await editor.fill(
     `Hello @${handle}, mail admin@example.com and \`@${handle}\` and [link](https://example.com/@${handle})`,
   );

@@ -74,7 +74,7 @@ test("the dedicated new-issue page triages atomically and honours query pre-fill
   await page.goto(`/projects/${projectId}/issues/new?status=backlog&parentIssueId=${parentId}`);
   await expect(page.locator("[data-new-issue-page]")).toBeVisible();
   await expect(page.getByRole("heading", { name: "New issue" })).toBeVisible();
-  await expect(page.getByLabel("Issue title")).toBeVisible();
+  await expect(page.getByLabel("Title", { exact: true })).toBeVisible();
   const body = page.locator("[data-new-issue-body] textarea");
   await expect(body).toBeVisible();
   expect(Number(await body.getAttribute("rows"))).toBeGreaterThanOrEqual(14);
@@ -90,7 +90,7 @@ test("the dedicated new-issue page triages atomically and honours query pre-fill
   }
   await expect(page.getByLabel("Create more", { exact: true })).toBeVisible();
 
-  await page.getByLabel("Issue title").fill("Fully triaged issue");
+  await page.getByLabel("Title", { exact: true }).fill("Fully triaged issue");
   await body.fill("Body written on the dedicated page.");
   await page.getByRole("combobox", { name: "Priority" }).click();
   await page.getByRole("option", { name: "High", exact: true }).click();
@@ -139,7 +139,7 @@ test("Create more keeps the triage fields and toasts a link to each created issu
   await page.getByRole("option", { name: `Human · ${ADMIN_EMAIL}`, exact: true }).click();
   await page.getByLabel("Create more").check();
 
-  await page.getByLabel("Issue title").fill("First batch issue");
+  await page.getByLabel("Title", { exact: true }).fill("First batch issue");
   await page.locator("[data-new-issue-body] textarea").fill("First body.");
   await page.getByRole("button", { name: "Create issue" }).click();
 
@@ -148,7 +148,7 @@ test("Create more keeps the triage fields and toasts a link to each created issu
   await expect(toastLink).toBeVisible();
   const firstIdentifier = await toastLink.textContent();
   expect(firstIdentifier).toMatch(/-1$/);
-  await expect(page.getByLabel("Issue title")).toHaveValue("");
+  await expect(page.getByLabel("Title", { exact: true })).toHaveValue("");
   await expect(page.locator("[data-new-issue-body] textarea")).toHaveValue("");
   await expect(page.getByRole("combobox", { name: "Status" })).toContainText("In progress");
   await expect(page.getByRole("combobox", { name: "Priority" })).toContainText("Urgent");
@@ -158,7 +158,7 @@ test("Create more keeps the triage fields and toasts a link to each created issu
   await expect(page.getByLabel("Create more")).toBeChecked();
   await expect(page.getByRole("combobox", { name: "Labels" })).toContainText("Batch label");
 
-  await page.getByLabel("Issue title").fill("Second batch issue");
+  await page.getByLabel("Title", { exact: true }).fill("Second batch issue");
   await page.locator("[data-new-issue-body] textarea").fill("Second body.");
   await page.getByRole("button", { name: "Create issue" }).click();
   await expect(page.locator("[data-new-issue-created-link]").last()).toHaveText(/-2$/);

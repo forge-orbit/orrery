@@ -1,21 +1,16 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
-import { Section } from "@astryxdesign/core/Section";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import type { Question } from "@orrery/contract";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { sessionQuery } from "../features/accounts/index.ts";
-import {
-  FocusCard,
-  inboxQuery,
-  isPendingQuestion,
-  QuestionDetails,
-} from "../features/inbox/index.ts";
+import { FocusCard, inboxQuery, isPendingQuestion } from "../features/inbox/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
+import { formatFullDateTime, timeAgo } from "../lib/time.ts";
 
 export const Route = createFileRoute("/inbox")({
   validateSearch: (search: Record<string, unknown>): { issue?: string } =>
@@ -42,6 +37,8 @@ export const Route = createFileRoute("/inbox")({
   ),
 });
 
+const COUNT_WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+
 function InboxPage() {
   const { issue } = Route.useSearch();
   const { data: questions } = useSuspenseQuery({ ...inboxQuery, refetchInterval: 4000 });
@@ -55,7 +52,7 @@ function InboxPage() {
       ? "Nothing needs a call from you."
       : open.length === 1
         ? "One agent needs a call from you."
-        : `${open.length} questions need a call from you.`;
+        : `${COUNT_WORDS[open.length] ?? open.length} agents need a call from you.`;
 
   return (
     <Stack gap={6}>
@@ -112,7 +109,11 @@ function QuestionList({
       {questions.length === 0 ? (
         <EmptyState title={emptyTitle} description={emptyDescription} isCompact headingLevel={3} />
       ) : (
-        <Stack as="ul" gap={4}>
+        <Stack
+          as="ul"
+          gap={questions.every(isPendingQuestion) ? 4 : 0}
+          data-resolved-list={questions.every(isPendingQuestion) ? undefined : ""}
+        >
           {questions.map((question) => (
             <Stack as="li" key={question.id} data-question-id={question.id}>
               {isPendingQuestion(question) ? (
@@ -128,27 +129,49 @@ function QuestionList({
   );
 }
 
+/** A settled question as one row, as drawn: dot, key, title, and how it was settled. */
 function ResolvedQuestion({ question }: { question: Question }) {
+  const { data: session } = useQuery(sessionQuery);
+  const me = session?.signedIn === true ? session.humanId : undefined;
+  const settledAt = question.answeredAt ?? question.resolvedAt ?? question.createdAt;
+  const how =
+    question.status === "fallback_used"
+      ? "Plan B used"
+      : question.answeredByHumanId !== null && question.answeredByHumanId === me
+        ? "You answered"
+        : "Answered";
   return (
-    <Section variant="muted" padding={4}>
-      <Stack gap={2}>
+    <Stack gap={0.5} paddingBlock={2} paddingInline={4}>
+      <Stack direction="horizontal" gap={4} vAlign="center" justify="between">
         <Link
           to="/issues/$issueId"
           params={{ issueId: question.issueId }}
           search={{ inspector: true }}
           color="primary"
         >
-          <Stack as="span" direction="horizontal" gap={3} vAlign="center" wrap="wrap">
-            <Text as="span" type="supporting" color="secondary">
+          <Stack as="span" direction="horizontal" gap={4} vAlign="center">
+            <Stack as="span" data-row-glyph="done" aria-hidden="true" />
+            <Text as="span" type="body" color="secondary">
               {question.projectKey}-{question.issueNumber}
             </Text>
-            <Text as="span" type="body" color="primary">
+            <Text as="span" type="body" color="primary" maxLines={1}>
               {question.issueTitle}
             </Text>
           </Stack>
         </Link>
-        <QuestionDetails question={question} nested />
+        <Text type="supporting" color="secondary" data-question-status={question.status}>
+          <time dateTime={settledAt} title={formatFullDateTime(settledAt)}>
+            {how} {timeAgo(settledAt)}
+          </time>
+        </Text>
       </Stack>
-    </Section>
+      {question.answer !== null && question.answer !== "" && (
+        <Stack paddingInlineStart={6}>
+          <Text type="supporting" color="secondary" maxLines={1} data-question-answer="">
+            {question.answer}
+          </Text>
+        </Stack>
+      )}
+    </Stack>
   );
 }

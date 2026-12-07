@@ -203,7 +203,7 @@ test("runs the complete cycle in the browser", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Browser Project" })).toBeVisible();
 
   await page.getByRole("button", { name: "New issue" }).first().click();
-  await page.getByLabel("Issue title").fill("Browser issue");
+  await page.getByLabel("Title", { exact: true }).fill("Browser issue");
   await page.getByLabel("Description").fill("Created in the browser.");
   await page.getByRole("button", { name: "Create issue" }).click();
   await expect(page.getByRole("heading", { name: "Browser issue" })).toBeVisible();

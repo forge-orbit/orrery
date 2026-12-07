@@ -1,3 +1,5 @@
+import { Icon } from "@astryxdesign/core/Icon";
+import { Check } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import { Section } from "@astryxdesign/core/Section";
 import { Stack } from "@astryxdesign/core/Stack";
@@ -41,6 +43,8 @@ export const Route = createFileRoute("/notifications")({
     </Stack>
   ),
 });
+
+const COUNT_WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
 
 function NotificationsPending() {
   return (
@@ -127,7 +131,7 @@ function NotificationsPage() {
         subtitle={
           unreadCount === 0
             ? "Nothing new. This is just so you know."
-            : `${unreadCount} unread. The rest is just so you know.`
+            : `${COUNT_WORDS[unreadCount] ?? unreadCount} ${unreadCount === 1 ? "needs" : "need"} you. The rest is just so you know.`
         }
         actions={
           <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
@@ -162,7 +166,7 @@ function NotificationsPage() {
             <Button
               label="Mark all as read"
               variant="secondary"
-              size="sm"
+              icon={<Icon icon={Check} />}
               isDisabled={unreadCount === 0 || readAll.isPending}
               isLoading={readAll.isPending}
               onClick={() => void onMarkAll()}

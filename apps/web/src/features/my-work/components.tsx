@@ -7,6 +7,7 @@ import { Icon } from "@astryxdesign/core/Icon";
 import { List, ListItem } from "@astryxdesign/core/List";
 import { Section } from "@astryxdesign/core/Section";
 import { Stack } from "@astryxdesign/core/Stack";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import {
@@ -16,16 +17,17 @@ import {
   type MyWorkResponse,
 } from "@orrery/contract";
 import { useQuery } from "@tanstack/react-query";
-import { Check } from "lucide-react";
-import { useRef } from "react";
+import { Check, Play } from "lucide-react";
+import { type ReactNode, useRef } from "react";
 import { ApiProblemError } from "../../lib/api.ts";
-import { AgentAvatar, HarnessBadge } from "../../lib/harness.tsx";
+import { HarnessBadge } from "../../lib/harness.tsx";
 import { Link } from "../../lib/Link.tsx";
 import { LoadingRows } from "../../lib/LoadingRows.tsx";
 import { PageHeader } from "../../lib/PageHeader.tsx";
-import { formatFullDateTime, relativeCountdown } from "../../lib/time.ts";
+import { formatFullDateTime, timeAgo, timeLeft } from "../../lib/time.ts";
 import { FocusCard, inboxQuery } from "../inbox/index.ts";
 import { issueStatusLabels, PriorityBadge } from "../projects/index.ts";
+import { NewIssueButton } from "../shell/index.ts";
 
 const number = new Intl.NumberFormat();
 
@@ -52,32 +54,24 @@ export function MyWorkSections({ work }: { work: MyWorkResponse }) {
       <Stack gap={4} data-my-work-section="needs-input">
         {focus?.question !== undefined && (
           <Stack data-my-work-question-id={focus.item.id}>
-            <FocusCard
-              question={focus.question}
-              projectName={focus.item.projectName}
-              footer={
-                <Stack hAlign="start">
-                  <Link
-                    to="/inbox"
-                    search={{ issue: focus.item.issueId }}
-                    color="secondary"
-                    hasUnderline
-                  >
-                    Answer in Inbox
-                  </Link>
-                </Stack>
-              }
-            />
+            <FocusCard question={focus.question} projectName={focus.item.projectName} />
           </Stack>
         )}
-        {byDeadline.length === 0 && (
+        {byDeadline.length === 0 && inReview.length === 0 && (
           <Stack padding={4} data-all-clear="">
             <EmptyState
               icon={<Icon icon={Check} />}
               title="All clear"
-              description="No agent is waiting on an answer from you."
+              description="Nothing needs you right now. Hand a new issue to an agent?"
               isCompact
               headingLevel={2}
+              actions={
+                <NewIssueButton
+                  label="Hand an issue to an agent"
+                  variant="secondary"
+                  hasIcon={false}
+                />
+              }
             />
           </Stack>
         )}
@@ -90,24 +84,20 @@ export function MyWorkSections({ work }: { work: MyWorkResponse }) {
                   <QuestionRow key={question.id} question={question} />
                 ))}
                 {inReview.map((issue) => (
-                  <ListItem
+                  <WaitingRow
                     key={issue.id}
-                    itemKey={issue.id}
-                    label={
-                      <Text type="body" color="primary">
-                        {issue.identifier} · {issue.title}
-                      </Text>
-                    }
-                    description="Ready for your review"
-                    endContent={
-                      <Link
-                        to="/issues/$issueId"
-                        params={{ issueId: issue.id }}
-                        color="primary"
-                        weight="semibold"
-                      >
-                        Check the work
-                      </Link>
+                    rowKey={issue.id}
+                    glyph="review"
+                    identifier={issue.identifier}
+                    title={issue.title}
+                    meta={`Finished ${timeAgo(issue.updatedAt)}`}
+                    action={
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        label="Check the work"
+                        href={`/issues/${issue.id}`}
+                      />
                     }
                   />
                 ))}
@@ -117,55 +107,89 @@ export function MyWorkSections({ work }: { work: MyWorkResponse }) {
         )}
       </Stack>
 
-      <Stack gap={3} data-my-work-section="active-sessions">
-        <SectionTitle title="Your agents" count={work.activeAgentSessions.length} />
-        {work.activeAgentSessions.length === 0 ? (
-          <EmptyState
-            title="No active agent sessions"
-            description="Live sessions running under your agents appear here as soon as they claim an issue."
-            isCompact
-            headingLevel={3}
-          />
-        ) : (
+      {/* As in the design, a section with nothing in it is left out rather than shown empty. */}
+      {work.activeAgentSessions.length > 0 && (
+        <Stack gap={3} data-my-work-section="active-sessions">
+          <SectionTitle title="Your agents" />
           <Stack as="ul" data-card-grid="">
             {work.activeAgentSessions.map((session) => (
               <AgentTile key={session.sessionId} session={session} />
             ))}
           </Stack>
-        )}
-      </Stack>
+        </Stack>
+      )}
 
-      <Stack gap={3} data-my-work-section="assigned-issues">
-        <SectionTitle title="Assigned to me" count={work.assignedIssues.length} />
-        {work.assignedIssues.length === 0 ? (
-          <EmptyState
-            title="Nothing assigned to you"
-            description="Open issues assigned to you appear here across all your workspaces."
-            isCompact
-            headingLevel={3}
-          />
-        ) : (
+      {work.assignedIssues.length > 0 && (
+        <Stack gap={3} data-my-work-section="assigned-issues">
+          <SectionTitle title="Assigned to me" count={work.assignedIssues.length} />
           <List hasDividers aria-label="Assigned to me">
             {work.assignedIssues.map((issue) => (
               <AssignedIssueRow key={issue.id} issue={issue} />
             ))}
           </List>
-        )}
-      </Stack>
+        </Stack>
+      )}
     </Stack>
   );
 }
 
-function SectionTitle({ title, count }: { title: string; count: number }) {
+function SectionTitle({ title, count }: { title: string; count?: number }) {
   return (
     <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
       <Heading level={2} color="inherit">
         {title}
       </Heading>
-      <Text type="supporting" color="secondary">
-        {count}
-      </Text>
+      {count !== undefined && (
+        <Text type="supporting" color="secondary">
+          {count}
+        </Text>
+      )}
     </Stack>
+  );
+}
+
+/** One row of "Also waiting on you": glyph, key, title, then who did what and the next step. */
+function WaitingRow({
+  rowKey,
+  glyph,
+  identifier,
+  title,
+  meta,
+  action,
+  ...rest
+}: {
+  rowKey: string;
+  glyph: "review" | "question";
+  identifier: string;
+  title: string;
+  meta: ReactNode;
+  action: ReactNode;
+  "data-my-work-question-id"?: string;
+}) {
+  return (
+    <ListItem
+      {...rest}
+      itemKey={rowKey}
+      label={
+        <Stack as="span" direction="horizontal" gap={4} vAlign="center">
+          <Stack as="span" data-row-glyph={glyph} aria-hidden="true" />
+          <Text as="span" type="body" color="secondary">
+            {identifier}
+          </Text>
+          <Text as="span" type="body" color="primary" maxLines={1}>
+            {title}
+          </Text>
+        </Stack>
+      }
+      endContent={
+        <Stack direction="horizontal" gap={3} vAlign="center">
+          <Text type="supporting" color="secondary">
+            {meta}
+          </Text>
+          {action}
+        </Stack>
+      }
+    />
   );
 }
 
@@ -219,7 +243,10 @@ function AgentTile({ session }: { session: MyWorkActiveSession }) {
         <Stack gap={3}>
           <Stack direction="horizontal" gap={2} justify="between" vAlign="center">
             <Stack direction="horizontal" gap={2} vAlign="center">
-              <AgentAvatar name={session.agentName} harness={session.harness} size={18} />
+              <StatusDot
+                variant={stopping ? "warning" : "success"}
+                label={stopping ? "stopping" : "working"}
+              />
               <Text type="body" weight="semibold" color="primary">
                 {session.agentName}
               </Text>
@@ -231,28 +258,27 @@ function AgentTile({ session }: { session: MyWorkActiveSession }) {
               data-session-status={stopping ? "stopping" : "active"}
             />
           </Stack>
-          <Link
-            to="/issues/$issueId"
-            params={{ issueId: session.issueId }}
-            search={{ inspector: true, session: session.sessionId }}
-            color="primary"
-            display="block"
-          >
-            <Text type="body" color="primary" display="block" maxLines={2}>
-              {session.issueIdentifier} · {session.issueTitle}
-            </Text>
-          </Link>
-          {session.progress !== "" && (
-            <Text type="supporting" color="secondary">
-              {session.progress}
-            </Text>
-          )}
+          <Text type="body" color="primary" display="block" maxLines={2}>
+            {session.issueTitle}
+          </Text>
           <Text type="supporting" color="secondary">
-            {session.workspaceName} · {session.projectName} · Harness{" "}
-            <HarnessBadge harness={session.harness} empty="unknown" /> · Model{" "}
-            {session.model ?? "unknown"}
+            {session.issueIdentifier} · {session.projectName} ·{" "}
+            <HarnessBadge harness={session.harness} empty="unknown" />
+            {session.model === null ? "" : ` · ${session.model}`}
             {telemetry.length > 0 ? ` · ${telemetry.join(" · ")}` : ""}
           </Text>
+          <Stack direction="horizontal" gap={2} justify="between" vAlign="center">
+            <Text type="supporting" color="secondary" maxLines={1}>
+              {session.progress === "" ? "Working" : session.progress}
+            </Text>
+            <Button
+              variant="ghost"
+              size="sm"
+              label="Watch live"
+              icon={<Icon icon={Play} />}
+              href={`/issues/${session.issueId}?inspector=true&session=${session.sessionId}`}
+            />
+          </Stack>
         </Stack>
       </Card>
     </Stack>
@@ -260,38 +286,34 @@ function AgentTile({ session }: { session: MyWorkActiveSession }) {
 }
 
 function QuestionRow({ question }: { question: MyWorkQuestion }) {
+  const left = timeLeft(question.responseDeadlineAt);
   return (
-    <ListItem
+    <WaitingRow
       data-my-work-question-id={question.id}
-      itemKey={question.id}
-      label={
-        <Stack as="span" direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-          <Token
-            label={question.status === "paused" ? "Paused" : "Needs input"}
-            color="orange"
-            size="sm"
-          />{" "}
-          <Text as="span" type="body" weight="semibold" color="primary">
-            {question.question}
-          </Text>
-        </Stack>
+      rowKey={question.id}
+      glyph="question"
+      identifier={question.issueIdentifier}
+      title={question.issueTitle}
+      meta={
+        <time
+          dateTime={question.responseDeadlineAt}
+          title={formatFullDateTime(question.responseDeadlineAt)}
+        >
+          {question.agentName} has a question
+          {question.status === "paused"
+            ? " · paused"
+            : left === undefined
+              ? " · deciding now"
+              : ` · ${left} to answer`}
+        </time>
       }
-      description={
-        <Text as="span" type="supporting" color="secondary">
-          {question.workspaceName} · {question.projectName} · {question.issueIdentifier}{" "}
-          {question.issueTitle} · {question.agentName} · Due{" "}
-          <time
-            dateTime={question.responseDeadlineAt}
-            title={formatFullDateTime(question.responseDeadlineAt)}
-          >
-            {relativeCountdown(question.responseDeadlineAt)}
-          </time>
-        </Text>
-      }
-      endContent={
-        <Link to="/inbox" search={{ issue: question.issueId }} color="accent" hasUnderline>
-          Answer in Inbox
-        </Link>
+      action={
+        <Button
+          variant="secondary"
+          size="sm"
+          label="Answer"
+          href={`/inbox?issue=${question.issueId}`}
+        />
       }
     />
   );

@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { sessionQuery } from "../features/accounts/index.ts";
 import { MyWorkErrorState, MyWorkSections, myWorkQuery } from "../features/my-work/index.ts";
+import { NewIssueButton } from "../features/shell/index.ts";
 import { LoadingRows } from "../lib/LoadingRows.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 
@@ -33,18 +34,17 @@ function MyWorkLoadingState() {
   );
 }
 
-function summary({ needsInputQuestions, activeAgentSessions }: MyWorkResponse) {
-  const waiting = needsInputQuestions.length;
+const WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+const say = (count: number) => WORDS[count] ?? String(count);
+
+function summary({ needsInputQuestions, activeAgentSessions, assignedIssues }: MyWorkResponse) {
+  const waiting =
+    needsInputQuestions.length + assignedIssues.filter((issue) => issue.status === "review").length;
   const agents = activeAgentSessions.length;
-  const need =
-    waiting === 0
-      ? "Nothing needs you."
-      : `${waiting} ${waiting === 1 ? "thing needs" : "things need"} you.`;
-  const busy =
-    agents === 0
-      ? "No agent is running."
-      : `${agents} ${agents === 1 ? "agent is" : "agents are"} at work.`;
-  return `${need} ${busy}`;
+  if (waiting === 0) return "All clear. Nothing needs you right now.";
+  const need = `${say(waiting)} ${waiting === 1 ? "thing needs" : "things need"} you.`;
+  if (agents === 0) return need;
+  return `${need} ${say(agents)} ${agents === 1 ? "agent is" : "agents are"} hard at work.`;
 }
 
 function MyWorkPage() {
@@ -58,7 +58,7 @@ function MyWorkPage() {
 
   return (
     <Stack gap={5} data-my-work-page="">
-      <PageHeader title="My work" subtitle={summary(work.data)} />
+      <PageHeader title="My work" subtitle={summary(work.data)} actions={<NewIssueButton />} />
       <MyWorkSections work={work.data} />
     </Stack>
   );

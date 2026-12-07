@@ -15,11 +15,20 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { ApiProblemError } from "../../lib/api.ts";
 import { AgentAvatar } from "../../lib/harness.tsx";
 import { Link } from "../../lib/Link.tsx";
-import { formatFullDateTime, relativeCountdown } from "../../lib/time.ts";
+import { timeLeft } from "../../lib/time.ts";
 import { IssueMentionTextArea, issuesQuery } from "../projects/index.ts";
 import { workspaceRunsQuery } from "../runs/index.ts";
 import { answerQuestion } from "./commands.ts";
 import { inboxQuery, issueQuestionsQuery } from "./queries.ts";
+
+/** The amber pill: "59 min to decide" while there is time, otherwise the question's state. */
+export function decisionLabel(question: Pick<Question, "status" | "responseDeadlineAt">): string {
+  if (question.status === "paused") return "Paused";
+  if (question.status === "answered") return "Answered";
+  if (question.status === "fallback_used") return "Plan B used";
+  const left = timeLeft(question.responseDeadlineAt);
+  return left === undefined ? "Deciding now" : `${left} to decide`;
+}
 
 /** A pending question as the one decision to make: who asks, what, the fallback and the answer. */
 export function FocusCard({
@@ -34,7 +43,6 @@ export function FocusCard({
   const { data: runs = [] } = useQuery(workspaceRunsQuery(question.workspaceId));
   const run = runs.find((entry) => entry.id === question.runId);
   const agentName = run?.agentName ?? "An agent";
-  const paused = question.status === "paused";
 
   return (
     <Card data-pending="true" padding={6}>
@@ -48,22 +56,12 @@ export function FocusCard({
               {agentName} needs a call from you
             </Text>
           </Stack>
-          <Stack direction="horizontal" gap={1} vAlign="center">
-            <Token
-              label={paused ? "Paused" : "Needs input"}
-              color="orange"
-              size="sm"
-              data-question-status={question.status}
-            />
-            <Text type="supporting" color="secondary">
-              <time
-                dateTime={question.responseDeadlineAt}
-                title={formatFullDateTime(question.responseDeadlineAt)}
-              >
-                {relativeCountdown(question.responseDeadlineAt)}
-              </time>
-            </Text>
-          </Stack>
+          <Token
+            label={decisionLabel(question)}
+            color="orange"
+            size="sm"
+            data-question-status={question.status}
+          />
         </Stack>
         <Stack gap={1}>
           <Link
@@ -196,15 +194,18 @@ function AnswerForm({ question, agentName }: { question: Question; agentName: st
             isLoading={submitting}
           />
         </Stack>
-        <Stack hAlign="start">
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            label={expanded ? "Use a single line" : "Markdown and files"}
-            onClick={() => setExpanded((value) => !value)}
-          />
-        </Stack>
+        {/* At rest the card is exactly the design; the longer editor appears once you start typing. */}
+        {(expanded || answer !== "") && (
+          <Stack hAlign="start">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              label={expanded ? "Use a single line" : "Markdown and files"}
+              onClick={() => setExpanded((value) => !value)}
+            />
+          </Stack>
+        )}
         {error !== undefined && <Banner status="error" role="alert" title={error} />}
       </Stack>
     </form>
