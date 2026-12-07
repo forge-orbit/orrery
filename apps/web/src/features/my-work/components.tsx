@@ -269,7 +269,11 @@ function AgentTile({ session }: { session: MyWorkActiveSession }) {
           </Text>
           <Stack direction="horizontal" gap={2} justify="between" vAlign="center">
             <Text type="supporting" color="secondary" maxLines={1}>
-              {session.progress === "" ? "Working" : session.progress}
+              {session.stopRequestedAt !== null
+                ? `Stop requested ${timeAgo(session.stopRequestedAt)}`
+                : session.progress === ""
+                  ? "Working"
+                  : session.progress}
             </Text>
             <Button
               variant="ghost"

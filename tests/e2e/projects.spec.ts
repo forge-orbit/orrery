@@ -203,13 +203,13 @@ test("runs the complete cycle in the browser", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Browser Project" })).toBeVisible();
 
   await page.getByRole("button", { name: "New issue" }).first().click();
-  await page.getByLabel("Title", { exact: true }).fill("Browser issue");
+  await page.locator("#new-issue-title").fill("Browser issue");
   await page.getByLabel("Description").fill("Created in the browser.");
   await page.getByRole("button", { name: "Create issue" }).click();
   await expect(page.getByRole("heading", { name: "Browser issue" })).toBeVisible();
   await expect(page.locator("[data-issue-status]")).toHaveAttribute("data-issue-status", "todo");
 
-  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
   await expect(page.locator("[data-issue-editor]")).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Edit issue" })).toHaveCount(0);
   await expect(page.locator("#edit-issue-body")).toHaveAttribute("rows", "15");

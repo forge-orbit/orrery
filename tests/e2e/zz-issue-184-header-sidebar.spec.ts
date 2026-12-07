@@ -189,12 +189,14 @@ test("keeps the new issue form full width with Triage stacked below on a phone",
   if (titleBox === null) throw new Error("the new issue title did not lay out");
   expect(titleBox.width).toBeGreaterThan(250);
 
-  const formBox = await page.locator("[data-new-issue-form]").boundingBox();
-  const triage = page.getByRole("heading", { name: "Triage" });
-  const triageBox = await triage.boundingBox();
-  if (formBox === null || triageBox === null)
+  // Status, Priority and Labels sit below the description, one under another on a phone.
+  const bodyBox = await page.locator("[data-new-issue-body]").boundingBox();
+  const statusBox = await page.locator("#new-issue-status").boundingBox();
+  const priorityBox = await page.locator("#new-issue-priority").boundingBox();
+  if (bodyBox === null || statusBox === null || priorityBox === null)
     throw new Error("the stacked new issue layout did not lay out");
-  expect(triageBox.y).toBeGreaterThan(formBox.y + formBox.height);
+  expect(statusBox.y).toBeGreaterThan(bodyBox.y + bodyBox.height);
+  expect(priorityBox.y).toBeGreaterThan(statusBox.y);
 
   for (const cookie of await page.context().cookies()) await recordSecret(cookie.value);
 });
