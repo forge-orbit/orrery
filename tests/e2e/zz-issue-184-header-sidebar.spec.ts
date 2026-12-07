@@ -75,22 +75,32 @@ async function openIssue(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: LONG_TITLE, level: 1 })).toBeVisible();
 }
 
-test("keeps Edit beside a wrapping long title and puts Move to Trash in the sidebar", async ({
+test("keeps Delegate beside a wrapping long title, Edit on the Description row and Move to Trash in the sidebar", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   await openIssue(page);
 
   const heading = page.locator("[data-page-header] h1");
+  const delegate = page.locator("[data-page-header] [data-delegate-trigger]");
   const edit = page.getByRole("button", { name: "Edit", exact: true });
+  const description = page.getByRole("heading", { name: "Description", level: 2 });
   const headingBox = await heading.boundingBox();
+  const delegateBox = await delegate.boundingBox();
   const editBox = await edit.boundingBox();
-  if (headingBox === null || editBox === null) throw new Error("the header did not lay out");
+  const descriptionBox = await description.boundingBox();
+  if (headingBox === null || delegateBox === null || editBox === null || descriptionBox === null)
+    throw new Error("the header did not lay out");
 
-  // A long title wraps on the left rather than pushing the button onto a new row.
+  // A long title wraps on the left rather than pushing Delegate onto a new row.
   expect(headingBox.height).toBeGreaterThan(50);
-  expect(Math.abs(editBox.y - headingBox.y)).toBeLessThan(12);
-  expect(editBox.y + editBox.height).toBeLessThan(headingBox.y + headingBox.height);
+  expect(Math.abs(delegateBox.y - headingBox.y)).toBeLessThan(12);
+  expect(delegateBox.y + delegateBox.height).toBeLessThan(headingBox.y + headingBox.height);
+
+  // Edit sits on the Description row, as in the design.
+  const editMiddle = editBox.y + editBox.height / 2;
+  const descriptionMiddle = descriptionBox.y + descriptionBox.height / 2;
+  expect(Math.abs(editMiddle - descriptionMiddle)).toBeLessThan(8);
 
   await expect(page.locator("[data-page-header] [data-trash-button]")).toHaveCount(0);
   const sidebar = page.getByRole("complementary", { name: "Issue details" });

@@ -17,10 +17,13 @@ export function IssueLabels({
   issue,
   labels,
   canContribute,
+  inline = false,
 }: {
   issue: IssueDetail;
   labels: ProjectLabel[];
   canContribute: boolean;
+  /** As a value in a label/value row: no heading, "Add a label", Attach once one is picked. */
+  inline?: boolean;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -77,10 +80,18 @@ export function IssueLabels({
 
   return (
     <Stack gap={2}>
-      <Text type="supporting" weight="semibold" color="secondary">
-        Labels
-      </Text>
-      {issue.labels.length === 0 ? (
+      {!inline && (
+        <Text type="supporting" weight="semibold" color="secondary">
+          Labels
+        </Text>
+      )}
+      {issue.labels.length === 0 && inline ? (
+        canContribute && available.length > 0 ? undefined : (
+          <Text type="body" color="secondary">
+            None
+          </Text>
+        )
+      ) : issue.labels.length === 0 ? (
         <Text as="p" display="block" type="supporting" color="secondary">
           No labels
         </Text>
@@ -116,23 +127,27 @@ export function IssueLabels({
           <Selector
             label="Attach label"
             id="issue-attach-label"
+            isLabelHidden={inline}
+            variant={inline ? "ghost" : "input"}
             size="sm"
             width="100%"
             value={selected}
             onChange={setSelected}
-            placeholder="Choose a label…"
+            placeholder={inline ? "Add a label" : "Choose a label…"}
             options={available.map((label) => ({ value: label.id, label: label.name }))}
           />
-          <Stack hAlign="start">
-            <Button
-              type="button"
-              label="Attach label"
-              variant="secondary"
-              size="sm"
-              isDisabled={saving || selected === ""}
-              onClick={() => void onAttach()}
-            />
-          </Stack>
+          {(!inline || selected !== "") && (
+            <Stack hAlign="start">
+              <Button
+                type="button"
+                label="Attach label"
+                variant="secondary"
+                size="sm"
+                isDisabled={saving || selected === ""}
+                onClick={() => void onAttach()}
+              />
+            </Stack>
+          )}
         </Stack>
       )}
       {error !== undefined && <Banner status="error" role="alert" title={error} />}

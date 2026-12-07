@@ -412,6 +412,55 @@ button[data-sidebar-search] {
   background: var(--orrery-attention-line);
 }
 
+/* Issue detail: subtasks as dot rows with hairlines, like the design */
+[data-row-glyph="open"] {
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  margin-inline: 0.0625rem;
+  border: 1.5px solid var(--color-text-secondary);
+}
+
+[data-row-glyph="cancelled"] {
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  margin-inline: 0.0625rem;
+  background: var(--color-text-secondary);
+  opacity: 0.5;
+}
+
+[data-subtask-list] > li {
+  border-block-end: 1px solid var(--orrery-border);
+}
+
+/* Label and value rows in the Properties and Session cards */
+[data-property-row] {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--spacing-3);
+  min-block-size: 1.875rem;
+}
+
+[data-property-row] > * {
+  min-inline-size: 0;
+}
+
+[data-issue-assignee] {
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+
+[data-property-row] button {
+  max-inline-size: 100%;
+}
+
+/* Timeline rows: a fixed time column, then what happened */
+[data-issue-timeline] > li {
+  display: grid;
+  grid-template-columns: 3.75rem minmax(0, 1fr);
+  align-items: baseline;
+}
+
 [data-all-clear],
 [data-board-empty-lane] {
   border: 1px dashed var(--orrery-border);

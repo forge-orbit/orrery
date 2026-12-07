@@ -124,7 +124,7 @@ test("edits an issue inline without a drawer", async ({ page }) => {
   await expect(page.locator("[data-issue-body]")).toHaveText("Inline edited body");
   await expect(page.getByRole("dialog", { name: "Edit issue" })).toHaveCount(0);
 
-  await expect(page.locator("#issue-comment")).toHaveAttribute("rows", "7");
+  await expect(page.locator("#issue-comment")).toHaveAttribute("rows", "3");
   await expect(page.locator("#issue-comment")).toHaveCSS("resize", "vertical");
 
   for (const cookie of await page.context().cookies()) await recordSecret(cookie.value);

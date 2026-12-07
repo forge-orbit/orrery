@@ -69,6 +69,37 @@ export function timeAgo(iso: string, now: number = Date.now()): string {
   return relativeTime(iso, now);
 }
 
+const clockFormatter = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+const dayMonthFormatter = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+/** A timeline stamp as the design writes it: "14:02" today, "Dec 5" before that. */
+export function clockTime(iso: string, now: number = Date.now()): string {
+  const date = parseDate(iso);
+  if (date === null) return iso;
+  const today = new Date(now);
+  const sameDay =
+    date.getFullYear() === today.getFullYear() &&
+    date.getMonth() === today.getMonth() &&
+    date.getDate() === today.getDate();
+  return sameDay ? clockFormatter.format(date) : dayMonthFormatter.format(date);
+}
+
+/** How long something has run, as the design writes it: "14 min", "3h", "2d". */
+export function timeSince(iso: string, now: number = Date.now()): string {
+  const date = parseDate(iso);
+  if (date === null) return iso;
+  const minutes = Math.floor(Math.max(0, now - date.getTime()) / 60_000);
+  if (minutes < 60) return `${Math.max(1, minutes)} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
 export function formatDateTime(iso: string): string {
   const date = parseDate(iso);
   return date === null ? iso : dateTimeFormatter.format(date);

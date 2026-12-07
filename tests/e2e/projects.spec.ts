@@ -220,21 +220,26 @@ test("runs the complete cycle in the browser", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Browser issue edited" })).toBeVisible();
   await expect(page.locator("[data-issue-body]")).toHaveText("Edited in the browser.");
 
-  await expect(page.locator("#issue-comment")).toHaveAttribute("rows", "7");
+  await expect(page.locator("#issue-comment")).toHaveAttribute("rows", "3");
   await page.getByLabel("Comment").fill("A browser comment.");
   await page.getByRole("button", { name: "Add comment" }).click();
   // Scope to the comment list: right after submit the composer textarea can still hold the
   // draft text, which makes an unscoped getByText a strict-mode violation (flaky).
   await expect(page.getByRole("list").getByText("A browser comment.")).toBeVisible();
 
-  await page.getByRole("button", { name: "Close issue" }).click();
+  // Close and Reopen live in the header's More actions menu.
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Close issue" }).click();
   await expect(page.locator("[data-issue-status]")).toHaveAttribute("data-issue-status", "done");
-  await expect(page.getByRole("button", { name: "Reopen issue" })).toBeVisible();
-  await page.getByRole("button", { name: "Reopen issue" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Reopen issue" }).click();
   await expect(page.locator("[data-issue-status]")).toHaveAttribute("data-issue-status", "todo");
-  await expect(page.getByRole("button", { name: "Close issue" })).toBeVisible();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await expect(page.getByRole("menuitem", { name: "Close issue" })).toBeVisible();
+  await page.keyboard.press("Escape");
 
-  await page.getByRole("link", { name: "Back to project" }).click();
+  // The project name under the title leads back to the project.
+  await page.locator("[data-issue-project]").click();
   await page.getByRole("tab", { name: /Knowledge/ }).click();
   await page.locator("[data-new-knowledge]").first().click();
   await expect(page).toHaveURL(/\/projects\/[^/]+\/knowledge\/new$/);

@@ -4,14 +4,16 @@ import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Divider } from "@astryxdesign/core/Divider";
+import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
+import { IconButton } from "@astryxdesign/core/IconButton";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Layout, LayoutContent, LayoutHeader, LayoutPanel } from "@astryxdesign/core/Layout";
 import { Link as AstryxLink } from "@astryxdesign/core/Link";
 import { Section } from "@astryxdesign/core/Section";
 import { Selector } from "@astryxdesign/core/Selector";
-import { Stack } from "@astryxdesign/core/Stack";
+import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
@@ -27,8 +29,8 @@ import {
 } from "@orrery/contract";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Pencil, RotateCcw, Trash2 } from "lucide-react";
-import type { FormEvent, RefObject } from "react";
+import { Ellipsis, Pencil, Play, RotateCcw, Trash2 } from "lucide-react";
+import type { FormEvent, ReactNode, RefObject } from "react";
 import { useRef, useState } from "react";
 import { agentsQuery } from "../features/agents/index.ts";
 import {
@@ -56,7 +58,6 @@ import {
   projectAccessHumanIdsQuery,
   LabelPill,
   MentionMarkdown,
-  PriorityBadge,
   projectActivityQuery,
   projectLabelsQuery,
   projectQuery,
@@ -85,7 +86,7 @@ import { AgentAvatar } from "../lib/harness.tsx";
 import { Link } from "../lib/Link.tsx";
 import { quoteReply } from "../lib/markdown-toolbar.ts";
 import { PageHeader } from "../lib/PageHeader.tsx";
-import { formatCompactDateTime, formatFullDateTime, relativeTime } from "../lib/time.ts";
+import { clockTime, formatFullDateTime, timeSince } from "../lib/time.ts";
 
 export const Route = createFileRoute("/issues/$issueId")({
   staticData: { fullHeightLayout: true },
@@ -148,6 +149,7 @@ const LINK_KIND_LABELS: Record<IssueLinkKind, string> = {
 
 function describeActivity(activity: ProjectActivity): string {
   const detail = activity.detail;
+  if (activity.type === "issue_created") return "created the issue";
   if (detail === null) return activity.summary;
   switch (detail.kind) {
     case "issue_edited":
@@ -188,113 +190,63 @@ function describeActivity(activity: ProjectActivity): string {
   }
 }
 
-function ActorAvatar({ actor }: { actor: Actor }) {
-  if (actor.agentId != null) return <AgentAvatar name={actor.displayName} size={16} />;
+function ActorAvatar({ actor, size = 16 }: { actor: Actor; size?: 16 | 24 }) {
+  if (actor.agentId != null) return <AgentAvatar name={actor.displayName} size={size} />;
   return (
-    <HumanAvatar name={actor.displayName} avatarUrl={actor.avatarUrl} size="xsm" tooltip={false} />
+    <HumanAvatar
+      name={actor.displayName}
+      avatarUrl={actor.avatarUrl}
+      size={size === 16 ? "xsm" : size}
+      tooltip={false}
+    />
   );
 }
 
-function ActorLabel({ actor }: { actor: Actor }) {
-  const isAgent = actor.agentId != null;
+function Stamp({ iso }: { iso: string }) {
   return (
-    <Stack as="span" direction="horizontal" gap={1} vAlign="center" wrap="wrap">
-      <Text type="body" weight="semibold" color="primary">
-        {actor.displayName}
+    <Text type="supporting" color="secondary">
+      <time dateTime={iso} title={formatFullDateTime(iso)}>
+        {clockTime(iso)}
+      </time>
+    </Text>
+  );
+}
+
+/** A label on the left, its value on the right, as in the design's Properties card. */
+function PropertyRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Stack data-property-row="">
+      <Text type="supporting" color="secondary">
+        {label}
       </Text>
-      {isAgent && <Token label="Agent" color="orange" size="sm" data-actor-agent="" />}
-      {isAgent && actor.ownerDisplayName != null && (
-        <Text type="supporting" color="secondary" data-agent-owner="">
-          · {actor.ownerDisplayName}
-        </Text>
-      )}
+      <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
+        {children}
+      </Stack>
     </Stack>
   );
 }
 
-function TimelineRow({
-  entry,
-  projectId,
-  projectIssues,
-  canContribute,
-  onQuoteReply,
-}: {
-  entry: TimelineEntry;
-  projectId: string;
-  projectIssues: Issue[];
-  canContribute: boolean;
-  onQuoteReply: (comment: IssueComment) => void;
-}) {
-  if (entry.kind === "comment") {
-    return (
-      <Stack as="li" key={entry.id} data-timeline-kind="comment" data-comment-id={entry.comment.id}>
-        <Card variant="muted" padding={3}>
-          <Stack gap={2}>
-            <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" vAlign="center">
-              <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-                <ActorAvatar actor={entry.comment.author} />
-                <ActorLabel actor={entry.comment.author} />
-                <Text type="supporting" color="secondary">
-                  commented
-                </Text>
-              </Stack>
-              <Text type="supporting" color="secondary">
-                <time
-                  dateTime={entry.comment.createdAt}
-                  title={formatFullDateTime(entry.comment.createdAt)}
-                >
-                  {formatCompactDateTime(entry.comment.createdAt)}
-                </time>
-              </Text>
-            </Stack>
-            <Stack data-comment-body="">
-              <MentionMarkdown projectId={projectId} issueRefs={projectIssues}>
-                {entry.comment.body}
-              </MentionMarkdown>
-            </Stack>
-            {canContribute && (
-              <Stack hAlign="start">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  label="Quote reply"
-                  data-quote-comment-id={entry.comment.id}
-                  onClick={() => onQuoteReply(entry.comment)}
-                />
-              </Stack>
-            )}
-          </Stack>
-        </Card>
-      </Stack>
-    );
-  }
+/** One line of the Timeline: the time, then who did what. Comments live under Comments. */
+function TimelineRow({ entry }: { entry: TimelineEntry }) {
+  if (entry.kind === "comment") return null;
 
   if (entry.kind === "label_group") {
     return (
       <Stack
         as="li"
-        key={entry.id}
+        paddingBlock={1}
         data-timeline-kind="label_group"
         data-label-action={entry.action}
         data-actor-id={entry.actor.humanId ?? entry.actor.agentId ?? ""}
       >
-        <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center">
-          <ActorAvatar actor={entry.actor} />
-          <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center">
-            <ActorLabel actor={entry.actor} />
-            <Text type="supporting" color="secondary">
-              {entry.action === "added" ? "added" : "removed"}
-            </Text>
-            {entry.labels.map((label) => (
-              <LabelPill key={label.id} label={label} />
-            ))}
-            <Text type="supporting" color="secondary">
-              <time dateTime={entry.createdAt} title={formatFullDateTime(entry.createdAt)}>
-                {relativeTime(entry.createdAt)}
-              </time>
-            </Text>
-          </Stack>
+        <Stamp iso={entry.createdAt} />
+        <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center">
+          <Text type="body" color="primary">
+            {entry.actor.displayName} {entry.action === "added" ? "added" : "removed"}
+          </Text>
+          {entry.labels.map((label) => (
+            <LabelPill key={label.id} label={label} />
+          ))}
         </Stack>
       </Stack>
     );
@@ -303,25 +255,76 @@ function TimelineRow({
   return (
     <Stack
       as="li"
-      key={entry.id}
+      paddingBlock={1}
       data-timeline-kind="activity"
       data-activity-type={entry.activity.type}
     >
-      <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center">
-        <ActorAvatar actor={entry.activity.actor} />
-        <ActorLabel actor={entry.activity.actor} />
-        <Text type="supporting" color="secondary">
-          {describeActivity(entry.activity)}
-        </Text>
-        <Text type="supporting" color="secondary">
-          <time
-            dateTime={entry.activity.createdAt}
-            title={formatFullDateTime(entry.activity.createdAt)}
-          >
-            {relativeTime(entry.activity.createdAt)}
-          </time>
-        </Text>
-      </Stack>
+      <Stamp iso={entry.activity.createdAt} />
+      <Text type="body" color="primary">
+        {entry.activity.actor.displayName} {describeActivity(entry.activity)}
+      </Text>
+    </Stack>
+  );
+}
+
+function CommentRow({
+  comment,
+  projectId,
+  projectIssues,
+  canContribute,
+  onQuoteReply,
+}: {
+  comment: IssueComment;
+  projectId: string;
+  projectIssues: Issue[];
+  canContribute: boolean;
+  onQuoteReply: (comment: IssueComment) => void;
+}) {
+  const author = comment.author;
+  const isAgent = author.agentId != null;
+  return (
+    <Stack
+      as="li"
+      direction="horizontal"
+      gap={3}
+      vAlign="start"
+      data-timeline-kind="comment"
+      data-comment-id={comment.id}
+    >
+      <ActorAvatar actor={author} size={24} />
+      <StackItem size="fill">
+        <Stack gap={1}>
+          <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
+            <Text type="body" weight="semibold" color="primary">
+              {author.displayName}
+            </Text>
+            {isAgent && <Token label="agent" color="gray" size="sm" data-actor-agent="" />}
+            {isAgent && author.ownerDisplayName != null && (
+              <Text type="supporting" color="secondary" data-agent-owner="">
+                for {author.ownerDisplayName}
+              </Text>
+            )}
+            <Stamp iso={comment.createdAt} />
+          </Stack>
+          <Stack data-comment-body="">
+            <MentionMarkdown projectId={projectId} issueRefs={projectIssues}>
+              {comment.body}
+            </MentionMarkdown>
+          </Stack>
+          {canContribute && (
+            <Stack hAlign="start">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                label="Quote reply"
+                data-quote-comment-id={comment.id}
+                onClick={() => onQuoteReply(comment)}
+              />
+            </Stack>
+          )}
+        </Stack>
+      </StackItem>
     </Stack>
   );
 }
@@ -370,7 +373,11 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const isNarrow = useMediaQuery("(max-width: 62rem)");
 
-  const timeline = groupLabelEvents(buildTimeline(comments, issueActivity));
+  // The design splits the old single feed: what happened (newest first), then the comments.
+  const timeline = groupLabelEvents(buildTimeline([], issueActivity)).toReversed();
+  const sortedComments = buildTimeline(comments, []).flatMap((entry) =>
+    entry.kind === "comment" ? [entry.comment] : [],
+  );
 
   function onQuoteReply(comment: IssueComment) {
     setCommentDraft((current) => quoteReply(comment.body, current));
@@ -507,104 +514,80 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const pageHeader = (
     <PageHeader
       hasDivider={isNarrow}
-      breadcrumbs={[
-        <Link
-          key="project"
-          to="/projects/$projectId"
-          params={{ projectId: issue.projectId }}
-          color="secondary"
-          weight="medium"
-        >
-          Back to project
-        </Link>,
-        <Link
-          key="board"
-          to="/board/$projectId"
-          params={{ projectId: issue.projectId }}
-          color="secondary"
-          weight="medium"
-        >
-          Board
-        </Link>,
-      ]}
       title={issue.title}
       nonWrappingActions={!isNarrow}
       subtitle={
-        <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-          <Token
-            label={issueStatusLabels[issue.status]}
-            color={STATUS_COLORS[issue.status]}
-            size="sm"
-            data-issue-status={issue.status}
-          />
-          <Text as="span" type="code" color="secondary" data-issue-identifier={issue.identifier}>
+        <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap" data-issue-subtitle="">
+          <Text as="span" type="body" color="secondary" data-issue-identifier={issue.identifier}>
             {issue.identifier}
           </Text>
-          <PriorityBadge priority={issue.priority} />
-          {issue.assignee !== null && (
-            <Stack as="span" direction="horizontal" gap={1} vAlign="center" data-issue-assignee="">
-              <HumanAvatar
-                name={issue.assignee.displayName}
-                avatarUrl={issue.assignee.avatarUrl}
-                size="xsm"
-                tooltip={false}
-              />
-              <Text type="supporting" color="primary" weight="medium">
-                {issue.assignee.displayName}
-              </Text>
-            </Stack>
-          )}
-          {activeSession !== undefined && activeRun !== undefined && (
-            <Stack as="span" direction="horizontal" gap={1} vAlign="center" data-working-agent="">
-              <AgentAvatar name={activeRun.agentName} harness={activeRun.harness} size={14} />
-              <Text type="supporting" color="primary" weight="medium">
-                {activeRun.agentName}
-              </Text>
-            </Stack>
-          )}
-          <Text type="supporting" color="secondary">
-            Created by {issue.createdBy.displayName}
+          <Text as="span" type="body" color="secondary">
+            ·
+          </Text>
+          <Link
+            to="/projects/$projectId"
+            params={{ projectId: issue.projectId }}
+            color="secondary"
+            data-issue-project=""
+          >
+            {project.name}
+          </Link>
+          <Text as="span" type="body" color="secondary">
+            ·
+          </Text>
+          <Text as="span" type="body" color="secondary" data-issue-status={issue.status}>
+            {issueStatusLabels[issue.status]}
           </Text>
         </Stack>
       }
       actions={
-        <>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            label="Copy link"
-            icon={<Icon icon="copy" />}
-            onClick={() => void onCopyLink()}
-          />
-          {canContribute && (
-            <>
-              {!isEditing && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  label="Edit"
-                  icon={<Icon icon={Pencil} />}
-                  data-issue-edit=""
-                  onClick={() => setIsEditing(true)}
-                />
-              )}
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                isDisabled={statusSubmitting}
-                isLoading={statusSubmitting}
-                label={toggleNextStatus === "done" ? "Close issue" : "Reopen issue"}
-                icon={
-                  toggleNextStatus === "done" ? <Icon icon="check" /> : <Icon icon={RotateCcw} />
-                }
-                onClick={() => requestStatusChange(toggleNextStatus)}
+        <Stack direction="horizontal" gap={2} vAlign="center">
+          <DropdownMenu
+            hasChevron={false}
+            menuWidth={200}
+            items={[
+              {
+                id: "copy-link",
+                label: "Copy link",
+                icon: <Icon icon="copy" />,
+                onClick: () => void onCopyLink(),
+              },
+              ...(canContribute
+                ? [
+                    {
+                      id: "toggle-status",
+                      label: toggleNextStatus === "done" ? "Close issue" : "Reopen issue",
+                      icon:
+                        toggleNextStatus === "done" ? (
+                          <Icon icon="check" />
+                        ) : (
+                          <Icon icon={RotateCcw} />
+                        ),
+                      isDisabled: statusSubmitting,
+                      onClick: () => requestStatusChange(toggleNextStatus),
+                    },
+                  ]
+                : []),
+            ]}
+            renderTrigger={(props) => (
+              <IconButton
+                {...props}
+                variant="ghost"
+                label="More actions"
+                icon={<Icon icon={Ellipsis} />}
               />
-            </>
-          )}
-        </>
+            )}
+          />
+          <DelegateToRunner
+            trigger="button"
+            issueId={issue.id}
+            workspaceId={project.workspaceId}
+            projectId={issue.projectId}
+            agents={myAgents.map((agent) => ({ id: agent.id, name: agent.name }))}
+            assignee={issue.assignee}
+            canDelegate={canContribute}
+          />
+        </Stack>
       }
     />
   );
@@ -720,16 +703,18 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         </Section>
       ) : (
         <Stack gap={3}>
-          <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
+          <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" vAlign="center">
             <Heading level={2} color="inherit">
               Description
             </Heading>
-            {canContribute && issue.body === "" && (
+            {canContribute && (
               <Button
                 type="button"
                 size="sm"
                 variant="ghost"
-                label="Add description"
+                label="Edit"
+                icon={<Icon icon={Pencil} />}
+                data-issue-edit=""
                 onClick={() => setIsEditing(true)}
               />
             )}
@@ -826,106 +811,193 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         </Stack>
       </Stack>
 
+      <Stack gap={3}>
+        <Heading level={2} color="inherit">
+          Timeline
+        </Heading>
+        {timeline.length === 0 ? (
+          <Text as="p" display="block" type="supporting" color="secondary">
+            Nothing has happened yet.
+          </Text>
+        ) : (
+          <Stack as="ul" data-issue-timeline="">
+            {timeline.map((entry) => (
+              <TimelineRow key={entry.id} entry={entry} />
+            ))}
+          </Stack>
+        )}
+      </Stack>
+
       <Stack gap={4}>
-        <Stack gap={3}>
+        <Stack direction="horizontal" gap={1.5} vAlign="center">
           <Heading level={2} color="inherit">
-            Timeline ({timeline.length})
+            Comments
           </Heading>
-          {timeline.length === 0 ? (
-            <Text as="p" display="block" type="supporting" color="secondary">
-              No comments or lifecycle events yet.
+          {sortedComments.length > 0 && (
+            <Text as="span" type="body" weight="medium" color="primary">
+              · {sortedComments.length}
             </Text>
-          ) : (
-            <Stack as="ul" gap={3} data-issue-timeline="">
-              {timeline.map((entry) => (
-                <TimelineRow
-                  key={entry.id}
-                  entry={entry}
-                  projectId={issue.projectId}
-                  projectIssues={projectIssues}
-                  canContribute={canContribute}
-                  onQuoteReply={onQuoteReply}
-                />
-              ))}
-            </Stack>
-          )}
-          {canContribute && (
-            <>
-              <CommentForm
-                issueId={issue.id}
-                projectId={issue.projectId}
-                issues={projectIssues}
-                body={commentDraft}
-                onBodyChange={setCommentDraft}
-                inputRef={commentInputRef}
-                focusSignal={commentFocusSignal}
-              />
-            </>
           )}
         </Stack>
+        {sortedComments.length === 0 ? (
+          <Text as="p" display="block" type="supporting" color="secondary">
+            No comments yet.
+          </Text>
+        ) : (
+          <Stack as="ul" gap={5} data-issue-comments="">
+            {sortedComments.map((comment) => (
+              <CommentRow
+                key={comment.id}
+                comment={comment}
+                projectId={issue.projectId}
+                projectIssues={projectIssues}
+                canContribute={canContribute}
+                onQuoteReply={onQuoteReply}
+              />
+            ))}
+          </Stack>
+        )}
+        {canContribute && (
+          <CommentForm
+            issueId={issue.id}
+            projectId={issue.projectId}
+            issues={projectIssues}
+            body={commentDraft}
+            onBodyChange={setCommentDraft}
+            inputRef={commentInputRef}
+            focusSignal={commentFocusSignal}
+            placeholder={
+              activeRun === undefined
+                ? "Write a comment… Type # to reference an issue"
+                : `Comment, or tell ${activeRun.agentName} what to change`
+            }
+          />
+        )}
       </Stack>
     </Stack>
   );
 
+  const sessionStopping = activeSession?.stopRequested === true;
+
   const inspectorColumn = (
     <Stack gap={4}>
-      <Card padding={4}>
+      <Card padding={5}>
         <Stack gap={3} aria-label="Issue properties">
           <Heading level={2} color="inherit">
             Properties
           </Heading>
-
-          {canContribute ? (
-            <Selector
-              label="Status"
-              id="issue-status-selector"
-              size="sm"
-              width="100%"
-              value={issue.status}
-              isDisabled={statusSubmitting}
-              onChange={(value) => requestStatusChange(IssueStatus.parse(value))}
-              options={STATUS_OPTIONS.map((status) => ({
-                value: status,
-                label: issueStatusLabels[status],
-              }))}
-            />
-          ) : (
-            <Stack gap={0.5} hAlign="start">
-              <Text type="supporting" weight="semibold" color="secondary">
-                Status
-              </Text>
-              <Token
-                label={issueStatusLabels[issue.status]}
-                color={STATUS_COLORS[issue.status]}
-                size="sm"
+          <Stack>
+            <PropertyRow label="Status">
+              {canContribute ? (
+                <Selector
+                  label="Status"
+                  isLabelHidden
+                  variant="ghost"
+                  id="issue-status-selector"
+                  size="sm"
+                  value={issue.status}
+                  isDisabled={statusSubmitting}
+                  onChange={(value) => requestStatusChange(IssueStatus.parse(value))}
+                  options={STATUS_OPTIONS.map((status) => ({
+                    value: status,
+                    label: issueStatusLabels[status],
+                  }))}
+                />
+              ) : (
+                <Text type="body" color="primary">
+                  {issueStatusLabels[issue.status]}
+                </Text>
+              )}
+            </PropertyRow>
+            {activeSession !== undefined && activeRun !== undefined && (
+              <PropertyRow label="Held by">
+                <Stack direction="horizontal" gap={1.5} vAlign="center" data-working-agent="">
+                  <AgentAvatar name={activeRun.agentName} harness={activeRun.harness} size={16} />
+                  <Text type="body" color="primary">
+                    {activeRun.agentName}
+                  </Text>
+                </Stack>
+              </PropertyRow>
+            )}
+            <PropertyRow label="Assignee">
+              <Stack data-issue-assignee="">
+                <AssigneeControl
+                  issue={issue}
+                  candidates={candidates}
+                  canContribute={canContribute}
+                  inline
+                />
+              </Stack>
+            </PropertyRow>
+            <PropertyRow label="Priority">
+              {canContribute ? (
+                <IssuePriorityControls
+                  issue={issue}
+                  issues={projectIssues}
+                  projectId={issue.projectId}
+                  showReorder={false}
+                  inline
+                />
+              ) : (
+                <Text type="body" color="primary">
+                  {PRIORITY_LABELS[issue.priority]}
+                </Text>
+              )}
+            </PropertyRow>
+            <PropertyRow label="Labels">
+              <IssueLabels
+                issue={issue}
+                labels={projectLabels}
+                canContribute={canContribute}
+                inline
               />
-            </Stack>
-          )}
-
-          <AssigneeControl issue={issue} candidates={candidates} canContribute={canContribute} />
-
-          {canContribute ? (
-            <IssuePriorityControls
-              issue={issue}
-              issues={projectIssues}
-              projectId={issue.projectId}
-              showReorder={false}
-            />
-          ) : (
-            <Stack gap={0.5} hAlign="start">
-              <Text type="supporting" weight="semibold" color="secondary">
-                Priority
+            </PropertyRow>
+            <PropertyRow label="Created by">
+              <Text type="body" color="primary">
+                {issue.createdBy.displayName}
               </Text>
-              <PriorityBadge priority={issue.priority} />
-            </Stack>
-          )}
-
-          <IssueLabels issue={issue} labels={projectLabels} canContribute={canContribute} />
+            </PropertyRow>
+          </Stack>
         </Stack>
       </Card>
 
-      <Card padding={4}>
-        <Stack gap={4}>
+      <Card padding={5}>
+        <Stack gap={3} aria-label="Session" data-session-card="">
+          <Heading level={2} color="inherit">
+            Session
+          </Heading>
+          {activeSession === undefined ? (
+            <Text as="p" display="block" type="supporting" color="secondary">
+              No agent is working on this right now.
+            </Text>
+          ) : (
+            <>
+              <Stack>
+                <PropertyRow label="State">
+                  <Text type="body" color="primary" data-session-state="">
+                    {sessionStopping ? "stopping" : "working"}, {timeSince(activeSession.createdAt)}
+                  </Text>
+                </PropertyRow>
+              </Stack>
+              <Stack hAlign="start">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  label="Watch live"
+                  icon={<Icon icon={Play} />}
+                  onClick={() =>
+                    void navigate({
+                      to: "/issues/$issueId",
+                      params: { issueId: issue.id },
+                      search: { inspector: true, session: activeSession.id },
+                    })
+                  }
+                />
+              </Stack>
+            </>
+          )}
+
           <SessionStatus
             issueId={issue.id}
             projectId={issue.projectId}
@@ -933,6 +1005,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           />
 
           <DelegateToRunner
+            trigger="dispatches"
             issueId={issue.id}
             workspaceId={project.workspaceId}
             projectId={issue.projectId}
@@ -953,19 +1026,17 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       </Card>
 
       {canContribute && (
-        <Stack gap={4}>
-          <Stack hAlign="start">
-            <Button
-              type="button"
-              size="sm"
-              variant="destructive"
-              label="Move to Trash"
-              icon={<Icon icon={Trash2} />}
-              isDisabled={activeSession !== undefined || trashing}
-              data-trash-button=""
-              onClick={() => setConfirmTrashOpen(true)}
-            />
-          </Stack>
+        <Stack hAlign="start">
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            label="Move to Trash"
+            icon={<Icon icon={Trash2} />}
+            isDisabled={activeSession !== undefined || trashing}
+            data-trash-button=""
+            onClick={() => setConfirmTrashOpen(true)}
+          />
         </Stack>
       )}
     </Stack>
@@ -1260,6 +1331,7 @@ function CommentForm({
   onBodyChange,
   inputRef,
   focusSignal,
+  placeholder,
 }: {
   issueId: string;
   projectId: string;
@@ -1268,6 +1340,7 @@ function CommentForm({
   onBodyChange: (value: string) => void;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   focusSignal: number;
+  placeholder: string;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -1302,10 +1375,10 @@ function CommentForm({
           label="Comment"
           id="issue-comment"
           htmlName="body"
-          placeholder="Write a comment… Type # to reference an issue"
+          placeholder={placeholder}
           value={body}
           onChange={onBodyChange}
-          rows={7}
+          rows={3}
           required
           issues={issues}
           projectId={projectId}

@@ -735,7 +735,8 @@ test("the board and agents panel show assignment, live session state and the sid
     await page.getByRole("combobox", { name: "Assignee" }).click();
     // Human-only picker: the Agent that holds the live session is not an option.
     await expect(page.getByRole("option", { name: new RegExp(`^Agent ·`) })).toHaveCount(0);
-    await page.getByRole("option", { name: `Human · ${ADMIN_EMAIL}`, exact: true }).click();
+    // The Properties row shows plain names, without the "Human · " prefix.
+    await page.getByRole("option", { name: ADMIN_EMAIL, exact: true }).click();
     await expect
       .poll(async () => {
         const res = await api.get(`/api/issues/${issueId}`);

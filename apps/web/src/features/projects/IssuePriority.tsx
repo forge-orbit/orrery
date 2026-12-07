@@ -62,12 +62,15 @@ export function IssuePriorityControls({
   issues,
   projectId,
   compact = false,
+  inline = false,
   showReorder = true,
 }: {
   issue: Issue;
   issues: Issue[];
   projectId: string;
   compact?: boolean;
+  /** As a value in a label/value row: no visible label and a quiet control. */
+  inline?: boolean;
   showReorder?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -119,11 +122,11 @@ export function IssuePriorityControls({
     >
       <Selector
         label="Priority"
-        isLabelHidden={compact}
+        isLabelHidden={compact || inline}
         id={`issue-priority-${issue.id}`}
         data-issue-priority-select={issue.id}
         size="sm"
-        variant={compact ? "secondary" : "input"}
+        variant={inline ? "ghost" : compact ? "secondary" : "input"}
         width={compact ? "7.5rem" : "100%"}
         value={issue.priority}
         isDisabled={saving}
