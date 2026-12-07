@@ -22,7 +22,7 @@ function WorkspaceHistoryPage() {
   const { data: events } = useSuspenseQuery(workspaceHistoryQuery(workspaceId));
 
   return (
-    <Stack gap={5}>
+    <Stack gap={5} data-detail-page="">
       <PageHeader
         breadcrumbs={[
           <Link

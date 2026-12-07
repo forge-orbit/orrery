@@ -285,9 +285,10 @@ export function LiveStudio({
 
   return (
     <Layout
-      contentWidth="78rem"
-      padding={6}
+      contentWidth="var(--detail-layout-width)"
+      padding={8}
       data-live-studio=""
+      data-detail-layout=""
       header={
         <LayoutHeader hasDivider>
           <Stack gap={2} width="100%">

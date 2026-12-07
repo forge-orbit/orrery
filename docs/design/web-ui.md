@@ -24,7 +24,7 @@ setting and updates when it changes. The browser saves an explicit choice on tha
   the six issue statuses in fixed order when filtering for issues that need input or are ready
   to claim. "New issue" opens the dedicated `/projects/$projectId/issues/new` page while the
   session inspector stays in its board drawer. An open question links directly to the Inbox.
-  Columns wrap onto more rows on narrow screens; the board never scrolls horizontally.
+  Columns stay on one row and scroll sideways without a visible scrollbar when they do not fit; on phones they stack.
 - **Issue detail** places the description and discussion in the main column and the session
   inspector alongside them. On narrow screens the inspector stacks below the issue content so
   the description is immediately visible and destructive actions stay at the bottom of the page.

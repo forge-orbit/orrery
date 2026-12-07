@@ -86,7 +86,7 @@ function KnowledgePage() {
   }
 
   return (
-    <Stack gap={5} maxWidth="56rem" width="100%">
+    <Stack gap={5} data-detail-page="">
       <PageHeader
         breadcrumbs={[
           <Link

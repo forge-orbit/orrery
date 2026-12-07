@@ -112,7 +112,7 @@ export const Route = createFileRoute("/issues/$issueId")({
   },
   component: IssuePage,
   errorComponent: ({ error }) => (
-    <Layout contentWidth="78rem" padding={6}>
+    <Layout contentWidth="var(--detail-layout-width)" padding={8} data-detail-layout="">
       <LayoutContent>
         <ResourceLoadError resource="issue" error={error} />
       </LayoutContent>
@@ -974,8 +974,9 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   return (
     <>
       <Layout
-        contentWidth="68rem"
+        contentWidth="var(--detail-layout-width)"
         padding={8}
+        data-detail-layout=""
         header={!isNarrow && <LayoutHeader>{pageHeader}</LayoutHeader>}
         content={
           <LayoutContent isScrollable>

@@ -41,7 +41,7 @@ function NewKnowledgePage() {
   const readOnly = project.accessLevel === "read";
 
   return (
-    <Stack gap={5} maxWidth="56rem" width="100%">
+    <Stack gap={5}>
       <PageHeader
         breadcrumbs={[
           <Link

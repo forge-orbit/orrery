@@ -21,7 +21,7 @@ function ProjectHistoryPage() {
   const { data: events } = useSuspenseQuery(projectHistoryQuery(projectId));
 
   return (
-    <Stack gap={5}>
+    <Stack gap={5} data-detail-page="">
       <PageHeader
         breadcrumbs={[
           <Link
