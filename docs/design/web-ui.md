@@ -24,12 +24,12 @@ setting and updates when it changes. The browser saves an explicit choice on tha
   the six issue statuses in fixed order when filtering for issues that need input or are ready
   to claim. "New issue" opens the dedicated `/projects/$projectId/issues/new` page while the
   session inspector stays in its board drawer. An open question links directly to the Inbox.
-  On narrow screens the board scrolls horizontally within the page.
+  Columns wrap onto more rows on narrow screens; the board never scrolls horizontally.
 - **Issue detail** places the description and discussion in the main column and the session
   inspector alongside them. On narrow screens the inspector stacks below the issue content so
   the description is immediately visible and destructive actions stay at the bottom of the page.
   Keep session progress, run metadata, and activity distinct from issue comments.
-- **Inbox** groups questions into **Needs an answer** and **Resolved**. The question shows its
+- **Inbox** groups questions into **Needs a call from you** and **Resolved**. The question shows its
   issue, the agent when known, the deadline, the proposed fallback, and the recorded resolution.
   The same question in an issue's session inspector leads back to the filtered Inbox.
 - **Knowledge, history, and SMTP settings** use the same reading width, heading hierarchy, and
