@@ -1,25 +1,26 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { Heading } from "@astryxdesign/core/Heading";
 import { List, ListItem } from "@astryxdesign/core/List";
 import { Stack } from "@astryxdesign/core/Stack";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
-import { Token } from "@astryxdesign/core/Token";
 import type { Notification, NotificationKind } from "@orrery/contract";
 import type { ReactNode } from "react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { ApiProblemError } from "../../lib/api.ts";
 import { Link } from "../../lib/Link.tsx";
+import { LoadingRows } from "../../lib/LoadingRows.tsx";
 import { formatFullDateTime, relativeTime } from "../../lib/time.ts";
 
 export { relativeTime };
 
-const kindTokens: Record<NotificationKind, { label: string; color: "blue" | "orange" | "red" }> = {
-  handoff: { label: "Handoff", color: "blue" },
-  needs_input: { label: "Needs input", color: "orange" },
-  session_expired: { label: "Session expired", color: "red" },
-  issue_mentioned: { label: "Mention", color: "blue" },
+const kinds: Record<NotificationKind, { label: string; dot: "accent" | "warning" | "error" }> = {
+  handoff: { label: "Handoff", dot: "accent" },
+  needs_input: { label: "Needs input", dot: "warning" },
+  session_expired: { label: "Session expired", dot: "error" },
+  issue_mentioned: { label: "Mention", dot: "accent" },
 };
 
 export function NotificationRow({
@@ -33,8 +34,7 @@ export function NotificationRow({
 }) {
   const linkRef = useRef<HTMLAnchorElement>(null);
   const unread = notification.readAt === null;
-  const kind = kindTokens[notification.kind];
-  const time = relativeTime(notification.createdAt);
+  const kind = kinds[notification.kind];
 
   return (
     <ListItem
@@ -43,57 +43,63 @@ export function NotificationRow({
       data-unread={unread ? "true" : "false"}
       itemKey={notification.id}
       interactiveRef={linkRef}
-      startContent={unread ? <StatusDot variant="accent" label="Unread notification" /> : undefined}
+      startContent={
+        <StatusDot
+          variant={unread ? kind.dot : "neutral"}
+          label={unread ? "Unread notification" : "Read notification"}
+        />
+      }
       label={
         <Link
           ref={linkRef}
           to="/issues/$issueId"
           params={{ issueId: notification.issue.id }}
+          color="primary"
           onClick={() => {
             if (unread) void onRead(notification.id);
           }}
         >
-          <Stack as="span" direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-            <Token label={kind.label} color={kind.color} size="sm" data-notification-kind-label />{" "}
-            <Text
-              as="span"
-              type="code"
-              color={unread ? "primary" : "secondary"}
-              data-notification-identifier=""
-            >
-              {notification.issue.identifier}
-            </Text>{" "}
-            <Text
-              as="span"
-              type="body"
-              {...(unread ? { weight: "semibold" as const } : {})}
-              color={unread ? "primary" : "secondary"}
-              data-notification-summary
-            >
-              {notification.summary}
-            </Text>
-          </Stack>
+          <Text
+            as="span"
+            type="body"
+            {...(unread ? { weight: "semibold" as const } : {})}
+            color="primary"
+            data-notification-summary
+          >
+            {notification.summary}
+          </Text>
         </Link>
       }
       description={
         <Text as="span" type="supporting" color="secondary">
-          {notification.issue.title} · {notification.project.name} ({notification.project.key}) ·{" "}
-          <time
-            dateTime={notification.createdAt}
-            title={formatFullDateTime(notification.createdAt)}
-          >
-            {time}
-          </time>{" "}
-          · {unread ? "Unread" : "Read"}
+          <Text as="span" type="supporting" color="secondary" data-notification-identifier="">
+            {notification.issue.identifier}
+          </Text>{" "}
+          ·{" "}
+          <Text as="span" type="supporting" color="secondary" data-notification-kind-label="">
+            {kind.label}
+          </Text>{" "}
+          · {notification.issue.title} · {notification.project.name}
         </Text>
       }
       endContent={
-        unread ? (
-          <Stack
-            onClick={(event) => {
-              event.stopPropagation();
-            }}
-          >
+        <Stack
+          direction="horizontal"
+          gap={2}
+          vAlign="center"
+          onClick={(event) => {
+            event.stopPropagation();
+          }}
+        >
+          <Text type="supporting" color="secondary">
+            <time
+              dateTime={notification.createdAt}
+              title={formatFullDateTime(notification.createdAt)}
+            >
+              {relativeTime(notification.createdAt)}
+            </time>
+          </Text>
+          {unread && (
             <Button
               type="button"
               size="sm"
@@ -102,8 +108,8 @@ export function NotificationRow({
               isDisabled={isReadPending}
               onClick={() => void onRead(notification.id)}
             />
-          </Stack>
-        ) : undefined
+          )}
+        </Stack>
       }
     />
   );
@@ -118,25 +124,55 @@ export function NotificationsList({
   onRead: (id: string) => void | Promise<void>;
   pendingReadIds: ReadonlySet<string>;
 }) {
+  // Fixed on mount so the grouping stays stable between renders.
+  const [today] = useState(() => new Date().toDateString());
+  const groups = [
+    {
+      title: "Today",
+      items: notifications.filter((item) => new Date(item.createdAt).toDateString() === today),
+    },
+    {
+      title: "Earlier",
+      items: notifications.filter((item) => new Date(item.createdAt).toDateString() !== today),
+    },
+  ].filter((group) => group.items.length > 0);
+
   return (
-    <List aria-label="Notifications" density="compact" hasDividers>
-      {notifications.map((notification) => (
-        <NotificationRow
-          key={notification.id}
-          notification={notification}
-          onRead={onRead}
-          isReadPending={pendingReadIds.has(notification.id)}
-        />
+    <Stack gap={6}>
+      {groups.map((group) => (
+        <Stack key={group.title} gap={3}>
+          <Stack direction="horizontal" gap={2} vAlign="center">
+            <Heading level={2} color="inherit">
+              {group.title}
+            </Heading>
+            <Text type="supporting" color="secondary">
+              {group.items.length}
+            </Text>
+          </Stack>
+          <List aria-label={`${group.title} notifications`} hasDividers>
+            {group.items.map((notification) => (
+              <NotificationRow
+                key={notification.id}
+                notification={notification}
+                onRead={onRead}
+                isReadPending={pendingReadIds.has(notification.id)}
+              />
+            ))}
+          </List>
+        </Stack>
       ))}
-    </List>
+    </Stack>
   );
 }
 
 export function NotificationsLoadingState() {
   return (
-    <Text as="p" display="block" type="supporting" role="status">
-      Loading notifications…
-    </Text>
+    <Stack gap={4}>
+      <Text as="p" display="block" type="supporting" role="status">
+        Loading notifications…
+      </Text>
+      <LoadingRows />
+    </Stack>
   );
 }
 
@@ -183,7 +219,7 @@ export function NotificationsErrorState({
       collapsible={false}
       endContent={
         onRetry === undefined ? undefined : (
-          <Button label="Retry" variant="secondary" size="sm" onClick={onRetry} />
+          <Button label="Try again" variant="secondary" size="sm" onClick={onRetry} />
         )
       }
     />
