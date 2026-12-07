@@ -5,7 +5,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Divider } from "@astryxdesign/core/Divider";
-import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Grid } from "@astryxdesign/core/Grid";
@@ -42,6 +42,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Plus, UserPlus } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
+import { DialogActions } from "../lib/DialogActions.tsx";
 import { sessionQuery } from "../features/accounts/index.ts";
 import { AgentsSection, agentKeysQuery, agentsQuery } from "../features/agents/index.ts";
 import { InvitationList } from "../features/invitations/index.ts";
@@ -193,7 +194,7 @@ function WorkspacePage() {
       : tab;
 
   return (
-    <Stack gap={5}>
+    <Stack gap={5} data-wide-page="">
       <PageHeader
         breadcrumbs={[
           <Link key="workspaces" to="/" color="secondary" weight="medium">
@@ -363,21 +364,20 @@ function WorkspacePage() {
         </Stack>
       )}
 
-      <Drawer
+      <Dialog
         isOpen={createProjectOpen}
         onOpenChange={setCreateProjectOpen}
         purpose="form"
-        label="New project"
+        aria-label="New project"
         width="26rem"
       >
         <Layout
           height="auto"
           header={
-            <DrawerHeader
+            <DialogHeader
               title="New project"
               subtitle={workspace.name}
               onOpenChange={setCreateProjectOpen}
-              hasDivider
             />
           }
         >
@@ -385,36 +385,37 @@ function WorkspacePage() {
             {createProjectOpen && (
               <CreateProjectForm
                 workspaceId={workspace.id}
+                onCancel={() => setCreateProjectOpen(false)}
                 onCreated={() => setCreateProjectOpen(false)}
               />
             )}
           </LayoutContent>
         </Layout>
-      </Drawer>
+      </Dialog>
 
       {mayInvite(workspace) && (
-        <Drawer
+        <Dialog
           isOpen={inviteOpen}
           onOpenChange={setInviteOpen}
           purpose="form"
-          label={`Invite someone to ${workspace.name}`}
+          aria-label={`Invite someone to ${workspace.name}`}
           width="28rem"
         >
           <Layout
             height="auto"
             header={
-              <DrawerHeader
-                title={`Invite to ${workspace.name}`}
-                onOpenChange={setInviteOpen}
-                hasDivider
-              />
+              <DialogHeader title={`Invite to ${workspace.name}`} onOpenChange={setInviteOpen} />
             }
           >
             <LayoutContent>
-              <InviteMemberForm workspaceId={workspace.id} workspace={workspace} />
+              <InviteMemberForm
+                workspaceId={workspace.id}
+                workspace={workspace}
+                onCancel={() => setInviteOpen(false)}
+              />
             </LayoutContent>
           </Layout>
-        </Drawer>
+        </Dialog>
       )}
     </Stack>
   );
@@ -671,9 +672,11 @@ function Projects({
 function CreateProjectForm({
   workspaceId,
   onCreated,
+  onCancel,
 }: {
   workspaceId: string;
   onCreated: () => void;
+  onCancel: () => void;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -732,7 +735,7 @@ function CreateProjectForm({
           width="100%"
         />
         {error !== undefined && <Banner status="error" role="alert" title={error} />}
-        <Stack direction="horizontal" hAlign="start">
+        <DialogActions onCancel={onCancel}>
           <Button
             type="submit"
             isDisabled={submitting}
@@ -740,7 +743,7 @@ function CreateProjectForm({
             label="Create project"
             variant="primary"
           />
-        </Stack>
+        </DialogActions>
       </FormLayout>
     </form>
   );
@@ -977,13 +980,13 @@ function WorkspaceMembers({
         </Table>
       </Stack>
 
-      <Drawer
+      <Dialog
         isOpen={editingMember !== undefined}
         onOpenChange={(open) => {
           if (!open) closePermissions();
         }}
         purpose="form"
-        label={
+        aria-label={
           editingMember === undefined
             ? "Member permissions"
             : `Permissions for ${editingMember.email}`
@@ -994,13 +997,12 @@ function WorkspaceMembers({
           <Layout
             height="auto"
             header={
-              <DrawerHeader
+              <DialogHeader
                 title="Member permissions"
                 subtitle={editingMember.email}
                 onOpenChange={(open) => {
                   if (!open) closePermissions();
                 }}
-                hasDivider
               />
             }
           >
@@ -1042,14 +1044,7 @@ function WorkspaceMembers({
                       </Stack>
                     ))}
                   </Stack>
-                  <Stack direction="horizontal" hAlign="start" gap={2}>
-                    <Button
-                      type="submit"
-                      label="Save permissions"
-                      variant="primary"
-                      isDisabled={!hasPermissionChanges || savingPermissions}
-                      isLoading={savingPermissions}
-                    />
+                  <Stack direction="horizontal" justify="end" gap={2}>
                     <Button
                       type="button"
                       label="Cancel"
@@ -1057,13 +1052,20 @@ function WorkspaceMembers({
                       isDisabled={savingPermissions}
                       onClick={closePermissions}
                     />
+                    <Button
+                      type="submit"
+                      label="Save permissions"
+                      variant="primary"
+                      isDisabled={!hasPermissionChanges || savingPermissions}
+                      isLoading={savingPermissions}
+                    />
                   </Stack>
                 </Stack>
               </form>
             </LayoutContent>
           </Layout>
         )}
-      </Drawer>
+      </Dialog>
 
       <AlertDialog
         isOpen={confirmAppoint !== undefined}
@@ -1160,11 +1162,13 @@ function WorkspaceInvitations({ workspaceId }: { workspaceId: string }) {
 }
 
 function InviteMemberForm({
+  onCancel,
   workspaceId,
   workspace,
 }: {
   workspaceId: string;
   workspace: Workspace;
+  onCancel: () => void;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -1303,13 +1307,15 @@ function InviteMemberForm({
         {invited !== undefined && (
           <Banner status="success" role="status" title={`Invitation sent to ${invited}.`} />
         )}
-        <Button
-          type="submit"
-          isDisabled={submitting}
-          isLoading={submitting}
-          label="Send invitation"
-          variant="primary"
-        />
+        <DialogActions onCancel={onCancel}>
+          <Button
+            type="submit"
+            isDisabled={submitting}
+            isLoading={submitting}
+            label="Send invitation"
+            variant="primary"
+          />
+        </DialogActions>
       </Stack>
     </form>
   );
