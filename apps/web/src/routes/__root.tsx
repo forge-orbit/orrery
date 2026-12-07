@@ -12,7 +12,13 @@ import { SideNav, SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   Outlet,
   createRootRouteWithContext,
@@ -31,10 +37,13 @@ import {
   signOut,
 } from "../features/accounts/index.ts";
 import { installationInvitationsQuery } from "../features/invitations/index.ts";
+import { myWorkQuery } from "../features/my-work/index.ts";
 import { notificationUnreadCountQuery } from "../features/notifications/index.ts";
+import { projectsQuery } from "../features/projects/index.ts";
 import { workspacesQuery } from "../features/workspaces/index.ts";
 import { AppearancePicker, DarkThemeScope, useResolvedAppearance } from "../lib/appearance.tsx";
 import { HumanAvatar } from "../lib/avatar.tsx";
+import { AgentAvatar } from "../lib/harness.tsx";
 import { Link, RouterAnchor } from "../lib/Link.tsx";
 
 export interface RouterContext {
@@ -514,6 +523,12 @@ function NavMailIcon() {
 
 function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = useLocation({ select: (loc) => loc.pathname });
+  const searchTab = useLocation({
+    select: (loc): string => {
+      const { tab } = loc.search as Record<string, unknown>;
+      return typeof tab === "string" ? tab : "";
+    },
+  });
   const { data: session } = useQuery(sessionQuery);
   const { data: workspaces = [] } = useQuery({
     ...workspacesQuery,
@@ -527,6 +542,17 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
     ...notificationUnreadCountQuery,
     enabled: session?.signedIn === true,
   });
+  const { data: work } = useQuery({
+    ...myWorkQuery,
+    enabled: session?.signedIn === true,
+    refetchInterval: 15_000,
+  });
+  const projects = useQueries({
+    queries: workspaces.map((workspace) => projectsQuery(workspace.id)),
+    combine: (results) => results.flatMap((result) => result.data ?? []),
+  });
+  const waiting = work?.needsInputQuestions.length ?? 0;
+  const agentSessions = work?.activeAgentSessions ?? [];
   const isAdmin = adminInvitations !== undefined && adminInvitations !== null;
   const clickProp = onNavigate === undefined ? {} : { onClick: onNavigate };
 
@@ -555,6 +581,7 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
           icon={NavInboxIcon}
           isSelected={pathname.startsWith("/inbox")}
           size="sm"
+          endContent={waiting > 0 ? <Badge label={waiting} variant="orange" /> : undefined}
           {...clickProp}
         />
         <SideNavItem
@@ -575,6 +602,76 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
           {...clickProp}
         />
       </SideNavSection>
+
+      {agentSessions.length > 0 && (
+        <SideNavSection title={`Agents · ${agentSessions.length} active`}>
+          {agentSessions.map((agent) => (
+            <SideNavItem
+              key={agent.sessionId}
+              label={agent.agentName}
+              href={`/issues/${agent.issueId}`}
+              icon={<AgentAvatar name={agent.agentName} harness={agent.harness} size={16} />}
+              size="sm"
+              endContent={
+                <Text type="supporting" color="secondary">
+                  {agent.stopRequestedAt === null ? "working" : "stopping"}
+                </Text>
+              }
+              {...clickProp}
+            />
+          ))}
+        </SideNavSection>
+      )}
+
+      {projects.length > 0 && (
+        <SideNavSection title="Projects">
+          {projects.map((project) => {
+            const isOnBoard = pathname === `/board/${project.id}`;
+            const isOnProject = pathname.startsWith(`/projects/${project.id}`);
+            return (
+              <SideNavItem
+                key={`${project.id}-${String(isOnBoard || isOnProject)}`}
+                label={project.name}
+                icon="viewColumns"
+                size="sm"
+                collapsible={{ defaultIsCollapsed: !(isOnBoard || isOnProject) }}
+              >
+                <SideNavItem
+                  label="Board"
+                  href={`/board/${project.id}`}
+                  isSelected={isOnBoard}
+                  size="sm"
+                  {...clickProp}
+                />
+                <SideNavItem
+                  label="Issues"
+                  href={`/projects/${project.id}`}
+                  isSelected={isOnProject && searchTab !== "knowledge" && searchTab !== "settings"}
+                  size="sm"
+                  {...clickProp}
+                />
+                <SideNavItem
+                  label="Knowledge"
+                  href={`/projects/${project.id}?tab=knowledge`}
+                  isSelected={isOnProject && searchTab === "knowledge"}
+                  size="sm"
+                  {...clickProp}
+                />
+                {(project.accessLevel === "manage" ||
+                  workspaces.some((w) => w.id === project.workspaceId && w.isOwner)) && (
+                  <SideNavItem
+                    label="Settings"
+                    href={`/projects/${project.id}?tab=settings`}
+                    isSelected={isOnProject && searchTab === "settings"}
+                    size="sm"
+                    {...clickProp}
+                  />
+                )}
+              </SideNavItem>
+            );
+          })}
+        </SideNavSection>
+      )}
 
       {workspaces.length > 0 && (
         <>

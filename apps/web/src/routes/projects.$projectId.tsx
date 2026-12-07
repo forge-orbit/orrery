@@ -190,6 +190,12 @@ function ProjectPage() {
   const navigate = useNavigate();
   const search = Route.useSearch();
   const [tab, setTab] = useState<ProjectTab>(search.tab ?? "issues");
+  // Sidebar links change only the search param, so follow it while the page stays mounted.
+  const [linkedTab, setLinkedTab] = useState(search.tab);
+  if (search.tab !== linkedTab) {
+    setLinkedTab(search.tab);
+    setTab(search.tab ?? "issues");
+  }
   const [issueScope, setIssueScope] = useState<IssueStatusScope>("all");
   const [issueFilters, setIssueFilters] = useState<PowerSearchFilter[]>([]);
   const [issueSort, setIssueSort] = useState<IssueSortKey>("priority");
@@ -220,7 +226,7 @@ function ProjectPage() {
         );
 
   return (
-    <Stack gap={5}>
+    <Stack gap={5} data-wide-page="">
       <PageHeader
         breadcrumbs={[
           <Link
