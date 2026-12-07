@@ -1,11 +1,10 @@
-import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
-import { Divider } from "@astryxdesign/core/Divider";
-import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
 import { Section } from "@astryxdesign/core/Section";
@@ -54,6 +53,7 @@ import { workspaceQuery } from "../features/workspaces/index.ts";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { AgentAvatar } from "../lib/harness.tsx";
 import { Link } from "../lib/Link.tsx";
+import { PageHeader } from "../lib/PageHeader.tsx";
 
 export const Route = createFileRoute("/board/$projectId")({
   loader: async ({ context, params }) => {
@@ -91,6 +91,18 @@ const COLUMN_STATUS_DOTS: Record<IssueStatus, StatusDotVariant> = {
   done: "success",
   cancelled: "neutral",
 };
+
+const EMPTY_LANE_HINTS: Record<IssueStatus, string> = {
+  backlog: "Nothing in the backlog.",
+  todo: "Nothing queued. Drop an issue here to line it up for an agent.",
+  in_progress: "Nothing in progress.",
+  review: "Nothing to review.",
+  done: "Nothing finished yet.",
+  cancelled: "Nothing cancelled.",
+};
+
+const COUNT_WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+const sayCount = (count: number) => COUNT_WORDS[count] ?? String(count);
 
 const DRAG_THRESHOLD_PX = 6;
 
@@ -131,7 +143,6 @@ function BoardPage() {
   const navigate = useNavigate();
   const { projectId } = Route.useParams();
   const { data: project } = useSuspenseQuery(projectQuery(projectId));
-  const { data: workspace } = useSuspenseQuery(workspaceQuery(project.workspaceId));
   const { data: issues } = useSuspenseQuery({ ...issuesQuery(projectId), refetchInterval: 4000 });
   const { data: labels } = useSuspenseQuery(projectLabelsQuery(projectId));
   const { data: sessions } = useSuspenseQuery(activeSessionsQuery(project.workspaceId));
@@ -157,6 +168,8 @@ function BoardPage() {
     openSubtaskCount: number;
   }>();
 
+  // Stacked rows need no tall drop area; side by side columns do.
+  const isStacked = useMediaQuery("(max-width: 40rem)");
   const boardRef = useRef<HTMLElement>(null);
   const pendingDragRef = useRef<PendingDrag | undefined>(undefined);
   const dragStateRef = useRef<DragState | undefined>(undefined);
@@ -171,11 +184,15 @@ function BoardPage() {
       .map((session) => [session.issueId, session]),
   );
   const needsInputCount = issues.filter((issue) => issue.needsInput).length;
-  const filters: { id: BoardFilter; label: string; count: number }[] = [
-    { id: "all", label: "All issues", count: issues.length },
-    { id: "needs-input", label: "Needs input", count: needsInputCount },
-    { id: "ready", label: "Ready to claim", count: readyIds.size },
-  ];
+  type FilterItem = { id: BoardFilter; label: string; count: number };
+  const filters = (
+    [
+      { id: "all", label: "All issues", count: issues.length },
+      { id: "needs-input", label: "Needs input", count: needsInputCount },
+      { id: "ready", label: "Ready to claim", count: readyIds.size },
+      // The design shows two filters; "Needs input" joins them only while something needs input.
+    ] satisfies FilterItem[]
+  ).filter((item) => item.id !== "needs-input" || item.count > 0 || filter === "needs-input");
   const normalizedSearch = searchQuery.trim().toLowerCase();
   const visible = issues.filter((issue) => {
     if (filter === "needs-input" && !issue.needsInput) return false;
@@ -289,13 +306,16 @@ function BoardPage() {
     const board = boardRef.current;
     if (board === null) return undefined;
     const columnNodes = board.querySelectorAll<HTMLElement>("[data-board-status]");
+    // Dragging against an edge brings the columns beyond it into view.
+    const bounds = board.getBoundingClientRect();
+    if (clientX > bounds.right - 48) board.scrollLeft += 16;
+    else if (clientX < bounds.left + 48) board.scrollLeft -= 16;
+    // Columns only stack on phones, so take the lowest one under the pointer.
     let matchedColumn: HTMLElement | undefined;
     for (const columnNode of columnNodes) {
       const rect = columnNode.getBoundingClientRect();
-      if (clientX >= rect.left && clientX <= rect.right) {
-        matchedColumn = columnNode;
-        break;
-      }
+      if (clientX < rect.left || clientX > rect.right) continue;
+      if (matchedColumn === undefined || clientY >= rect.top) matchedColumn = columnNode;
     }
     if (matchedColumn === undefined) return undefined;
     const parsedStatus = IssueStatus.safeParse(matchedColumn.getAttribute("data-board-status"));
@@ -491,66 +511,51 @@ function BoardPage() {
   }
 
   return (
-    <Stack width="100%" gap={4} data-board-page="">
-      <Stack as="header" direction="vertical" gap={3}>
-        <Stack
-          as="nav"
-          direction="horizontal"
-          gap={1}
-          vAlign="center"
-          wrap="wrap"
-          aria-label="Project location"
-        >
-          <Link
-            to="/workspaces/$workspaceId"
-            params={{ workspaceId: workspace.id }}
-            color="secondary"
-          >
-            {workspace.name}
-          </Link>
-          <Icon icon="chevronRight" size="xsm" color="secondary" />
-          <Link to="/projects/$projectId" params={{ projectId }} color="secondary">
-            {project.name}
-          </Link>
-        </Stack>
-        <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
-          <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-            <Heading level={1} color="inherit">
-              Board
-            </Heading>
-            <Token label={project.key} color="gray" size="sm" />
-            {sessionsByIssue.size > 0 && (
+    <Stack width="100%" gap={6} data-board-page="">
+      <Stack direction="vertical" gap={4}>
+        {/* As in the design: the sidebar already says which project this is. */}
+        <PageHeader
+          title="Board"
+          statusToken={
+            sessionsByIssue.size > 0 ? (
               <Token
                 label={`${sessionsByIssue.size} active ${sessionsByIssue.size === 1 ? "session" : "sessions"}`}
                 color="green"
                 size="sm"
                 data-active-sessions=""
               />
-            )}
-          </Stack>
-          {canContribute && issues.length > 0 && (
-            <Button
-              label="New issue"
-              icon={<Icon icon={Plus} />}
-              variant="primary"
-              size="sm"
-              onClick={() =>
-                void navigate({
-                  to: "/projects/$projectId/issues/new",
-                  params: { projectId },
-                })
-              }
-            />
-          )}
-        </Stack>
-        <Section variant="transparent" dividers={["top", "bottom"]} padding={0} paddingBlock={3}>
+            ) : undefined
+          }
+          subtitle={`${(columns.review ?? []).length} in review. ${
+            needsInputCount === 0
+              ? "Nothing is waiting on you."
+              : `${sayCount(needsInputCount)} ${needsInputCount === 1 ? "is" : "are"} waiting on you.`
+          }`}
+          actions={
+            canContribute && issues.length > 0 ? (
+              <Button
+                label="New issue"
+                icon={<Icon icon={Plus} />}
+                variant="primary"
+                onClick={() =>
+                  void navigate({
+                    to: "/projects/$projectId/issues/new",
+                    params: { projectId },
+                  })
+                }
+              />
+            ) : undefined
+          }
+        />
+        <Section variant="transparent" padding={0} paddingBlock={2}>
           <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
             <Stack
               direction="horizontal"
-              gap={1}
+              gap={0.5}
               wrap="wrap"
               role="group"
               aria-label="Filter issues"
+              data-board-filters=""
             >
               {filters.map(({ id, label, count }) => (
                 <ToggleButton
@@ -562,7 +567,10 @@ function BoardPage() {
                   data-board-ready-count={id === "ready" ? String(count) : undefined}
                   onPressedChange={(pressed) => setFilter(pressed ? id : "all")}
                 >
-                  {label} <Badge label={count} />
+                  {label}{" "}
+                  <Text as="span" type="supporting" color="secondary">
+                    {count}
+                  </Text>
                 </ToggleButton>
               ))}
             </Stack>
@@ -578,9 +586,8 @@ function BoardPage() {
                 id="board-search"
                 label="Search issues"
                 isLabelHidden
-                size="sm"
-                width="13rem"
-                placeholder="Search issues…"
+                width="13.75rem"
+                placeholder="Search issues"
                 value={searchQuery}
                 onChange={setSearchQuery}
               />
@@ -589,13 +596,12 @@ function BoardPage() {
                 isLabelHidden
                 id="board-assignee-filter"
                 variant="secondary"
-                size="sm"
                 value={assigneeFilter}
                 onChange={(value) =>
                   setAssigneeFilter(value === "unassigned" || value === "human" ? value : "all")
                 }
                 options={[
-                  { value: "all", label: "Any assignee" },
+                  { value: "all", label: "Assignee" },
                   { value: "unassigned", label: "Unassigned" },
                   { value: "human", label: "Human" },
                 ]}
@@ -605,13 +611,12 @@ function BoardPage() {
                 isLabelHidden
                 id="board-priority-filter"
                 variant="secondary"
-                size="sm"
                 value={priorityFilter}
                 onChange={(value) =>
                   setPriorityFilter(value === "all" ? "all" : IssuePriority.parse(value))
                 }
                 options={[
-                  { value: "all", label: "Any priority" },
+                  { value: "all", label: "Priority" },
                   ...IssuePriority.options.map((priority) => ({
                     value: priority,
                     label: PRIORITY_LABELS[priority],
@@ -623,11 +628,10 @@ function BoardPage() {
                 isLabelHidden
                 id="board-label-filter"
                 variant="secondary"
-                size="sm"
                 value={labelFilter}
                 onChange={setLabelFilter}
                 options={[
-                  { value: "all", label: "Any label" },
+                  { value: "all", label: "Label" },
                   ...labels.map((label) => ({ value: label.id, label: label.name })),
                 ]}
               />
@@ -760,26 +764,22 @@ function BoardPage() {
                   data-drag-over={isDropTarget ? "true" : undefined}
                 >
                   <Section variant="transparent" padding={1}>
-                    <Stack gap={2} minHeight="clamp(18rem, 54svh, 34rem)">
-                      <Stack
-                        direction="horizontal"
-                        justify="between"
-                        vAlign="center"
-                        gap={1.5}
-                        paddingBlock={1}
-                      >
-                        <Stack direction="horizontal" gap={1.5} vAlign="center">
-                          <StatusDot
-                            variant={COLUMN_STATUS_DOTS[status]}
-                            label={`${issueStatusLabels[status]} status`}
-                          />
-                          <Heading level={4} accessibilityLevel={2} color="inherit">
-                            {issueStatusLabels[status]}
-                          </Heading>
-                        </Stack>
-                        <Badge label={lane.length} />
+                    <Stack
+                      gap={3}
+                      minHeight={
+                        isStacked || status === "done" || status === "cancelled"
+                          ? "8rem"
+                          : "clamp(14rem, 44svh, 28rem)"
+                      }
+                    >
+                      <Stack direction="horizontal" gap={2} vAlign="center" paddingBlock={1}>
+                        <Heading level={4} accessibilityLevel={2} color="inherit">
+                          {issueStatusLabels[status]}
+                        </Heading>
+                        <Text type="supporting" color="secondary">
+                          {lane.length}
+                        </Text>
                       </Stack>
-                      <Divider />
                       <Stack
                         as="ul"
                         gap={2}
@@ -854,6 +854,13 @@ function BoardPage() {
                           );
                         })}
                       </Stack>
+                      {lane.length === 0 && !isDropTarget && (
+                        <Stack padding={4} data-board-empty-lane="">
+                          <Text type="supporting" color="secondary">
+                            {EMPTY_LANE_HINTS[status]}
+                          </Text>
+                        </Stack>
+                      )}
                     </Stack>
                   </Section>
                 </Stack>
@@ -884,23 +891,22 @@ function BoardPage() {
         </>
       )}
 
-      <Drawer
+      <Dialog
         isOpen={panelOpen}
         onOpenChange={setPanelOpen}
         purpose="info"
-        label="Session preview"
+        aria-label="Session preview"
         width="29rem"
       >
         <Layout
           height="auto"
           header={
-            <DrawerHeader
+            <DialogHeader
               title={inspected?.title ?? "Session preview"}
               subtitle={
                 inspected === undefined ? project.name : `${project.key}-${inspected.number}`
               }
               onOpenChange={setPanelOpen}
-              hasDivider
             />
           }
         >
@@ -938,7 +944,7 @@ function BoardPage() {
             )}
           </LayoutContent>
         </Layout>
-      </Drawer>
+      </Dialog>
     </Stack>
   );
 }
@@ -1046,11 +1052,7 @@ function BoardCardContent({
       ? "stopping"
       : session?.status;
   const assignee = issue.assignee;
-  const hasLabels =
-    issue.priority !== "none" ||
-    state !== undefined ||
-    blockers.length > 0 ||
-    issue.labels.length > 0;
+  const hasLabels = state !== undefined || blockers.length > 0 || issue.labels.length > 0;
   // The assignee is always a human now, so a live session always shows its Agent.
   const workingAgent = session !== undefined && run !== undefined ? run : undefined;
   const hasAvatars = assignee !== null || workingAgent !== undefined;
@@ -1064,31 +1066,31 @@ function BoardCardContent({
       data-subtask-count={String(subtaskCount)}
       data-completed-subtask-count={String(doneCount)}
       elevation={isOverlay ? "high" : "none"}
-      padding={3}
+      padding={4}
     >
       <Stack gap={2}>
-        <Link
-          to="/issues/$issueId"
-          params={{ issueId: issue.id }}
-          weight="medium"
-          color="primary"
-          display="block"
-        >
-          <Stack gap={0.5}>
-            <Text type="code" color="secondary" data-issue-identifier={issue.identifier}>
+        <Stack direction="horizontal" gap={2} justify="between" vAlign="center">
+          <Stack direction="horizontal" gap={2} vAlign="center">
+            <StatusDot
+              variant={issue.needsInput ? "warning" : COLUMN_STATUS_DOTS[issue.status]}
+              label={`${issueStatusLabels[issue.status]} status`}
+            />
+            <Text type="supporting" color="secondary" data-issue-identifier={issue.identifier}>
               {issue.identifier}
             </Text>
-            <Text type="body" color="primary" display="block" weight="medium" maxLines={2}>
-              {issue.title}
-            </Text>
           </Stack>
+          {issue.priority !== "none" && <PriorityBadge priority={issue.priority} />}
+        </Stack>
+        <Link to="/issues/$issueId" params={{ issueId: issue.id }} color="primary" display="block">
+          <Text type="body" color="primary" display="block" maxLines={3}>
+            {issue.title}
+          </Text>
         </Link>
         {(hasLabels || hasAvatars) && (
-          <Stack direction="horizontal" gap={2} justify="between" vAlign="start">
+          <Stack direction="horizontal" gap={2} justify="between" vAlign="center">
             <StackItem size="fill">
               {hasLabels && (
                 <Stack direction="horizontal" gap={1} vAlign="center" wrap="wrap">
-                  {issue.priority !== "none" && <PriorityBadge priority={issue.priority} />}
                   {state !== undefined && (
                     <Token
                       label={state === "needs-input" ? "Needs input" : state}

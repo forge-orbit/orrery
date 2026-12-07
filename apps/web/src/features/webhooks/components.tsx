@@ -3,7 +3,7 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Code } from "@astryxdesign/core/Code";
-import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
@@ -597,27 +597,26 @@ export function WebhooksSection({
         </Stack>
       </Section>
 
-      <Drawer
+      <Dialog
         isOpen={formOpen}
         onOpenChange={(open) => {
           setFormOpen(open);
           if (!open) setEditingHook(null);
         }}
         purpose="form"
-        label={editingHook === null ? "Add webhook" : "Edit webhook"}
+        aria-label={editingHook === null ? "Add webhook" : "Edit webhook"}
         width="32rem"
       >
         <Layout
           height="auto"
           header={
-            <DrawerHeader
+            <DialogHeader
               title={editingHook === null ? "Add webhook" : "Edit webhook"}
               subtitle="Signed with HMAC-SHA256 over timestamp and metadata-only v1 JSON."
               onOpenChange={(open) => {
                 setFormOpen(open);
                 if (!open) setEditingHook(null);
               }}
-              hasDivider
             />
           }
         >
@@ -652,15 +651,15 @@ export function WebhooksSection({
             )}
           </LayoutContent>
         </Layout>
-      </Drawer>
+      </Dialog>
 
-      <Drawer
+      <Dialog
         isOpen={deliveriesHook !== null}
         onOpenChange={(open) => {
           if (!open) setDeliveriesHookId(null);
         }}
         purpose="info"
-        label="Webhook deliveries"
+        aria-label="Webhook deliveries"
         width="44rem"
       >
         {deliveriesHook !== null && (
@@ -672,7 +671,7 @@ export function WebhooksSection({
             sendingTest={busy?.id === deliveriesHook.id && busy.kind === "test"}
           />
         )}
-      </Drawer>
+      </Dialog>
 
       <AlertDialog
         isOpen={confirmRotate !== null}
@@ -917,20 +916,20 @@ function WebhookForm({
           )}
         </Stack>
 
-        <Stack direction="horizontal" gap={2}>
-          <Button
-            type="submit"
-            variant="primary"
-            label={initial === null ? "Create webhook" : "Save changes"}
-            isLoading={saving}
-            isDisabled={saving || url.trim() === ""}
-          />
+        <Stack direction="horizontal" justify="end" gap={2}>
           <Button
             type="button"
             variant="secondary"
             label="Cancel"
             isDisabled={saving}
             onClick={onCancel}
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            label={initial === null ? "Create webhook" : "Save changes"}
+            isLoading={saving}
+            isDisabled={saving || url.trim() === ""}
           />
         </Stack>
       </Stack>
@@ -958,13 +957,12 @@ function WebhookDeliveriesDrawer({
     <Layout
       height="auto"
       header={
-        <DrawerHeader
+        <DialogHeader
           title="Recent deliveries"
           subtitle={webhook.url}
           onOpenChange={(open) => {
             if (!open) onClose();
           }}
-          hasDivider
         />
       }
     >

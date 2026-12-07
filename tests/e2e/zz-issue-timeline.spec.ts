@@ -122,7 +122,7 @@ test("exposes issue-scoped activity with structured detail over REST", async () 
   }
 });
 
-test("renders one chronological timeline with grouped labels and quote reply", async ({
+test("renders the timeline newest first, comments apart, with grouped labels and quote reply", async ({
   browser,
 }) => {
   const projectId = await newProject();
@@ -174,8 +174,13 @@ test("renders one chronological timeline with grouped labels and quote reply", a
     const kinds = await timeline
       .locator(":scope > li")
       .evaluateAll((items) => items.map((item) => item.getAttribute("data-timeline-kind")));
-    expect(kinds).toEqual(["activity", "comment", "label_group", "activity", "comment"]);
-    await expect(timeline.locator('[data-timeline-kind="comment"] [data-comment-body]')).toHaveText(
+    // The design lists what happened newest first; comments have their own list below.
+    expect(kinds).toEqual(["activity", "label_group", "activity"]);
+    await expect(
+      timeline.locator(':scope > li[data-timeline-kind="activity"]').first(),
+    ).toHaveAttribute("data-activity-type", "issue_edited");
+    const comments = page.locator("[data-issue-comments]");
+    await expect(comments.locator('[data-timeline-kind="comment"] [data-comment-body]')).toHaveText(
       ["First comment for the timeline.", "Second comment for the timeline."],
     );
 

@@ -1,3 +1,5 @@
+import { Icon } from "@astryxdesign/core/Icon";
+import { Check } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import { Section } from "@astryxdesign/core/Section";
 import { Stack } from "@astryxdesign/core/Stack";
@@ -33,6 +35,7 @@ export const Route = createFileRoute("/notifications")({
   loader: ({ context, deps }) =>
     context.queryClient.ensureInfiniteQueryData(notificationsPageQuery(deps.unreadOnly)),
   component: NotificationsPage,
+  pendingComponent: NotificationsPending,
   errorComponent: ({ error }) => (
     <Stack gap={5}>
       <PageHeader title="Notifications" />
@@ -40,6 +43,17 @@ export const Route = createFileRoute("/notifications")({
     </Stack>
   ),
 });
+
+const COUNT_WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+
+function NotificationsPending() {
+  return (
+    <Stack gap={5}>
+      <PageHeader title="Notifications" />
+      <NotificationsLoadingState />
+    </Stack>
+  );
+}
 
 function NotificationsPage() {
   const { unreadOnly } = Route.useSearch();
@@ -114,8 +128,11 @@ function NotificationsPage() {
     <Stack gap={5} data-notifications-page="">
       <PageHeader
         title="Notifications"
-        subtitle="Handoffs, questions needing input, and expired work sessions across your projects."
-        badge={unreadCount > 0 ? `${unreadCount} unread` : undefined}
+        subtitle={
+          unreadCount === 0
+            ? "Nothing new. This is just so you know."
+            : `${COUNT_WORDS[unreadCount] ?? unreadCount} ${unreadCount === 1 ? "needs" : "need"} you. The rest is just so you know.`
+        }
         actions={
           <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
             <Stack
@@ -147,9 +164,9 @@ function NotificationsPage() {
               </Link>
             </Stack>
             <Button
-              label="Mark all read"
+              label="Mark all as read"
               variant="secondary"
-              size="sm"
+              icon={<Icon icon={Check} />}
               isDisabled={unreadCount === 0 || readAll.isPending}
               isLoading={readAll.isPending}
               onClick={() => void onMarkAll()}

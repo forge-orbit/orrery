@@ -19,6 +19,8 @@ test("removes the sidebar attribution and pins the mobile drawer footer", async 
   await expect(drawer).toBeVisible();
   const footer = drawer.locator("footer[data-sidebar-footer]");
   await expect(footer).toBeVisible();
+  // Appearance and Sign out live in the footer's Preferences pop-over.
+  await footer.getByRole("button", { name: "Preferences" }).click();
   await expect(footer.getByRole("radiogroup", { name: "Appearance" })).toBeVisible();
   await expect(footer).toContainText(ADMIN_EMAIL);
   await expect(footer.getByRole("button", { name: "Sign out" })).toBeVisible();

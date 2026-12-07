@@ -17,7 +17,7 @@ function InstallationHistoryPage() {
   const { data: events } = useSuspenseQuery(installationHistoryQuery);
 
   return (
-    <Stack gap={5}>
+    <Stack gap={5} data-detail-page="">
       <PageHeader
         breadcrumbs={[
           <Link key="home" to="/" color="secondary" weight="medium">

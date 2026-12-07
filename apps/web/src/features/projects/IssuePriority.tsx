@@ -4,9 +4,9 @@ import { Selector } from "@astryxdesign/core/Selector";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
-import { Token } from "@astryxdesign/core/Token";
 import { ISSUE_SORT_STEP, IssuePriority, type Issue, type IssueDetail } from "@orrery/contract";
 import { useQueryClient } from "@tanstack/react-query";
+import { Signal, SignalHigh, SignalLow, SignalMedium, SignalZero } from "lucide-react";
 import { useState } from "react";
 import { updateIssue } from "./commands.ts";
 import { issueActivityQuery, issueQuery, issuesQuery, projectActivityQuery } from "./queries.ts";
@@ -19,22 +19,22 @@ export const PRIORITY_LABELS: Record<IssuePriority, string> = {
   none: "None",
 };
 
-const PRIORITY_COLORS: Record<IssuePriority, "red" | "orange" | "yellow" | "blue" | "gray"> = {
-  urgent: "red",
-  high: "orange",
-  medium: "yellow",
-  low: "blue",
-  none: "gray",
-};
+const PRIORITY_BARS = {
+  urgent: Signal,
+  high: SignalHigh,
+  medium: SignalMedium,
+  low: SignalLow,
+  none: SignalZero,
+} as const;
 
 export function PriorityBadge({ priority }: { priority: IssuePriority }) {
   return (
-    <Token
-      data-issue-priority={priority}
-      label={PRIORITY_LABELS[priority]}
-      color={PRIORITY_COLORS[priority]}
-      size="sm"
-    />
+    <Stack as="span" direction="horizontal" gap={1} vAlign="center" data-issue-priority={priority}>
+      <Icon icon={PRIORITY_BARS[priority]} size="xsm" color="primary" />
+      <Text as="span" type="supporting" color="secondary">
+        {PRIORITY_LABELS[priority]}
+      </Text>
+    </Stack>
   );
 }
 
@@ -62,12 +62,15 @@ export function IssuePriorityControls({
   issues,
   projectId,
   compact = false,
+  inline = false,
   showReorder = true,
 }: {
   issue: Issue;
   issues: Issue[];
   projectId: string;
   compact?: boolean;
+  /** As a value in a label/value row: no visible label and a quiet control. */
+  inline?: boolean;
   showReorder?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -119,11 +122,11 @@ export function IssuePriorityControls({
     >
       <Selector
         label="Priority"
-        isLabelHidden={compact}
+        isLabelHidden={compact || inline}
         id={`issue-priority-${issue.id}`}
         data-issue-priority-select={issue.id}
         size="sm"
-        variant={compact ? "secondary" : "input"}
+        variant={inline ? "ghost" : compact ? "secondary" : "input"}
         width={compact ? "7.5rem" : "100%"}
         value={issue.priority}
         isDisabled={saving}

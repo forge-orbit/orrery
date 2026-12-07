@@ -1,7 +1,7 @@
 import { Avatar } from "@astryxdesign/core/Avatar";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
-import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
@@ -18,6 +18,7 @@ import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { Plus, UserPlus } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
+import { DialogActions } from "../lib/DialogActions.tsx";
 import { sessionQuery, setupStatusQuery } from "../features/accounts/index.ts";
 import {
   installationInvitationsQuery,
@@ -139,33 +140,36 @@ function Home() {
 
       <InstallationInvitations />
 
-      <Drawer
+      <Dialog
         isOpen={createOpen}
         onOpenChange={setCreateOpen}
         purpose="form"
-        label="Create a shared workspace"
+        aria-label="Create a shared workspace"
         width="26rem"
       >
         <Layout
           height="auto"
-          header={
-            <DrawerHeader
-              title="Create a shared workspace"
-              onOpenChange={setCreateOpen}
-              hasDivider
-            />
-          }
+          header={<DialogHeader title="Create a shared workspace" onOpenChange={setCreateOpen} />}
         >
           <LayoutContent>
-            <CreateWorkspaceForm onCreated={() => setCreateOpen(false)} />
+            <CreateWorkspaceForm
+              onCreated={() => setCreateOpen(false)}
+              onCancel={() => setCreateOpen(false)}
+            />
           </LayoutContent>
         </Layout>
-      </Drawer>
+      </Dialog>
     </Stack>
   );
 }
 
-function CreateWorkspaceForm({ onCreated }: { onCreated: () => void }) {
+function CreateWorkspaceForm({
+  onCreated,
+  onCancel,
+}: {
+  onCreated: () => void;
+  onCancel: () => void;
+}) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const toast = useToast();
@@ -211,7 +215,7 @@ function CreateWorkspaceForm({ onCreated }: { onCreated: () => void }) {
           width="100%"
         />
         {error !== undefined && <Banner status="error" role="alert" title={error} />}
-        <Stack direction="horizontal" hAlign="start">
+        <DialogActions onCancel={onCancel}>
           <Button
             type="submit"
             isDisabled={submitting}
@@ -219,7 +223,7 @@ function CreateWorkspaceForm({ onCreated }: { onCreated: () => void }) {
             label="Create workspace"
             variant="primary"
           />
-        </Stack>
+        </DialogActions>
       </FormLayout>
     </form>
   );
@@ -314,22 +318,16 @@ function InstallationInvitations() {
         />
       </Stack>
 
-      <Drawer
+      <Dialog
         isOpen={inviteOpen}
         onOpenChange={setInviteOpen}
         purpose="form"
-        label="Send installation invitation"
+        aria-label="Send installation invitation"
         width="26rem"
       >
         <Layout
           height="auto"
-          header={
-            <DrawerHeader
-              title="Invite someone to Orrery"
-              onOpenChange={setInviteOpen}
-              hasDivider
-            />
-          }
+          header={<DialogHeader title="Invite someone to Orrery" onOpenChange={setInviteOpen} />}
         >
           <LayoutContent>
             <form onSubmit={(event) => void onInvite(event)}>
@@ -349,18 +347,20 @@ function InstallationInvitations() {
                 {inviteError !== undefined && (
                   <Banner status="error" role="alert" title={inviteError} />
                 )}
-                <Button
-                  type="submit"
-                  isDisabled={inviting}
-                  isLoading={inviting}
-                  label="Send installation invitation"
-                  variant="primary"
-                />
+                <DialogActions onCancel={() => setInviteOpen(false)}>
+                  <Button
+                    type="submit"
+                    isDisabled={inviting}
+                    isLoading={inviting}
+                    label="Send installation invitation"
+                    variant="primary"
+                  />
+                </DialogActions>
               </Stack>
             </form>
           </LayoutContent>
         </Layout>
-      </Drawer>
+      </Dialog>
     </Section>
   );
 }

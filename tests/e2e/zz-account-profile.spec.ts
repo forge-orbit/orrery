@@ -32,6 +32,8 @@ test("updates display name from /account, switches light mode sidebar, and signs
   await expect(page.locator("#content").getByText("Profile saved.")).toBeVisible();
   await expect(page.getByRole("heading", { level: 1, name: "Account" })).toBeVisible();
 
+  // Appearance and Sign out live in the sidebar's Preferences pop-over.
+  await page.locator("[data-app-sidebar]").getByRole("button", { name: "Preferences" }).click();
   await page.locator("[data-app-sidebar]").getByRole("radio", { name: "Light" }).click();
   await expect(page.locator("[data-app-sidebar]")).not.toHaveCSS(
     "background-color",

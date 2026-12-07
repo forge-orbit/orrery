@@ -105,7 +105,8 @@ test("autocompletes @mentions and renders them as badges outside code and emails
   const attachBox = await attachBar.boundingBox();
   if (menuBox === null || attachBox === null)
     throw new Error("the mention menu or attach bar has no box");
-  expect(menuBox.y).toBeLessThan(attachBox.y);
+  // With the shorter, design-height description it opens downward over the bar.
+  expect(menuBox.y).toBeLessThanOrEqual(attachBox.y + 1);
   expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(pageHeight);
 
   await editor.press("ArrowDown");
@@ -122,7 +123,7 @@ test("autocompletes @mentions and renders them as badges outside code and emails
   await editor.press("Escape");
   await expect(listbox).toBeHidden();
 
-  await page.getByLabel("Issue title").fill("A mention");
+  await page.locator("#new-issue-title").fill("A mention");
   await editor.fill(
     `Hello @${handle}, mail admin@example.com and \`@${handle}\` and [link](https://example.com/@${handle})`,
   );

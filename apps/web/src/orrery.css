@@ -7,6 +7,144 @@
   --gutter: clamp(1rem, 3.5vw, 3.25rem);
 }
 
+/*
+ * No native scrollbar chrome anywhere: it reads as foreign and takes layout space.
+ * Areas still scroll by wheel, touch and keyboard. Layouts avoid sideways scrolling.
+ */
+* {
+  scrollbar-width: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+}
+
+/* App shell: a floating content sheet on the sidebar surface */
+@media (min-width: 48rem) {
+  [data-app-layout] {
+    background: var(--orrery-sidebar);
+  }
+
+  [data-app-layout] #astryx-app-shell-main {
+    block-size: calc(100% - 2 * var(--spacing-3));
+    margin-block: var(--spacing-3);
+    margin-inline-end: var(--spacing-3);
+    border-radius: var(--radius-page);
+    background: var(--orrery-surface);
+    box-shadow:
+      0 1px 3px rgb(16 24 40 / 5%),
+      0 24px 64px -8px rgb(16 24 40 / 9%);
+  }
+}
+
+/* Page titles */
+[data-page-header] h1 {
+  font-size: 1.875rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+/* Tabs wrap onto a second line on narrow screens instead of sliding sideways */
+@media (max-width: 40rem) {
+  [data-app-layout] [role="tablist"] {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+}
+
+/* Section titles sit quietly under the page title */
+[data-app-layout] h2 {
+  font-size: 1rem;
+  line-height: 1.4;
+}
+
+/* Cards side by side, one per row when narrow */
+[data-card-grid] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  align-items: stretch;
+  gap: var(--spacing-4);
+}
+
+/* Short form fields share a row */
+[data-field-grid] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  align-items: start;
+  gap: var(--spacing-4);
+}
+
+[data-muted-well] {
+  border-radius: var(--orrery-radius);
+  background: var(--orrery-recessed);
+}
+
+[data-focus-agent] {
+  color: var(--orrery-attention-text);
+}
+
+/*
+ * Page frame, measured from the design at 1440px (sheet 1188px wide):
+ * content starts 48px below the sheet top and never closer than 56px to its sides.
+ * Three column widths, always centred:
+ *   reading 760px (My work, Inbox, Notifications, New issue, Settings),
+ *   detail 960px (Issue, Live session, Knowledge),
+ *   wide = the whole frame (Board, Review queue).
+ * Widths are a share of the frame, so side margins keep the same proportion at every
+ * window size and nothing jumps while resizing; caps stop lines growing too long.
+ */
+:root {
+  --page-top: clamp(1.25rem, 3.4vw, 3rem);
+  --page-side: clamp(1rem, 3.9vw, 3.5rem);
+  --page-reading: min(100%, clamp(47.5rem, 70.63%, 72rem));
+  --page-detail: min(100%, clamp(60rem, 89.22%, 90rem));
+}
+
+[data-app-content] {
+  inline-size: 100%;
+  margin-inline: auto;
+  padding: var(--page-top) var(--page-side) 3rem;
+}
+
+[data-app-content] > * {
+  inline-size: var(--page-reading);
+  margin-inline: auto;
+}
+
+[data-app-content] > :is([data-detail-page]) {
+  inline-size: var(--page-detail);
+}
+
+[data-app-content] > :is([data-board-page], [data-wide-page]) {
+  inline-size: 100%;
+}
+
+/*
+ * Issue and Live session use the full-height Layout, which pads each region by 32px.
+ * The rest of the page frame goes around it, so titles land exactly where the
+ * other pages put them, and the 960px detail column keeps the same share of the sheet.
+ */
+[data-detail-layout] {
+  --detail-layout-width: min(100%, calc(clamp(60rem, (100% - 4rem) * 0.8922, 90rem) + 4rem));
+
+  padding-block-start: max(0px, var(--page-top) - 2rem);
+  padding-inline: max(0px, var(--page-side) - 2rem);
+}
+
+/* Back links sit in the space above the title, so every title starts at the same height */
+@media (min-width: 64rem) {
+  header[data-page-header] {
+    position: relative;
+  }
+
+  header[data-page-header] > nav[aria-label="Breadcrumb"] {
+    position: absolute;
+    inset-block-end: calc(100% + var(--spacing-1));
+    inset-inline-start: 0;
+  }
+}
+
 @layer orrery-base {
   *,
   *::before,
@@ -44,6 +182,7 @@
 
   pre {
     overflow: auto;
+    white-space: pre-wrap;
   }
 
   ul,
@@ -131,11 +270,201 @@ dialog[data-app-sidebar] nav > * {
 
 /* Board & markdown */
 [data-board] {
+  /* Four columns at the design width, all six once they fit; the rest is a swipe away */
   display: grid;
-  grid-template-columns: repeat(6, minmax(17.5rem, 1fr));
-  gap: 0.75rem;
+  grid-auto-flow: column;
+  grid-auto-columns: max(14rem, calc((100% - 3 * var(--spacing-4)) / 4));
+  align-items: start;
+  gap: var(--spacing-4);
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   padding: 0.15rem 0.1rem 1rem;
+}
+
+@media (min-width: 109rem) {
+  [data-board] {
+    grid-auto-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 40rem) {
+  [data-board] {
+    grid-auto-flow: row;
+    grid-auto-columns: auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The event sentence is the column people read; the others only label it */
+@media (min-width: 48rem) {
+  table:has([data-event-id]) th:first-child {
+    width: 55%;
+  }
+}
+
+/* Sidebar as drawn: 240px, a dark workspace mark, a white search field, amber counts */
+@media (min-width: 48rem) {
+  [data-app-sidebar] {
+    inline-size: 15rem;
+  }
+}
+
+[data-workspace-mark] {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  margin-inline-start: 0.5rem;
+  border-radius: 6px;
+  background: var(--orrery-text);
+}
+
+button[data-sidebar-search] {
+  justify-content: flex-start;
+  inline-size: 100%;
+  background: var(--color-background-surface);
+  border: 1px solid var(--orrery-border);
+  color: var(--orrery-muted);
+  font-weight: 400;
+}
+
+[data-nav-count] {
+  color: var(--orrery-attention-text);
+}
+
+[data-project-links] {
+  padding-inline-start: 0.75rem;
+}
+
+/* Review queue: the list on the left, the work being checked on the right */
+[data-review-columns] {
+  display: grid;
+  grid-template-columns: minmax(0, 19rem) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--spacing-6);
+}
+
+@media (max-width: 64rem) {
+  [data-review-columns] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+[data-review-group="mine"] {
+  color: var(--orrery-attention-text);
+}
+
+[data-review-group="others"] {
+  color: var(--orrery-muted);
+}
+
+/* Board filters as one segmented control: a recessed track, the chosen one raised */
+[data-board-filters] {
+  padding: 0.125rem;
+  border: 1px solid var(--orrery-border);
+  border-radius: var(--orrery-radius);
+  background: var(--orrery-recessed);
+}
+
+[data-board-filters] > button {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-board-filters] > button[aria-pressed="true"] {
+  border-color: var(--orrery-border);
+  background: var(--color-background-surface);
+}
+
+/* Row glyphs from the design: a ring for finished work, an amber dot for a question */
+[data-row-glyph] {
+  flex: none;
+  inline-size: 0.625rem;
+  block-size: 0.625rem;
+  border-radius: 50%;
+}
+
+[data-row-glyph="review"] {
+  border: 1.5px solid var(--color-text-primary);
+}
+
+[data-row-glyph="done"] {
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  margin-inline: 0.0625rem;
+  background: var(--orrery-success);
+}
+
+/* Resolved questions sit together in one recessed well, a hairline between rows */
+[data-resolved-list] {
+  padding-block: var(--spacing-1);
+  border-radius: var(--orrery-radius);
+  background: var(--orrery-recessed);
+}
+
+[data-resolved-list] > li + li {
+  border-block-start: 1px solid var(--orrery-border);
+}
+
+[data-row-glyph="question"] {
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  margin-inline: 0.0625rem;
+  background: var(--orrery-attention-line);
+}
+
+/* Issue detail: subtasks as dot rows with hairlines, like the design */
+[data-row-glyph="open"] {
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  margin-inline: 0.0625rem;
+  border: 1.5px solid var(--color-text-secondary);
+}
+
+[data-row-glyph="cancelled"] {
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  margin-inline: 0.0625rem;
+  background: var(--color-text-secondary);
+  opacity: 0.5;
+}
+
+[data-subtask-list] > li {
+  border-block-end: 1px solid var(--orrery-border);
+}
+
+/* Label and value rows in the Properties and Session cards */
+[data-property-row] {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--spacing-3);
+  min-block-size: 1.875rem;
+}
+
+[data-property-row] > * {
+  min-inline-size: 0;
+}
+
+[data-issue-assignee] {
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+
+[data-property-row] button {
+  max-inline-size: 100%;
+}
+
+/* Timeline rows: a fixed time column, then what happened */
+[data-issue-timeline] > li {
+  display: grid;
+  grid-template-columns: 3.75rem minmax(0, 1fr);
+  align-items: baseline;
+}
+
+[data-all-clear],
+[data-board-empty-lane] {
+  border: 1px dashed var(--orrery-border);
+  border-radius: var(--orrery-panel-radius);
 }
 
 [data-board][data-dragging-active="true"] {
@@ -235,8 +564,15 @@ dialog[data-app-sidebar] nav > * {
   }
 }
 
+[data-markdown] :where(pre) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 [data-markdown] :where(table) {
   inline-size: 100%;
+  table-layout: fixed;
+  overflow-wrap: anywhere;
   border-collapse: collapse;
   font-size: 0.8125rem;
 }

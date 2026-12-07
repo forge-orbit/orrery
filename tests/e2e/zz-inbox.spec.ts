@@ -208,7 +208,7 @@ test("emails the agent owner, refuses agent answerers and lets a human answer", 
     const card = page.locator(`li[data-question-id="${questionId}"]`);
     await expect(card).toContainText(questionText);
     await card.getByRole("textbox", { name: "Answer" }).fill("Use the v2 endpoint");
-    await card.getByRole("button", { name: "Answer question" }).click();
+    await card.getByRole("button", { name: "Send answer" }).click();
     await expect(card.locator("[data-question-status]")).toHaveText(/answered/i);
     await expect(card.locator("[data-question-answer]")).toContainText("Use the v2 endpoint");
   } finally {

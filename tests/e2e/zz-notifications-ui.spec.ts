@@ -236,7 +236,7 @@ test("sidebar badge, notification rows, mark-read, and mark-all-read", async ({ 
     await expect(needsInputRow).toHaveAttribute("data-unread", "false");
     await expect(handoffRow).toHaveAttribute("data-unread", "true");
 
-    const markAll = page.getByRole("button", { name: "Mark all read" });
+    const markAll = page.getByRole("button", { name: "Mark all as read" });
     await expect(markAll).toBeEnabled();
     await markAll.click();
     await expect(handoffRow).toHaveAttribute("data-unread", "false", { timeout: 15_000 });

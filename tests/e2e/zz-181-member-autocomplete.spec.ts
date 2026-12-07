@@ -188,9 +188,7 @@ test("assignee pickers and board filters offer Humans only, never Agents", async
   await signInPage(page, ADMIN_EMAIL, ADMIN_PASSWORD);
   await page.goto(`/issues/${issueId}`);
   await page.getByRole("combobox", { name: "Assignee" }).click();
-  await expect(
-    page.getByRole("option", { name: `Human · ${OWNER_EMAIL}`, exact: true }),
-  ).toHaveCount(1);
+  await expect(page.getByRole("option", { name: OWNER_EMAIL, exact: true })).toHaveCount(1);
   await expect(page.getByRole("option", { name: /^Agent · / })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
@@ -222,7 +220,7 @@ test("delegation on another Human's issue is disabled with an explanation", asyn
 
   await signInPage(page, ADMIN_EMAIL, ADMIN_PASSWORD);
   await page.goto(`/issues/${issueId}`);
-  await expect(page.getByRole("heading", { name: "Delegate to Runner" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delegate", exact: true })).toBeVisible();
   await expect(page.locator("[data-delegate-trigger]")).toBeDisabled();
   await expect(
     page.getByText(/that human can delegate it\. Reassign the issue to delegate it yourself\./),

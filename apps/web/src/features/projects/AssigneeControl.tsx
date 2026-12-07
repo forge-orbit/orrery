@@ -20,10 +20,13 @@ export function AssigneeControl({
   issue,
   candidates,
   canContribute,
+  inline = false,
 }: {
   issue: Issue;
   candidates: readonly AssigneeCandidate[];
   canContribute: boolean;
+  /** As a value in a label/value row: no visible label, a quiet control, names only. */
+  inline?: boolean;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -75,6 +78,15 @@ export function AssigneeControl({
     );
 
   if (!canContribute) {
+    if (inline) {
+      return (
+        assigneeIdentity ?? (
+          <Text type="body" color="secondary">
+            Unassigned
+          </Text>
+        )
+      );
+    }
     return (
       <Stack gap={0.5}>
         <Text type="supporting" weight="semibold" color="secondary">
@@ -93,6 +105,8 @@ export function AssigneeControl({
     <Stack gap={1.5}>
       <Selector
         label="Assignee"
+        isLabelHidden={inline}
+        variant={inline ? "ghost" : "input"}
         id={`assignee-${issue.id}`}
         size="sm"
         width="100%"
@@ -103,14 +117,14 @@ export function AssigneeControl({
           { value: "", label: "Unassigned" },
           ...candidates.map((candidate) => ({
             value: candidate.value,
-            label: candidate.label,
+            label: inline ? candidate.label.replace(/^Human · /, "") : candidate.label,
           })),
           ...(issue.assignee !== null && !candidates.some((c) => c.value === value)
             ? [{ value, label: currentLabel(issue) }]
             : []),
         ]}
       />
-      {assigneeIdentity}
+      {!inline && assigneeIdentity}
       {error !== undefined && <Banner status="error" role="alert" title={error} />}
     </Stack>
   );

@@ -108,7 +108,8 @@ test("board, badges, labels, subtasks, trash and restore work in the browser", a
     .click();
   await expect(page.locator("[data-issue-identifier]").first()).toHaveText(identifier);
 
-  await page.getByRole("button", { name: "Close issue" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Close issue" }).click();
   await expect(page.locator("[data-open-subtask-warning]")).toContainText("1 open subtask");
   await expect(page.locator("[data-issue-status]").first()).toHaveAttribute(
     "data-issue-status",
@@ -119,7 +120,8 @@ test("board, badges, labels, subtasks, trash and restore work in the browser", a
     "data-issue-status",
     "done",
   );
-  await page.getByRole("button", { name: "Reopen issue" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Reopen issue" }).click();
   await expect(page.locator("[data-issue-status]").first()).toHaveAttribute(
     "data-issue-status",
     "todo",

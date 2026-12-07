@@ -1,13 +1,9 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
-import { Divider } from "@astryxdesign/core/Divider";
 import { Heading } from "@astryxdesign/core/Heading";
-import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
-import { Token } from "@astryxdesign/core/Token";
 import { type Issue, type IssueDetail } from "@orrery/contract";
 import { useQueryClient } from "@tanstack/react-query";
 import type { FormEvent } from "react";
@@ -73,7 +69,6 @@ export function Subtasks({
 
   return (
     <Stack gap={4} data-subtasks-section="">
-      <Divider />
       <Stack gap={3}>
         {isSubtask && (
           <Heading level={2} color="inherit">
@@ -95,77 +90,68 @@ export function Subtasks({
           )
         ) : (
           <>
-            <Stack direction="horizontal" justify="between" vAlign="center" gap={2} wrap="wrap">
+            <Stack direction="horizontal" vAlign="center" gap={1.5} wrap="wrap">
               <Heading level={2} color="inherit">
                 Subtasks
               </Heading>
-              <Token
-                label={`${completed} of ${subtasks.length} complete`}
-                color={subtasks.length > 0 && completed === subtasks.length ? "green" : "gray"}
-                size="sm"
-                data-subtask-count={String(subtasks.length)}
-                data-completed-subtask-count={String(completed)}
-              />
+              {subtasks.length > 0 && (
+                <Text
+                  as="span"
+                  type="body"
+                  weight="medium"
+                  color="primary"
+                  data-subtask-count={String(subtasks.length)}
+                  data-completed-subtask-count={String(completed)}
+                >
+                  · {completed} of {subtasks.length}
+                </Text>
+              )}
             </Stack>
-            {subtasks.length > 0 && (
-              <ProgressBar
-                label="Subtask progress"
-                isLabelHidden
-                value={(completed / subtasks.length) * 100}
-                variant="success"
-              />
-            )}
             {subtasks.length === 0 ? (
               <Text as="p" display="block" type="supporting" color="secondary">
                 No subtasks yet.
               </Text>
             ) : (
-              <Stack as="ul" gap={2}>
-                {subtasks.map((subtask) => (
-                  <Stack
-                    as="li"
-                    key={subtask.id}
-                    data-subtask-id={subtask.id}
-                    data-subtask-status={subtask.status}
-                  >
-                    <Card variant="muted" padding={2}>
+              <Stack as="ul" data-subtask-list="">
+                {subtasks.map((subtask) => {
+                  // The dot says done or open; say any other state in words.
+                  const showStatus =
+                    subtask.status !== "done" &&
+                    subtask.status !== "todo" &&
+                    subtask.status !== "backlog";
+                  return (
+                    <Stack
+                      as="li"
+                      key={subtask.id}
+                      direction="horizontal"
+                      gap={3}
+                      vAlign="center"
+                      paddingBlock={2}
+                      paddingInline={1}
+                      data-subtask-id={subtask.id}
+                      data-subtask-status={subtask.status}
+                    >
                       <Stack
-                        direction="horizontal"
-                        justify="between"
-                        vAlign="center"
-                        gap={2}
-                        wrap="wrap"
-                      >
-                        <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-                          <Text as="span" type="code" color="secondary">
-                            {subtask.identifier}
-                          </Text>
-                          <Link
-                            to="/issues/$issueId"
-                            params={{ issueId: subtask.id }}
-                            color="primary"
-                            weight="medium"
-                          >
-                            {subtask.title}
-                          </Link>
-                        </Stack>
-                        <Token
-                          label={issueStatusLabels[subtask.status]}
-                          color={
-                            subtask.status === "done"
-                              ? "green"
-                              : subtask.status === "cancelled"
-                                ? "red"
-                                : subtask.status === "in_progress"
-                                  ? "orange"
-                                  : "gray"
-                          }
-                          size="sm"
-                        />
-                      </Stack>
-                    </Card>
-                  </Stack>
-                ))}
+                        as="span"
+                        data-row-glyph={
+                          subtask.status === "done"
+                            ? "done"
+                            : subtask.status === "cancelled"
+                              ? "cancelled"
+                              : "open"
+                        }
+                      />
+                      <Link to="/issues/$issueId" params={{ issueId: subtask.id }} color="primary">
+                        {subtask.title}
+                      </Link>
+                      {showStatus && (
+                        <Text as="span" type="supporting" color="secondary">
+                          {issueStatusLabels[subtask.status]}
+                        </Text>
+                      )}
+                    </Stack>
+                  );
+                })}
               </Stack>
             )}
             {canContribute && (

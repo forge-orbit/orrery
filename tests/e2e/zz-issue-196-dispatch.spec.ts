@@ -164,7 +164,7 @@ test("the issue page delegates a self-assigned issue to an owned Runner and keep
   try {
     await signIn(page);
     await page.goto(`/issues/${issueId}`);
-    await expect(page.getByRole("heading", { name: "Delegate to Runner" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Delegate", exact: true })).toBeVisible();
     // Your own issue stays delegatable: the human assignee is not a blocker.
     await expect(page.locator("[data-delegate-trigger]")).toBeEnabled();
     await page.locator("[data-delegate-trigger]").click();

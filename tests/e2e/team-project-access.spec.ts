@@ -332,6 +332,10 @@ test("grants access in the browser and shows Read without mutation controls", as
     const firstIssue = colleaguePage.locator("[data-issue-id] a").first();
     await firstIssue.click();
     await expect(colleaguePage.getByRole("button", { name: "Close issue" })).toHaveCount(0);
+    await colleaguePage.getByRole("button", { name: "More actions" }).click();
+    await expect(colleaguePage.getByRole("menuitem", { name: "Copy link" })).toBeVisible();
+    await expect(colleaguePage.getByRole("menuitem", { name: "Close issue" })).toHaveCount(0);
+    await colleaguePage.keyboard.press("Escape");
     await expect(colleaguePage.getByRole("button", { name: "Save issue" })).toHaveCount(0);
     await expect(colleaguePage.getByRole("button", { name: "Add comment" })).toHaveCount(0);
   } finally {

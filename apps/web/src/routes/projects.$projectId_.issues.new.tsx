@@ -1,12 +1,8 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
-import { Divider } from "@astryxdesign/core/Divider";
-import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
-import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Link as AstryxLink } from "@astryxdesign/core/Link";
-import { Layout, LayoutPanel } from "@astryxdesign/core/Layout";
 import { MultiSelector } from "@astryxdesign/core/MultiSelector";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Stack } from "@astryxdesign/core/Stack";
@@ -19,7 +15,7 @@ import {
 } from "@orrery/contract";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Plus } from "lucide-react";
+import { Check } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
 import {
@@ -40,7 +36,6 @@ import {
 } from "../features/projects/index.ts";
 import { workspaceMembersQuery, workspaceQuery } from "../features/workspaces/index.ts";
 import { TextField } from "../lib/fields.tsx";
-import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 
 const STATUSES: IssueStatus[] = ["backlog", "todo", "in_progress", "review", "done", "cancelled"];
@@ -103,7 +98,6 @@ function NewIssuePage() {
   const [createMore, setCreateMore] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string>();
-  const isNarrow = useMediaQuery("(max-width: 62rem)");
 
   // Only workspace humans with project access can be assigned; an assignee is
   // never an Agent.
@@ -183,136 +177,84 @@ function NewIssuePage() {
     }
   }
 
-  const main = (
-    <form data-new-issue-form="" onSubmit={(event) => void handleSubmit(event)}>
-      <Stack gap={3} width="100%">
-        <TextField
-          label="Issue title"
-          id="new-issue-title"
-          htmlName="title"
-          value={title}
-          onChange={setTitle}
-          required
-          maxLength={200}
-          width="100%"
-        />
-        <Stack data-new-issue-body="" gap={1.5} width="100%">
-          <IssueMentionTextArea
-            label="Description"
-            id="new-issue-body"
-            htmlName="body"
-            value={body}
-            onChange={setBody}
-            rows={15}
-            issues={issues}
-            projectId={projectId}
-          />
-        </Stack>
-        {error !== undefined && <Banner status="error" role="alert" title={error} />}
-        <Stack direction="horizontal" hAlign="start" gap={2}>
-          <Button
-            type="submit"
-            label="Create issue"
-            icon={<Icon icon={Plus} />}
-            variant="primary"
-            isDisabled={submitting || !canContribute}
-            isLoading={submitting}
-          />
-          <Button
-            type="button"
-            label="Cancel"
-            variant="secondary"
-            onClick={() => void navigate({ to: "/projects/$projectId", params: { projectId } })}
-          />
-        </Stack>
-      </Stack>
-    </form>
-  );
-
   const rail = (
     <Stack gap={3} width="100%">
-      <Heading level={2} accessibilityLevel={3}>
-        Triage
-      </Heading>
-      <Selector
-        label="Status"
-        id="new-issue-status"
-        data-new-issue-status=""
-        size="sm"
-        width="100%"
-        value={status}
-        onChange={(value) => {
-          const next = IssueStatus.safeParse(value);
-          if (next.success) setStatus(next.data);
-        }}
-        options={STATUSES.map((option) => ({
-          value: option,
-          label: issueStatusLabels[option],
-        }))}
-      />
-      <Selector
-        label="Priority"
-        id="new-issue-priority"
-        size="sm"
-        width="100%"
-        value={priority}
-        onChange={(value) => {
-          const next = IssuePriority.safeParse(value);
-          if (next.success) setPriority(next.data);
-        }}
-        options={IssuePriority.options.map((option) => ({
-          value: option,
-          label: PRIORITY_LABELS[option],
-        }))}
-      />
-      <Selector
-        label="Assignee"
-        id="new-issue-assignee"
-        size="sm"
-        width="100%"
-        value={assigneeValue}
-        onChange={setAssigneeValue}
-        options={[
-          { value: "", label: "Unassigned" },
-          ...candidates.map((candidate) => ({
-            value: candidate.value,
-            label: candidate.label,
-          })),
-        ]}
-      />
-      <MultiSelector
-        label="Labels"
-        id="new-issue-labels"
-        size="sm"
-        width="100%"
-        triggerDisplay="labels"
-        value={labelIds}
-        onChange={setLabelIds}
-        options={labels.map((label) => ({ value: label.id, label: label.name }))}
-        placeholder="No labels"
-      />
-      <Selector
-        label="Parent issue"
-        id="new-issue-parent"
-        size="sm"
-        width="100%"
-        value={parentIssueId}
-        onChange={(value) => setParentIssueId(value ?? "")}
-        hasClear
-        placeholder="No parent"
-        options={[
-          { value: "", label: "No parent" },
-          ...issues
-            .filter((issue) => issue.parentIssueId === null)
-            .map((issue) => ({
-              value: issue.id,
-              label: `${issue.identifier} ${issue.title}`,
+      <Stack data-field-grid="" width="100%">
+        <Selector
+          label="Status"
+          id="new-issue-status"
+          data-new-issue-status=""
+          width="100%"
+          value={status}
+          onChange={(value) => {
+            const next = IssueStatus.safeParse(value);
+            if (next.success) setStatus(next.data);
+          }}
+          options={STATUSES.map((option) => ({
+            value: option,
+            label: issueStatusLabels[option],
+          }))}
+        />
+        <Selector
+          label="Priority"
+          id="new-issue-priority"
+          width="100%"
+          value={priority}
+          onChange={(value) => {
+            const next = IssuePriority.safeParse(value);
+            if (next.success) setPriority(next.data);
+          }}
+          options={IssuePriority.options.map((option) => ({
+            value: option,
+            label: PRIORITY_LABELS[option],
+          }))}
+        />
+        <MultiSelector
+          label="Labels"
+          id="new-issue-labels"
+          width="100%"
+          triggerDisplay="labels"
+          value={labelIds}
+          onChange={setLabelIds}
+          options={labels.map((label) => ({ value: label.id, label: label.name }))}
+          placeholder="Add a label"
+        />
+        <Selector
+          label="Assignee"
+          id="new-issue-assignee"
+          width="100%"
+          value={assigneeValue}
+          onChange={setAssigneeValue}
+          options={[
+            { value: "", label: "Unassigned" },
+            ...candidates.map((candidate) => ({
+              value: candidate.value,
+              label: candidate.label,
             })),
-          ...(parentIssueId !== "" && !issues.some((issue) => issue.id === parentIssueId)
-            ? [{ value: parentIssueId, label: parentIssueId }]
-            : []),
-        ]}
-      />
+          ]}
+        />
+        <Selector
+          label="Parent issue"
+          id="new-issue-parent"
+          width="100%"
+          value={parentIssueId}
+          onChange={(value) => setParentIssueId(value ?? "")}
+          hasClear
+          placeholder="No parent"
+          options={[
+            { value: "", label: "No parent" },
+            ...issues
+              .filter((issue) => issue.parentIssueId === null)
+              .map((issue) => ({
+                value: issue.id,
+                label: `${issue.identifier} ${issue.title}`,
+              })),
+            ...(parentIssueId !== "" && !issues.some((issue) => issue.id === parentIssueId)
+              ? [{ value: parentIssueId, label: parentIssueId }]
+              : []),
+          ]}
+        />
+      </Stack>
       <CheckboxInput
         label="Create more"
         description="Keep this page open and clear the title and description after each issue."
@@ -329,47 +271,59 @@ function NewIssuePage() {
     </Stack>
   );
 
+  const main = (
+    <form id="new-issue-form" data-new-issue-form="" onSubmit={(event) => void handleSubmit(event)}>
+      <Stack gap={4} width="100%">
+        <TextField
+          label="Title"
+          placeholder="Short, specific title"
+          id="new-issue-title"
+          htmlName="title"
+          value={title}
+          onChange={setTitle}
+          required
+          maxLength={200}
+          width="100%"
+        />
+        <Stack data-new-issue-body="" gap={1.5} width="100%">
+          <IssueMentionTextArea
+            label="Description"
+            placeholder="What should be true when this is done? Agents read this, so be explicit."
+            id="new-issue-body"
+            htmlName="body"
+            value={body}
+            onChange={setBody}
+            rows={8}
+            issues={issues}
+            projectId={projectId}
+          />
+        </Stack>
+        {rail}
+        {error !== undefined && <Banner status="error" role="alert" title={error} />}
+      </Stack>
+    </form>
+  );
+
   return (
     <Stack gap={4} data-new-issue-page="">
       <PageHeader
-        breadcrumbs={[
-          <Link
-            key="project"
-            to="/projects/$projectId"
-            params={{ projectId }}
-            color="secondary"
-            weight="medium"
-          >
-            Back to {project.name}
-          </Link>,
-        ]}
         title="New issue"
-        badge={project.key}
+        subtitle="Short and specific works best. Agents read this."
+        actions={
+          canContribute ? (
+            <Button
+              type="submit"
+              form="new-issue-form"
+              label="Create issue"
+              icon={<Icon icon={Check} />}
+              variant="primary"
+              isDisabled={submitting}
+              isLoading={submitting}
+            />
+          ) : undefined
+        }
       />
-      {isNarrow ? (
-        <Stack gap={4}>
-          {main}
-          <Divider />
-          {rail}
-        </Stack>
-      ) : (
-        <Layout
-          height="auto"
-          padding={0}
-          content={<Stack paddingInlineEnd={6}>{main}</Stack>}
-          end={
-            <LayoutPanel
-              width={320}
-              padding={0}
-              isScrollable={false}
-              role="complementary"
-              label="Issue triage"
-            >
-              <Stack paddingInlineStart={6}>{rail}</Stack>
-            </LayoutPanel>
-          }
-        />
-      )}
+      {main}
     </Stack>
   );
 }

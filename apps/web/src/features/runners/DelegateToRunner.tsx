@@ -145,6 +145,7 @@ export function DelegateToRunner({
   agents,
   assignee,
   canDelegate = true,
+  trigger = "section",
 }: {
   issueId: string;
   workspaceId: string;
@@ -154,6 +155,9 @@ export function DelegateToRunner({
   assignee: IssueAssignee;
   /** Readers see Recent dispatches but never the owner-only delegation form. */
   canDelegate?: boolean;
+  /** "button": a single primary "Delegate" button for a page header, as the design draws it. */
+  /** "dispatches": only the Recent dispatches list, for a session card beside a header button. */
+  trigger?: "section" | "button" | "dispatches";
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -459,7 +463,22 @@ export function DelegateToRunner({
 
   return (
     <Stack gap={2}>
-      {canDelegate && (
+      {canDelegate && trigger === "button" && (
+        <Button
+          type="button"
+          variant="primary"
+          label="Delegate"
+          data-delegate-trigger=""
+          isDisabled={assignedToAnotherHuman}
+          {...(assignedToAnotherHuman
+            ? {
+                tooltip: `Assigned to ${assignee?.displayName ?? "another human"}; that human can delegate it.`,
+              }
+            : {})}
+          onClick={openDialog}
+        />
+      )}
+      {canDelegate && trigger === "section" && (
         <>
           <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
             <Heading level={3} color="inherit">
@@ -484,7 +503,12 @@ export function DelegateToRunner({
           )}
         </>
       )}
-      {canDelegate && (
+      {canDelegate && trigger === "dispatches" && assignedToAnotherHuman && (
+        <Text type="supporting" color="secondary">
+          {`This issue is assigned to ${assignee?.displayName ?? "another human"}; that human can delegate it. Reassign the issue to delegate it yourself.`}
+        </Text>
+      )}
+      {canDelegate && trigger !== "dispatches" && (
         <Dialog
           isOpen={isOpen}
           onOpenChange={(open) => {
@@ -669,7 +693,7 @@ export function DelegateToRunner({
           />
         </Dialog>
       )}
-      {(dispatchList?.dispatches.length ?? 0) > 0 && (
+      {trigger !== "button" && (dispatchList?.dispatches.length ?? 0) > 0 && (
         <Stack gap={1.5}>
           <Text type="supporting" weight="semibold">
             Recent dispatches

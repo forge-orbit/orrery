@@ -1,9 +1,12 @@
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import type { MyWorkResponse } from "@orrery/contract";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { sessionQuery } from "../features/accounts/index.ts";
 import { MyWorkErrorState, MyWorkSections, myWorkQuery } from "../features/my-work/index.ts";
+import { NewIssueButton } from "../features/shell/index.ts";
+import { LoadingRows } from "../lib/LoadingRows.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 
 export const Route = createFileRoute("/my-work")({
@@ -22,12 +25,26 @@ export const Route = createFileRoute("/my-work")({
 function MyWorkLoadingState() {
   return (
     <Stack gap={5} data-my-work-loading="">
-      <PageHeader title="My work" />
-      <Text as="p" display="block" type="supporting" role="status">
-        Loading your work…
-      </Text>
+      <PageHeader
+        title="My work"
+        subtitle={<Text role="status">Checking in with your agents…</Text>}
+      />
+      <LoadingRows />
     </Stack>
   );
+}
+
+const WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+const say = (count: number) => WORDS[count] ?? String(count);
+
+function summary({ needsInputQuestions, activeAgentSessions, assignedIssues }: MyWorkResponse) {
+  const waiting =
+    needsInputQuestions.length + assignedIssues.filter((issue) => issue.status === "review").length;
+  const agents = activeAgentSessions.length;
+  if (waiting === 0) return "All clear. Nothing needs you right now.";
+  const need = `${say(waiting)} ${waiting === 1 ? "thing needs" : "things need"} you.`;
+  if (agents === 0) return need;
+  return `${need} ${say(agents)} ${agents === 1 ? "agent is" : "agents are"} hard at work.`;
 }
 
 function MyWorkPage() {
@@ -41,10 +58,7 @@ function MyWorkPage() {
 
   return (
     <Stack gap={5} data-my-work-page="">
-      <PageHeader
-        title="My work"
-        subtitle="Your assignments, live agent sessions, and questions across all your workspaces."
-      />
+      <PageHeader title="My work" subtitle={summary(work.data)} actions={<NewIssueButton />} />
       <MyWorkSections work={work.data} />
     </Stack>
   );

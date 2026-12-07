@@ -3,7 +3,7 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Code } from "@astryxdesign/core/Code";
-import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
@@ -35,6 +35,7 @@ import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-quer
 import { KeyRound, Plus } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
+import { DialogActions } from "../../lib/DialogActions.tsx";
 import { ApiProblemError } from "../../lib/api.ts";
 import { TextField } from "../../lib/fields.tsx";
 import { HarnessBadge } from "../../lib/harness.tsx";
@@ -586,20 +587,21 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
         </Stack>
       </Section>
 
-      <Drawer
+      <Dialog
         isOpen={registerOpen}
         onOpenChange={setRegisterOpen}
         purpose="form"
-        label="Register agent"
+        aria-label="Register agent"
         width="26rem"
       >
         <Layout
           height="auto"
-          header={<DrawerHeader title="Register agent" onOpenChange={setRegisterOpen} hasDivider />}
+          header={<DialogHeader title="Register agent" onOpenChange={setRegisterOpen} />}
         >
           <LayoutContent>
             {registerOpen && (
               <RegisterAgentForm
+                onCancel={() => setRegisterOpen(false)}
                 onCreated={() => {
                   setRegisterOpen(false);
                   toast({ body: "Agent registered." });
@@ -608,28 +610,27 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
             )}
           </LayoutContent>
         </Layout>
-      </Drawer>
+      </Dialog>
 
       {agents.length > 0 && (
-        <Drawer
+        <Dialog
           isOpen={issueKeyAgentId !== null}
           onOpenChange={(open) => {
             if (!open) setIssueKeyAgentId(null);
           }}
           purpose="form"
-          label="Issue workspace API key"
+          aria-label="Issue workspace API key"
           width="28rem"
         >
           <Layout
             height="auto"
             header={
-              <DrawerHeader
+              <DialogHeader
                 title="Issue workspace API key"
                 subtitle="Choose an agent, expiry, and per-project access level."
                 onOpenChange={(open) => {
                   if (!open) setIssueKeyAgentId(null);
                 }}
-                hasDivider
               />
             }
           >
@@ -641,6 +642,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                   initialAgentId={issueKeyAgentId}
                   projects={projects}
                   workspaceId={workspaceId}
+                  onCancel={() => setIssueKeyAgentId(null)}
                   onIssued={(value) => {
                     setSecret(value);
                     setCopied(false);
@@ -651,7 +653,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
               )}
             </LayoutContent>
           </Layout>
-        </Drawer>
+        </Dialog>
       )}
 
       <AlertDialog
@@ -784,7 +786,13 @@ function ActiveSessions({
   );
 }
 
-function RegisterAgentForm({ onCreated }: { onCreated?: () => void }) {
+function RegisterAgentForm({
+  onCreated,
+  onCancel,
+}: {
+  onCreated?: () => void;
+  onCancel?: () => void;
+}) {
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [error, setError] = useState<string>();
@@ -829,7 +837,7 @@ function RegisterAgentForm({ onCreated }: { onCreated?: () => void }) {
           maxLength={120}
           width="100%"
         />
-        <Stack direction="horizontal" gap={2}>
+        <DialogActions onCancel={onCancel}>
           <Button
             type="submit"
             isLoading={submitting}
@@ -837,7 +845,7 @@ function RegisterAgentForm({ onCreated }: { onCreated?: () => void }) {
             label="Register agent"
             variant="primary"
           />
-        </Stack>
+        </DialogActions>
       </Stack>
     </form>
   );
@@ -849,12 +857,14 @@ function IssueKeyForm({
   projects,
   workspaceId,
   onIssued,
+  onCancel,
 }: {
   agents: Agent[];
   initialAgentId: string;
   projects: readonly { id: string; name: string; accessLevel: ProjectAccessLevel }[];
   workspaceId: string;
   onIssued: (secret: string) => void;
+  onCancel: () => void;
 }) {
   const queryClient = useQueryClient();
   const [agentId, setAgentId] = useState(
@@ -966,8 +976,7 @@ function IssueKeyForm({
             })
           )}
         </Stack>
-
-        <Stack direction="horizontal" gap={2}>
+        <DialogActions onCancel={onCancel}>
           <Button
             type="submit"
             isLoading={submitting}
@@ -975,7 +984,7 @@ function IssueKeyForm({
             label="Issue key"
             variant="primary"
           />
-        </Stack>
+        </DialogActions>
       </Stack>
     </form>
   );

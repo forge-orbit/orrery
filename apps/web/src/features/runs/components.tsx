@@ -1,5 +1,5 @@
 import { Button } from "@astryxdesign/core/Button";
-import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
@@ -187,13 +187,12 @@ function RunDetailDrawer({ run, onClose }: { run: RunDetail; onClose: () => void
     <Layout
       height="auto"
       header={
-        <DrawerHeader
+        <DialogHeader
           title={run.agentName}
           subtitle={`Run ${run.id.slice(0, 8)}`}
           onOpenChange={(open) => {
             if (!open) onClose();
           }}
-          hasDivider
         />
       }
     >
@@ -433,19 +432,19 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
         )}
       </Stack>
 
-      <Drawer
+      <Dialog
         isOpen={selectedRun !== null}
         onOpenChange={(open) => {
           if (!open) setSelectedId(null);
         }}
         purpose="info"
-        label={selectedRun !== null ? `Run ${selectedRun.id.slice(0, 8)}` : "Run details"}
+        aria-label={selectedRun !== null ? `Run ${selectedRun.id.slice(0, 8)}` : "Run details"}
         width="36rem"
       >
         {selectedRun !== null && (
           <RunDetailDrawer run={selectedRun} onClose={() => setSelectedId(null)} />
         )}
-      </Drawer>
+      </Dialog>
     </Section>
   );
 }

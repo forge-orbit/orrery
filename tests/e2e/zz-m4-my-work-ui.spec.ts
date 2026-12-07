@@ -282,10 +282,8 @@ test("renders the three sections across workspaces, links work and excludes stal
     const sessionsSection = page.locator('[data-my-work-section="active-sessions"]');
     const questionsSection = page.locator('[data-my-work-section="needs-input"]');
     await expect(page.getByRole("heading", { level: 2, name: "Assigned to me" })).toBeVisible();
-    await expect(
-      page.getByRole("heading", { level: 2, name: "My active agent sessions" }),
-    ).toBeVisible();
-    await expect(page.getByRole("heading", { level: 2, name: "Needs input" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: "Your agents" })).toBeVisible();
+    await expect(questionsSection).toBeVisible();
 
     const personalAssignedRow = assignedSection.locator(
       `[data-my-work-issue-id="${personalAssigned.id}"]`,
@@ -305,8 +303,8 @@ test("renders the three sections across workspaces, links work and excludes stal
       `[data-my-work-session-id="${sharedSessionId}"]`,
     );
     await expect(personalSessionRow).toContainText(personalSession.identifier);
-    await expect(personalSessionRow).toContainText("Harness my-work-ui-e2e");
-    await expect(personalSessionRow).toContainText("Model my-work-ui-model");
+    await expect(personalSessionRow).toContainText("my-work-ui-e2e");
+    await expect(personalSessionRow).toContainText("my-work-ui-model");
     await expect(personalSessionRow).toContainText("250 input tokens");
     await expect(personalSessionRow).toContainText("20 output tokens");
     await expect(personalSessionRow).toContainText("$0.00075 cost");
@@ -317,10 +315,10 @@ test("renders the three sections across workspaces, links work and excludes stal
 
     await expect(
       questionsSection.locator(`[data-my-work-question-id="${personalQuestionId}"]`),
-    ).toContainText(personalQuestion);
+    ).toContainText(personalQuestionIssue.identifier);
     await expect(
       questionsSection.locator(`[data-my-work-question-id="${sharedQuestionId}"]`),
-    ).toContainText(sharedQuestion);
+    ).toContainText(sharedQuestionIssue.identifier);
 
     await expect(page.getByText(doneIssue.identifier)).toHaveCount(0);
     await expect(page.getByText(trashedIssue.identifier)).toHaveCount(0);
@@ -335,7 +333,7 @@ test("renders the three sections across workspaces, links work and excludes stal
     await page.goto("/my-work");
     await questionsSection
       .locator(`[data-my-work-question-id="${sharedQuestionId}"]`)
-      .getByRole("link", { name: "Answer in Inbox" })
+      .getByRole("link", { name: "Answer", exact: true })
       .click();
     await expect(page).toHaveURL(`/inbox?issue=${sharedQuestionIssue.id}`);
     await expect(page.locator(`li[data-question-id="${sharedQuestionId}"]`)).toContainText(
