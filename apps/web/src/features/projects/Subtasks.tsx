@@ -1,7 +1,6 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
-import { Divider } from "@astryxdesign/core/Divider";
 import { Heading } from "@astryxdesign/core/Heading";
 import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { Stack } from "@astryxdesign/core/Stack";
@@ -73,7 +72,6 @@ export function Subtasks({
 
   return (
     <Stack gap={4} data-subtasks-section="">
-      <Divider />
       <Stack gap={3}>
         {isSubtask && (
           <Heading level={2} color="inherit">

@@ -669,7 +669,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   );
 
   const mainColumn = (
-    <Stack gap={5}>
+    <Stack gap={8}>
       {isEditing ? (
         <Section padding={4}>
           <Stack gap={2} data-issue-editor="">
@@ -760,7 +760,6 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       />
 
       <Stack gap={4}>
-        <Divider />
         <Stack gap={3}>
           <Heading level={2} color="inherit">
             Links
@@ -828,7 +827,6 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       </Stack>
 
       <Stack gap={4}>
-        <Divider />
         <Stack gap={3}>
           <Heading level={2} color="inherit">
             Timeline ({timeline.length})
@@ -853,7 +851,6 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           )}
           {canContribute && (
             <>
-              <Divider />
               <CommentForm
                 issueId={issue.id}
                 projectId={issue.projectId}
@@ -872,88 +869,91 @@ function IssuePageContent({ issueId }: { issueId: string }) {
 
   const inspectorColumn = (
     <Stack gap={4}>
-      <Stack gap={3} aria-label="Issue properties">
-        <Heading level={2} color="inherit">
-          Properties
-        </Heading>
+      <Card padding={4}>
+        <Stack gap={3} aria-label="Issue properties">
+          <Heading level={2} color="inherit">
+            Properties
+          </Heading>
 
-        <Divider />
-
-        {canContribute ? (
-          <Selector
-            label="Status"
-            id="issue-status-selector"
-            size="sm"
-            width="100%"
-            value={issue.status}
-            isDisabled={statusSubmitting}
-            onChange={(value) => requestStatusChange(IssueStatus.parse(value))}
-            options={STATUS_OPTIONS.map((status) => ({
-              value: status,
-              label: issueStatusLabels[status],
-            }))}
-          />
-        ) : (
-          <Stack gap={0.5} hAlign="start">
-            <Text type="supporting" weight="semibold" color="secondary">
-              Status
-            </Text>
-            <Token
-              label={issueStatusLabels[issue.status]}
-              color={STATUS_COLORS[issue.status]}
+          {canContribute ? (
+            <Selector
+              label="Status"
+              id="issue-status-selector"
               size="sm"
+              width="100%"
+              value={issue.status}
+              isDisabled={statusSubmitting}
+              onChange={(value) => requestStatusChange(IssueStatus.parse(value))}
+              options={STATUS_OPTIONS.map((status) => ({
+                value: status,
+                label: issueStatusLabels[status],
+              }))}
             />
-          </Stack>
-        )}
+          ) : (
+            <Stack gap={0.5} hAlign="start">
+              <Text type="supporting" weight="semibold" color="secondary">
+                Status
+              </Text>
+              <Token
+                label={issueStatusLabels[issue.status]}
+                color={STATUS_COLORS[issue.status]}
+                size="sm"
+              />
+            </Stack>
+          )}
 
-        <AssigneeControl issue={issue} candidates={candidates} canContribute={canContribute} />
+          <AssigneeControl issue={issue} candidates={candidates} canContribute={canContribute} />
 
-        {canContribute ? (
-          <IssuePriorityControls
-            issue={issue}
-            issues={projectIssues}
+          {canContribute ? (
+            <IssuePriorityControls
+              issue={issue}
+              issues={projectIssues}
+              projectId={issue.projectId}
+              showReorder={false}
+            />
+          ) : (
+            <Stack gap={0.5} hAlign="start">
+              <Text type="supporting" weight="semibold" color="secondary">
+                Priority
+              </Text>
+              <PriorityBadge priority={issue.priority} />
+            </Stack>
+          )}
+
+          <IssueLabels issue={issue} labels={projectLabels} canContribute={canContribute} />
+        </Stack>
+      </Card>
+
+      <Card padding={4}>
+        <Stack gap={4}>
+          <SessionStatus
+            issueId={issue.id}
             projectId={issue.projectId}
-            showReorder={false}
+            canContribute={canContribute}
           />
-        ) : (
-          <Stack gap={0.5} hAlign="start">
-            <Text type="supporting" weight="semibold" color="secondary">
-              Priority
-            </Text>
-            <PriorityBadge priority={issue.priority} />
-          </Stack>
-        )}
 
-        <IssueLabels issue={issue} labels={projectLabels} canContribute={canContribute} />
-      </Stack>
+          <DelegateToRunner
+            issueId={issue.id}
+            workspaceId={project.workspaceId}
+            projectId={issue.projectId}
+            agents={myAgents.map((agent) => ({ id: agent.id, name: agent.name }))}
+            assignee={issue.assignee}
+            canDelegate={canContribute}
+          />
 
-      <SessionStatus issueId={issue.id} projectId={issue.projectId} canContribute={canContribute} />
-
-      <Divider />
-
-      <DelegateToRunner
-        issueId={issue.id}
-        workspaceId={project.workspaceId}
-        projectId={issue.projectId}
-        agents={myAgents.map((agent) => ({ id: agent.id, name: agent.name }))}
-        assignee={issue.assignee}
-        canDelegate={canContribute}
-      />
-
-      <Divider />
-
-      <SessionInspector
-        key={`${issue.id}:${inspector ?? false}:${inspectorSession ?? ""}`}
-        issueId={issue.id}
-        canContribute={canContribute}
-        initialOpen={inspector}
-        initialSessionId={inspectorSession}
-        liveStudioLink={<LiveStudioLink issueId={issue.id} />}
-      />
+          <SessionInspector
+            key={`${issue.id}:${inspector ?? false}:${inspectorSession ?? ""}`}
+            issueId={issue.id}
+            canContribute={canContribute}
+            initialOpen={inspector}
+            initialSessionId={inspectorSession}
+            liveStudioLink={<LiveStudioLink issueId={issue.id} />}
+          />
+        </Stack>
+      </Card>
 
       {canContribute && (
         <Stack gap={4}>
-          <Divider />
           <Stack hAlign="start">
             <Button
               type="button"
@@ -974,9 +974,9 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   return (
     <>
       <Layout
-        contentWidth="78rem"
-        padding={6}
-        header={!isNarrow && <LayoutHeader hasDivider>{pageHeader}</LayoutHeader>}
+        contentWidth="68rem"
+        padding={8}
+        header={!isNarrow && <LayoutHeader>{pageHeader}</LayoutHeader>}
         content={
           <LayoutContent isScrollable>
             <Stack gap={5}>
@@ -994,13 +994,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         }
         end={
           !isNarrow && (
-            <LayoutPanel
-              width={320}
-              hasDivider
-              isScrollable
-              role="complementary"
-              label="Issue details"
-            >
+            <LayoutPanel width={320} isScrollable role="complementary" label="Issue details">
               {inspectorColumn}
             </LayoutPanel>
           )
@@ -1095,7 +1089,6 @@ function Blockers({
 
   return (
     <Stack gap={4}>
-      <Divider />
       <Stack gap={3}>
         <Heading level={2} color="inherit">
           Dependencies
