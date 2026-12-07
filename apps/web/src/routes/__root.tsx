@@ -1,24 +1,19 @@
 import { AppShell } from "@astryxdesign/core/AppShell";
-import { Badge } from "@astryxdesign/core/Badge";
+import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
-import { Collapsible } from "@astryxdesign/core/Collapsible";
-import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Item } from "@astryxdesign/core/Item";
 import { Layout } from "@astryxdesign/core/Layout";
+import { Popover } from "@astryxdesign/core/Popover";
 import { Link as AstryxLink, LinkProvider } from "@astryxdesign/core/Link";
 import { SideNav, SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
-import {
-  type QueryClient,
-  useMutation,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Outlet,
   createRootRouteWithContext,
@@ -27,6 +22,7 @@ import {
   useMatches,
   useNavigate,
 } from "@tanstack/react-router";
+import { Bell, CircleCheck, House, Inbox, LogOut, SlidersHorizontal } from "lucide-react";
 import { createElement } from "react";
 import wordmarkDark from "../../../../assets/orrery-wordmark-dark.png";
 import wordmarkLight from "../../../../assets/orrery-wordmark-light.png";
@@ -39,8 +35,12 @@ import {
 import { installationInvitationsQuery } from "../features/invitations/index.ts";
 import { myWorkQuery } from "../features/my-work/index.ts";
 import { notificationUnreadCountQuery } from "../features/notifications/index.ts";
-import { projectsQuery } from "../features/projects/index.ts";
-import { workspacesQuery } from "../features/workspaces/index.ts";
+import {
+  ProjectNav,
+  SearchPalette,
+  useAllProjects,
+  WorkspaceSwitcher,
+} from "../features/shell/index.ts";
 import { AppearancePicker, DarkThemeScope, useResolvedAppearance } from "../lib/appearance.tsx";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { AgentAvatar } from "../lib/harness.tsx";
@@ -115,138 +115,6 @@ export const Route = createRootRouteWithContext<RouterContext>()({
   ),
 });
 
-function NavWorkspacesIcon() {
-  return createElement(
-    "svg",
-    { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", "aria-hidden": true },
-    createElement("rect", {
-      x: 2,
-      y: 2,
-      width: 5,
-      height: 5,
-      rx: 1.2,
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-    }),
-    createElement("rect", {
-      x: 9,
-      y: 2,
-      width: 5,
-      height: 5,
-      rx: 1.2,
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-    }),
-    createElement("rect", {
-      x: 2,
-      y: 9,
-      width: 5,
-      height: 5,
-      rx: 1.2,
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-    }),
-    createElement("rect", {
-      x: 9,
-      y: 9,
-      width: 5,
-      height: 5,
-      rx: 1.2,
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-    }),
-  );
-}
-
-function NavMyWorkIcon() {
-  return createElement(
-    "svg",
-    { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", "aria-hidden": true },
-    createElement("circle", { cx: 8, cy: 8, r: 5.8, stroke: "currentColor", strokeWidth: 1.35 }),
-    createElement("path", {
-      d: "M5.6 8.2 7.2 9.8 10.6 6.4",
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-    }),
-  );
-}
-
-function NavInboxIcon() {
-  return createElement(
-    "svg",
-    { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", "aria-hidden": true },
-    createElement("path", {
-      d: "M2.5 9.5 4 3.5h8l1.5 6v3.2a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8V9.5Z",
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-      strokeLinejoin: "round",
-    }),
-    createElement("path", {
-      d: "M2.5 9.5h3.2l1 1.7h2.6l1-1.7h3.2",
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-      strokeLinejoin: "round",
-    }),
-  );
-}
-
-function NavNotificationsIcon() {
-  return createElement(
-    "svg",
-    { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", "aria-hidden": true },
-    createElement("path", {
-      d: "M4 6.6a4 4 0 0 1 8 0c0 2.4.7 3.4 1.2 4H2.8C3.3 10 4 9 4 6.6Z",
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-      strokeLinejoin: "round",
-    }),
-    createElement("path", {
-      d: "M6.4 12.4a1.7 1.7 0 0 0 3.2 0",
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-      strokeLinecap: "round",
-    }),
-  );
-}
-
-function NavPersonalWorkspaceIcon() {
-  return createElement(
-    "svg",
-    { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", "aria-hidden": true },
-    createElement("circle", { cx: 8, cy: 5.2, r: 2.5, stroke: "currentColor", strokeWidth: 1.35 }),
-    createElement("path", {
-      d: "M3.2 13.2a4.8 4.8 0 0 1 9.6 0",
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-      strokeLinecap: "round",
-    }),
-  );
-}
-
-function NavSharedWorkspaceIcon() {
-  return createElement(
-    "svg",
-    { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", "aria-hidden": true },
-    createElement("rect", {
-      x: 2.5,
-      y: 2.5,
-      width: 11,
-      height: 11,
-      rx: 2,
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-    }),
-    createElement("path", {
-      d: "M5.5 6h5M5.5 8.5h5M5.5 11h3",
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-      strokeLinecap: "round",
-    }),
-  );
-}
-
 function RootLayout() {
   const accessCover = useMatches({
     select: (matches) => {
@@ -309,15 +177,7 @@ function RootLayout() {
         data-app-layout=""
         mobileNav={{ breakpoint: "md" }}
         sideNav={
-          <SideNav
-            data-app-sidebar=""
-            header={
-              <Stack paddingInline={2}>
-                <BrandHome />
-              </Stack>
-            }
-            footer={<SidebarFooter />}
-          >
+          <SideNav data-app-sidebar="" header={<SidebarHeader />} footer={<SidebarFooter />}>
             <SidebarLinks />
           </SideNav>
         }
@@ -325,7 +185,7 @@ function RootLayout() {
         {fullHeightLayout ? (
           <Outlet />
         ) : (
-          <Layout contentWidth="78rem">
+          <Layout contentWidth="120rem">
             <Stack as="main" id="content" data-app-content="" padding={6}>
               <Outlet />
             </Stack>
@@ -484,61 +344,34 @@ function BrandHome({ forceDark = false }: { forceDark?: boolean }) {
   );
 }
 
-function SignOutIcon() {
-  return createElement(
-    "svg",
-    { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", "aria-hidden": true },
-    createElement("path", {
-      d: "M6.5 2.75H3.8a1.05 1.05 0 0 0-1.05 1.05v8.4c0 .58.47 1.05 1.05 1.05h2.7M10.5 11.25 13.75 8 10.5 4.75M13.5 8H6.5",
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-    }),
-  );
+function useIsAdmin() {
+  const { data: session } = useQuery(sessionQuery);
+  const { data } = useQuery({
+    ...installationInvitationsQuery,
+    enabled: session?.signedIn === true,
+  });
+  return data !== undefined && data !== null;
 }
 
-function NavMailIcon() {
-  return createElement(
-    "svg",
-    { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", "aria-hidden": true },
-    createElement("rect", {
-      x: 2,
-      y: 3.2,
-      width: 12,
-      height: 9.6,
-      rx: 1.4,
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-    }),
-    createElement("path", {
-      d: "m2.6 4.4 5.4 4.1 5.4-4.1",
-      stroke: "currentColor",
-      strokeWidth: 1.35,
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-    }),
+function SidebarHeader() {
+  const { workspaces } = useAllProjects();
+  const isAdmin = useIsAdmin();
+  return <WorkspaceSwitcher workspaces={workspaces} isAdmin={isAdmin} />;
+}
+
+function NavCount({ value }: { value: number }) {
+  if (value === 0) return undefined;
+  return (
+    <Text type="supporting" weight="semibold" color="inherit" data-nav-count="">
+      {value > 99 && value < 1000 ? value : value > 999 ? "999+" : value}
+    </Text>
   );
 }
 
 function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = useLocation({ select: (loc) => loc.pathname });
-  const searchTab = useLocation({
-    select: (loc): string => {
-      const { tab } = loc.search as Record<string, unknown>;
-      return typeof tab === "string" ? tab : "";
-    },
-  });
   const { data: session } = useQuery(sessionQuery);
-  const { data: workspaces = [] } = useQuery({
-    ...workspacesQuery,
-    enabled: session?.signedIn === true,
-  });
-  const { data: adminInvitations } = useQuery({
-    ...installationInvitationsQuery,
-    enabled: session?.signedIn === true,
-  });
-  const { data: unreadNotifications } = useQuery({
+  const { data: unreadNotifications = 0 } = useQuery({
     ...notificationUnreadCountQuery,
     enabled: session?.signedIn === true,
   });
@@ -547,199 +380,80 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
     enabled: session?.signedIn === true,
     refetchInterval: 15_000,
   });
-  const projects = useQueries({
-    queries: workspaces.map((workspace) => projectsQuery(workspace.id)),
-    combine: (results) => results.flatMap((result) => result.data ?? []),
-  });
+  const { workspaces, projects, issues } = useAllProjects();
   const waiting = work?.needsInputQuestions.length ?? 0;
+  const inReview = issues.filter(({ issue }) => issue.status === "review").length;
   const agentSessions = work?.activeAgentSessions ?? [];
-  const isAdmin = adminInvitations !== undefined && adminInvitations !== null;
   const clickProp = onNavigate === undefined ? {} : { onClick: onNavigate };
+  const pages = [
+    { href: "/my-work", label: "My work", icon: House, count: 0 },
+    { href: "/inbox", label: "Inbox", icon: Inbox, count: waiting },
+    { href: "/review", label: "Review queue", icon: CircleCheck, count: inReview },
+    { href: "/notifications", label: "Notifications", icon: Bell, count: unreadNotifications },
+  ];
 
   return (
-    <Stack gap={3}>
+    <Stack gap={4}>
+      <SearchPalette issues={issues} />
       <SideNavSection title="Main navigation" isHeaderHidden>
-        <SideNavItem
-          label="Workspaces"
-          href="/"
-          icon={NavWorkspacesIcon}
-          isSelected={pathname === "/"}
-          size="sm"
-          {...clickProp}
-        />
-        <SideNavItem
-          label="My work"
-          href="/my-work"
-          icon={NavMyWorkIcon}
-          isSelected={pathname.startsWith("/my-work")}
-          size="sm"
-          {...clickProp}
-        />
-        <SideNavItem
-          label="Inbox"
-          href="/inbox"
-          icon={NavInboxIcon}
-          isSelected={pathname.startsWith("/inbox")}
-          size="sm"
-          endContent={waiting > 0 ? <Badge label={waiting} variant="orange" /> : undefined}
-          {...clickProp}
-        />
-        <SideNavItem
-          label="Notifications"
-          href="/notifications"
-          icon={NavNotificationsIcon}
-          isSelected={pathname.startsWith("/notifications")}
-          size="sm"
-          data-notifications-link=""
-          endContent={
-            unreadNotifications !== undefined && unreadNotifications > 0 ? (
-              <Badge
-                label={unreadNotifications > 99 ? "99+" : unreadNotifications}
-                variant="orange"
-              />
-            ) : undefined
-          }
-          {...clickProp}
-        />
+        {pages.map((page) => (
+          <SideNavItem
+            key={page.href}
+            label={page.label}
+            href={page.href}
+            icon={page.icon}
+            isSelected={pathname.startsWith(page.href)}
+            size="sm"
+            endContent={<NavCount value={page.count} />}
+            {...(page.href === "/notifications" ? { "data-notifications-link": "" } : {})}
+            {...clickProp}
+          />
+        ))}
       </SideNavSection>
 
       {agentSessions.length > 0 && (
-        <SideNavSection title={`Agents · ${agentSessions.length} active`}>
-          {agentSessions.map((agent) => (
-            <SideNavItem
-              key={agent.sessionId}
-              label={agent.agentName}
-              href={`/issues/${agent.issueId}`}
-              icon={<AgentAvatar name={agent.agentName} harness={agent.harness} size={16} />}
-              size="sm"
-              endContent={
-                <Text type="supporting" color="secondary">
-                  {agent.stopRequestedAt === null ? "working" : "stopping"}
-                </Text>
-              }
-              {...clickProp}
-            />
-          ))}
-        </SideNavSection>
-      )}
-
-      {projects.length > 0 && (
-        <SideNavSection title="Projects">
-          {projects.map((project) => {
-            const isOnBoard = pathname === `/board/${project.id}`;
-            const isOnProject = pathname.startsWith(`/projects/${project.id}`);
+        <SideNavSection title={`Agents  ·  ${agentSessions.length} active`}>
+          {agentSessions.map((agent) => {
+            const stopping = agent.stopRequestedAt !== null;
             return (
               <SideNavItem
-                key={`${project.id}-${String(isOnBoard || isOnProject)}`}
-                label={project.name}
-                icon="viewColumns"
+                key={agent.sessionId}
+                label={agent.agentName}
+                href={`/issues/${agent.issueId}`}
+                icon={<AgentAvatar name={agent.agentName} harness={agent.harness} size={16} />}
                 size="sm"
-                collapsible={{ defaultIsCollapsed: !(isOnBoard || isOnProject) }}
-              >
-                <SideNavItem
-                  label="Board"
-                  href={`/board/${project.id}`}
-                  isSelected={isOnBoard}
-                  size="sm"
-                  {...clickProp}
-                />
-                <SideNavItem
-                  label="Issues"
-                  href={`/projects/${project.id}`}
-                  isSelected={isOnProject && searchTab !== "knowledge" && searchTab !== "settings"}
-                  size="sm"
-                  {...clickProp}
-                />
-                <SideNavItem
-                  label="Knowledge"
-                  href={`/projects/${project.id}?tab=knowledge`}
-                  isSelected={isOnProject && searchTab === "knowledge"}
-                  size="sm"
-                  {...clickProp}
-                />
-                {(project.accessLevel === "manage" ||
-                  workspaces.some((w) => w.id === project.workspaceId && w.isOwner)) && (
-                  <SideNavItem
-                    label="Settings"
-                    href={`/projects/${project.id}?tab=settings`}
-                    isSelected={isOnProject && searchTab === "settings"}
-                    size="sm"
-                    {...clickProp}
-                  />
-                )}
-              </SideNavItem>
+                endContent={
+                  <Stack direction="horizontal" gap={1.5} vAlign="center">
+                    <StatusDot
+                      variant={stopping ? "warning" : "success"}
+                      label={stopping ? "stopping" : "working"}
+                    />
+                    <Text type="supporting" color="secondary">
+                      {stopping ? "stopping" : "working"}
+                    </Text>
+                  </Stack>
+                }
+                {...clickProp}
+              />
             );
           })}
         </SideNavSection>
       )}
 
-      {workspaces.length > 0 && (
-        <>
-          <Divider />
-          <Collapsible
-            defaultIsOpen
-            trigger={
-              <Stack paddingInlineStart={2}>
-                <Text type="supporting" weight="medium" color="secondary">
-                  Your workspaces
-                </Text>
-              </Stack>
-            }
-          >
-            <SideNavSection title="Your workspaces" isHeaderHidden>
-              {workspaces.map((workspace) => (
-                <SideNavItem
-                  key={workspace.id}
-                  label={workspace.name}
-                  href={`/workspaces/${workspace.id}`}
-                  icon={
-                    workspace.kind === "personal"
-                      ? NavPersonalWorkspaceIcon
-                      : NavSharedWorkspaceIcon
-                  }
-                  isSelected={pathname === `/workspaces/${workspace.id}`}
-                  size="sm"
-                  {...clickProp}
-                />
-              ))}
-            </SideNavSection>
-          </Collapsible>
-        </>
-      )}
-
-      {isAdmin && (
-        <>
-          <Divider />
-          <Collapsible
-            defaultIsOpen
-            trigger={
-              <Stack paddingInlineStart={2}>
-                <Text type="supporting" weight="medium" color="secondary">
-                  Admin
-                </Text>
-              </Stack>
-            }
-          >
-            <SideNavSection title="Admin" isHeaderHidden>
-              <SideNavItem
-                label="SMTP settings"
-                href="/settings/smtp"
-                icon={NavMailIcon}
-                isSelected={pathname.startsWith("/settings/smtp")}
-                size="sm"
-                {...clickProp}
-              />
-              <SideNavItem
-                label="Installation history"
-                href="/history/installation"
-                icon="clock"
-                isSelected={pathname.startsWith("/history/installation")}
-                size="sm"
-                {...clickProp}
-              />
-            </SideNavSection>
-          </Collapsible>
-        </>
+      {projects.length > 0 && (
+        <SideNavSection title="Projects">
+          {projects.map((project) => (
+            <ProjectNav
+              key={project.id}
+              project={project}
+              canSeeSettings={
+                project.accessLevel === "manage" ||
+                workspaces.some((w) => w.id === project.workspaceId && w.isOwner)
+              }
+              {...(onNavigate === undefined ? {} : { onNavigate })}
+            />
+          ))}
+        </SideNavSection>
       )}
     </Stack>
   );
@@ -775,59 +489,69 @@ function SidebarFooter({
 
   return (
     <footer data-sidebar-footer="">
-      <Stack gap={3} paddingBlockStart={2}>
-        {showAppearance && (
-          <Stack direction="horizontal" hAlign="start">
-            <AppearancePicker />
-          </Stack>
-        )}
-        {showAppearance && session?.signedIn && <Divider />}
-        {session?.signedIn && (
-          <Stack direction="horizontal" justify="between" vAlign="center" gap={1.5}>
-            <StackItem size="fill">
-              <Item
-                href="/account"
-                density="compact"
-                labelLines={1}
-                descriptionLines={1}
-                data-sidebar-account-link=""
-                {...clickProp}
-                startContent={
-                  <HumanAvatar
-                    name={session.displayName ?? session.email}
-                    avatarUrl={session.avatarUrl}
+      <Stack direction="horizontal" justify="between" vAlign="center" gap={1.5}>
+        <StackItem size="fill">
+          {session?.signedIn && (
+            <Item
+              href="/account"
+              density="compact"
+              labelLines={1}
+              data-sidebar-account-link=""
+              {...clickProp}
+              startContent={
+                <HumanAvatar
+                  name={session.displayName ?? session.email}
+                  avatarUrl={session.avatarUrl}
+                  size="sm"
+                  tooltip={false}
+                />
+              }
+              label={
+                <Text
+                  as="span"
+                  type="body"
+                  color="inherit"
+                  maxLines={1}
+                  data-sidebar-account-name=""
+                >
+                  {session.displayName ?? session.email}
+                </Text>
+              }
+            />
+          )}
+        </StackItem>
+        <StackItem size="static">
+          <Popover
+            label="Preferences"
+            placement="above"
+            alignment="end"
+            padding={3}
+            content={
+              <Stack gap={3} hAlign="start">
+                {showAppearance && <AppearancePicker />}
+                {session?.signedIn && (
+                  <Button
+                    type="button"
+                    variant="ghost"
                     size="sm"
-                    tooltip={false}
+                    label="Sign out"
+                    icon={<Icon icon={LogOut} />}
+                    isDisabled={logout.isPending}
+                    onClick={() => logout.mutate()}
                   />
-                }
-                label={
-                  <Text
-                    as="span"
-                    type="body"
-                    weight="semibold"
-                    color="inherit"
-                    maxLines={1}
-                    data-sidebar-account-name=""
-                  >
-                    {session.displayName ?? session.email}
-                  </Text>
-                }
-                description={session.displayName !== null ? session.email : undefined}
-              />
-            </StackItem>
-            <StackItem size="static">
-              <IconButton
-                type="button"
-                variant="ghost"
-                size="sm"
-                label="Sign out"
-                icon={<SignOutIcon />}
-                isDisabled={logout.isPending}
-                onClick={() => logout.mutate()}
-              />
-            </StackItem>
-          </Stack>
-        )}
+                )}
+              </Stack>
+            }
+          >
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              label="Preferences"
+              icon={<Icon icon={SlidersHorizontal} />}
+            />
+          </Popover>
+        </StackItem>
       </Stack>
     </footer>
   );
