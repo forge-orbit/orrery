@@ -12,6 +12,7 @@ import {
   type InvitationSummary,
   type InviteWorkspaceMemberRequest,
   type SessionResponse,
+  type UpdateWorkspaceRequest,
   type Workspace,
   type WorkspaceCapability,
   type WorkspaceInvitation,
@@ -79,7 +80,8 @@ export type WorkspacesErrorKind =
   | "last_owner"
   | "workspace_owner_capability"
   | "account_deactivated"
-  | "ownerless_workspace";
+  | "ownerless_workspace"
+  | "personal_workspace_cannot_be_renamed";
 
 const messages = {
   not_signed_in: "Not signed in.",
@@ -104,6 +106,7 @@ const messages = {
   account_deactivated: "This account is deactivated and cannot join a workspace.",
   ownerless_workspace:
     "This workspace has no active owner. Ownership recovery must happen before it can accept members.",
+  personal_workspace_cannot_be_renamed: "Personal workspaces cannot be renamed.",
 } as const satisfies Record<WorkspacesErrorKind, string>;
 
 export class WorkspacesError extends Error {
@@ -656,6 +659,11 @@ export interface WorkspacesService {
     query: string,
   ): Promise<HumanSuggestion[]>;
   create(account: SessionAccount | null, input: CreateWorkspaceRequest): Promise<Workspace>;
+  update(
+    account: SessionAccount | null,
+    workspaceId: string,
+    input: UpdateWorkspaceRequest,
+  ): Promise<Workspace>;
   invite(
     account: SessionAccount | null,
     workspaceId: string,
@@ -1093,6 +1101,59 @@ export function createWorkspacesService({
         canRemoveMembers: true,
         canManageMemberPermissions: true,
       };
+    },
+
+    async update(account, workspaceId, input) {
+      const actor = requireAccount(account);
+      return db.transaction(async (tx) => {
+        await lockOwnershipWrites(tx);
+        const [activeActor] = await tx
+          .select({ id: humans.id })
+          .from(humans)
+          .where(and(eq(humans.id, actor.humanId), isNull(humans.deactivatedAt)))
+          .limit(1);
+        if (activeActor === undefined) throw new WorkspacesError("not_signed_in");
+
+        const [workspace] = await tx
+          .select({
+            id: workspaces.id,
+            kind: workspaces.kind,
+            name: workspaces.name,
+            personalOwnerHumanId: workspaces.personalOwnerHumanId,
+          })
+          .from(workspaces)
+          .where(eq(workspaces.id, workspaceId))
+          .limit(1)
+          .for("update");
+        if (workspace === undefined) throw new WorkspacesError("workspace_not_found");
+        if (workspace.kind === WorkspaceKind.enum.personal) {
+          if (workspace.personalOwnerHumanId !== actor.humanId) {
+            throw new WorkspacesError("workspace_not_found");
+          }
+          throw new WorkspacesError("personal_workspace_cannot_be_renamed");
+        }
+
+        await requireOwner(tx, workspaceId, actor.humanId);
+
+        if (workspace.name !== input.name) {
+          await tx
+            .update(workspaces)
+            .set({ name: input.name })
+            .where(eq(workspaces.id, workspaceId));
+          await recordEvent(tx, "workspace_renamed", workspaceId, actor.humanId, actor.humanId);
+        }
+
+        return {
+          id: workspace.id,
+          kind: WorkspaceKind.enum.shared,
+          name: input.name,
+          isOwner: true,
+          canCreateProjects: true,
+          canInviteMembers: true,
+          canRemoveMembers: true,
+          canManageMemberPermissions: true,
+        };
+      });
     },
 
     async invite(account, workspaceId, input) {

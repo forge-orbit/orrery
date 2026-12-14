@@ -13,6 +13,7 @@ import {
   RegisterThroughWorkspaceInvitationRequest,
   SessionResponse,
   UpdateWorkspaceMemberRequest,
+  UpdateWorkspaceRequest,
   Workspace,
   WorkspaceInvitation,
   WorkspaceInvitationPreview,
@@ -122,6 +123,28 @@ const createWorkspace = createRoute({
     },
     400: problem("The request is invalid"),
     401: problem("Not signed in"),
+  },
+});
+
+const updateWorkspace = createRoute({
+  method: "patch",
+  path: "/api/workspaces/{workspaceId}",
+  summary: "Rename a shared workspace",
+  description:
+    "Renames a shared workspace. Owners only: members are refused with 403, non-members receive 404, and personal workspaces cannot be renamed. Records a workspace_renamed history event when the name changes.",
+  request: {
+    params: workspaceParams,
+    body: { required: true, content: { "application/json": { schema: UpdateWorkspaceRequest } } },
+  },
+  responses: {
+    200: {
+      description: "The updated shared workspace",
+      content: { "application/json": { schema: Workspace } },
+    },
+    400: problem("The workspace id or name is invalid"),
+    401: problem("Not signed in"),
+    403: problem("Only a shared workspace owner can rename it"),
+    404: problem("No workspace with this id is accessible to the caller"),
   },
 });
 
@@ -400,6 +423,7 @@ export const routes = [
   listWorkspaceMembers,
   suggestHumans,
   createWorkspace,
+  updateWorkspace,
   inviteWorkspaceMember,
   listWorkspaceInvitations,
   resendWorkspaceInvitation,
@@ -434,6 +458,7 @@ const statusFor = {
   workspace_owner_capability: 409,
   account_deactivated: 403,
   ownerless_workspace: 409,
+  personal_workspace_cannot_be_renamed: 403,
 } as const satisfies Record<WorkspacesErrorKind, number>;
 
 function isKind<K extends readonly WorkspacesErrorKind[]>(
@@ -448,6 +473,12 @@ const getKinds = ["not_signed_in", "workspace_not_found"] as const;
 const membersKinds = ["not_signed_in", "workspace_not_found", "not_workspace_owner"] as const;
 const suggestKinds = ["not_signed_in", "workspace_not_found", "not_workspace_owner"] as const;
 const createKinds = ["not_signed_in"] as const;
+const updateKinds = [
+  "not_signed_in",
+  "workspace_not_found",
+  "not_workspace_owner",
+  "personal_workspace_cannot_be_renamed",
+] as const;
 const inviteKinds = [
   "not_signed_in",
   "workspace_not_found",
@@ -593,6 +624,18 @@ export function createWorkspacesRest(service: WorkspacesService, sessionReader: 
       return c.json(await service.create(await sessionReader(c), c.req.valid("json")), 201);
     } catch (error) {
       return failure(c, error, createKinds);
+    }
+  });
+
+  app.openapi(updateWorkspace, async (c) => {
+    try {
+      const { workspaceId } = c.req.valid("param");
+      return c.json(
+        await service.update(await sessionReader(c), workspaceId, c.req.valid("json")),
+        200,
+      );
+    } catch (error) {
+      return failure(c, error, updateKinds);
     }
   });
 

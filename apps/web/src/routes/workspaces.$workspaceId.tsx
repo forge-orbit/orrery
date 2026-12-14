@@ -30,6 +30,7 @@ import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
 import {
   ProjectAccessLevel,
+  UpdateWorkspaceRequest,
   workspaceCapabilities,
   type InvitationSummary,
   type UpdateWorkspaceMemberRequest,
@@ -41,7 +42,7 @@ import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-quer
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Plus, UserPlus } from "lucide-react";
 import type { FormEvent } from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { sessionQuery } from "../features/accounts/index.ts";
 import { AgentsSection, agentKeysQuery, agentsQuery } from "../features/agents/index.ts";
 import { InvitationList } from "../features/invitations/index.ts";
@@ -68,6 +69,7 @@ import {
   removeWorkspaceMember,
   resendWorkspaceInvitation,
   revokeWorkspaceInvitation,
+  updateWorkspace,
   updateWorkspaceMember,
   workspaceInvitationsQuery,
   workspaceMembersQuery,
@@ -134,9 +136,28 @@ type PermissionDraft = {
   capabilities: Partial<Record<WorkspaceCapability, boolean>>;
 };
 
-type WorkspaceTab = "projects" | "trash" | "agents" | "runs" | "runners" | "members" | "webhooks";
+const workspaceTabs = [
+  "projects",
+  "trash",
+  "agents",
+  "runs",
+  "runners",
+  "members",
+  "webhooks",
+  "settings",
+] as const;
+
+type WorkspaceTab = (typeof workspaceTabs)[number];
+
+function isWorkspaceTab(value: string): value is WorkspaceTab {
+  return workspaceTabs.some((tab) => tab === value);
+}
 
 export const Route = createFileRoute("/workspaces/$workspaceId")({
+  validateSearch: (search: Record<string, unknown>): { tab?: WorkspaceTab } => {
+    const tab = search.tab;
+    return typeof tab === "string" && isWorkspaceTab(tab) ? { tab } : {};
+  },
   loader: async ({ context, params }) => {
     const workspace = await context.queryClient.ensureQueryData(workspaceQuery(params.workspaceId));
     const loads = [
@@ -166,6 +187,8 @@ export const Route = createFileRoute("/workspaces/$workspaceId")({
 
 function WorkspacePage() {
   const { workspaceId } = Route.useParams();
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
   const { data: workspace } = useSuspenseQuery(workspaceQuery(workspaceId));
   const { data: projects } = useSuspenseQuery(projectsQuery(workspaceId));
   const { data: agents } = useSuspenseQuery(agentsQuery);
@@ -178,19 +201,21 @@ function WorkspacePage() {
     ...workspaceWebhooksQuery(workspaceId),
     enabled: workspace.isOwner,
   });
-  const [tab, setTab] = useState<WorkspaceTab>("projects");
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
 
   const canCreate = workspace.isOwner || workspace.canCreateProjects;
   const showMembersTab = mayManageMembers(workspace) || mayInvite(workspace);
   const showWebhooksTab = workspace.isOwner;
+  const showSettingsTab = workspace.kind === "shared" && workspace.isOwner;
+  const requestedTab = search.tab ?? "projects";
   const activeTab: WorkspaceTab =
-    (tab === "trash" && !workspace.isOwner) ||
-    (tab === "members" && !showMembersTab) ||
-    (tab === "webhooks" && !showWebhooksTab)
+    (requestedTab === "trash" && !workspace.isOwner) ||
+    (requestedTab === "members" && !showMembersTab) ||
+    (requestedTab === "webhooks" && !showWebhooksTab) ||
+    (requestedTab === "settings" && !showSettingsTab)
       ? "projects"
-      : tab;
+      : requestedTab;
 
   return (
     <Stack gap={5}>
@@ -249,16 +274,11 @@ function WorkspacePage() {
       <TabList
         value={activeTab}
         onChange={(value) => {
-          if (
-            value === "projects" ||
-            value === "trash" ||
-            value === "agents" ||
-            value === "runs" ||
-            value === "runners" ||
-            value === "members" ||
-            value === "webhooks"
-          ) {
-            setTab(value);
+          if (isWorkspaceTab(value)) {
+            void navigate({
+              search: value === "projects" ? {} : { tab: value },
+              replace: true,
+            });
           }
         }}
         role="tablist"
@@ -310,6 +330,7 @@ function WorkspacePage() {
             }
           />
         )}
+        {showSettingsTab && <Tab value="settings" label="Settings" panelId="panel-settings" />}
       </TabList>
 
       {activeTab === "projects" && (
@@ -360,6 +381,12 @@ function WorkspacePage() {
       {activeTab === "webhooks" && showWebhooksTab && (
         <Stack as="section" id="panel-webhooks" role="tabpanel" gap={4}>
           <WebhooksSection workspaceId={workspace.id} projects={projects} />
+        </Stack>
+      )}
+
+      {activeTab === "settings" && showSettingsTab && (
+        <Stack as="section" id="panel-settings" role="tabpanel" gap={4}>
+          <WorkspaceSettings key={workspace.id} workspace={workspace} />
         </Stack>
       )}
 
@@ -1312,5 +1339,121 @@ function InviteMemberForm({
         />
       </Stack>
     </form>
+  );
+}
+
+function WorkspaceSettings({ workspace }: { workspace: Workspace }) {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [savedName, setSavedName] = useState(workspace.name);
+  const [name, setName] = useState(workspace.name);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const [statusMessage, setStatusMessage] = useState<string>();
+
+  // Sync draft when the workspace name updates externally, without useEffect.
+  if (workspace.name !== savedName) {
+    setSavedName(workspace.name);
+    if (!dirty) setName(workspace.name);
+  }
+
+  const parsed = UpdateWorkspaceRequest.safeParse({ name });
+  const inlineError = dirty && !parsed.success ? parsed.error.issues[0]?.message : undefined;
+  const trimmed = name.trim();
+  const isUnchanged = trimmed === workspace.name;
+  const canSave = !saving && !isUnchanged && parsed.success;
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setDirty(true);
+    if (!parsed.success || isUnchanged || saving) return;
+    setSaving(true);
+    setError(undefined);
+    setStatusMessage(undefined);
+    try {
+      const updated = await updateWorkspace(workspace.id, parsed.data);
+      setSavedName(updated.name);
+      setName(updated.name);
+      setDirty(false);
+      queryClient.setQueryData(workspaceQuery(workspace.id).queryKey, updated);
+      queryClient.setQueryData<Workspace[]>(workspacesQuery.queryKey, (current) =>
+        current?.map((entry) => (entry.id === updated.id ? updated : entry)),
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: workspacesQuery.queryKey }),
+        queryClient.invalidateQueries({ queryKey: workspaceQuery(workspace.id).queryKey }),
+        queryClient.invalidateQueries({ queryKey: workspaceHistoryQuery(workspace.id).queryKey }),
+      ]);
+      const message = `Workspace renamed to "${updated.name}".`;
+      setStatusMessage(message);
+      toast({ body: message });
+      inputRef.current?.focus();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not rename the workspace.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Stack gap={3}>
+      <Section padding={4}>
+        <Stack gap={3}>
+          <Stack gap={1}>
+            <Heading level={2} color="inherit">
+              General
+            </Heading>
+            <Text as="p" display="block" type="supporting">
+              Update this shared workspace&apos;s name across the sidebar, header, and breadcrumbs.
+            </Text>
+          </Stack>
+          <form onSubmit={(event) => void onSubmit(event)} noValidate>
+            <Stack gap={3} hAlign="start">
+              <TextField
+                ref={inputRef}
+                label="Workspace name"
+                id="workspace-rename"
+                htmlName="name"
+                value={name}
+                onChange={(value) => {
+                  setName(value);
+                  setDirty(true);
+                  setError(undefined);
+                  setStatusMessage(undefined);
+                }}
+                required
+                maxLength={120}
+                {...(inlineError !== undefined
+                  ? { status: { type: "error" as const, message: inlineError } }
+                  : {})}
+                width="min(100%, 28rem)"
+              />
+              {error !== undefined && (
+                <Banner
+                  status="error"
+                  role="alert"
+                  title="Could not rename workspace"
+                  description={error}
+                />
+              )}
+              {statusMessage !== undefined && (
+                <Text as="p" display="block" type="supporting" role="status">
+                  {statusMessage}
+                </Text>
+              )}
+              <Button
+                type="submit"
+                isDisabled={!canSave}
+                isLoading={saving}
+                label="Save"
+                variant="primary"
+              />
+            </Stack>
+          </form>
+        </Stack>
+      </Section>
+    </Stack>
   );
 }

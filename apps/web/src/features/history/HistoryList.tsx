@@ -19,6 +19,7 @@ import { formatFullDateTime, relativeTime } from "../../lib/time.ts";
 
 const labels: Record<string, string> = {
   workspace_created: "created the workspace",
+  workspace_renamed: "renamed the workspace",
   member_joined: "joined the workspace",
   owner_appointed: "appointed an owner",
   member_removed: "removed a member",

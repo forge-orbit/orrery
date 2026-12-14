@@ -3204,4 +3204,192 @@ describe("workspaces", () => {
         : { status: 404, code: "workspace_not_found", keys: 0 },
     );
   });
+
+  it("renames a shared workspace for owners only, records workspace_renamed, and enforces boundaries (#291)", async () => {
+    const { app, sent } = makeAgentsApp();
+    await bootstrapAdmin(app);
+    const [admin] = await database.db.select().from(humans).where(eq(humans.email, EMAIL));
+    if (admin === undefined) throw new Error("the administrator was not found");
+    await verifyHuman(admin.id);
+    const adminCookie = await cookieFor(app, EMAIL, PASSWORD);
+    await saveSmtp(app, adminCookie);
+
+    const createdRes = await postJson(app, "/api/workspaces", { name: "Alpha Team" }, adminCookie);
+    expect(createdRes.status).toBe(201);
+    const shared = Workspace.parse(await createdRes.json());
+
+    const listRes = await getJson(app, "/api/workspaces", adminCookie);
+    const personal = WorkspacesResponse.parse(await listRes.json()).find(
+      (ws) => ws.kind === "personal",
+    );
+    expect(personal).toBeDefined();
+
+    // Invite a member and grant them Manage member permissions (still not an owner).
+    const member = await verifiedCookie(app, "delegate-rename@example.com");
+    const outsider = await verifiedCookie(app, "outsider-rename@example.com");
+    const pendingInvitee = "pending-rename@example.com";
+
+    const invMember = await postJson(
+      app,
+      `/api/workspaces/${shared.id}/invitations`,
+      { email: member.human.email, projectGrants: [] },
+      adminCookie,
+    );
+    expect(invMember.status).toBe(201);
+    const memberToken = tokenFrom(sent.at(-1)?.text ?? "");
+    expect(memberToken).toBeDefined();
+    expect(
+      (
+        await postJson(
+          app,
+          "/api/workspace-invitations/acceptance",
+          { token: memberToken },
+          member.cookie,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await patchJson(
+          app,
+          `/api/workspaces/${shared.id}/members/${member.human.id}`,
+          { canManageMemberPermissions: true },
+          adminCookie,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Send a pending invitation so we can verify preview reflects the live renamed name.
+    const invPending = await postJson(
+      app,
+      `/api/workspaces/${shared.id}/invitations`,
+      { email: pendingInvitee, projectGrants: [] },
+      adminCookie,
+    );
+    expect(invPending.status).toBe(201);
+    const pendingToken = tokenFrom(sent.at(-1)?.text ?? "");
+    expect(pendingToken).toBeDefined();
+
+    // Unauthenticated -> 401.
+    const anon = await patchJson(app, `/api/workspaces/${shared.id}`, { name: "Anon" });
+    expect(anon.status).toBe(401);
+    expect((await problemBody(anon)).code).toBe("not_signed_in");
+
+    // Agent bearer key -> 401 (human session boundary, no agent access).
+    const agentRes = await postJson(app, "/api/agents", { name: "RenameBot" }, adminCookie);
+    expect(agentRes.status).toBe(201);
+    const agent = Agent.parse(await agentRes.json());
+    const keyRes = await postJson(
+      app,
+      "/api/agents/keys",
+      { agentId: agent.id, workspaceId: shared.id, projects: [] },
+      adminCookie,
+    );
+    expect(keyRes.status).toBe(201);
+    const { secret: agentSecret } = CreateAgentKeyResponse.parse(await keyRes.json());
+    const byAgent = await app.request(`/api/workspaces/${shared.id}`, {
+      method: "PATCH",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${agentSecret}`,
+      },
+      body: JSON.stringify({ name: "Agent Renamed" }),
+    });
+    expect(byAgent.status).toBe(401);
+    expect((await problemBody(byAgent)).code).toBe("not_signed_in");
+
+    // Non-owner member (even permission manager) -> 403.
+    const byMember = await patchJson(
+      app,
+      `/api/workspaces/${shared.id}`,
+      { name: "Member Attempt" },
+      member.cookie,
+    );
+    expect(byMember.status).toBe(403);
+    expect((await problemBody(byMember)).code).toBe("not_workspace_owner");
+
+    // Non-member probing shared, personal, or missing workspace -> 404 (M7 non-enumeration).
+    for (const probeId of [shared.id, personal!.id, randomUUID()]) {
+      const probed = await patchJson(
+        app,
+        `/api/workspaces/${probeId}`,
+        { name: "Probe" },
+        outsider.cookie,
+      );
+      expect(probed.status).toBe(404);
+      expect((await problemBody(probed)).code).toBe("workspace_not_found");
+    }
+
+    // Own personal workspace -> 403 personal_workspace_cannot_be_renamed.
+    const ownPersonal = await patchJson(
+      app,
+      `/api/workspaces/${personal!.id}`,
+      { name: "My Custom Personal" },
+      adminCookie,
+    );
+    expect(ownPersonal.status).toBe(403);
+    expect((await problemBody(ownPersonal)).code).toBe("personal_workspace_cannot_be_renamed");
+
+    // Validation errors -> 400 Problem Details.
+    for (const badName of ["", "   ", "x".repeat(121)]) {
+      const invalid = await patchJson(
+        app,
+        `/api/workspaces/${shared.id}`,
+        { name: badName },
+        adminCookie,
+      );
+      expect(invalid.status).toBe(400);
+      expect(invalid.headers.get("content-type")).toBe("application/problem+json");
+      expect((await problemBody(invalid)).code).toBe("validation_failed");
+    }
+
+    // Owner rename succeeds, trims whitespace, updates reads, and records one workspace_renamed event.
+    const renamed = await patchJson(
+      app,
+      `/api/workspaces/${shared.id}`,
+      { name: "  Beta Platform  " },
+      adminCookie,
+    );
+    expect(renamed.status).toBe(200);
+    expect(Workspace.parse(await renamed.json())).toMatchObject({
+      id: shared.id,
+      kind: "shared",
+      name: "Beta Platform",
+      isOwner: true,
+    });
+
+    const fetched = await getJson(app, `/api/workspaces/${shared.id}`, adminCookie);
+    expect(fetched.status).toBe(200);
+    expect(Workspace.parse(await fetched.json()).name).toBe("Beta Platform");
+
+    // Invitation preview shows the live updated workspace name.
+    const previewRes = await getJson(
+      app,
+      `/api/workspace-invitations/preview?token=${encodeURIComponent(pendingToken!)}`,
+    );
+    expect(previewRes.status).toBe(200);
+    expect(WorkspaceInvitationPreview.parse(await previewRes.json()).workspaceName).toBe(
+      "Beta Platform",
+    );
+
+    // Unchanged name is idempotent and does not record a second workspace_renamed event.
+    const unchanged = await patchJson(
+      app,
+      `/api/workspaces/${shared.id}`,
+      { name: "Beta Platform" },
+      adminCookie,
+    );
+    expect(unchanged.status).toBe(200);
+
+    const renameEvents = await database.db
+      .select()
+      .from(workspaceEvents)
+      .where(
+        and(
+          eq(workspaceEvents.workspaceId, shared.id),
+          eq(workspaceEvents.type, "workspace_renamed"),
+        ),
+      );
+    expect(renameEvents).toHaveLength(1);
+  });
 });

@@ -224,6 +224,7 @@ export const workspaceInvitations = pgTable(
 
 export const workspaceEventTypes = [
   "workspace_created",
+  "workspace_renamed",
   "member_joined",
   "owner_appointed",
   "member_removed",
