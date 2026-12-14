@@ -10,6 +10,7 @@ import {
   CreateAgentKeyResponse,
   CreateAgentRequest,
   RotateAgentKeyRequest,
+  UpdateAgentRequest,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -47,6 +48,43 @@ const listAgents = createRoute({
   responses: {
     200: { description: "The agents", content: { "application/json": { schema: AgentsResponse } } },
     401: problem("Not signed in"),
+  },
+});
+
+const agentParams = z.object({ agentId: z.string().min(1).max(200) });
+
+const renameAgent = createRoute({
+  method: "patch",
+  path: "/api/agents/{agentId}",
+  summary: "Rename one of the signed-in human's agents",
+  description:
+    "Human browser sessions only. Only the owning human can rename their agent; non-owners, missing agents, and deleted agents answer 404. Historical activity, runs, and comments reflect the updated name.",
+  request: {
+    params: agentParams,
+    body: { required: true, content: { "application/json": { schema: UpdateAgentRequest } } },
+  },
+  responses: {
+    200: { description: "The renamed agent", content: { "application/json": { schema: Agent } } },
+    400: problem("The request is invalid"),
+    401: problem("Not signed in"),
+    404: problem("No such agent belongs to you"),
+    409: problem("You already have an agent with this name"),
+  },
+});
+
+const deleteAgent = createRoute({
+  method: "delete",
+  path: "/api/agents/{agentId}",
+  summary: "Delete one of the signed-in human's agents",
+  description:
+    "Human browser sessions only. Soft-deletes the agent, revokes all of its non-revoked API keys, and revokes any non-revoked runners bound to it in the same transaction. Refused with 409 while the agent holds an active work session or non-ended runner dispatch.",
+  request: { params: agentParams },
+  responses: {
+    204: { description: "The agent was deleted and its keys and runners were revoked" },
+    400: problem("The agent id is invalid"),
+    401: problem("Not signed in"),
+    404: problem("No such agent belongs to you"),
+    409: problem("This agent has an active work session or dispatch and cannot be deleted"),
   },
 });
 
@@ -193,6 +231,8 @@ const identity = createRoute({
 export const routes = [
   createAgent,
   listAgents,
+  renameAgent,
+  deleteAgent,
   issueKey,
   rotateKey,
   listKeys,
@@ -206,6 +246,7 @@ const statusFor = {
   not_signed_in: 401,
   agent_name_taken: 409,
   agent_not_found: 404,
+  agent_active_session_exists: 409,
   workspace_not_found: 404,
   not_workspace_owner: 403,
   key_not_found: 404,
@@ -243,6 +284,12 @@ function failure<K extends readonly AgentsErrorKind[]>(c: Context, error: unknow
 
 const sessionKinds = ["not_signed_in"] as const;
 const createKinds = ["not_signed_in", "agent_name_taken"] as const;
+const renameAgentKinds = ["not_signed_in", "agent_not_found", "agent_name_taken"] as const;
+const deleteAgentKinds = [
+  "not_signed_in",
+  "agent_not_found",
+  "agent_active_session_exists",
+] as const;
 const issueKinds = [
   "not_signed_in",
   "agent_not_found",
@@ -295,6 +342,30 @@ export function createAgentsRest(service: AgentsService, sessionReader: SessionR
       return c.json({ agents: await service.listAgents(await sessionReader(c)) }, 200);
     } catch (error) {
       return failure(c, error, sessionKinds);
+    }
+  });
+
+  app.openapi(renameAgent, async (c) => {
+    try {
+      return c.json(
+        await service.renameAgent(
+          await sessionReader(c),
+          c.req.valid("param").agentId,
+          c.req.valid("json"),
+        ),
+        200,
+      );
+    } catch (error) {
+      return failure(c, error, renameAgentKinds);
+    }
+  });
+
+  app.openapi(deleteAgent, async (c) => {
+    try {
+      await service.deleteAgent(await sessionReader(c), c.req.valid("param").agentId);
+      return c.body(null, 204);
+    } catch (error) {
+      return failure(c, error, deleteAgentKinds);
     }
   });
 

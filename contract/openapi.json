@@ -537,6 +537,19 @@
           "agents"
         ]
       },
+      "UpdateAgentRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
       "CreateAgentKeyResponse": {
         "type": "object",
         "properties": {
@@ -563,6 +576,9 @@
           },
           "agentName": {
             "type": "string"
+          },
+          "agentDeleted": {
+            "type": "boolean"
           },
           "workspaceId": {
             "type": "string"
@@ -1775,6 +1791,9 @@
             "type": "string"
           },
           "deactivated": {
+            "type": "boolean"
+          },
+          "agentDeleted": {
             "type": "boolean"
           },
           "avatarUrl": {
@@ -3698,6 +3717,9 @@
           },
           "agentName": {
             "type": "string"
+          },
+          "agentDeleted": {
+            "type": "boolean"
           },
           "modelHistory": {
             "type": "array",
@@ -9120,6 +9142,147 @@
           },
           "401": {
             "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{agentId}": {
+      "patch": {
+        "summary": "Rename one of the signed-in human's agents",
+        "description": "Human browser sessions only. Only the owning human can rename their agent; non-owners, missing agents, and deleted agents answer 404. Historical activity, runs, and comments reflect the updated name.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "agentId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAgentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The renamed agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such agent belongs to you",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "You already have an agent with this name",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete one of the signed-in human's agents",
+        "description": "Human browser sessions only. Soft-deletes the agent, revokes all of its non-revoked API keys, and revokes any non-revoked runners bound to it in the same transaction. Refused with 409 while the agent holds an active work session or non-ended runner dispatch.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "agentId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The agent was deleted and its keys and runners were revoked"
+          },
+          "400": {
+            "description": "The agent id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such agent belongs to you",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This agent has an active work session or dispatch and cannot be deleted",
             "content": {
               "application/problem+json": {
                 "schema": {

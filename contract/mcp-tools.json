@@ -146,6 +146,9 @@
             "deactivated": {
               "type": "boolean"
             },
+            "agentDeleted": {
+              "type": "boolean"
+            },
             "avatarUrl": {
               "anyOf": [
                 {
@@ -342,6 +345,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -666,6 +672,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -1029,6 +1038,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -1543,6 +1555,9 @@
             "deactivated": {
               "type": "boolean"
             },
+            "agentDeleted": {
+              "type": "boolean"
+            },
             "avatarUrl": {
               "anyOf": [
                 {
@@ -1966,6 +1981,9 @@
             "deactivated": {
               "type": "boolean"
             },
+            "agentDeleted": {
+              "type": "boolean"
+            },
             "avatarUrl": {
               "anyOf": [
                 {
@@ -2189,6 +2207,9 @@
             "deactivated": {
               "type": "boolean"
             },
+            "agentDeleted": {
+              "type": "boolean"
+            },
             "avatarUrl": {
               "anyOf": [
                 {
@@ -2369,6 +2390,9 @@
             "deactivated": {
               "type": "boolean"
             },
+            "agentDeleted": {
+              "type": "boolean"
+            },
             "avatarUrl": {
               "anyOf": [
                 {
@@ -2545,6 +2569,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -2880,6 +2907,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -3237,6 +3267,9 @@
             "deactivated": {
               "type": "boolean"
             },
+            "agentDeleted": {
+              "type": "boolean"
+            },
             "avatarUrl": {
               "anyOf": [
                 {
@@ -3442,6 +3475,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -3783,6 +3819,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -4140,6 +4179,9 @@
             "deactivated": {
               "type": "boolean"
             },
+            "agentDeleted": {
+              "type": "boolean"
+            },
             "avatarUrl": {
               "anyOf": [
                 {
@@ -4358,6 +4400,9 @@
             "deactivated": {
               "type": "boolean"
             },
+            "agentDeleted": {
+              "type": "boolean"
+            },
             "avatarUrl": {
               "anyOf": [
                 {
@@ -4551,6 +4596,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -4785,6 +4833,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -5050,6 +5101,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -5592,6 +5646,9 @@
             "deactivated": {
               "type": "boolean"
             },
+            "agentDeleted": {
+              "type": "boolean"
+            },
             "avatarUrl": {
               "anyOf": [
                 {
@@ -5791,6 +5848,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -6009,6 +6069,9 @@
             "deactivated": {
               "type": "boolean"
             },
+            "agentDeleted": {
+              "type": "boolean"
+            },
             "avatarUrl": {
               "anyOf": [
                 {
@@ -6222,6 +6285,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {
@@ -8323,6 +8389,9 @@
               "type": "string"
             },
             "deactivated": {
+              "type": "boolean"
+            },
+            "agentDeleted": {
               "type": "boolean"
             },
             "avatarUrl": {

@@ -5,10 +5,14 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+  agents,
   issueComments,
   issues,
   knowledgeEntries,
   projectActivity,
+  runnerDispatches,
+  runnerHosts,
+  runners,
   runs as runRows,
   agentApiKeyProjects,
   agentApiKeys,
@@ -17,6 +21,7 @@ import {
   humans,
   projectAccessGrants,
   projects,
+  workSessions,
   workspaceMemberships,
   workspaces,
 } from "../../db/schema.ts";
@@ -36,11 +41,14 @@ import {
 import { createHistoryFeature } from "../history/index.ts";
 import {
   createProjectsFeature,
+  projectAccessAtLeast,
   ProjectsError,
   type ProjectsErrorKind,
   type WorkSessionGate,
 } from "../projects/index.ts";
 import { createRecoveryFeature } from "../recovery/index.ts";
+import { createRunnersFeature } from "../runners/index.ts";
+import { createRunsFeature } from "../runs/index.ts";
 import type { OutgoingMail } from "../settings/index.ts";
 import { createSessionsFeature, type SessionsService } from "../work-sessions/index.ts";
 import {
@@ -81,15 +89,29 @@ const getJson = (app: Hono, path: string, cookie?: string, bearer?: string) =>
       : {},
   );
 
-const patchJson = (app: Hono, path: string, body: unknown, cookie?: string) =>
+const patchJson = (app: Hono, path: string, body: unknown, cookie?: string, bearer?: string) =>
   app.request(path, {
     method: "PATCH",
-    headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
+    headers: {
+      "content-type": "application/json",
+      ...(cookie ? { cookie } : {}),
+      ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+    },
     body: JSON.stringify(body),
   });
 
-const deleteRequest = (app: Hono, path: string, cookie?: string) =>
-  app.request(path, { method: "DELETE", ...(cookie ? { headers: { cookie } } : {}) });
+const deleteRequest = (app: Hono, path: string, cookie?: string, bearer?: string) =>
+  app.request(path, {
+    method: "DELETE",
+    ...(cookie || bearer
+      ? {
+          headers: {
+            ...(cookie ? { cookie } : {}),
+            ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+          },
+        }
+      : {}),
+  });
 
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
@@ -581,6 +603,11 @@ afterAll(async () => {
 
 afterEach(async () => {
   await database.db.transaction(async (tx) => {
+    await tx.execute(sql`delete from dispatch_tokens`);
+    await tx.execute(sql`delete from runner_commands`);
+    await tx.execute(sql`delete from runner_dispatches`);
+    await tx.execute(sql`delete from runners`);
+    await tx.execute(sql`delete from runner_hosts`);
     await tx.execute(sql`delete from work_sessions`);
     await tx.execute(sql`delete from agent_key_events`);
     await tx.execute(sql`delete from account_recovery_events`);
@@ -1912,5 +1939,635 @@ describe("workspace-scoped agent API keys", () => {
         subject: { agentId, agentName: "reset-bot" },
       });
     });
+  });
+});
+
+async function makeLifecycleApp() {
+  const accounts = createAccountsFeature({
+    db: database.db,
+    setupSecret: SECRET,
+    publicUrl: PUBLIC_URL,
+  });
+  let authenticator: AgentAuthenticator | undefined;
+  const projectsFeature = createProjectsFeature({
+    db: database.db,
+    sessionReader: accounts.sessionReader,
+    agentAuthenticator: (request) => {
+      if (authenticator === undefined) throw new Error("authenticator not wired");
+      return authenticator(request);
+    },
+    sessionGate: async () => true,
+  });
+  const agentsFeature = createAgentsFeature({
+    db: database.db,
+    sessionReader: accounts.sessionReader,
+    projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+      projectsFeature.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
+    projectAccessAtLeast,
+  });
+  authenticator = agentsFeature.authenticator;
+  const runsFeature = createRunsFeature({
+    db: database.db,
+    sessionReader: accounts.sessionReader,
+    authenticate: authenticator,
+  });
+  const historyFeature = createHistoryFeature({
+    db: database.db,
+    sessionReader: accounts.sessionReader,
+    projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+      projectsFeature.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
+  });
+  const runnersFeature = createRunnersFeature({
+    db: database.db,
+    sessionReader: accounts.sessionReader,
+    publicUrl: PUBLIC_URL,
+    projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+      projectsFeature.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
+    projectAccessAtLeast,
+    claimWorkSession: async () => {
+      throw new Error("claimWorkSession is not wired in this test");
+    },
+  });
+  return {
+    app: createApp({
+      features: [
+        accounts,
+        projectsFeature,
+        agentsFeature,
+        runsFeature,
+        historyFeature,
+        runnersFeature,
+      ],
+      publicUrl: PUBLIC_URL,
+      log: silentLogger,
+    }),
+  };
+}
+
+describe("agent rename and soft delete (#290)", () => {
+  it("renames an owned agent, validates input, detects conflicts, and denies non-owners and deleted agents", async () => {
+    const app = await makeApp();
+    await bootstrapAdmin(app);
+    const adminCookie = await cookieFor(app, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const admin = await adminId();
+    const team = await sharedWorkspace("Rename Team", admin);
+    const member = await insertHuman(MEMBER_EMAIL);
+    const memberCookie = await createSession(member.id);
+    await membership(team.id, member.id);
+    const p = await project(team.id, "Rename Project", admin);
+    await grant(p.id, member.id, "read");
+
+    const firstId = await makeAgent(app, memberCookie, "Claude");
+    const secondId = await makeAgent(app, memberCookie, "Codex");
+    const key = await issueKey(app, memberCookie, {
+      agentId: firstId,
+      workspaceId: team.id,
+      projects: [{ projectId: p.id, level: "read" }],
+    });
+
+    // Happy path with trimming
+    const renamed = await patchJson(
+      app,
+      `/api/agents/${firstId}`,
+      { name: "  Claude – reviewer  " },
+      memberCookie,
+    );
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toMatchObject({ id: firstId, name: "Claude – reviewer" });
+
+    // Same-name no-op succeeds
+    const sameName = await patchJson(
+      app,
+      `/api/agents/${firstId}`,
+      { name: "Claude – reviewer" },
+      memberCookie,
+    );
+    expect(sameName.status).toBe(200);
+    expect(await sameName.json()).toMatchObject({ id: firstId, name: "Claude – reviewer" });
+
+    // Listing, keys, and bearer /me reflect the updated name
+    const listRes = await getJson(app, "/api/agents", memberCookie);
+    expect(listRes.status).toBe(200);
+    expect(await listRes.json()).toMatchObject({
+      agents: expect.arrayContaining([
+        expect.objectContaining({ id: firstId, name: "Claude – reviewer" }),
+      ]),
+    });
+    expect(await identityFor(app, key.secret)).toMatchObject({
+      agentId: firstId,
+      name: "Claude – reviewer",
+    });
+
+    // Conflict with another active agent owned by the same human
+    await expectProblem(
+      await patchJson(app, `/api/agents/${firstId}`, { name: "Codex" }, memberCookie),
+      409,
+      "agent_name_taken",
+    );
+
+    // Validation errors: empty, whitespace, > 120 chars
+    await expectProblem(
+      await patchJson(app, `/api/agents/${firstId}`, { name: "" }, memberCookie),
+      400,
+      "validation_failed",
+    );
+    await expectProblem(
+      await patchJson(app, `/api/agents/${firstId}`, { name: "   " }, memberCookie),
+      400,
+      "validation_failed",
+    );
+    await expectProblem(
+      await patchJson(app, `/api/agents/${firstId}`, { name: "x".repeat(121) }, memberCookie),
+      400,
+      "validation_failed",
+    );
+
+    // Non-owner (even a workspace owner!) receives 404 agent_not_found
+    await expectProblem(
+      await patchJson(app, `/api/agents/${firstId}`, { name: "Hijacked" }, adminCookie),
+      404,
+      "agent_not_found",
+    );
+
+    // Missing agent receives 404 agent_not_found
+    await expectProblem(
+      await patchJson(app, `/api/agents/${randomUUID()}`, { name: "Ghost" }, memberCookie),
+      404,
+      "agent_not_found",
+    );
+
+    // Unauthenticated and bearer-only callers are rejected with 401
+    await expectProblem(
+      await patchJson(app, `/api/agents/${firstId}`, { name: "Anon" }),
+      401,
+      "not_signed_in",
+    );
+    await expectProblem(
+      await patchJson(app, `/api/agents/${firstId}`, { name: "SelfRename" }, undefined, key.secret),
+      401,
+      "not_signed_in",
+    );
+
+    // Soft-deleted agent cannot be renamed (404)
+    expect((await deleteRequest(app, `/api/agents/${secondId}`, memberCookie)).status).toBe(204);
+    await expectProblem(
+      await patchJson(app, `/api/agents/${secondId}`, { name: "Revived" }, memberCookie),
+      404,
+      "agent_not_found",
+    );
+  });
+
+  it("soft-deletes an agent, revokes its keys and runners atomically, allows name reuse, and refuses bearer/MCP", async () => {
+    const { app } = await makeLifecycleApp();
+    await bootstrapAdmin(app);
+    const adminCookie = await cookieFor(app, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const admin = await adminId();
+    const personal = await personalWorkspaceOf(admin);
+    const team = await sharedWorkspace("Delete Team", admin);
+    const member = await insertHuman(MEMBER_EMAIL);
+    const memberCookie = await createSession(member.id);
+    await membership(team.id, member.id);
+    const teamProject = await project(team.id, "Delete Team Project", admin);
+    const personalProject = await project(personal.id, "Delete Personal Project", admin);
+    await grant(teamProject.id, member.id, "contribute");
+
+    // Verify no MCP tool exists for renaming or deleting agents
+    expect(
+      tools.some(
+        (tool) =>
+          tool.name.includes("rename_agent") ||
+          tool.name.includes("delete_agent") ||
+          tool.name.includes("update_agent"),
+      ),
+    ).toBe(false);
+
+    const agentId = await makeAgent(app, memberCookie, "disposable-bot");
+    const teamKey = await issueKey(app, memberCookie, {
+      agentId,
+      workspaceId: team.id,
+      projects: [{ projectId: teamProject.id, level: "contribute" }],
+    });
+    const memberPersonal = await personalWorkspace(member.id);
+    const memberPersonalProject = await project(memberPersonal.id, "Member Personal", member.id);
+    const personalKey = await issueKey(app, memberCookie, {
+      agentId,
+      workspaceId: memberPersonal.id,
+      projects: [{ projectId: memberPersonalProject.id, level: "read" }],
+    });
+    const alreadyRevokedKey = await issueKey(app, memberCookie, {
+      agentId,
+      workspaceId: team.id,
+      projects: [{ projectId: teamProject.id, level: "read" }],
+    });
+    expect(
+      (await deleteRequest(app, `/api/agents/keys/${alreadyRevokedKey.key.id}`, memberCookie))
+        .status,
+    ).toBe(204);
+
+    // Enroll a runner host and bind a runner to this agent
+    const hostId = randomUUID();
+    const hostSecret = `orr_rh_${randomBytes(24).toString("hex")}`;
+    await database.db.insert(runnerHosts).values({
+      id: hostId,
+      humanId: member.id,
+      displayName: "Dev laptop",
+      platform: "linux",
+      credentialHash: tokenHash(hostSecret),
+    });
+    const runnerId = randomUUID();
+    await database.db.insert(runners).values({
+      id: runnerId,
+      hostId,
+      workspaceId: team.id,
+      projectId: teamProject.id,
+      agentId,
+      displayName: "repo-runner",
+      repoFingerprint: "a".repeat(64),
+    });
+
+    // Workspace owner cannot delete another human's agent (404)
+    await expectProblem(
+      await deleteRequest(app, `/api/agents/${agentId}`, adminCookie),
+      404,
+      "agent_not_found",
+    );
+
+    // Agent bearer cannot delete itself or another agent (401)
+    await expectProblem(
+      await deleteRequest(app, `/api/agents/${agentId}`, undefined, teamKey.secret),
+      401,
+      "not_signed_in",
+    );
+
+    // Active agents listing and runner target discovery include it before delete
+    const targetsBefore = await app.request("/api/runners/targets", {
+      headers: { authorization: `Bearer ${hostSecret}` },
+    });
+    expect(targetsBefore.status).toBe(200);
+    expect(await targetsBefore.json()).toMatchObject({
+      agents: [{ id: agentId, name: "disposable-bot" }],
+    });
+
+    // Owner deletes the agent
+    const deleted = await deleteRequest(app, `/api/agents/${agentId}`, memberCookie);
+    expect(deleted.status).toBe(204);
+
+    // Repeating delete returns 404
+    await expectProblem(
+      await deleteRequest(app, `/api/agents/${agentId}`, memberCookie),
+      404,
+      "agent_not_found",
+    );
+
+    // Excluded from GET /api/agents and runner target discovery
+    const listedAfter = await getJson(app, "/api/agents", memberCookie);
+    expect(listedAfter.status).toBe(200);
+    expect(await listedAfter.json()).toEqual({ agents: [] });
+
+    const targetsAfter = await app.request("/api/runners/targets", {
+      headers: { authorization: `Bearer ${hostSecret}` },
+    });
+    expect(targetsAfter.status).toBe(200);
+    expect(await targetsAfter.json()).toMatchObject({ agents: [] });
+
+    // Runner bound to the agent is revoked
+    const [runnerRow] = await database.db
+      .select({ revokedAt: runners.revokedAt })
+      .from(runners)
+      .where(eq(runners.id, runnerId));
+    expect(runnerRow?.revokedAt).not.toBeNull();
+
+    // Tombstone row kept with deletedAt set
+    const [agentRow] = await database.db
+      .select({ deletedAt: agents.deletedAt })
+      .from(agents)
+      .where(eq(agents.id, agentId));
+    expect(agentRow?.deletedAt).not.toBeNull();
+
+    // Both previously active keys are revoked and fail authentication, plus one revocation event each
+    await expectProblem(
+      await getJson(app, "/api/agents/me", undefined, teamKey.secret),
+      401,
+      "key_revoked",
+    );
+    await expectProblem(
+      await getJson(app, "/api/agents/me", undefined, personalKey.secret),
+      401,
+      "key_revoked",
+    );
+    const revocationEvents = await database.db
+      .select()
+      .from(agentKeyEvents)
+      .where(
+        and(eq(agentKeyEvents.agentId, agentId), eq(agentKeyEvents.type, "agent_key_revoked")),
+      );
+    // 1 for alreadyRevokedKey + 1 for teamKey + 1 for personalKey = 3 (no duplicate for alreadyRevokedKey)
+    expect(revocationEvents).toHaveLength(3);
+
+    // Refuse issuing new keys, rotating old keys, or registering a runner for the deleted agent
+    await expectProblem(
+      await postJson(
+        app,
+        "/api/agents/keys",
+        {
+          agentId,
+          workspaceId: team.id,
+          projects: [{ projectId: teamProject.id, level: "read" }],
+        },
+        memberCookie,
+      ),
+      404,
+      "agent_not_found",
+    );
+    await expectProblem(
+      await postJson(app, `/api/agents/keys/${teamKey.key.id}/rotate`, {}, memberCookie),
+      404,
+      "key_not_found",
+    );
+    await expectProblem(
+      await postJson(
+        app,
+        "/api/runners/register",
+        {
+          workspaceId: team.id,
+          projectId: teamProject.id,
+          agentId,
+          displayName: "should-fail",
+          repoFingerprint: "b".repeat(64),
+          capabilities: [],
+        },
+        undefined,
+        hostSecret,
+      ),
+      404,
+      "agent_not_found",
+    );
+
+    // Deleted agent's name can be reused for a new agent (or rename)
+    const reusedId = await makeAgent(app, memberCookie, "disposable-bot");
+    expect(reusedId).not.toBe(agentId);
+
+    // Sanity check personalProject was created without touching admin's agents
+    expect(personalProject.id).toBeTruthy();
+  });
+
+  it("blocks deletion with 409 when the agent holds an active work session or non-ended dispatch", async () => {
+    const app = await makeApp();
+    await bootstrapAdmin(app);
+    const cookie = await cookieFor(app, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const admin = await adminId();
+    const workspace = await personalWorkspaceOf(admin);
+    const p = await project(workspace.id, "Active Work Project", admin);
+    const agentId = await makeAgent(app, cookie, "busy-bot");
+    const issued = await issueKey(app, cookie, {
+      agentId,
+      workspaceId: workspace.id,
+      projects: [{ projectId: p.id, level: "contribute" }],
+    });
+
+    const [issue] = await database.db
+      .insert(issues)
+      .values({
+        id: randomUUID(),
+        projectId: p.id,
+        number: 1,
+        title: "Busy issue",
+        status: "in_progress",
+        sortOrder: 1000,
+        createdByHumanId: admin,
+        updatedByHumanId: admin,
+      })
+      .returning({ id: issues.id });
+    if (issue === undefined) throw new Error("issue not created");
+    const [run] = await database.db
+      .insert(runRows)
+      .values({
+        id: randomUUID(),
+        agentId,
+        workspaceId: workspace.id,
+        status: "active",
+      })
+      .returning({ id: runRows.id });
+    if (run === undefined) throw new Error("run not created");
+
+    // 1. Live work session blocks delete
+    const sessionId = randomUUID();
+    await database.db.insert(workSessions).values({
+      id: sessionId,
+      agentId,
+      runId: run.id,
+      workspaceId: workspace.id,
+      issueId: issue.id,
+      status: "active",
+      leaseExpiresAt: sql`statement_timestamp() + interval '5 minutes'`,
+    });
+    await expectProblem(
+      await deleteRequest(app, `/api/agents/${agentId}`, cookie),
+      409,
+      "agent_active_session_exists",
+    );
+    // Key remains valid after blocked delete
+    expect((await getJson(app, "/api/agents/me", undefined, issued.secret)).status).toBe(200);
+
+    // Expire the work session lease -> no longer blocks delete
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.id, sessionId));
+
+    // 2. Non-ended runner dispatch (pending / uncertain / active) blocks delete
+    const hostId = randomUUID();
+    await database.db.insert(runnerHosts).values({
+      id: hostId,
+      humanId: admin,
+      displayName: "Host",
+      platform: "linux",
+      credentialHash: tokenHash(`orr_rh_${randomBytes(24).toString("hex")}`),
+    });
+    const runnerId = randomUUID();
+    await database.db.insert(runners).values({
+      id: runnerId,
+      hostId,
+      workspaceId: workspace.id,
+      projectId: p.id,
+      agentId,
+      displayName: "Runner",
+      repoFingerprint: "c".repeat(64),
+    });
+    const dispatchId = randomUUID();
+    await database.db.insert(runnerDispatches).values({
+      id: dispatchId,
+      runnerId,
+      workspaceId: workspace.id,
+      projectId: p.id,
+      issueId: issue.id,
+      requestedByHumanId: admin,
+      agentId,
+      dispatchAttemptId: randomUUID(),
+      state: "pending",
+    });
+    await expectProblem(
+      await deleteRequest(app, `/api/agents/${agentId}`, cookie),
+      409,
+      "agent_active_session_exists",
+    );
+
+    // End the dispatch -> delete now succeeds
+    await database.db
+      .update(runnerDispatches)
+      .set({ state: "ended", endedAt: sql`statement_timestamp()` })
+      .where(eq(runnerDispatches.id, dispatchId));
+    expect((await deleteRequest(app, `/api/agents/${agentId}`, cookie)).status).toBe(204);
+  });
+
+  it("preserves historical runs, issues, comments, activity, and history across rename and delete", async () => {
+    const { app } = await makeLifecycleApp();
+    await bootstrapAdmin(app);
+    const cookie = await cookieFor(app, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const admin = await adminId();
+    const workspace = await personalWorkspaceOf(admin);
+    const p = await project(workspace.id, "Attribution Project", admin);
+
+    const agentId = await makeAgent(app, cookie, "Original Bot");
+    const issued = await issueKey(app, cookie, {
+      agentId,
+      workspaceId: workspace.id,
+      projects: [{ projectId: p.id, level: "contribute" }],
+    });
+
+    // Agent creates an issue, posts a comment, and reports a run
+    const createdIssueRes = await postJson(
+      app,
+      `/api/projects/${p.id}/issues`,
+      { title: "Authored by agent" },
+      undefined,
+      issued.secret,
+    );
+    expect(createdIssueRes.status).toBe(201);
+    const issueId = idOf(await createdIssueRes.json(), "issue");
+
+    const commentRes = await postJson(
+      app,
+      `/api/issues/${issueId}/comments`,
+      { body: "Agent progress note" },
+      undefined,
+      issued.secret,
+    );
+    expect(commentRes.status).toBe(201);
+
+    const runRes = await postJson(
+      app,
+      "/api/runs/hook",
+      {
+        schema: "orrery.run.hook.v1",
+        event: "run_started",
+        runKey: { harness: "claude-code", nativeSessionId: "sess-1" },
+        model: "claude-sonnet-4-6",
+      },
+      undefined,
+      issued.secret,
+    );
+    expect(runRes.status).toBe(200);
+
+    // Rename the agent and verify historical records show the updated name
+    const renamed = await patchJson(app, `/api/agents/${agentId}`, { name: "Renamed Bot" }, cookie);
+    expect(renamed.status).toBe(200);
+
+    const issuesBeforeDelete = await getJson(app, `/api/projects/${p.id}/issues`, cookie);
+    expect(issuesBeforeDelete.status).toBe(200);
+    expect(await issuesBeforeDelete.json()).toMatchObject([
+      {
+        id: issueId,
+        createdBy: { agentId, agentName: "Renamed Bot", displayName: "Renamed Bot" },
+      },
+    ]);
+
+    const runsBeforeDelete = await getJson(app, `/api/workspaces/${workspace.id}/runs`, cookie);
+    expect(runsBeforeDelete.status).toBe(200);
+    expect(await runsBeforeDelete.json()).toMatchObject({
+      runs: [{ agentId, agentName: "Renamed Bot" }],
+    });
+
+    // Delete the agent and verify historical records remain attributed with deleted indicators
+    expect((await deleteRequest(app, `/api/agents/${agentId}`, cookie)).status).toBe(204);
+
+    const issuesAfterDelete = await getJson(app, `/api/projects/${p.id}/issues`, cookie);
+    expect(issuesAfterDelete.status).toBe(200);
+    expect(await issuesAfterDelete.json()).toMatchObject([
+      {
+        id: issueId,
+        createdBy: {
+          agentId,
+          agentName: "Renamed Bot",
+          agentDeleted: true,
+          displayName: "Renamed Bot (deleted)",
+        },
+      },
+    ]);
+
+    const commentsAfterDelete = await getJson(app, `/api/issues/${issueId}/comments`, cookie);
+    expect(commentsAfterDelete.status).toBe(200);
+    expect(await commentsAfterDelete.json()).toMatchObject([
+      {
+        body: "Agent progress note",
+        author: {
+          agentId,
+          agentName: "Renamed Bot",
+          agentDeleted: true,
+          displayName: "Renamed Bot (deleted)",
+        },
+      },
+    ]);
+
+    const activityAfterDelete = await getJson(app, `/api/projects/${p.id}/activity`, cookie);
+    expect(activityAfterDelete.status).toBe(200);
+    const activities: unknown = await activityAfterDelete.json();
+    expect(Array.isArray(activities) && activities.length).toBeGreaterThan(0);
+    expect(activities).toMatchObject(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "issue_created",
+          actor: expect.objectContaining({
+            agentId,
+            agentName: "Renamed Bot",
+            agentDeleted: true,
+            displayName: "Renamed Bot (deleted)",
+          }),
+        }),
+      ]),
+    );
+
+    const runsAfterDelete = await getJson(app, `/api/workspaces/${workspace.id}/runs`, cookie);
+    expect(runsAfterDelete.status).toBe(200);
+    expect(await runsAfterDelete.json()).toMatchObject({
+      runs: [{ agentId, agentName: "Renamed Bot", agentDeleted: true }],
+    });
+
+    const keysAfterDelete = await getJson(
+      app,
+      `/api/agents/keys?workspaceId=${workspace.id}`,
+      cookie,
+    );
+    expect(keysAfterDelete.status).toBe(200);
+    expect(await keysAfterDelete.json()).toMatchObject({
+      keys: [{ agentId, agentName: "Renamed Bot", agentDeleted: true }],
+    });
+
+    const wsHistory = await getJson(app, `/api/workspaces/${workspace.id}/history`, cookie);
+    expect(wsHistory.status).toBe(200);
+    expect(await wsHistory.json()).toMatchObject(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "agent_key",
+          type: "agent_key_revoked",
+          subject: expect.objectContaining({
+            agentId,
+            agentName: "Renamed Bot",
+            agentDeleted: true,
+            displayName: "Renamed Bot (deleted)",
+          }),
+        }),
+      ]),
+    );
   });
 });

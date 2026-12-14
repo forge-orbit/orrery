@@ -155,6 +155,7 @@ export type RunChild = z.infer<typeof RunChild>;
 
 export const RunDetail = Run.extend({
   agentName: z.string(),
+  agentDeleted: z.boolean().optional(),
   modelHistory: z.array(RunModelChange),
   children: z.array(RunChild),
 }).meta({ id: "RunDetail" });

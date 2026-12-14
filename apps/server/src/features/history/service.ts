@@ -83,11 +83,14 @@ function humanActor(
   };
 }
 
-function agentActor(id: string | null, name: string | null): Actor {
+function agentActor(id: string | null, name: string | null, deletedAt: Date | null = null): Actor {
+  const deleted = deletedAt !== null;
+  const label = name ?? id ?? "unknown agent";
   return {
     agentId: id,
     agentName: name,
-    displayName: name ?? id ?? "unknown agent",
+    displayName: deleted ? `${label} (deleted)` : label,
+    ...(deleted ? { agentDeleted: true } : {}),
     avatarUrl: null,
   };
 }
@@ -170,6 +173,7 @@ async function loadKeyEvents(db: Db, workspaceId: string, workspaceName: string)
       actorAvatarObjectId: actorHuman.avatarObjectId,
       agentId: agents.id,
       agentName: agents.name,
+      agentDeletedAt: agents.deletedAt,
     })
     .from(agentKeyEvents)
     .innerJoin(agents, eq(agents.id, agentKeyEvents.agentId))
@@ -185,7 +189,7 @@ async function loadKeyEvents(db: Db, workspaceId: string, workspaceName: string)
     scope,
     createdAt: row.createdAt.toISOString(),
     actor: humanActor(row.actorId, row.actorEmail, row.actorDeactivatedAt, row.actorAvatarObjectId),
-    subject: agentActor(row.agentId, row.agentName),
+    subject: agentActor(row.agentId, row.agentName, row.agentDeletedAt),
     summary: null,
     level: null,
     previousLevel: null,
@@ -275,6 +279,7 @@ async function loadProjectActivity(db: Db, projectId: string, projectName: strin
       humanAvatarObjectId: actorHuman.avatarObjectId,
       agentId: actorAgent.id,
       agentName: actorAgent.name,
+      agentDeletedAt: actorAgent.deletedAt,
     })
     .from(projectActivity)
     .leftJoin(actorHuman, eq(actorHuman.id, projectActivity.actorHumanId))
@@ -290,7 +295,7 @@ async function loadProjectActivity(db: Db, projectId: string, projectName: strin
     createdAt: row.createdAt.toISOString(),
     actor:
       row.agentId !== null
-        ? agentActor(row.agentId, row.agentName)
+        ? agentActor(row.agentId, row.agentName, row.agentDeletedAt)
         : humanActor(row.humanId, row.humanEmail, row.humanDeactivatedAt, row.humanAvatarObjectId),
     subject: null,
     summary: row.summary,
