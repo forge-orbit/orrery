@@ -1,0 +1,204 @@
+// Agent API Key lifecycle: issuance, rotation overlap, Never validity,
+// idempotent revocation events, and member removal cascade (M11, M16;
+// docs/formal/AgentKeyLifecycle.tla).
+
+type Key;
+
+const REVOKE_ON_MEMBER_REMOVAL: Bool;
+
+type Validity =
+    | Finite
+    | Never
+
+type EffectiveKeyState =
+    | KeyNone
+    | KeyActive
+    | KeyExpired
+    | KeyRevoked
+
+struct State {
+    exists_map: Map<Key, Bool>,
+    validity: Map<Key, Validity>,
+    expired: Map<Key, Bool>,
+    revoked: Map<Key, Bool>,
+    replaces: Map<Key, Option<Key>>,
+    revoke_events: Map<Key, 0..=2>,
+    member_active: Bool,
+}
+
+impl State {
+    fn effective_state(self, k: Key) -> EffectiveKeyState {
+        if !self.exists_map[k] {
+            KeyNone
+        } else if self.revoked[k] {
+            KeyRevoked
+        } else if self.validity[k] == Finite && self.expired[k] {
+            KeyExpired
+        } else {
+            KeyActive
+        }
+    }
+
+    fn can_authenticate(self, k: Key) -> Bool {
+        self.effective_state(k) == KeyActive && self.member_active
+    }
+
+    action init() -> State {
+        State {
+            exists_map: {k -> false for k: Key},
+            validity: {k -> Finite for k: Key},
+            expired: {k -> false for k: Key},
+            revoked: {k -> false for k: Key},
+            replaces: {k -> None for k: Key},
+            revoke_events: {k -> 0 for k: Key},
+            member_active: true,
+        }
+    }
+
+    action issue_key(self, k: Key, v: Validity) -> State {
+        require self.member_active;
+        require !self.exists_map[k];
+        Self {
+            ..self,
+            exists_map: self.exists_map.update(k, true),
+            validity: self.validity.update(k, v),
+            expired: self.expired.update(k, false),
+            revoked: self.revoked.update(k, false),
+            replaces: self.replaces.update(k, None),
+        }
+    }
+
+    action rotate_key(self, src: Key, dst: Key, v: Validity) -> State {
+        require src != dst;
+        require self.can_authenticate(src);
+        require !self.exists_map[dst];
+        Self {
+            ..self,
+            exists_map: self.exists_map.update(dst, true),
+            validity: self.validity.update(dst, v),
+            expired: self.expired.update(dst, false),
+            revoked: self.revoked.update(dst, false),
+            replaces: self.replaces.update(dst, Some(src)),
+        }
+    }
+
+    action expire_key(self, k: Key) -> State {
+        require self.exists_map[k];
+        require self.validity[k] == Finite;
+        require !self.expired[k];
+        Self {
+            ..self,
+            expired: self.expired.update(k, true),
+        }
+    }
+
+    action revoke_key(self, k: Key) -> State {
+        require self.exists_map[k];
+        if !self.revoked[k] {
+            Self {
+                ..self,
+                revoked: self.revoked.update(k, true),
+                revoke_events: self.revoke_events.update(k, self.revoke_events[k] + 1),
+            }
+        } else {
+            self
+        }
+    }
+
+    action remove_member(self) -> State {
+        require self.member_active;
+        let next_revoked = if REVOKE_ON_MEMBER_REMOVAL {
+            {k -> if self.exists_map[k] { true } else { self.revoked[k] } for k: Key}
+        } else {
+            self.revoked
+        };
+        let next_events = if REVOKE_ON_MEMBER_REMOVAL {
+            {
+                k -> if self.exists_map[k] && !self.revoked[k] {
+                    self.revoke_events[k] + 1
+                } else {
+                    self.revoke_events[k]
+                } for k: Key
+            }
+        } else {
+            self.revoke_events
+        };
+        Self {
+            ..self,
+            member_active: false,
+            revoked: next_revoked,
+            revoke_events: next_events,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.remove_member(),
+            any k: Key {
+                self.issue_key(k, Finite),
+                self.issue_key(k, Never),
+                self.expire_key(k),
+                self.revoke_key(k),
+            },
+            any k1: Key {
+                any k2: Key { self.rotate_key(k1, k2, Finite), self.rotate_key(k1, k2, Never), }
+            },
+        }
+    }
+
+    fn at_most_one_revoke_event_per_key(self) -> Bool {
+        all k: Key {
+            self.revoke_events[k] <= 1
+        }
+    }
+
+    fn never_key_never_expires(self) -> Bool {
+        all k: Key {
+            (self.exists_map[k] && self.validity[k] == Never) ==> !self.expired[k]
+        }
+    }
+
+    fn removed_member_no_live_keys(self) -> Bool {
+        !self.member_active
+        ==> all k: Key {
+            !self.can_authenticate(k) && (self.exists_map[k] ==> self.revoked[k])
+        }
+    }
+
+    fn revoked_never_authenticates(self) -> Bool {
+        all k: Key {
+            self.revoked[k] ==> !self.can_authenticate(k)
+        }
+    }
+
+    fn no_self_replacement(self) -> Bool {
+        all k: Key {
+            self.replaces[k] != Some(k)
+        }
+    }
+}
+
+model two_keys {
+    type Key = {k1, k2};
+    const REVOKE_ON_MEMBER_REMOVAL = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::at_most_one_revoke_event_per_key,
+        State::never_key_never_expires,
+        State::removed_member_no_live_keys,
+        State::revoked_never_authenticates,
+        State::no_self_replacement,
+    ];
+    symmetry = [Key];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity model: if member removal forgets to revoke existing keys, a
+// later rejoin would revive pre-removal credentials.
+model bug_unrevoked_key_on_removal {
+    ..two_keys;
+    const REVOKE_ON_MEMBER_REMOVAL = false;
+    expect = invariant(State::removed_member_no_live_keys);
+}

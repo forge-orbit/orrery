@@ -25,8 +25,10 @@ Run from the repo root. Node 26 (`.node-version`) and pnpm 12 (`packageManager`)
 | `pnpm install` | Install everything, and the git hooks (lefthook). Never use npm, yarn or bun to install. |
 | `docker compose up -d postgres` | Start Postgres for development (needs `.env`, see `.env.example`). |
 | `pnpm dev` | Server on :8080 (reloads on change) and web on :5173. |
-| `pnpm check` | Format check, lint (type-aware), typecheck. Must pass before a commit. |
-| `pnpm fix` | Format and apply lint fixes. |
+| `pnpm check` | Format check, Spock spec check, lint (type-aware), typecheck. Must pass before a commit. |
+| `pnpm fix` | Format and apply lint fixes (including Spock specs). |
+| `pnpm spock` | Run all Spock formal models in `spec/`. |
+| `pnpm spock:fmt` | Format all `.spock` files in `spec/`. |
 | `pnpm test` | Unit tests and Postgres tests (Docker required, via Testcontainers). |
 | `pnpm gen` | Regenerate `contract/*.json`. Run after changing a route or tool, and commit the result. |
 | `pnpm db:generate` | Generate a migration in `db/migrations/` from the Drizzle schema. Run after changing the schema, and commit the result. |
@@ -100,6 +102,7 @@ register it in `features/index.ts`. Put its schemas in `packages/contract/src/<n
   so the journal stays consistent. Query with `db` (Drizzle); use the raw `sql` client only where
   Drizzle can't, and say why in a comment. CI fails if `db:generate` would change `db/migrations/`, or if a `.sql` file is missing from drizzle-kit's journal.
 - **Test against real Postgres** for anything touching claims, leases or migrations. No database mocks.
+- **Spock verification (`spec/`):** Run `pnpm exec spock spec/` (or `spock spec/`) whenever a protocol, state machine, or implementation changes, and format specs with `spock fmt`. If a trace diverges from the spec, fix the code or update and re-prove the spec first — never weaken an invariant to hide a bug. When a modeled action or field changes, update its instrumentation and trace test in the same change.
 
 ## Agent skills
 

@@ -421,7 +421,7 @@ export async function releaseMemberWorkSessions(
   const claimIds = claims.map((claim) => claim.id);
 
   workSessionMachine.assertTransition("active", WorkSessionStatus.enum.expired);
-  await tx
+  const expiredRows = await tx
     .update(workSessions)
     .set({
       status: WorkSessionStatus.enum.expired,
@@ -434,10 +434,11 @@ export async function releaseMemberWorkSessions(
         lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
         inArray(workSessions.id, claimIds),
       ),
-    );
+    )
+    .returning({ issueId: workSessions.issueId });
 
   workSessionMachine.assertTransition("active", WorkSessionStatus.enum.released);
-  await tx
+  const releasedRows = await tx
     .update(workSessions)
     .set({
       status: WorkSessionStatus.enum.released,
@@ -450,9 +451,14 @@ export async function releaseMemberWorkSessions(
         gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
         inArray(workSessions.id, claimIds),
       ),
-    );
+    )
+    .returning({ issueId: workSessions.issueId });
 
-  for (const issueId of issueIds) await revertIssueToTodo(tx, issueId);
+  // Only revert issues whose work session was actually ended by this
+  // transaction: if a lapsed lease was already expired and reclaimed by
+  // another member before we acquired the issue lock, leave their claim intact.
+  const endedIssueIds = [...new Set([...expiredRows, ...releasedRows].map((row) => row.issueId))];
+  for (const issueId of endedIssueIds) await revertIssueToTodo(tx, issueId);
 }
 
 export async function releaseIssueWorkSessions(

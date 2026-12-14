@@ -464,7 +464,7 @@ def extract_code_facts() -> dict[str, Any]:
         and 'throw new AgentsError("key_workspace_inaccessible")' in resolve_fn
     )
     m11_expiry = (
-        "gt(agentApiKeys.expiresAt, sql`now()`)" in resolve_fn
+        "gt(agentApiKeys.expiresAt, sql`statement_timestamp()`)" in resolve_fn
         and 'throw new AgentsError("key_expired")' in resolve_fn
     )
     expiry_block = slice_between(
@@ -882,7 +882,7 @@ def extract_code_facts() -> dict[str, Any]:
         and 'throw new AgentsError("source_key_revoked")' in rotate_fn
     )
     m16_expired_refused = (
-        "gt(agentApiKeys.expiresAt, sql`now()`)" in rotate_fn
+        "gt(agentApiKeys.expiresAt, sql`statement_timestamp()`)" in rotate_fn
         and 'throw new AgentsError("source_key_expired")' in rotate_fn
     )
     m16_workspace_access = (
@@ -2459,9 +2459,13 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m47_transfer_lock_order = (
         transfer_lock_end > 0
-        and ".from(projectTransferAuthorizations)" in delete_project_fn[:transfer_lock_end]
-        and '.for("update")' in delete_project_fn[:transfer_lock_end]
-        and delete_project_fn.find("lockProjectForMutation(tx, projectId)") > transfer_lock_end
+        and ordered(
+            delete_project_fn,
+            "await lockWorkspaceOwnershipWrites(tx)",
+            ".from(projectTransferAuthorizations)",
+            '.for("update")',
+            "lockProjectForMutation(tx, projectId)",
+        )
     )
     m47_live_session_guard = (
         "eq(workSessions.status, \"active\")" in delete_project_fn

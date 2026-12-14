@@ -172,7 +172,11 @@ function toQuestion(row: QuestionView, issue: QuestionIssueInfo): Question {
   };
 }
 
-async function lockIssue(tx: DbTransaction, issueId: string) {
+async function lockIssue(
+  tx: DbTransaction,
+  issueId: string,
+  missing: "issue_not_found" | "question_not_found" = "issue_not_found",
+) {
   const [row] = await tx
     .select({
       id: issues.id,
@@ -186,7 +190,7 @@ async function lockIssue(tx: DbTransaction, issueId: string) {
     .where(and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)))
     .limit(1)
     .for("update", { of: issues });
-  if (row === undefined) throw new InboxError("issue_not_found");
+  if (row === undefined) throw new InboxError(missing);
   return row;
 }
 
@@ -670,7 +674,7 @@ export function createInboxService(deps: InboxDeps): InboxService {
           .where(eq(questions.id, questionId))
           .limit(1);
         if (found === undefined) throw new InboxError("question_not_found");
-        const issue = await lockIssue(tx, found.issueId);
+        const issue = await lockIssue(tx, found.issueId, "question_not_found");
         const access = await requireAccess(
           tx,
           actor,

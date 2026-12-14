@@ -16,6 +16,7 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTrace } from "vitest-spock";
 import {
   accountRecoveryEvents,
   agentApiKeys,
@@ -776,5 +777,116 @@ describe("account deactivation and reactivation (#38)", () => {
       .where(eq(runners.id, runner.id));
     expect(storedHost?.revokedAt).not.toBeNull();
     expect(storedRunner?.revokedAt).not.toBeNull();
+  });
+
+  it("retires live password reset tokens on deactivation so reactivation cannot revive them (spock trace)", async () => {
+    const member = await createHuman("deactivation-revive-reset@example.com", "initial-password");
+    const adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
+    await insertSharedWorkspace("Reset Token Workspace", member.humanId);
+
+    const observe = async (tokenId: string | null) => {
+      const [human] = await database.db
+        .select({ deactivatedAt: humans.deactivatedAt })
+        .from(humans)
+        .where(eq(humans.id, member.humanId));
+      const [membership] = await database.db
+        .select({ suspendedAt: workspaceMemberships.suspendedAt })
+        .from(workspaceMemberships)
+        .where(eq(workspaceMemberships.humanId, member.humanId));
+      const sessions = await database.db
+        .select({ id: browserSessions.id })
+        .from(browserSessions)
+        .where(eq(browserSessions.humanId, member.humanId));
+      const tokenRow =
+        tokenId === null
+          ? undefined
+          : (
+              await database.db
+                .select({ usedAt: passwordResetTokens.usedAt })
+                .from(passwordResetTokens)
+                .where(eq(passwordResetTokens.id, tokenId))
+            )[0];
+      return {
+        account: human?.deactivatedAt === null ? "Active" : "Deactivated",
+        membership:
+          membership === undefined
+            ? "NoMembership"
+            : membership.suspendedAt === null
+              ? "Member"
+              : "Suspended",
+        session: sessions.length > 0 ? "SignedIn" : "SignedOut",
+        token: tokenRow === undefined ? "NoToken" : tokenRow.usedAt === null ? "Pending" : "Used",
+      };
+    };
+
+    const trace = createTrace({
+      account: "Active",
+      membership: "Member",
+      session: "SignedOut",
+      token: "NoToken",
+    });
+    // Account already logged in via createHuman; record the live signed-in state.
+    trace.step("login", await observe(null));
+
+    const preDeactToken = randomBytes(32).toString("base64url");
+    const preDeactTokenId = randomUUID();
+    await database.db.insert(passwordResetTokens).values({
+      id: preDeactTokenId,
+      humanId: member.humanId,
+      tokenHash: tokenHash(preDeactToken),
+      expiresAt: sql`now() + interval '1 hour'`,
+    });
+    trace.step("request_reset", await observe(preDeactTokenId));
+
+    const deactivated = await postJson(
+      `/api/admin/accounts/${member.humanId}/deactivate`,
+      {},
+      adminCookie,
+    );
+    expect(deactivated.status).toBe(200);
+    const afterDeact = await observe(preDeactTokenId);
+    trace.step("deactivate", afterDeact);
+    expect(afterDeact.token).toBe("Used");
+
+    const reactivated = await postJson(
+      `/api/admin/accounts/${member.humanId}/reactivate`,
+      {},
+      adminCookie,
+    );
+    expect(reactivated.status).toBe(200);
+    trace.step("reactivate", await observe(preDeactTokenId));
+
+    // Pre-deactivation token must NOT revive after reactivation.
+    await expectProblem(
+      await postJson("/api/auth/password-reset/confirm", {
+        token: preDeactToken,
+        password: "hijacked-password",
+      }),
+      400,
+      "reset_token_invalid",
+    );
+
+    // Passing control: a fresh reset token issued AFTER reactivation still works.
+    const freshToken = randomBytes(32).toString("base64url");
+    const freshTokenId = randomUUID();
+    await database.db.insert(passwordResetTokens).values({
+      id: freshTokenId,
+      humanId: member.humanId,
+      tokenHash: tokenHash(freshToken),
+      expiresAt: sql`now() + interval '1 hour'`,
+    });
+    trace.step("request_reset", await observe(freshTokenId));
+
+    const redeemed = await postJson("/api/auth/password-reset/confirm", {
+      token: freshToken,
+      password: "fresh-valid-password",
+    });
+    expect(redeemed.status).toBe(200);
+    trace.step("redeem_reset", await observe(freshTokenId));
+
+    await expect(trace).toConformTo("spec/account_access.spock", {
+      model: "safe",
+      requireFields: ["account", "membership", "session", "token"],
+    });
   });
 });

@@ -10,6 +10,7 @@ import {
 import type { AgentIdentity } from "@orrery/contract";
 import { and, eq, gt, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createTrace } from "vitest-spock";
 import {
   agentApiKeyProjects,
   agentApiKeys,
@@ -32,6 +33,7 @@ import {
   projectLabels,
   projectTransferAuthorizations,
   projects,
+  questions,
   runnerDispatches,
   runnerHosts,
   runners,
@@ -1785,5 +1787,103 @@ describe("issue trash", () => {
       .where(eq(projectTransferAuthorizations.id, authorizationId));
     expect(authorization).toMatchObject({ status: "revoked" });
     expect(authorization?.revokedAt).not.toBeNull();
+  });
+
+  it("clears needs_input, deletes questions on 30-day purge, and masks trashed questions as question_not_found (spock trace)", async () => {
+    const f = await seed();
+    const service = makeService();
+    const manager = humanActor(f.humanId);
+    const outsider = humanActor(f.otherHumanId);
+    const inbox = createInboxFeature({
+      db: database.db,
+      projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+        projectAccessCeilingInTransaction(tx, workspaceId, humanId, projectIds),
+      projectAccessAtLeast,
+      deliver: async () => {},
+      log: silentLogger,
+      sessionReader: async () => null,
+      authenticate: async () => null,
+    }).service;
+
+    const observe = async (issueId: string) => {
+      const row = first(await database.db.select().from(issues).where(eq(issues.id, issueId)));
+      const liveSessions = await database.db
+        .select({ id: workSessions.id })
+        .from(workSessions)
+        .where(
+          and(
+            eq(workSessions.issueId, issueId),
+            eq(workSessions.status, "active"),
+            gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+          ),
+        );
+      const statusMap: Record<string, string> = {
+        backlog: "Backlog",
+        todo: "Todo",
+        in_progress: "InProgress",
+        review: "Review",
+        done: "Done",
+        cancelled: "Cancelled",
+      };
+      return {
+        status: statusMap[row.status] ?? row.status,
+        needs_input: row.needsInput,
+        session: liveSessions.length > 0 ? "LiveSession" : "NoSession",
+        trashed: row.deletedAt !== null,
+        purged: row.purgedAt !== null,
+        closed_at: row.closedAt !== null,
+      };
+    };
+
+    const issue = await createIssue(service, manager, f.projectId);
+    const trace = createTrace(await observe(issue.id));
+
+    const { agentId, runId } = await insertLiveSession(f, issue.id);
+    await database.db.execute(sql`update issues set status = 'in_progress' where id = ${issue.id}`);
+    trace.step("claim", await observe(issue.id));
+
+    const question = await inbox.ask(
+      { kind: "agent", identity: identityForAgent(f, agentId) },
+      {
+        issueId: issue.id,
+        runId,
+        question: "Sensitive question text to scrub at purge",
+        proposedFallback: "keep going",
+      },
+    );
+    trace.step("ask", await observe(issue.id));
+
+    // Pause the open question via its 1h deadline (returns issue to todo, releases claim).
+    await database.db.execute(
+      sql`update questions set created_at = statement_timestamp() - interval '2 hours', response_deadline_at = statement_timestamp() - interval '1 minute' where id = ${question.id}`,
+    );
+    await database.db.transaction((tx) => inbox.evaluateDeadline(tx, issue.id));
+    trace.step("pause", await observe(issue.id));
+
+    await service.deleteIssue(manager, issue.id);
+    trace.step("trash", await observe(issue.id));
+
+    // Non-enumeration: answering a question on a trashed issue must return
+    // question_not_found for both members and outsiders (never issue_not_found).
+    expect(await kindOf(inbox.answer(manager, question.id, "too late"))).toBe("question_not_found");
+    expect(await kindOf(inbox.answer(outsider, question.id, "probe"))).toBe("question_not_found");
+
+    // 30-day Trash purge must clear needs_input and delete question rows.
+    await database.db.execute(
+      sql`update issues set deleted_at = statement_timestamp() - interval '31 days' where id = ${issue.id}`,
+    );
+    expect(await service.purgeExpiredTrash()).toBe(1);
+    const purgedState = await observe(issue.id);
+    trace.step("purge", purgedState);
+
+    expect(purgedState.needs_input).toBe(false);
+    expect(
+      await database.db.select().from(questions).where(eq(questions.issueId, issue.id)),
+    ).toHaveLength(0);
+
+    await expect(trace).toConformTo("spec/issue_lifecycle.spock", {
+      model: "safe",
+      requireFields: ["status", "needs_input", "session", "trashed", "purged", "closed_at"],
+    });
   });
 });

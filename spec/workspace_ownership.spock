@@ -1,0 +1,126 @@
+// Workspace ownership & concurrent removal lock (M1, migrations 0007 & 0008).
+// Every shared workspace must always retain at least one active owner even
+// when two owners concurrently attempt to remove each other.
+
+type Human;
+
+type Writer;
+
+const LOCK_WRITES: Bool;
+
+type Phase =
+    | Idle
+    | Checked(Human)
+
+struct State {
+    owners: Set<Human>,
+    members: Set<Human>,
+    pc: Map<Writer, Phase>,
+    lock_holder: Option<Writer>,
+}
+
+impl State {
+    action init() -> State {
+        any initial_owner: Human {
+            State {
+                owners: {initial_owner},
+                members: {initial_owner},
+                pc: {w -> Idle for w: Writer},
+                lock_holder: None,
+            }
+        }
+    }
+
+    action add_member(self, h: Human) -> State {
+        require !(h in self.members);
+        Self {
+            ..self,
+            members: self.members | {h},
+        }
+    }
+
+    action appoint_owner(self, h: Human) -> State {
+        require h in self.members;
+        require !(h in self.owners);
+        Self {
+            ..self,
+            owners: self.owners | {h},
+        }
+    }
+
+    // Step 1 of removeMember: check that at least one other owner remains.
+    // When LOCK_WRITES is true, this acquires the workspace ownership lock.
+    action begin_remove(self, w: Writer) -> State {
+        require self.pc[w] == Idle;
+        require !LOCK_WRITES || self.lock_holder == None;
+        let target = one_of(self.members);
+        require !(target in self.owners) || self.owners.len() > 1;
+        let next_lock = if LOCK_WRITES { Some(w) } else { self.lock_holder };
+        Self {
+            ..self,
+            pc: self.pc.update(w, Checked(target)),
+            lock_holder: next_lock,
+        }
+    }
+
+    // Step 2 of removeMember: commit the deletion and release the lock.
+    action commit_remove(self, w: Writer) -> State {
+        require let Checked(target) = self.pc[w];
+        let next_lock = if self.lock_holder == Some(w) { None } else { self.lock_holder };
+        Self {
+            ..self,
+            owners: self.owners - {target},
+            members: self.members - {target},
+            pc: self.pc.update(w, Idle),
+            lock_holder: next_lock,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any h: Human { self.add_member(h), self.appoint_owner(h) },
+            any w: Writer { self.begin_remove(w), self.commit_remove(w) },
+        }
+    }
+
+    fn at_least_one_owner(self) -> Bool {
+        self.owners.len() >= 1
+    }
+
+    fn owners_are_members(self) -> Bool {
+        self.owners <= self.members
+    }
+
+    fn locked_writer_matches_phase(self) -> Bool {
+        all w: Writer {
+            (self.lock_holder == Some(w)) ==> (self.pc[w] != Idle)
+        }
+    }
+}
+
+model locked_three_humans {
+    type Human = {h1, h2, h3};
+    type Writer = {w1, w2};
+    const LOCK_WRITES = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::at_least_one_owner,
+        State::owners_are_members,
+        State::locked_writer_matches_phase,
+    ];
+    symmetry = [
+        Human,
+        Writer,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity model: dropping the ownership lock lets two concurrent writers
+// both observe owners.len() == 2 and remove each other, leaving 0 owners.
+model bug_unlocked_removal {
+    ..locked_three_humans;
+    const LOCK_WRITES = false;
+    expect = invariant(State::at_least_one_owner);
+}

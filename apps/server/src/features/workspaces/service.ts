@@ -45,6 +45,7 @@ import { canResendInvitation, supersedeTargetForPending } from "../invitations/i
 import { renderEmail, type OutgoingMail } from "../settings/index.ts";
 import {
   humans,
+  invitations,
   projectAccessGrants,
   projects,
   workspaceEvents,
@@ -1691,6 +1692,28 @@ export function createWorkspacesService({
           invitedHumanId = humanId;
           handle = created.handle;
           await markEmailVerified(humanId, tx);
+          // No pending installation invitation may remain once the email has
+          // registered; createInvitedHuman already holds the per-email advisory lock.
+          await tx
+            .update(invitations)
+            .set({ status: InvitationStatus.enum.expired, expiredAt: invitations.expiresAt })
+            .where(
+              and(
+                eq(invitations.email, invitation.email),
+                eq(invitations.status, InvitationStatus.enum.pending),
+                lte(invitations.expiresAt, sql`statement_timestamp()`),
+              ),
+            );
+          await tx
+            .update(invitations)
+            .set({ status: InvitationStatus.enum.revoked, revokedAt: sql`statement_timestamp()` })
+            .where(
+              and(
+                eq(invitations.email, invitation.email),
+                eq(invitations.status, InvitationStatus.enum.pending),
+                gt(invitations.expiresAt, sql`statement_timestamp()`),
+              ),
+            );
           await tx.insert(workspaceMemberships).values({
             id: randomUUID(),
             workspaceId: invitation.workspaceId,

@@ -19,6 +19,11 @@ pre-commit:
         - "**/routeTree.gen.ts"
       run: pnpm exec oxfmt {staged_files}
       stage_fixed: true
+    spock-fmt:
+      priority: 3
+      glob: "*.spock"
+      run: sh -c 'if [ $# -gt 0 ]; then pnpm exec spock fmt "$@"; fi' -- {staged_files}
+      stage_fixed: true
 
 pre-push:
   commands:

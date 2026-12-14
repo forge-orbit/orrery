@@ -1,0 +1,312 @@
+// Issue workflow, derived needs_input, live work sessions, and Trash / 30-day
+// Purge lifecycle (M30, M32, M47-M49; docs/formal/IssueLifecycle.tla).
+
+const GUARD_ANSWER_NOT_TRASHED: Bool;
+const CLEAR_NEEDS_INPUT_ON_PURGE: Bool;
+
+type IssueStatus =
+    | Backlog
+    | Todo
+    | InProgress
+    | Review
+    | Done
+    | Cancelled
+
+type SessionPresence =
+    | NoSession
+    | LiveSession
+
+struct State {
+    status: IssueStatus,
+    needs_input: Bool,
+    session: SessionPresence,
+    trashed: Bool,
+    purged: Bool,
+    closed_at: Bool,
+    answered_in_trash: Bool,
+}
+
+fn is_terminal(s: IssueStatus) -> Bool {
+    s == Done || s == Cancelled
+}
+
+impl State {
+    action init() -> State {
+        let start = one_of({Backlog, Todo});
+        State {
+            status: start,
+            needs_input: false,
+            session: NoSession,
+            trashed: false,
+            purged: false,
+            closed_at: false,
+            answered_in_trash: false,
+        }
+    }
+
+    action refine(self) -> State {
+        require self.status == Backlog;
+        require !self.trashed && !self.purged;
+        Self {
+            ..self,
+            status: Todo,
+        }
+    }
+
+    action claim(self) -> State {
+        require !self.trashed && !self.purged;
+        require self.status == Todo;
+        require !self.needs_input;
+        require self.session == NoSession;
+        Self {
+            ..self,
+            status: InProgress,
+            session: LiveSession,
+        }
+    }
+
+    action release(self) -> State {
+        require self.status == InProgress;
+        require self.session == LiveSession;
+        Self {
+            ..self,
+            status: Todo,
+            session: NoSession,
+        }
+    }
+
+    action expire(self) -> State {
+        require self.status == InProgress;
+        require self.session == LiveSession;
+        Self {
+            ..self,
+            status: Todo,
+            session: NoSession,
+        }
+    }
+
+    action ask(self) -> State {
+        require self.status == InProgress;
+        require self.session == LiveSession;
+        require !self.needs_input;
+        Self {
+            ..self,
+            needs_input: true,
+        }
+    }
+
+    action pause(self) -> State {
+        require self.status == InProgress;
+        require self.session == LiveSession;
+        require self.needs_input;
+        Self {
+            ..self,
+            status: Todo,
+            session: NoSession,
+        }
+    }
+
+    action answer(self) -> State {
+        require self.needs_input;
+        require !GUARD_ANSWER_NOT_TRASHED || (!self.trashed && !self.purged);
+        Self {
+            ..self,
+            needs_input: false,
+            answered_in_trash: self.answered_in_trash || self.trashed || self.purged,
+        }
+    }
+
+    action complete_review(self) -> State {
+        require self.status == InProgress;
+        require self.session == LiveSession;
+        require !self.needs_input;
+        Self {
+            ..self,
+            status: Review,
+            session: NoSession,
+        }
+    }
+
+    action complete_done(self) -> State {
+        require self.status == InProgress;
+        require self.session == LiveSession;
+        require !self.needs_input;
+        Self {
+            ..self,
+            status: Done,
+            session: NoSession,
+            closed_at: true,
+        }
+    }
+
+    action send_back(self) -> State {
+        require self.status == Review;
+        require !self.trashed && !self.purged;
+        Self {
+            ..self,
+            status: Todo,
+        }
+    }
+
+    action accept_review(self) -> State {
+        require self.status == Review;
+        require !self.trashed && !self.purged;
+        Self {
+            ..self,
+            status: Done,
+            closed_at: true,
+        }
+    }
+
+    action cancel(self) -> State {
+        require self.status == Backlog || self.status == Todo || self.status == Review;
+        require !self.needs_input;
+        require !self.trashed && !self.purged;
+        Self {
+            ..self,
+            status: Cancelled,
+            closed_at: true,
+        }
+    }
+
+    action cancel_active(self) -> State {
+        require self.status == InProgress;
+        require self.session == LiveSession;
+        require !self.needs_input;
+        Self {
+            ..self,
+            status: Cancelled,
+            session: NoSession,
+            closed_at: true,
+        }
+    }
+
+    action reopen(self) -> State {
+        require is_terminal(self.status);
+        require !self.trashed && !self.purged;
+        Self {
+            ..self,
+            status: Todo,
+            closed_at: false,
+        }
+    }
+
+    action trash(self) -> State {
+        require !self.trashed && !self.purged;
+        require self.session == NoSession;
+        Self {
+            ..self,
+            trashed: true,
+        }
+    }
+
+    action restore(self) -> State {
+        require self.trashed && !self.purged;
+        Self {
+            ..self,
+            trashed: false,
+        }
+    }
+
+    action purge(self) -> State {
+        require self.trashed && !self.purged;
+        let next_needs_input = if CLEAR_NEEDS_INPUT_ON_PURGE { false } else { self.needs_input };
+        Self {
+            ..self,
+            purged: true,
+            needs_input: next_needs_input,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.refine(),
+            self.claim(),
+            self.release(),
+            self.expire(),
+            self.ask(),
+            self.pause(),
+            self.answer(),
+            self.complete_review(),
+            self.complete_done(),
+            self.send_back(),
+            self.accept_review(),
+            self.cancel(),
+            self.cancel_active(),
+            self.reopen(),
+            self.trash(),
+            self.restore(),
+            self.purge(),
+        }
+    }
+
+    fn is_purged(self) -> Bool {
+        self.purged
+    }
+
+    fn closed_at_matches_status(self) -> Bool {
+        self.closed_at == is_terminal(self.status)
+    }
+
+    fn needs_input_only_todo_or_in_progress(self) -> Bool {
+        self.needs_input ==> (self.status == Todo || self.status == InProgress)
+    }
+
+    fn needs_input_in_progress_requires_live_session(self) -> Bool {
+        (self.needs_input && self.status == InProgress) ==> (self.session == LiveSession)
+    }
+
+    fn live_session_only_in_progress(self) -> Bool {
+        self.session == LiveSession ==> self.status == InProgress
+    }
+
+    fn trashed_has_no_live_session(self) -> Bool {
+        self.trashed ==> self.session == NoSession
+    }
+
+    fn purged_only_after_trash(self) -> Bool {
+        self.purged ==> self.trashed
+    }
+
+    fn purged_has_no_needs_input(self) -> Bool {
+        self.purged ==> !self.needs_input
+    }
+
+    fn never_answered_after_trash(self) -> Bool {
+        !self.answered_in_trash
+    }
+}
+
+model safe {
+    const GUARD_ANSWER_NOT_TRASHED = true;
+    const CLEAR_NEEDS_INPUT_ON_PURGE = true;
+    init = State::init;
+    next = State::next;
+    terminal = State::is_purged;
+    invariants = [
+        State::closed_at_matches_status,
+        State::needs_input_only_todo_or_in_progress,
+        State::needs_input_in_progress_requires_live_session,
+        State::live_session_only_in_progress,
+        State::trashed_has_no_live_session,
+        State::purged_only_after_trash,
+        State::purged_has_no_needs_input,
+        State::never_answered_after_trash,
+    ];
+    expect = ok;
+}
+
+// Sensitivity model capturing projects/service.ts purgeExpired() leaving
+// needs_input = true on purged tombstones.
+model bug_purged_needs_input {
+    ..safe;
+    const CLEAR_NEEDS_INPUT_ON_PURGE = false;
+    expect = invariant(State::purged_has_no_needs_input);
+}
+
+// Sensitivity model capturing docs/formal/IssueLifecycle.tla omitting ~trashed on Answer.
+model bug_answer_in_trash {
+    ..safe;
+    const GUARD_ANSWER_NOT_TRASHED = false;
+    expect = invariant(State::never_answered_after_trash);
+}

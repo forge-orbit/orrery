@@ -18,6 +18,7 @@ import {
   browserSessions,
   humans,
   issues,
+  passwordResetTokens,
   projectAccessEvents,
   projectAccessGrants,
   projectTransferAuthorizations,
@@ -172,11 +173,21 @@ export function createDeactivationService({ db }: DeactivationDeps): Deactivatio
           .set({ deactivatedAt: sql`statement_timestamp()` })
           .where(eq(humans.id, humanId));
 
-        // A deactivated human loses every Runner host in the installation, and
-        // with them all Runners, inside this same transaction (#195, ADR-0010).
-        await revokeRunnerHostsForHuman(tx, humanId);
-
         await tx.delete(browserSessions).where(eq(browserSessions.humanId, humanId));
+
+        // Retire still-live password reset links so a later reactivation can
+        // never revive a pre-deactivation token, while leaving already-expired
+        // links untouched for the audit trail.
+        await tx
+          .update(passwordResetTokens)
+          .set({ usedAt: sql`statement_timestamp()` })
+          .where(
+            and(
+              eq(passwordResetTokens.humanId, humanId),
+              isNull(passwordResetTokens.usedAt),
+              gt(passwordResetTokens.expiresAt, sql`statement_timestamp()`),
+            ),
+          );
 
         await tx
           .update(projectTransferAuthorizations)
@@ -307,7 +318,7 @@ export function createDeactivationService({ db }: DeactivationDeps): Deactivatio
             .orderBy(issues.id)
             .for("update");
           const claimIds = claims.map((claim) => claim.id);
-          await tx
+          const expiredClaims = await tx
             .update(workSessions)
             .set({
               status: WorkSessionStatus.enum.expired,
@@ -320,8 +331,9 @@ export function createDeactivationService({ db }: DeactivationDeps): Deactivatio
                 lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
                 inArray(workSessions.id, claimIds),
               ),
-            );
-          await tx
+            )
+            .returning({ issueId: workSessions.issueId });
+          const releasedClaims = await tx
             .update(workSessions)
             .set({
               status: WorkSessionStatus.enum.released,
@@ -334,13 +346,26 @@ export function createDeactivationService({ db }: DeactivationDeps): Deactivatio
                 gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
                 inArray(workSessions.id, claimIds),
               ),
-            );
+            )
+            .returning({ issueId: workSessions.issueId });
 
-          await tx
-            .update(issues)
-            .set({ status: "todo", updatedAt: sql`statement_timestamp()` })
-            .where(and(inArray(issues.id, issueIds), eq(issues.status, "in_progress")));
+          // Only revert issues whose claim this transaction actually ended; a
+          // racing claim by another active member after a lease lapse stays in_progress.
+          const endedIssueIds = [
+            ...new Set([...expiredClaims, ...releasedClaims].map((row) => row.issueId)),
+          ];
+          if (endedIssueIds.length > 0) {
+            await tx
+              .update(issues)
+              .set({ status: "todo", updatedAt: sql`statement_timestamp()` })
+              .where(and(inArray(issues.id, endedIssueIds), eq(issues.status, "in_progress")));
+          }
         }
+
+        // Revoke Runner hosts and Runners AFTER locking issues so this
+        // transaction respects the global issues -> runners -> runner_dispatches
+        // lock order (#195, ADR-0010).
+        await revokeRunnerHostsForHuman(tx, humanId);
 
         await recordAccountEvent(tx, {
           humanId,

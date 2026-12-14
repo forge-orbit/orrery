@@ -1,0 +1,147 @@
+// Runner Dispatch lifecycle with single-use dispatch token fencing
+// (M43-M45; apps/server/src/features/runners/state-machine.ts).
+
+const REVOKE_TOKEN_ON_END: Bool;
+
+type DispatchState =
+    | Pending
+    | Active
+    | Uncertain
+    | Ended
+
+type TokenState =
+    | NoToken
+    | ActiveToken
+    | RevokedToken
+
+struct State {
+    dispatch_state: DispatchState,
+    accepted_at: Bool,
+    ended_at: Bool,
+    token: TokenState,
+}
+
+impl State {
+    action init() -> State {
+        State { dispatch_state: Pending, accepted_at: false, ended_at: false, token: NoToken, }
+    }
+
+    action accept(self) -> State {
+        require self.dispatch_state == Pending;
+        Self {
+            ..self,
+            dispatch_state: Active,
+            accepted_at: true,
+            token: ActiveToken,
+        }
+    }
+
+    action disconnect(self) -> State {
+        require self.dispatch_state == Active;
+        Self {
+            ..self,
+            dispatch_state: Uncertain,
+        }
+    }
+
+    action reconnect(self) -> State {
+        require self.dispatch_state == Uncertain;
+        Self {
+            ..self,
+            dispatch_state: Active,
+        }
+    }
+
+    action cancel_pending(self) -> State {
+        require self.dispatch_state == Pending;
+        Self {
+            ..self,
+            dispatch_state: Ended,
+            ended_at: true,
+        }
+    }
+
+    action cancel_active(self) -> State {
+        require self.dispatch_state == Active;
+        let next_token = if REVOKE_TOKEN_ON_END { RevokedToken } else { self.token };
+        Self {
+            ..self,
+            dispatch_state: Ended,
+            ended_at: true,
+            token: next_token,
+        }
+    }
+
+    action resolve_uncertain(self) -> State {
+        require self.dispatch_state == Uncertain;
+        let next_token = if REVOKE_TOKEN_ON_END { RevokedToken } else { self.token };
+        Self {
+            ..self,
+            dispatch_state: Ended,
+            ended_at: true,
+            token: next_token,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.accept(),
+            self.disconnect(),
+            self.reconnect(),
+            self.cancel_pending(),
+            self.cancel_active(),
+            self.resolve_uncertain(),
+        }
+    }
+
+    fn is_ended(self) -> Bool {
+        self.dispatch_state == Ended
+    }
+
+    fn ended_at_matches_state(self) -> Bool {
+        self.ended_at == (self.dispatch_state == Ended)
+    }
+
+    fn accepted_fields_match_state(self) -> Bool {
+        (self.dispatch_state == Pending ==> !self.accepted_at)
+        && (
+            (self.dispatch_state == Active || self.dispatch_state == Uncertain)
+            ==> self.accepted_at
+        )
+    }
+
+    fn token_active_only_while_open(self) -> Bool {
+        self.token == ActiveToken
+        ==> (self.dispatch_state == Active || self.dispatch_state == Uncertain)
+    }
+
+    fn open_has_token(self) -> Bool {
+        (self.dispatch_state == Active || self.dispatch_state == Uncertain)
+        ==> self.token == ActiveToken
+    }
+
+    fn pending_has_no_token(self) -> Bool {
+        self.dispatch_state == Pending ==> self.token == NoToken
+    }
+}
+
+model safe {
+    const REVOKE_TOKEN_ON_END = true;
+    init = State::init;
+    next = State::next;
+    terminal = State::is_ended;
+    invariants = [
+        State::ended_at_matches_state,
+        State::accepted_fields_match_state,
+        State::token_active_only_while_open,
+        State::open_has_token,
+        State::pending_has_no_token,
+    ];
+    expect = ok;
+}
+
+model bug_token_leaks_after_end {
+    ..safe;
+    const REVOKE_TOKEN_ON_END = false;
+    expect = invariant(State::token_active_only_while_open);
+}

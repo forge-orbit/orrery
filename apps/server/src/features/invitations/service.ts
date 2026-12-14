@@ -271,14 +271,14 @@ export function createInvitationsService({
               and(
                 eq(invitations.email, input.email),
                 eq(invitations.status, InvitationStatus.enum.pending),
-                gt(invitations.expiresAt, sql`now()`),
+                gt(invitations.expiresAt, sql`statement_timestamp()`),
                 or(
                   eq(invitations.deliveryStatus, InvitationDelivery.enum.sent),
                   and(
                     isNull(invitations.deliveryStatus),
                     gte(
                       invitations.createdAt,
-                      sql`now() - make_interval(secs => ${UNKNOWN_DELIVERY_GRACE_SECONDS})`,
+                      sql`statement_timestamp() - make_interval(secs => ${UNKNOWN_DELIVERY_GRACE_SECONDS})`,
                     ),
                   ),
                 ),
@@ -297,27 +297,27 @@ export function createInvitationsService({
               and(
                 eq(invitations.email, input.email),
                 eq(invitations.status, InvitationStatus.enum.pending),
-                lte(invitations.expiresAt, sql`now()`),
+                lte(invitations.expiresAt, sql`statement_timestamp()`),
               ),
             );
           await tx
             .update(invitations)
             .set({
               status: InvitationStatus.enum.revoked,
-              revokedAt: sql`now()`,
+              revokedAt: sql`statement_timestamp()`,
             })
             .where(
               and(
                 eq(invitations.email, input.email),
                 eq(invitations.status, InvitationStatus.enum.pending),
-                gt(invitations.expiresAt, sql`now()`),
+                gt(invitations.expiresAt, sql`statement_timestamp()`),
                 or(
                   eq(invitations.deliveryStatus, InvitationDelivery.enum.failed),
                   and(
                     isNull(invitations.deliveryStatus),
                     lt(
                       invitations.createdAt,
-                      sql`now() - make_interval(secs => ${UNKNOWN_DELIVERY_GRACE_SECONDS})`,
+                      sql`statement_timestamp() - make_interval(secs => ${UNKNOWN_DELIVERY_GRACE_SECONDS})`,
                     ),
                   ),
                 ),
@@ -329,7 +329,8 @@ export function createInvitationsService({
             status: InvitationStatus.enum.pending,
             tokenHash: tokenHash(token),
             invitedByHumanId: admin.humanId,
-            expiresAt: sql`now() + make_interval(secs => ${INVITATION_TTL_SECONDS})`,
+            createdAt: sql`statement_timestamp()`,
+            expiresAt: sql`statement_timestamp() + make_interval(secs => ${INVITATION_TTL_SECONDS})`,
           });
         });
       } catch (error) {

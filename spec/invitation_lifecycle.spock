@@ -1,0 +1,232 @@
+// Installation & Workspace Invitation + SMTP Delivery lifecycle (M2a, M2b, M3;
+// docs/formal/InvitationLifecycle.tla).
+
+type Slot;
+
+const GUARD_DELIVERY_PENDING: Bool;
+
+type InvStatus =
+    | InvNone
+    | InvPending
+    | InvAccepted
+    | InvDeclined
+    | InvExpired
+    | InvRevoked
+
+type DeliveryStatus =
+    | DelNull
+    | DelSent
+    | DelFailed
+
+struct State {
+    status: Map<Slot, InvStatus>,
+    delivery: Map<Slot, DeliveryStatus>,
+    expired: Map<Slot, Bool>,
+    grace_over: Map<Slot, Bool>,
+    registered: Bool,
+    failed_at_redeem: Bool,
+}
+
+impl State {
+    fn is_blocking(self, s: Slot) -> Bool {
+        self.status[s] == InvPending
+        && !self.expired[s]
+        && (self.delivery[s] == DelSent || (self.delivery[s] == DelNull && !self.grace_over[s]))
+    }
+
+    action init() -> State {
+        State {
+            status: {s -> InvNone for s: Slot},
+            delivery: {s -> DelNull for s: Slot},
+            expired: {s -> false for s: Slot},
+            grace_over: {s -> false for s: Slot},
+            registered: false,
+            failed_at_redeem: false,
+        }
+    }
+
+    action invite(self, s: Slot) -> State {
+        require !self.registered;
+        require self.status[s] == InvNone;
+        require all o: Slot {
+            !self.is_blocking(o)
+        };
+        let next_status = {
+            x -> if x == s {
+                InvPending
+            } else if self.status[x] == InvPending && self.expired[x] {
+                InvExpired
+            } else if self.status[x] == InvPending && !self.expired[x] {
+                InvRevoked
+            } else {
+                self.status[x]
+            } for x: Slot
+        };
+        Self {
+            ..self,
+            status: next_status,
+        }
+    }
+
+    action resend(self, old: Slot, fresh: Slot) -> State {
+        require old != fresh;
+        require !self.registered;
+        require self.status[old] == InvPending || self.status[old] == InvExpired;
+        require self.status[fresh] == InvNone;
+        require all o: Slot {
+            o != old ==> self.status[o] != InvPending
+        };
+        let next_status = {
+            x -> if x == fresh {
+                InvPending
+            } else if x == old && self.status[old] == InvPending && !self.expired[old] {
+                InvRevoked
+            } else if x == old && self.status[old] == InvPending && self.expired[old] {
+                InvExpired
+            } else {
+                self.status[x]
+            } for x: Slot
+        };
+        Self {
+            ..self,
+            status: next_status,
+        }
+    }
+
+    action record_delivery(self, s: Slot, outcome: DeliveryStatus) -> State {
+        require outcome == DelSent || outcome == DelFailed;
+        require self.status[s] != InvNone;
+        require !GUARD_DELIVERY_PENDING || self.status[s] == InvPending;
+        require self.delivery[s] == DelNull;
+        Self {
+            ..self,
+            delivery: self.delivery.update(s, outcome),
+        }
+    }
+
+    action pass_grace_window(self, s: Slot) -> State {
+        require self.status[s] == InvPending;
+        require self.delivery[s] == DelNull;
+        require !self.grace_over[s];
+        Self {
+            ..self,
+            grace_over: self.grace_over.update(s, true),
+        }
+    }
+
+    action pass_expiry(self, s: Slot) -> State {
+        require self.status[s] == InvPending;
+        require !self.expired[s];
+        Self {
+            ..self,
+            expired: self.expired.update(s, true),
+        }
+    }
+
+    action expire_due(self, s: Slot) -> State {
+        require self.status[s] == InvPending;
+        require self.expired[s];
+        Self {
+            ..self,
+            status: self.status.update(s, InvExpired),
+        }
+    }
+
+    action revoke(self, s: Slot) -> State {
+        require self.status[s] == InvPending;
+        require !self.expired[s];
+        Self {
+            ..self,
+            status: self.status.update(s, InvRevoked),
+        }
+    }
+
+    action decline(self, s: Slot) -> State {
+        require self.status[s] == InvPending;
+        require !self.expired[s];
+        require self.delivery[s] != DelFailed;
+        Self {
+            ..self,
+            status: self.status.update(s, InvDeclined),
+        }
+    }
+
+    action accept(self, s: Slot) -> State {
+        require !self.registered;
+        require self.status[s] == InvPending;
+        require !self.expired[s];
+        require self.delivery[s] != DelFailed;
+        Self {
+            ..self,
+            status: self.status.update(s, InvAccepted),
+            registered: true,
+            failed_at_redeem: self.failed_at_redeem || self.delivery[s] == DelFailed,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any s: Slot {
+                self.invite(s),
+                self.record_delivery(s, DelSent),
+                self.record_delivery(s, DelFailed),
+                self.pass_grace_window(s),
+                self.pass_expiry(s),
+                self.expire_due(s),
+                self.revoke(s),
+                self.decline(s),
+                self.accept(s),
+            },
+            any s1: Slot {
+                any s2: Slot {
+                    self.resend(s1, s2)
+                }
+            },
+        }
+    }
+
+    fn at_most_one_pending(self) -> Bool {
+        {s for s: Slot if self.status[s] == InvPending}.len() <= 1
+    }
+
+    fn accepted_never_failed_delivery(self) -> Bool {
+        all s: Slot {
+            self.status[s] == InvAccepted ==> self.delivery[s] != DelFailed
+        }
+    }
+
+    fn failed_delivery_never_redeems(self) -> Bool {
+        !self.failed_at_redeem
+    }
+
+    fn no_pending_after_registered(self) -> Bool {
+        self.registered
+        ==> all s: Slot {
+            self.status[s] != InvPending
+        }
+    }
+}
+
+model two_slots {
+    type Slot = {s1, s2};
+    const GUARD_DELIVERY_PENDING = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::at_most_one_pending,
+        State::accepted_never_failed_delivery,
+        State::failed_delivery_never_redeems,
+        State::no_pending_after_registered,
+    ];
+    symmetry = [Slot];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity model (M2b): without guarding recordDelivery by status = pending,
+// a late SMTP failure stamps delivery_status = failed on an accepted invitation.
+model bug_failed_delivery_after_accept {
+    ..two_slots;
+    const GUARD_DELIVERY_PENDING = false;
+    expect = invariant(State::accepted_never_failed_delivery);
+}

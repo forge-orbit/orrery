@@ -1,0 +1,154 @@
+// Outgoing webhook delivery lease, retry cap, and stale-lease reclaim
+// (M35, #297; apps/server/src/features/webhooks/state-machine.ts).
+
+const MAX_ATTEMPTS: Nat;
+const COUNT_RECLAIM_AS_ATTEMPT: Bool;
+
+type DeliveryState =
+    | Pending
+    | Delivering
+    | Delivered
+    | Failed
+
+struct State {
+    state: DeliveryState,
+    attempts: Nat,
+    posts: Nat,
+    delivered_at: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { state: Pending, attempts: 0, posts: 0, delivered_at: false, }
+    }
+
+    action claim(self) -> State {
+        require self.state == Pending;
+        require self.attempts < MAX_ATTEMPTS;
+        Self {
+            ..self,
+            state: Delivering,
+            attempts: self.attempts + 1,
+            posts: self.posts + 1,
+        }
+    }
+
+    action retry(self) -> State {
+        require self.state == Delivering;
+        require self.attempts < MAX_ATTEMPTS;
+        Self {
+            ..self,
+            state: Pending,
+        }
+    }
+
+    action deliver(self) -> State {
+        require self.state == Delivering;
+        Self {
+            ..self,
+            state: Delivered,
+            delivered_at: true,
+        }
+    }
+
+    action fail_exhausted(self) -> State {
+        require self.state == Delivering;
+        require self.attempts >= MAX_ATTEMPTS;
+        Self {
+            ..self,
+            state: Failed,
+        }
+    }
+
+    action reclaim(self) -> State {
+        require self.state == Delivering;
+        require self.attempts < MAX_ATTEMPTS;
+        let next_attempts = if COUNT_RECLAIM_AS_ATTEMPT {
+            self.attempts + 1
+        } else {
+            self.attempts
+        };
+        Self {
+            ..self,
+            attempts: next_attempts,
+            posts: self.posts + 1,
+        }
+    }
+
+    action reclaim_fail(self) -> State {
+        require self.state == Delivering;
+        require self.attempts >= MAX_ATTEMPTS;
+        Self {
+            ..self,
+            state: Failed,
+        }
+    }
+
+    action terminal_fail(self) -> State {
+        require self.state == Pending;
+        Self {
+            ..self,
+            state: Failed,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.claim(),
+            self.retry(),
+            self.deliver(),
+            self.fail_exhausted(),
+            self.reclaim(),
+            self.reclaim_fail(),
+            self.terminal_fail(),
+        }
+    }
+
+    fn is_terminal(self) -> Bool {
+        self.state == Delivered || self.state == Failed
+    }
+
+    fn delivered_at_matches_state(self) -> Bool {
+        self.delivered_at == (self.state == Delivered)
+    }
+
+    fn retries_bounded(self) -> Bool {
+        self.attempts <= MAX_ATTEMPTS
+    }
+
+    fn posts_bounded(self) -> Bool {
+        self.posts <= MAX_ATTEMPTS
+    }
+
+    fn failed_is_not_delivered(self) -> Bool {
+        self.state == Failed ==> !self.delivered_at
+    }
+
+    fn bounded_for_bug_search(self) -> Bool {
+        self.posts <= MAX_ATTEMPTS + 1
+    }
+}
+
+model safe {
+    const MAX_ATTEMPTS = 5;
+    const COUNT_RECLAIM_AS_ATTEMPT = true;
+    init = State::init;
+    next = State::next;
+    terminal = State::is_terminal;
+    invariants = [
+        State::delivered_at_matches_state,
+        State::retries_bounded,
+        State::posts_bounded,
+        State::failed_is_not_delivered,
+    ];
+    expect = ok;
+}
+
+// Sensitivity model (#297 fix): if reclaiming a stale delivering lease does
+// not increment attempts, posts exceed MAX_ATTEMPTS indefinitely.
+model bug_uncounted_reclaim {
+    ..safe;
+    const COUNT_RECLAIM_AS_ATTEMPT = false;
+    constraints = [State::bounded_for_bug_search];
+    expect = invariant(State::posts_bounded);
+}

@@ -20,6 +20,7 @@ import {
   projectAccessGrants,
   projects,
   workspaceEvents,
+  workspaceInvitations,
   workspaceMemberships,
   workspaces,
 } from "../../db/schema.ts";
@@ -664,5 +665,38 @@ describe("successful ownership recovery (#43)", () => {
     ).rejects.toMatchObject({
       kind: "not_system_administrator",
     });
+  });
+
+  it("revokes pending workspace invitations for a recovered former owner", async () => {
+    const owner = await createHuman("recover.inv.owner@example.com", "owner-password");
+    const workspace = await insertWorkspace("Recover Pending Invite", owner.humanId);
+    const cookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
+    await deactivate(owner.humanId, cookie);
+    await reactivate(owner.humanId, cookie);
+
+    const invId = randomUUID();
+    await database.db.insert(workspaceInvitations).values({
+      id: invId,
+      workspaceId: workspace.id,
+      email: owner.email,
+      status: "pending",
+      tokenHash: tokenHash(randomBytes(32).toString("base64url")),
+      invitedByHumanId: owner.humanId,
+      expiresAt: sql`statement_timestamp() + interval '7 days'`,
+    });
+
+    const recovered = await postJson(
+      `/api/admin/workspaces/${workspace.id}/recover-ownership`,
+      { humanId: owner.humanId },
+      cookie,
+    );
+    expect(recovered.status).toBe(200);
+
+    const [inv] = await database.db
+      .select({ status: workspaceInvitations.status, revokedAt: workspaceInvitations.revokedAt })
+      .from(workspaceInvitations)
+      .where(eq(workspaceInvitations.id, invId));
+    expect(inv?.status).toBe("revoked");
+    expect(inv?.revokedAt).not.toBeNull();
   });
 });
