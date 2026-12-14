@@ -27,6 +27,10 @@ export function updateWorkspace(
   );
 }
 
+export function deleteWorkspace(workspaceId: string): Promise<void> {
+  return deleteRequest(`/api/workspaces/${encodeURIComponent(workspaceId)}`);
+}
+
 export function inviteWorkspaceMember(
   workspaceId: string,
   input: InviteWorkspaceMemberRequest,

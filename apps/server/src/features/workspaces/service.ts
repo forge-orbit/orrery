@@ -45,10 +45,32 @@ import { toSessionResponse, type SessionAccount } from "../accounts/index.ts";
 import { canResendInvitation, supersedeTargetForPending } from "../invitations/index.ts";
 import { renderEmail, type OutgoingMail } from "../settings/index.ts";
 import {
+  agentApiKeyProjects,
+  agentApiKeys,
+  agentKeyEvents,
+  attachments,
   humans,
   invitations,
+  issueComments,
+  issueDependencies,
+  issueLinks,
+  issues,
+  knowledgeEntries,
+  notifications,
+  projectAccessEvents,
   projectAccessGrants,
+  projectActivity,
+  projectTransferAuthorizations,
   projects,
+  questions,
+  runnerDispatches,
+  runners,
+  runs,
+  storedObjects,
+  webhookDeliveries,
+  webhooks,
+  workSessionActivities,
+  workSessions,
   workspaceEvents,
   workspaceInvitationGrants,
   workspaceInvitations,
@@ -82,7 +104,8 @@ export type WorkspacesErrorKind =
   | "workspace_owner_capability"
   | "account_deactivated"
   | "ownerless_workspace"
-  | "personal_workspace_cannot_be_renamed";
+  | "personal_workspace_cannot_be_renamed"
+  | "workspace_has_active_work";
 
 const messages = {
   not_signed_in: "Not signed in.",
@@ -108,6 +131,8 @@ const messages = {
   ownerless_workspace:
     "This workspace has no active owner. Ownership recovery must happen before it can accept members.",
   personal_workspace_cannot_be_renamed: "Personal workspaces cannot be renamed.",
+  workspace_has_active_work:
+    "Cannot delete a workspace while a work session or runner dispatch is active.",
 } as const satisfies Record<WorkspacesErrorKind, string>;
 
 export class WorkspacesError extends Error {
@@ -699,6 +724,8 @@ export interface WorkspacesService {
   removeMember(account: SessionAccount | null, workspaceId: string, humanId: string): Promise<void>;
 
   leaveWorkspace(account: SessionAccount | null, workspaceId: string): Promise<void>;
+
+  deleteWorkspace(account: SessionAccount | null, workspaceId: string): Promise<void>;
 }
 
 async function recordDelivery(db: PostgresJsDatabase, id: string, delivery: InvitationDelivery) {
@@ -828,6 +855,49 @@ async function requireRecipientNotMember(tx: DbTransaction, workspaceId: string,
 
 async function requireWorkspaceMember(tx: DbTransaction, workspaceId: string, humanId: string) {
   return readMembership(tx, workspaceId, humanId, "member_not_found");
+}
+
+async function releaseWorkspaceStoredObjects(
+  tx: DbTransaction,
+  streamObjectIds: readonly string[],
+  attachmentObjectIds: readonly string[],
+): Promise<number> {
+  let releasedStreamObjectIds: string[] = [];
+  if (streamObjectIds.length > 0) {
+    const stillReferenced = await tx
+      .selectDistinct({ id: workSessions.streamObjectId })
+      .from(workSessions)
+      .where(inArray(workSessions.streamObjectId, streamObjectIds));
+    const retainedIds = new Set(
+      stillReferenced.flatMap((row) => (row.id === null ? [] : [row.id])),
+    );
+    releasedStreamObjectIds = streamObjectIds.filter((id) => !retainedIds.has(id));
+  }
+  let releasedAttachmentObjectIds: string[] = [];
+  if (attachmentObjectIds.length > 0) {
+    const stillReferenced = await tx
+      .selectDistinct({ id: attachments.objectId })
+      .from(attachments)
+      .where(inArray(attachments.objectId, attachmentObjectIds));
+    const retainedIds = new Set(stillReferenced.map((row) => row.id));
+    releasedAttachmentObjectIds = attachmentObjectIds.filter((id) => !retainedIds.has(id));
+  }
+  const releasedObjectIds = [
+    ...new Set([...releasedStreamObjectIds, ...releasedAttachmentObjectIds]),
+  ].toSorted();
+  if (releasedObjectIds.length === 0) return 0;
+
+  await tx
+    .select({ id: storedObjects.id })
+    .from(storedObjects)
+    .where(inArray(storedObjects.id, releasedObjectIds))
+    .orderBy(storedObjects.id)
+    .for("update");
+  await tx
+    .update(storedObjects)
+    .set({ status: "deleted", deletedAt: sql`statement_timestamp()` })
+    .where(and(inArray(storedObjects.id, releasedObjectIds), eq(storedObjects.status, "active")));
+  return releasedObjectIds.length;
 }
 
 export function createWorkspacesService({
@@ -1982,6 +2052,420 @@ export function createWorkspacesService({
           actor.humanId,
           membership.isOwner ? "owner_left" : "member_left",
         );
+      });
+    },
+
+    async deleteWorkspace(account, workspaceId) {
+      const actor = requireAccount(account);
+      const summary = await db.transaction(async (tx) => {
+        // Global lock order: ownership writes -> workspaces -> ownership guard ->
+        // workspace_memberships -> webhooks -> projects -> project_transfer_authorizations ->
+        // issues (workspace + any external issues referenced by workspace sessions) ->
+        // knowledge_entries -> runners -> runner_dispatches -> work_sessions ->
+        // attachments -> stored_objects.
+        await lockOwnershipWrites(tx);
+        const [activeActor] = await tx
+          .select({ id: humans.id })
+          .from(humans)
+          .where(and(eq(humans.id, actor.humanId), isNull(humans.deactivatedAt)))
+          .limit(1);
+        if (activeActor === undefined) throw new WorkspacesError("not_signed_in");
+
+        const [workspace] = await tx
+          .select({ id: workspaces.id, kind: workspaces.kind })
+          .from(workspaces)
+          .where(eq(workspaces.id, workspaceId))
+          .limit(1)
+          .for("update");
+        if (workspace === undefined || workspace.kind !== WorkspaceKind.enum.shared) {
+          throw new WorkspacesError("workspace_not_found");
+        }
+
+        await tx
+          .insert(workspaceOwnershipGuards)
+          .values({ workspaceId, version: 0 })
+          .onConflictDoUpdate({
+            target: workspaceOwnershipGuards.workspaceId,
+            set: { version: sql`${workspaceOwnershipGuards.version} + 1` },
+          });
+
+        // Lock workspace_memberships BEFORE projects/issues so DELETE cannot
+        // AB-BA deadlock with claimWorkSession/renew/requestStop (which lock
+        // workspace_memberships FOR KEY SHARE before projects/issues).
+        await tx
+          .select({ id: workspaceMemberships.id })
+          .from(workspaceMemberships)
+          .where(eq(workspaceMemberships.workspaceId, workspaceId))
+          .orderBy(workspaceMemberships.id)
+          .for("update");
+
+        await requireOwner(tx, workspaceId, actor.humanId);
+
+        // Lock webhooks BEFORE projects so DELETE cannot AB-BA deadlock with
+        // webhooks.update (which locks webhooks FOR UPDATE before inserting
+        // webhook_projects and taking FOR KEY SHARE on projects).
+        const workspaceWebhookRows = await tx
+          .select({ id: webhooks.id })
+          .from(webhooks)
+          .where(eq(webhooks.workspaceId, workspaceId))
+          .orderBy(webhooks.id)
+          .for("update");
+        const workspaceWebhookIds = workspaceWebhookRows.map((row) => row.id);
+
+        // Lock projects BEFORE project_transfer_authorizations so DELETE cannot
+        // AB-BA deadlock with purgeExpiredTrash (which runs without
+        // lock_workspace_ownership_writes and locks projects before deleting
+        // project_transfer_authorizations). Concurrent transfers/deleteProject
+        // are already serialized by lock_workspace_ownership_writes above.
+        const workspaceProjects = await tx
+          .select({ id: projects.id })
+          .from(projects)
+          .where(eq(projects.workspaceId, workspaceId))
+          .orderBy(projects.id)
+          .for("update");
+        const workspaceProjectIds = workspaceProjects.map((row) => row.id);
+
+        const transferCondition = or(
+          eq(projectTransferAuthorizations.sourceWorkspaceId, workspaceId),
+          eq(projectTransferAuthorizations.destinationWorkspaceId, workspaceId),
+        );
+        await tx
+          .select({ id: projectTransferAuthorizations.id })
+          .from(projectTransferAuthorizations)
+          .where(transferCondition)
+          .orderBy(projectTransferAuthorizations.id)
+          .for("update");
+
+        const workspaceIssueRows =
+          workspaceProjectIds.length === 0
+            ? []
+            : await tx
+                .select({ id: issues.id })
+                .from(issues)
+                .where(inArray(issues.projectId, workspaceProjectIds));
+        const workspaceIssueIds = workspaceIssueRows.map((row) => row.id);
+
+        // Include any external issues from previously transferred projects that
+        // still have historical work_sessions or questions in this workspace so
+        // every issue row is locked in ascending id order BEFORE work_sessions.
+        const externalSessionIssueRows = await tx
+          .selectDistinct({ id: workSessions.issueId })
+          .from(workSessions)
+          .where(eq(workSessions.workspaceId, workspaceId));
+        const allIssueIdsToLock = [
+          ...new Set([...workspaceIssueIds, ...externalSessionIssueRows.map((row) => row.id)]),
+        ].toSorted();
+        if (allIssueIdsToLock.length > 0) {
+          await tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(inArray(issues.id, allIssueIdsToLock))
+            .orderBy(issues.id)
+            .for("update");
+        }
+
+        // Lock knowledge_entries BEFORE attachments so DELETE cannot AB-BA
+        // deadlock with purgeExpiredTrash/updateKnowledge (which lock
+        // knowledge_entries before attachments).
+        if (workspaceProjectIds.length > 0) {
+          await tx
+            .select({ id: knowledgeEntries.id })
+            .from(knowledgeEntries)
+            .where(inArray(knowledgeEntries.projectId, workspaceProjectIds))
+            .orderBy(knowledgeEntries.id)
+            .for("update");
+        }
+
+        const runnerCondition =
+          workspaceProjectIds.length > 0
+            ? or(
+                eq(runners.workspaceId, workspaceId),
+                inArray(runners.projectId, workspaceProjectIds),
+              )
+            : eq(runners.workspaceId, workspaceId);
+        await tx
+          .select({ id: runners.id })
+          .from(runners)
+          .where(runnerCondition)
+          .orderBy(runners.id)
+          .for("update");
+
+        const dispatchCondition =
+          workspaceProjectIds.length > 0
+            ? or(
+                eq(runnerDispatches.workspaceId, workspaceId),
+                inArray(runnerDispatches.projectId, workspaceProjectIds),
+              )
+            : eq(runnerDispatches.workspaceId, workspaceId);
+        const lockedDispatches = await tx
+          .select({
+            id: runnerDispatches.id,
+            state: runnerDispatches.state,
+            endedAt: runnerDispatches.endedAt,
+          })
+          .from(runnerDispatches)
+          .where(dispatchCondition)
+          .orderBy(runnerDispatches.id)
+          .for("update");
+
+        const sessionCondition =
+          workspaceIssueIds.length > 0
+            ? or(
+                eq(workSessions.workspaceId, workspaceId),
+                inArray(workSessions.issueId, workspaceIssueIds),
+              )
+            : eq(workSessions.workspaceId, workspaceId);
+        const lockedSessions = await tx
+          .select({
+            id: workSessions.id,
+            streamObjectId: workSessions.streamObjectId,
+            isLive: sql<boolean>`${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
+          })
+          .from(workSessions)
+          .where(sessionCondition)
+          .orderBy(workSessions.id)
+          .for("update");
+
+        const hasActiveDispatch = lockedDispatches.some(
+          (row) =>
+            (row.state === "pending" || row.state === "active" || row.state === "uncertain") &&
+            row.endedAt === null,
+        );
+        const hasLiveSession = lockedSessions.some((row) => row.isLive);
+        if (hasActiveDispatch || hasLiveSession) {
+          throw new WorkspacesError("workspace_has_active_work");
+        }
+
+        const targetSessionIds = lockedSessions.map((row) => row.id);
+        const streamObjectIds = [
+          ...new Set(
+            lockedSessions.flatMap((row) =>
+              row.streamObjectId === null ? [] : [row.streamObjectId],
+            ),
+          ),
+        ];
+
+        const lockedAttachments =
+          workspaceProjectIds.length === 0
+            ? []
+            : await tx
+                .select({ id: attachments.id, objectId: attachments.objectId })
+                .from(attachments)
+                .where(inArray(attachments.projectId, workspaceProjectIds))
+                .orderBy(attachments.id)
+                .for("update");
+        const attachmentObjectIds = [...new Set(lockedAttachments.map((row) => row.objectId))];
+
+        const workspaceRunRows = await tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.workspaceId, workspaceId));
+        const workspaceRunIds = workspaceRunRows.map((row) => row.id);
+
+        const workspaceActivityRows =
+          workspaceProjectIds.length === 0
+            ? []
+            : await tx
+                .select({ id: projectActivity.id })
+                .from(projectActivity)
+                .where(inArray(projectActivity.projectId, workspaceProjectIds));
+        const workspaceActivityIds = workspaceActivityRows.map((row) => row.id);
+
+        // 1. Dispatches (cascades dispatch_tokens and dispatch-scoped runner_commands).
+        const dispatchDeleteClauses = [dispatchCondition];
+        if (targetSessionIds.length > 0) {
+          dispatchDeleteClauses.push(inArray(runnerDispatches.workSessionId, targetSessionIds));
+        }
+        if (workspaceRunIds.length > 0) {
+          dispatchDeleteClauses.push(inArray(runnerDispatches.runId, workspaceRunIds));
+        }
+        await tx.delete(runnerDispatches).where(or(...dispatchDeleteClauses));
+
+        // 2. Runners (cascades probe runner_commands).
+        await tx.delete(runners).where(runnerCondition);
+
+        // 3. Questions (reconcile needs_input on any external issue from a transferred project).
+        const questionDeleteClauses = [eq(questions.workspaceId, workspaceId)];
+        if (workspaceProjectIds.length > 0) {
+          questionDeleteClauses.push(inArray(questions.projectId, workspaceProjectIds));
+        }
+        if (targetSessionIds.length > 0) {
+          questionDeleteClauses.push(inArray(questions.sessionId, targetSessionIds));
+        }
+        if (workspaceRunIds.length > 0) {
+          questionDeleteClauses.push(inArray(questions.runId, workspaceRunIds));
+        }
+        const deletedQuestionIssues = await tx
+          .delete(questions)
+          .where(or(...questionDeleteClauses))
+          .returning({ issueId: questions.issueId });
+        const workspaceIssueIdSet = new Set(workspaceIssueIds);
+        const externalQuestionIssueIds = [
+          ...new Set(
+            deletedQuestionIssues
+              .map((row) => row.issueId)
+              .filter((issueId) => !workspaceIssueIdSet.has(issueId)),
+          ),
+        ];
+        if (externalQuestionIssueIds.length > 0) {
+          const remainingOpen = await tx
+            .selectDistinct({ issueId: questions.issueId })
+            .from(questions)
+            .where(
+              and(
+                inArray(questions.issueId, externalQuestionIssueIds),
+                inArray(questions.status, ["open", "paused"]),
+              ),
+            );
+          const stillNeedsInput = new Set(remainingOpen.map((row) => row.issueId));
+          const toClear = externalQuestionIssueIds.filter(
+            (issueId) => !stillNeedsInput.has(issueId),
+          );
+          if (toClear.length > 0) {
+            await tx
+              .update(issues)
+              .set({ needsInput: false, updatedAt: sql`statement_timestamp()` })
+              .where(and(inArray(issues.id, toClear), eq(issues.needsInput, true)));
+          }
+        }
+
+        // 4. Work session activities, work sessions (cascades stream chunks), and runs
+        // (cascades run_model_changes and run_children).
+        if (targetSessionIds.length > 0 || workspaceRunIds.length > 0) {
+          const activityClauses = [];
+          if (targetSessionIds.length > 0) {
+            activityClauses.push(inArray(workSessionActivities.workSessionId, targetSessionIds));
+          }
+          if (workspaceRunIds.length > 0) {
+            activityClauses.push(inArray(workSessionActivities.runId, workspaceRunIds));
+          }
+          await tx.delete(workSessionActivities).where(or(...activityClauses));
+        }
+        if (targetSessionIds.length > 0) {
+          await tx.delete(workSessions).where(inArray(workSessions.id, targetSessionIds));
+        }
+        if (workspaceRunIds.length > 0) {
+          await tx.delete(runs).where(inArray(runs.id, workspaceRunIds));
+        }
+
+        // 5. Notifications, webhook deliveries (including deliveries in other workspaces
+        // referencing activities of transferred projects), webhooks, and project activity.
+        if (workspaceProjectIds.length > 0) {
+          await tx
+            .delete(notifications)
+            .where(inArray(notifications.projectId, workspaceProjectIds));
+        }
+        if (workspaceWebhookIds.length > 0 || workspaceActivityIds.length > 0) {
+          const deliveryClauses = [];
+          if (workspaceWebhookIds.length > 0) {
+            deliveryClauses.push(inArray(webhookDeliveries.webhookId, workspaceWebhookIds));
+          }
+          if (workspaceActivityIds.length > 0) {
+            deliveryClauses.push(inArray(webhookDeliveries.activityId, workspaceActivityIds));
+          }
+          await tx.delete(webhookDeliveries).where(or(...deliveryClauses));
+        }
+        await tx.delete(webhooks).where(eq(webhooks.workspaceId, workspaceId));
+        if (workspaceProjectIds.length > 0) {
+          await tx
+            .delete(projectActivity)
+            .where(inArray(projectActivity.projectId, workspaceProjectIds));
+        }
+
+        // 6. Issue child tables, issues (clear parent_issue_id self-FK first), knowledge, attachments.
+        if (workspaceIssueIds.length > 0) {
+          await tx
+            .delete(issueDependencies)
+            .where(
+              or(
+                inArray(issueDependencies.issueId, workspaceIssueIds),
+                inArray(issueDependencies.blockedByIssueId, workspaceIssueIds),
+              ),
+            );
+          await tx.delete(issueComments).where(inArray(issueComments.issueId, workspaceIssueIds));
+          await tx.delete(issueLinks).where(inArray(issueLinks.issueId, workspaceIssueIds));
+          await tx
+            .update(issues)
+            .set({ parentIssueId: null })
+            .where(inArray(issues.parentIssueId, workspaceIssueIds));
+          await tx.delete(issues).where(inArray(issues.id, workspaceIssueIds));
+        }
+        if (workspaceProjectIds.length > 0) {
+          await tx
+            .delete(knowledgeEntries)
+            .where(inArray(knowledgeEntries.projectId, workspaceProjectIds));
+          await tx.delete(attachments).where(inArray(attachments.projectId, workspaceProjectIds));
+        }
+
+        // 7. Project access, workspace invitations, agent API keys, transfer authorizations.
+        if (workspaceProjectIds.length > 0) {
+          await tx
+            .delete(projectAccessGrants)
+            .where(inArray(projectAccessGrants.projectId, workspaceProjectIds));
+        }
+        const accessEventCondition =
+          workspaceProjectIds.length > 0
+            ? or(
+                eq(projectAccessEvents.workspaceId, workspaceId),
+                inArray(projectAccessEvents.projectId, workspaceProjectIds),
+              )
+            : eq(projectAccessEvents.workspaceId, workspaceId);
+        await tx.delete(projectAccessEvents).where(accessEventCondition);
+
+        if (workspaceProjectIds.length > 0) {
+          await tx
+            .delete(workspaceInvitationGrants)
+            .where(inArray(workspaceInvitationGrants.projectId, workspaceProjectIds));
+        }
+        await tx
+          .delete(workspaceInvitations)
+          .where(eq(workspaceInvitations.workspaceId, workspaceId));
+
+        if (workspaceProjectIds.length > 0) {
+          await tx
+            .delete(agentApiKeyProjects)
+            .where(inArray(agentApiKeyProjects.projectId, workspaceProjectIds));
+        }
+        await tx.delete(agentKeyEvents).where(eq(agentKeyEvents.workspaceId, workspaceId));
+        await tx.delete(agentApiKeys).where(eq(agentApiKeys.workspaceId, workspaceId));
+
+        const transferDeleteCondition =
+          workspaceProjectIds.length > 0
+            ? or(
+                transferCondition,
+                inArray(projectTransferAuthorizations.projectId, workspaceProjectIds),
+              )
+            : transferCondition;
+        await tx.delete(projectTransferAuthorizations).where(transferDeleteCondition);
+
+        // 8. Projects, workspace events, memberships, and the workspace itself.
+        if (workspaceProjectIds.length > 0) {
+          await tx.delete(projects).where(inArray(projects.id, workspaceProjectIds));
+        }
+        await tx.delete(workspaceEvents).where(eq(workspaceEvents.workspaceId, workspaceId));
+        await tx
+          .delete(workspaceMemberships)
+          .where(eq(workspaceMemberships.workspaceId, workspaceId));
+        await tx.delete(workspaces).where(eq(workspaces.id, workspaceId));
+
+        // 9. Mark released attachment and session-stream stored_objects as deleted
+        // in ascending id order so the object-storage sweeper reclaims the blobs.
+        const releasedObjectCount = await releaseWorkspaceStoredObjects(
+          tx,
+          streamObjectIds,
+          attachmentObjectIds,
+        );
+
+        return {
+          projectCount: workspaceProjectIds.length,
+          releasedObjectCount,
+        };
+      });
+      log?.info("workspace_deleted", {
+        workspaceId,
+        actorHumanId: actor.humanId,
+        projectCount: summary.projectCount,
+        releasedObjectCount: summary.releasedObjectCount,
       });
     },
   };

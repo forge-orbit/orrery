@@ -417,6 +417,23 @@ const leaveWorkspace = createRoute({
   },
 });
 
+const deleteWorkspace = createRoute({
+  method: "delete",
+  path: "/api/workspaces/{workspaceId}",
+  summary: "Permanently delete a shared workspace",
+  description:
+    "Owners only (human browser session; agents and system administrators who do not own the workspace are refused). Permanently deletes a shared workspace along with its projects, issues, knowledge, pending invitations, workspace-scoped API keys, runs, work sessions, runners, webhooks, notifications, and transfer authorizations, and marks referenced attachment and session-stream blobs for object-storage sweeping. Blocked with 409 workspace_has_active_work while any live work session or non-ended dispatch exists in the workspace. Personal workspaces cannot be deleted and answer 404.",
+  request: { params: workspaceParams },
+  responses: {
+    204: { description: "The shared workspace was permanently deleted" },
+    400: problem("The workspace id is invalid"),
+    401: problem("Not signed in"),
+    403: problem("Only a shared workspace owner can delete it"),
+    404: problem("No accessible shared workspace"),
+    409: problem("An active work session or non-ended dispatch exists in this workspace"),
+  },
+});
+
 export const routes = [
   listWorkspaces,
   getWorkspace,
@@ -436,6 +453,7 @@ export const routes = [
   updateWorkspaceMember,
   removeWorkspaceMember,
   leaveWorkspace,
+  deleteWorkspace,
 ];
 
 const statusFor = {
@@ -459,6 +477,7 @@ const statusFor = {
   account_deactivated: 403,
   ownerless_workspace: 409,
   personal_workspace_cannot_be_renamed: 403,
+  workspace_has_active_work: 409,
 } as const satisfies Record<WorkspacesErrorKind, number>;
 
 function isKind<K extends readonly WorkspacesErrorKind[]>(
@@ -551,6 +570,12 @@ const removeKinds = [
   "last_owner",
 ] as const;
 const leaveKinds = ["not_signed_in", "workspace_not_found", "last_owner"] as const;
+const deleteKinds = [
+  "not_signed_in",
+  "workspace_not_found",
+  "not_workspace_owner",
+  "workspace_has_active_work",
+] as const;
 
 function failure<K extends readonly WorkspacesErrorKind[]>(c: Context, error: unknown, kinds: K) {
   if (error instanceof WorkspacesError && isKind(error, kinds)) {
@@ -771,6 +796,15 @@ export function createWorkspacesRest(service: WorkspacesService, sessionReader: 
       return c.body(null, 204);
     } catch (error) {
       return failure(c, error, leaveKinds);
+    }
+  });
+
+  app.openapi(deleteWorkspace, async (c) => {
+    try {
+      await service.deleteWorkspace(await sessionReader(c), c.req.valid("param").workspaceId);
+      return c.body(null, 204);
+    } catch (error) {
+      return failure(c, error, deleteKinds);
     }
   });
 

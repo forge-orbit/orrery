@@ -3,6 +3,7 @@ export {
   appointWorkspaceOwner,
   createWorkspace,
   declineWorkspaceInvitation,
+  deleteWorkspace,
   inviteWorkspaceMember,
   registerThroughWorkspaceInvitation,
   removeWorkspaceMember,
