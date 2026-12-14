@@ -198,7 +198,14 @@ function ActorAvatar({ actor }: { actor: Actor }) {
 function ActorLabel({ actor }: { actor: Actor }) {
   const isAgent = actor.agentId != null;
   return (
-    <Stack as="span" direction="horizontal" gap={1} vAlign="center" wrap="wrap">
+    <Stack
+      as="span"
+      direction="horizontal"
+      gap={1}
+      vAlign="center"
+      wrap="wrap"
+      {...(actor.agentDeleted === true ? { "data-agent-deleted": "true" } : {})}
+    >
       <Text type="body" weight="semibold" color="primary">
         {actor.displayName}
       </Text>

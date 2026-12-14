@@ -397,6 +397,7 @@ function actorFromRow(
   avatarObjectId: string | null = null,
   handle: string | null = null,
   agentOwnerEmail: string | null = null,
+  agentDeletedAt: Date | null = null,
 ): Actor {
   if (humanId !== null && email !== null) {
     const deactivated = deactivatedAt !== null;
@@ -410,11 +411,13 @@ function actorFromRow(
     };
   }
   if (agentId !== null && agentName !== null) {
+    const agentDeleted = agentDeletedAt !== null;
     return {
       agentId,
       agentName,
       ...(agentOwnerEmail === null ? {} : { ownerDisplayName: agentOwnerEmail }),
-      displayName: agentName,
+      displayName: agentDeleted ? `${agentName} (deleted)` : agentName,
+      ...(agentDeleted ? { agentDeleted: true } : {}),
       avatarUrl: null,
     };
   }
@@ -527,6 +530,7 @@ const issueColumns = {
   createdByAvatarObjectId: issueCreator.avatarObjectId,
   createdByAgentId: issues.createdByAgentId,
   createdByAgentName: issueAgentCreator.name,
+  createdByAgentDeletedAt: issueAgentCreator.deletedAt,
   createdByAgentOwnerEmail: issueAgentCreatorOwner.email,
   updatedByHumanId: issues.updatedByHumanId,
   updatedByEmail: issueEditor.email,
@@ -535,6 +539,7 @@ const issueColumns = {
   updatedByAvatarObjectId: issueEditor.avatarObjectId,
   updatedByAgentId: issues.updatedByAgentId,
   updatedByAgentName: issueAgentEditor.name,
+  updatedByAgentDeletedAt: issueAgentEditor.deletedAt,
   updatedByAgentOwnerEmail: issueAgentEditorOwner.email,
 };
 
@@ -550,6 +555,7 @@ const commentColumns = {
   authorAvatarObjectId: commentAuthor.avatarObjectId,
   authorAgentId: issueComments.createdByAgentId,
   authorAgentName: commentAgentAuthor.name,
+  authorAgentDeletedAt: commentAgentAuthor.deletedAt,
   authorAgentOwnerEmail: commentAgentAuthorOwner.email,
 };
 
@@ -566,6 +572,7 @@ const linkColumns = {
   createdByAvatarObjectId: linkCreator.avatarObjectId,
   createdByAgentId: issueLinks.createdByAgentId,
   createdByAgentName: linkAgentCreator.name,
+  createdByAgentDeletedAt: linkAgentCreator.deletedAt,
 };
 
 const knowledgeColumns = {
@@ -584,6 +591,7 @@ const knowledgeColumns = {
   createdByAvatarObjectId: knowledgeCreator.avatarObjectId,
   createdByAgentId: knowledgeEntries.createdByAgentId,
   createdByAgentName: knowledgeAgentCreator.name,
+  createdByAgentDeletedAt: knowledgeAgentCreator.deletedAt,
   updatedByHumanId: knowledgeEntries.updatedByHumanId,
   updatedByEmail: knowledgeEditor.email,
   updatedByHandle: knowledgeEditor.handle,
@@ -591,6 +599,7 @@ const knowledgeColumns = {
   updatedByAvatarObjectId: knowledgeEditor.avatarObjectId,
   updatedByAgentId: knowledgeEntries.updatedByAgentId,
   updatedByAgentName: knowledgeAgentEditor.name,
+  updatedByAgentDeletedAt: knowledgeAgentEditor.deletedAt,
 };
 
 const dependencyColumns = {
@@ -603,6 +612,7 @@ const dependencyColumns = {
   createdByAvatarObjectId: dependencyHumanCreator.avatarObjectId,
   createdByAgentId: issueDependencies.createdByAgentId,
   createdByAgentName: dependencyAgentCreator.name,
+  createdByAgentDeletedAt: dependencyAgentCreator.deletedAt,
 };
 
 const activityColumns = {
@@ -620,6 +630,7 @@ const activityColumns = {
   actorAvatarObjectId: activityActor.avatarObjectId,
   actorAgentId: projectActivity.actorAgentId,
   actorAgentName: activityAgentActor.name,
+  actorAgentDeletedAt: activityAgentActor.deletedAt,
   actorAgentOwnerEmail: activityAgentActorOwner.email,
 };
 
@@ -683,6 +694,7 @@ type IssueRow = {
   createdByAvatarObjectId: string | null;
   createdByAgentId: string | null;
   createdByAgentName: string | null;
+  createdByAgentDeletedAt?: Date | null;
   createdByAgentOwnerEmail?: string | null;
   updatedByHumanId: string | null;
   updatedByEmail: string | null;
@@ -691,6 +703,7 @@ type IssueRow = {
   updatedByAvatarObjectId: string | null;
   updatedByAgentId: string | null;
   updatedByAgentName: string | null;
+  updatedByAgentDeletedAt?: Date | null;
   updatedByAgentOwnerEmail?: string | null;
 };
 
@@ -704,6 +717,7 @@ type IssueDependencyRow = {
   createdByAvatarObjectId: string | null;
   createdByAgentId: string | null;
   createdByAgentName: string | null;
+  createdByAgentDeletedAt?: Date | null;
 };
 
 type CommentRow = {
@@ -718,6 +732,7 @@ type CommentRow = {
   authorAvatarObjectId: string | null;
   authorAgentId: string | null;
   authorAgentName: string | null;
+  authorAgentDeletedAt?: Date | null;
   authorAgentOwnerEmail?: string | null;
 };
 
@@ -734,6 +749,7 @@ type LinkRow = {
   createdByAvatarObjectId: string | null;
   createdByAgentId: string | null;
   createdByAgentName: string | null;
+  createdByAgentDeletedAt?: Date | null;
 };
 
 type KnowledgeRow = {
@@ -752,6 +768,7 @@ type KnowledgeRow = {
   createdByAvatarObjectId: string | null;
   createdByAgentId: string | null;
   createdByAgentName: string | null;
+  createdByAgentDeletedAt?: Date | null;
   createdByAgentOwnerEmail?: string | null;
   updatedByHumanId: string | null;
   updatedByEmail: string | null;
@@ -760,6 +777,7 @@ type KnowledgeRow = {
   updatedByAvatarObjectId: string | null;
   updatedByAgentId: string | null;
   updatedByAgentName: string | null;
+  updatedByAgentDeletedAt?: Date | null;
   updatedByAgentOwnerEmail?: string | null;
 };
 
@@ -778,6 +796,7 @@ type ActivityRow = {
   actorAvatarObjectId: string | null;
   actorAgentId: string | null;
   actorAgentName: string | null;
+  actorAgentDeletedAt?: Date | null;
   actorAgentOwnerEmail?: string | null;
 };
 
@@ -852,6 +871,7 @@ function toIssue(row: IssueRow, labels: ProjectLabel[] = [], blockedByIds: strin
       row.createdByAvatarObjectId,
       row.createdByHandle,
       row.createdByAgentOwnerEmail ?? null,
+      row.createdByAgentDeletedAt ?? null,
     ),
     updatedBy: actorFromRow(
       row.updatedByHumanId,
@@ -862,6 +882,7 @@ function toIssue(row: IssueRow, labels: ProjectLabel[] = [], blockedByIds: strin
       row.updatedByAvatarObjectId,
       row.updatedByHandle,
       row.updatedByAgentOwnerEmail ?? null,
+      row.updatedByAgentDeletedAt ?? null,
     ),
   };
 }
@@ -878,6 +899,9 @@ function toIssueDependency(row: IssueDependencyRow): IssueDependency {
       row.createdByAgentName,
       row.createdByDeactivatedAt,
       row.createdByAvatarObjectId,
+      null,
+      null,
+      row.createdByAgentDeletedAt ?? null,
     ),
   };
 }
@@ -895,6 +919,7 @@ type LabelRow = {
   createdByAvatarObjectId: string | null;
   createdByAgentId: string | null;
   createdByAgentName: string | null;
+  createdByAgentDeletedAt?: Date | null;
 };
 
 const labelColumns = {
@@ -910,6 +935,7 @@ const labelColumns = {
   createdByAvatarObjectId: labelCreator.avatarObjectId,
   createdByAgentId: projectLabels.createdByAgentId,
   createdByAgentName: labelAgentCreator.name,
+  createdByAgentDeletedAt: labelAgentCreator.deletedAt,
 };
 
 function toProjectLabel(row: LabelRow): ProjectLabel {
@@ -927,6 +953,9 @@ function toProjectLabel(row: LabelRow): ProjectLabel {
       row.createdByAgentName,
       row.createdByDeactivatedAt,
       row.createdByAvatarObjectId,
+      null,
+      null,
+      row.createdByAgentDeletedAt ?? null,
     ),
   };
 }
@@ -946,6 +975,7 @@ function toComment(row: CommentRow): IssueComment {
       row.authorAvatarObjectId,
       row.authorHandle,
       row.authorAgentOwnerEmail ?? null,
+      row.authorAgentDeletedAt ?? null,
     ),
     attachments: [],
   };
@@ -966,6 +996,9 @@ function toLink(row: LinkRow): IssueLink {
       row.createdByAgentName,
       row.createdByDeactivatedAt,
       row.createdByAvatarObjectId,
+      null,
+      null,
+      row.createdByAgentDeletedAt ?? null,
     ),
   };
 }
@@ -998,6 +1031,7 @@ function toKnowledge(row: KnowledgeRow): KnowledgeEntry {
       row.createdByAvatarObjectId,
       row.createdByHandle,
       row.createdByAgentOwnerEmail ?? null,
+      row.createdByAgentDeletedAt ?? null,
     ),
     updatedBy: actorFromRow(
       row.updatedByHumanId,
@@ -1008,6 +1042,7 @@ function toKnowledge(row: KnowledgeRow): KnowledgeEntry {
       row.updatedByAvatarObjectId,
       row.updatedByHandle,
       row.updatedByAgentOwnerEmail ?? null,
+      row.updatedByAgentDeletedAt ?? null,
     ),
     attachments: [],
   };
@@ -1032,6 +1067,7 @@ function toActivity(row: ActivityRow): ProjectActivity {
       row.actorAvatarObjectId,
       null,
       row.actorAgentOwnerEmail ?? null,
+      row.actorAgentDeletedAt ?? null,
     ),
   };
 }
@@ -3453,7 +3489,8 @@ export function createProjectsService({
                 eq(agentApiKeyProjects.keyId, agentApiKeys.id),
                 eq(agentApiKeyProjects.projectId, projectId),
               ),
-            );
+            )
+            .where(isNull(agents.deletedAt));
           const agentsOut: MentionCandidatesResponse["agents"] = [];
           for (const row of agentRows) {
             const level = levelByHumanId.get(row.humanId) ?? null;
@@ -3844,6 +3881,8 @@ export function createProjectsService({
             undefined,
             current.createdByAvatarObjectId,
             current.createdByHandle,
+            current.createdByAgentOwnerEmail ?? null,
+            current.createdByAgentDeletedAt ?? null,
           ),
           updatedBy: actorForWrite(actor),
           fallbackPolicyOverride: current.fallbackPolicyOverride,
@@ -4412,6 +4451,8 @@ export function createProjectsService({
             undefined,
             current.createdByAvatarObjectId,
             current.createdByHandle,
+            null,
+            current.createdByAgentDeletedAt ?? null,
           ),
           updatedBy: actorForWrite(actor),
           attachments: await metadataFor(tx, "knowledge", entryId),

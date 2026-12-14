@@ -4,10 +4,20 @@ import {
   type CreateAgentKeyRequest,
   type RotateAgentKeyRequest,
 } from "@orrery/contract";
-import { deleteRequest, postJson } from "../../lib/api.ts";
+import { deleteRequest, patchJson, postJson } from "../../lib/api.ts";
 
 export function createAgent(name: string): Promise<Agent> {
   return postJson("/api/agents", { name }, (value) => Agent.parse(value));
+}
+
+export function renameAgent(agentId: string, name: string): Promise<Agent> {
+  return patchJson(`/api/agents/${encodeURIComponent(agentId)}`, { name }, (value) =>
+    Agent.parse(value),
+  );
+}
+
+export function deleteAgent(agentId: string): Promise<void> {
+  return deleteRequest(`/api/agents/${encodeURIComponent(agentId)}`);
 }
 
 export function issueAgentKey(input: CreateAgentKeyRequest): Promise<CreateAgentKeyResponse> {

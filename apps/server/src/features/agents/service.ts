@@ -13,6 +13,7 @@ import {
   type CreateAgentKeyResponse,
   type CreateAgentRequest,
   type RotateAgentKeyRequest,
+  type UpdateAgentRequest,
 } from "@orrery/contract";
 import { and, eq, gt, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -60,6 +61,7 @@ export type AgentsErrorKind =
   | "not_signed_in"
   | "agent_name_taken"
   | "agent_not_found"
+  | "agent_active_session_exists"
   | "workspace_not_found"
   | "not_workspace_owner"
   | "key_not_found"
@@ -80,6 +82,8 @@ const messages: Record<AgentsErrorKind, string> = {
   not_signed_in: "Not signed in.",
   agent_name_taken: "You already have an agent with this name.",
   agent_not_found: "No agent with this id belongs to you.",
+  agent_active_session_exists:
+    "This agent has an active work session or dispatch and cannot be deleted.",
   workspace_not_found: "This workspace does not exist or you cannot access it.",
   not_workspace_owner: "Only a workspace owner can do that.",
   key_not_found: "No such key in this scope.",
@@ -147,6 +151,12 @@ export interface AgentKeyTarget {
 export interface AgentsService {
   createAgent(account: SessionAccount | null, input: CreateAgentRequest): Promise<Agent>;
   listAgents(account: SessionAccount | null): Promise<Agent[]>;
+  renameAgent(
+    account: SessionAccount | null,
+    agentId: string,
+    input: UpdateAgentRequest,
+  ): Promise<Agent>;
+  deleteAgent(account: SessionAccount | null, agentId: string): Promise<void>;
   issueKey(
     account: SessionAccount | null,
     input: CreateAgentKeyRequest,
@@ -249,6 +259,7 @@ type KeyRow = {
   id: string;
   agentId: string;
   agentName: string;
+  agentDeletedAt: Date | null;
   workspaceId: string;
   createdByHumanId: string;
   validity: AgentKeyValidity;
@@ -281,6 +292,7 @@ function toKey(row: KeyRow, grants: AgentKeyProject[]): AgentKey {
     id: row.id,
     agentId: row.agentId,
     agentName: row.agentName,
+    ...(row.agentDeletedAt !== null ? { agentDeleted: true } : {}),
     workspaceId: row.workspaceId,
     createdByHumanId: row.createdByHumanId,
     validity: AgentKeyValidity.parse(row.validity),
@@ -324,7 +336,7 @@ async function loadKeyProjects(
 
 async function loadKeys(tx: DbTransaction, where: SQL | undefined): Promise<AgentKey[]> {
   const rows = await tx
-    .select({ ...keyRowColumns(), agentName: agents.name })
+    .select({ ...keyRowColumns(), agentName: agents.name, agentDeletedAt: agents.deletedAt })
     .from(agentApiKeys)
     .innerJoin(agents, eq(agents.id, agentApiKeys.agentId))
     .where(where);
@@ -411,6 +423,7 @@ const dispatchLive = sql<boolean>`${dispatchTokens.revokedAt} is null
   and ${workSessions.leaseExpiresAt} > statement_timestamp()
   and ${runnerHosts.revokedAt} is null
   and ${runners.revokedAt} is null
+  and ${agents.deletedAt} is null
   and ${projects.deletedAt} is null
   and ${humans.deactivatedAt} is null`;
 
@@ -531,6 +544,7 @@ async function resolveKeyInTransaction(
     .select({
       key: keyRowColumns(),
       agentName: agents.name,
+      agentDeletedAt: agents.deletedAt,
       humanId: agents.humanId,
       humanDeactivatedAt: humans.deactivatedAt,
     })
@@ -554,6 +568,8 @@ async function resolveKeyInTransaction(
   }
 
   if (row.humanDeactivatedAt !== null) throw new AgentsError("human_deactivated");
+
+  if (row.agentDeletedAt !== null) throw new AgentsError("key_revoked");
 
   if (row.key.revokedAt !== null) {
     effectiveAgentKeyState({
@@ -690,7 +706,7 @@ export function createAgentsService({
           createdAt: agents.createdAt,
         })
         .from(agents)
-        .where(eq(agents.humanId, actor.humanId));
+        .where(and(eq(agents.humanId, actor.humanId), isNull(agents.deletedAt)));
       return rows.map((row) => ({
         id: row.id,
         humanId: row.humanId,
@@ -699,17 +715,138 @@ export function createAgentsService({
       }));
     },
 
+    async renameAgent(account, agentId, input) {
+      const actor = requireAccount(account);
+      return db.transaction(async (tx) => {
+        await lockWorkspaceOwnershipWrites(tx);
+        const [existing] = await tx
+          .select({
+            id: agents.id,
+            humanId: agents.humanId,
+            name: agents.name,
+            createdAt: agents.createdAt,
+            deletedAt: agents.deletedAt,
+          })
+          .from(agents)
+          .where(and(eq(agents.id, agentId), eq(agents.humanId, actor.humanId)))
+          .limit(1)
+          .for("update");
+        if (existing === undefined || existing.deletedAt !== null) {
+          throw new AgentsError("agent_not_found");
+        }
+        if (existing.name !== input.name) {
+          try {
+            await tx.update(agents).set({ name: input.name }).where(eq(agents.id, existing.id));
+          } catch (error) {
+            if (uniqueConstraintName(error) === "one_agent_name_per_human") {
+              throw new AgentsError("agent_name_taken");
+            }
+            throw error;
+          }
+        }
+        return {
+          id: existing.id,
+          humanId: existing.humanId,
+          name: input.name,
+          createdAt: existing.createdAt.toISOString(),
+        };
+      });
+    },
+
+    async deleteAgent(account, agentId) {
+      const actor = requireAccount(account);
+      await db.transaction(async (tx) => {
+        await lockWorkspaceOwnershipWrites(tx);
+        const [existing] = await tx
+          .select({
+            id: agents.id,
+            deletedAt: agents.deletedAt,
+          })
+          .from(agents)
+          .where(and(eq(agents.id, agentId), eq(agents.humanId, actor.humanId)))
+          .limit(1)
+          .for("update");
+        if (existing === undefined || existing.deletedAt !== null) {
+          throw new AgentsError("agent_not_found");
+        }
+
+        const [activeSession] = await tx
+          .select({ id: workSessions.id })
+          .from(workSessions)
+          .where(
+            and(
+              eq(workSessions.agentId, existing.id),
+              eq(workSessions.status, "active"),
+              gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+            ),
+          )
+          .limit(1);
+        const [activeDispatch] = await tx
+          .select({ id: runnerDispatches.id })
+          .from(runnerDispatches)
+          .where(
+            and(
+              eq(runnerDispatches.agentId, existing.id),
+              inArray(runnerDispatches.state, ["pending", "active", "uncertain"]),
+              isNull(runnerDispatches.endedAt),
+            ),
+          )
+          .limit(1);
+        if (activeSession !== undefined || activeDispatch !== undefined) {
+          throw new AgentsError("agent_active_session_exists");
+        }
+
+        const revokedKeys = await tx
+          .update(agentApiKeys)
+          .set({ revokedAt: sql`statement_timestamp()`, revokedByHumanId: actor.humanId })
+          .where(and(eq(agentApiKeys.agentId, existing.id), isNull(agentApiKeys.revokedAt)))
+          .returning({
+            id: agentApiKeys.id,
+            agentId: agentApiKeys.agentId,
+            workspaceId: agentApiKeys.workspaceId,
+          });
+        if (revokedKeys.length > 0) {
+          await tx.insert(agentKeyEvents).values(
+            revokedKeys.map((key) => ({
+              id: randomUUID(),
+              keyId: key.id,
+              agentId: key.agentId,
+              workspaceId: key.workspaceId,
+              type: AgentKeyEventType.enum.agent_key_revoked,
+              actorHumanId: actor.humanId,
+              createdAt: sql`statement_timestamp()`,
+            })),
+          );
+        }
+
+        await tx
+          .update(runners)
+          .set({ revokedAt: sql`statement_timestamp()` })
+          .where(and(eq(runners.agentId, existing.id), isNull(runners.revokedAt)));
+        await tx
+          .update(dispatchTokens)
+          .set({ revokedAt: sql`statement_timestamp()` })
+          .where(and(eq(dispatchTokens.agentId, existing.id), isNull(dispatchTokens.revokedAt)));
+        await tx
+          .update(agents)
+          .set({ deletedAt: sql`statement_timestamp()` })
+          .where(eq(agents.id, existing.id));
+      });
+    },
+
     async issueKey(account, input) {
       const actor = requireAccount(account);
       const validity = AgentKeyValidity.parse(input.validity ?? AgentKeyValidity.enum["90"]);
       return db.transaction(async (tx) => {
         await lockWorkspaceOwnershipWrites(tx);
         const [agent] = await tx
-          .select({ id: agents.id, name: agents.name })
+          .select({ id: agents.id, name: agents.name, deletedAt: agents.deletedAt })
           .from(agents)
           .where(and(eq(agents.id, input.agentId), eq(agents.humanId, actor.humanId)))
           .limit(1);
-        if (agent === undefined) throw new AgentsError("agent_not_found");
+        if (agent === undefined || agent.deletedAt !== null) {
+          throw new AgentsError("agent_not_found");
+        }
 
         if (!(await humanCanUseWorkspace(tx, input.workspaceId, actor.humanId))) {
           throw new AgentsError("workspace_not_found");
@@ -749,7 +886,7 @@ export function createAgentsService({
           })
           .returning(keyRowColumns());
         if (inserted === undefined) throw new AgentsError("invalid_key_grant");
-        const row = { ...inserted, agentName: agent.name };
+        const row = { ...inserted, agentName: agent.name, agentDeletedAt: null };
 
         if (requested.length > 0) {
           await tx.insert(agentApiKeyProjects).values(
@@ -778,13 +915,19 @@ export function createAgentsService({
         await lockWorkspaceOwnershipWrites(tx);
 
         const [source] = await tx
-          .select({ key: keyRowColumns(), agentName: agents.name })
+          .select({
+            key: keyRowColumns(),
+            agentName: agents.name,
+            agentDeletedAt: agents.deletedAt,
+          })
           .from(agentApiKeys)
           .innerJoin(agents, eq(agents.id, agentApiKeys.agentId))
           .where(and(eq(agentApiKeys.id, keyId), eq(agents.humanId, actor.humanId)))
           .limit(1)
           .for("update", { of: agentApiKeys });
-        if (source === undefined) throw new AgentsError("key_not_found");
+        if (source === undefined || source.agentDeletedAt !== null) {
+          throw new AgentsError("key_not_found");
+        }
 
         const sourceValidity = AgentKeyValidity.parse(source.key.validity);
         let sourceExpired = false;
@@ -943,7 +1086,7 @@ export function createAgentsService({
           })
           .returning(keyRowColumns());
         if (inserted === undefined) throw new AgentsError("invalid_key_grant");
-        const row = { ...inserted, agentName: source.agentName };
+        const row = { ...inserted, agentName: source.agentName, agentDeletedAt: null };
 
         if (grants.length > 0) {
           await tx.insert(agentApiKeyProjects).values(

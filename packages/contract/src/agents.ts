@@ -41,6 +41,11 @@ export const CreateAgentRequest = z
   .meta({ id: "CreateAgentRequest" });
 export type CreateAgentRequest = z.infer<typeof CreateAgentRequest>;
 
+export const UpdateAgentRequest = z
+  .object({ name: z.string().trim().min(1).max(120) })
+  .meta({ id: "UpdateAgentRequest" });
+export type UpdateAgentRequest = z.infer<typeof UpdateAgentRequest>;
+
 
 
 export const AgentKeyProject = z
@@ -53,6 +58,7 @@ export const AgentKey = z
     id: z.string(),
     agentId: z.string(),
     agentName: z.string(),
+    agentDeleted: z.boolean().optional(),
     workspaceId: z.string(),
     createdByHumanId: z.string(),
     validity: AgentKeyValidity,

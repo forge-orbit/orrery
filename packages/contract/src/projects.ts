@@ -138,6 +138,7 @@ export const Actor = z
     ownerDisplayName: z.string().nullable().optional(),
     displayName: z.string(),
     deactivated: z.boolean().optional(),
+    agentDeleted: z.boolean().optional(),
     /** The human's current profile photo; null for agents and humans without one. */
     avatarUrl: AvatarUrl.nullable(),
   })

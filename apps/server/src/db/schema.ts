@@ -615,9 +615,12 @@ export const agents = pgTable(
       .references(() => humans.id),
     name: text("name").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
-    uniqueIndex("one_agent_name_per_human").on(t.humanId, t.name),
+    uniqueIndex("one_agent_name_per_human")
+      .on(t.humanId, t.name)
+      .where(sql`${t.deletedAt} is null`),
     index("agents_human_created").on(t.humanId, t.createdAt),
   ],
 );

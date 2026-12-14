@@ -371,6 +371,13 @@ async function lockAgentWorkspaceAccess(tx: DbTransaction, identity: AgentIdenti
     .for("key share");
   if (owner === undefined) throw new SessionsError("insufficient_access");
 
+  const [agent] = await tx
+    .select({ id: agents.id })
+    .from(agents)
+    .where(and(eq(agents.id, identity.agentId), isNull(agents.deletedAt)))
+    .for("key share");
+  if (agent === undefined) throw new SessionsError("insufficient_access");
+
   const [workspace] = await tx
     .select({ personalOwnerHumanId: workspaces.personalOwnerHumanId })
     .from(workspaces)

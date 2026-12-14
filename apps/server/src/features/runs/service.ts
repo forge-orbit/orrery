@@ -118,12 +118,14 @@ function toModelChange(row: ModelChangeRow): RunModelChange {
 function toDetail(
   run: RunRow,
   agentName: string,
+  agentDeleted: boolean,
   history: readonly RunModelChange[],
   children: readonly RunChild[],
 ): RunDetail {
   return {
     ...toRun(run),
     agentName,
+    ...(agentDeleted ? { agentDeleted: true } : {}),
     modelHistory: [...history],
     children: [...children],
   };
@@ -521,7 +523,7 @@ export function createRunsService({ db }: RunsDeps): RunsService {
       }
       await db.transaction((tx) => expireStaleRunsInTransaction(tx, workspaceId));
       const found = await db
-        .select({ run: runs, agentName: agents.name })
+        .select({ run: runs, agentName: agents.name, agentDeletedAt: agents.deletedAt })
         .from(runs)
         .innerJoin(agents, eq(agents.id, runs.agentId))
         .where(eq(runs.workspaceId, workspaceId))
@@ -556,6 +558,7 @@ export function createRunsService({ db }: RunsDeps): RunsService {
         toDetail(
           entry.run,
           entry.agentName,
+          entry.agentDeletedAt !== null,
           history.get(entry.run.id) ?? [],
           kids.get(entry.run.id) ?? [],
         ),

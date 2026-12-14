@@ -188,7 +188,7 @@ function RunDetailDrawer({ run, onClose }: { run: RunDetail; onClose: () => void
       height="auto"
       header={
         <DrawerHeader
-          title={run.agentName}
+          title={run.agentDeleted === true ? `${run.agentName} (deleted)` : run.agentName}
           subtitle={`Run ${run.id.slice(0, 8)}`}
           onOpenChange={(open) => {
             if (!open) onClose();
@@ -218,7 +218,16 @@ function RunDetailDrawer({ run, onClose }: { run: RunDetail; onClose: () => void
               </TableRow>
               <TableRow>
                 <TableHeaderCell>Agent</TableHeaderCell>
-                <TableCell>{run.agentName}</TableCell>
+                <TableCell>
+                  <Stack direction="horizontal" gap={1} vAlign="center" wrap="wrap">
+                    <Text type="body" color="primary">
+                      {run.agentName}
+                    </Text>
+                    {run.agentDeleted === true && (
+                      <Token size="sm" color="gray" label="Deleted" data-agent-deleted="" />
+                    )}
+                  </Stack>
+                </TableCell>
               </TableRow>
               <TableRow>
                 <TableHeaderCell>Harness</TableHeaderCell>
@@ -373,9 +382,14 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
                   >
                     <TableCell>
                       <Stack gap={0}>
-                        <Text type="label" color="primary" data-agent-name="">
-                          {run.agentName}
-                        </Text>
+                        <Stack direction="horizontal" gap={1} vAlign="center" wrap="wrap">
+                          <Text type="label" color="primary" data-agent-name="">
+                            {run.agentName}
+                          </Text>
+                          {run.agentDeleted === true && (
+                            <Token size="sm" color="gray" label="Deleted" data-agent-deleted="" />
+                          )}
+                        </Stack>
                         <Text type="supporting" data-run-label="">
                           <code title={run.id}>{run.id.slice(0, 8)}</code>
                         </Text>

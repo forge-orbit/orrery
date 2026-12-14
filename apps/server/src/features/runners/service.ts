@@ -2334,17 +2334,21 @@ export function createRunnersService(deps: RunnersDeps) {
             const [defaultAgent] = await tx
               .select({ id: agents.id })
               .from(agents)
-              .where(eq(agents.humanId, host.humanId))
+              .where(and(eq(agents.humanId, host.humanId), isNull(agents.deletedAt)))
               .orderBy(agents.createdAt, agents.id)
-              .limit(1);
+              .limit(1)
+              .for("key share");
             if (defaultAgent === undefined) throw new RunnersError("no_default_agent");
             agentId = defaultAgent.id;
           } else {
             const [ownedAgent] = await tx
-              .select({ id: agents.id })
+              .select({ id: agents.id, deletedAt: agents.deletedAt })
               .from(agents)
-              .where(and(eq(agents.id, input.agentId), eq(agents.humanId, host.humanId)));
-            if (ownedAgent === undefined) throw new RunnersError("agent_not_found");
+              .where(and(eq(agents.id, input.agentId), eq(agents.humanId, host.humanId)))
+              .for("key share");
+            if (ownedAgent === undefined || ownedAgent.deletedAt !== null) {
+              throw new RunnersError("agent_not_found");
+            }
             agentId = ownedAgent.id;
           }
 
@@ -2751,11 +2755,14 @@ export function createRunnersService(deps: RunnersDeps) {
         const requestedPrompt = input.prompt ?? "";
         const prompt = requestedPrompt.trim() === "" ? undefined : requestedPrompt.trim();
         const [agent] = await tx
-          .select({ id: agents.id, name: agents.name })
+          .select({ id: agents.id, name: agents.name, deletedAt: agents.deletedAt })
           .from(agents)
           .where(and(eq(agents.id, agentId), eq(agents.humanId, joined.hostHumanId)))
-          .limit(1);
-        if (agent === undefined) throw new RunnersError("agent_not_found");
+          .limit(1)
+          .for("key share");
+        if (agent === undefined || agent.deletedAt !== null) {
+          throw new RunnersError("agent_not_found");
+        }
         const ceiling = await projectAccessCeiling(tx, issue.workspaceId, joined.hostHumanId, [
           issue.projectId,
         ]);
@@ -3145,7 +3152,7 @@ export function createRunnersService(deps: RunnersDeps) {
         const ownedAgents = await tx
           .select({ id: agents.id, name: agents.name })
           .from(agents)
-          .where(eq(agents.humanId, host.humanId))
+          .where(and(eq(agents.humanId, host.humanId), isNull(agents.deletedAt)))
           .orderBy(agents.createdAt, agents.id);
         if (ownedAgents.length > RUNNER_TARGETS_MAX_AGENTS) {
           throw new RunnersError("targets_too_large");
@@ -3554,11 +3561,13 @@ export function createRunnersService(deps: RunnersDeps) {
             throw new RunnersError("dispatch_not_pending");
           }
           const [agent] = await tx
-            .select({ id: agents.id, name: agents.name })
+            .select({ id: agents.id, name: agents.name, deletedAt: agents.deletedAt })
             .from(agents)
             .where(and(eq(agents.id, dispatch.agentId), eq(agents.humanId, host.humanId)))
             .limit(1);
-          if (agent === undefined) throw new RunnersError("agent_not_found");
+          if (agent === undefined || agent.deletedAt !== null) {
+            throw new RunnersError("agent_not_found");
+          }
 
           // The chosen Harness and model are recorded on the Run (issue #241);
           // a Dispatch that left them to the Runner keeps the previous fallback.

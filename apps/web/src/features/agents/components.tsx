@@ -3,11 +3,13 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Code } from "@astryxdesign/core/Code";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
+import { MoreMenu } from "@astryxdesign/core/MoreMenu";
 import { Section } from "@astryxdesign/core/Section";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { Selector } from "@astryxdesign/core/Selector";
@@ -32,21 +34,25 @@ import {
   type RunDetail,
 } from "@orrery/contract";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { KeyRound, Plus } from "lucide-react";
+import { KeyRound, Pencil, Plus, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ApiProblemError } from "../../lib/api.ts";
 import { TextField } from "../../lib/fields.tsx";
 import { HarnessBadge } from "../../lib/harness.tsx";
 import { Link } from "../../lib/Link.tsx";
 import { TelemetryInline } from "../../lib/telemetry.tsx";
+import { sessionQuery } from "../accounts/index.ts";
+import { workspaceHistoryQuery } from "../history/index.ts";
 import { projectsQuery } from "../projects/index.ts";
 import { workspaceRunsQuery } from "../runs/index.ts";
 import { activeSessionsQuery, SessionStatus } from "../work-sessions/index.ts";
 import {
   createAgent,
+  deleteAgent,
   issueAgentKey,
   ownerRevokeAgentKey,
+  renameAgent,
   revokeAgentKey,
   rotateAgentKey,
 } from "./commands.ts";
@@ -112,6 +118,7 @@ function errorDetail(cause: unknown, fallback: string): string {
 }
 
 export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; isOwner: boolean }) {
+  const { data: currentSession } = useSuspenseQuery(sessionQuery);
   const { data: agents } = useSuspenseQuery(agentsQuery);
   const { data: mine } = useSuspenseQuery(agentKeysQuery(workspaceId));
   const { data: projects } = useSuspenseQuery(projectsQuery(workspaceId));
@@ -121,6 +128,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
   const workspaceKeys = useQuery({ ...workspaceAgentKeysQuery(workspaceId), enabled: isOwner });
   const queryClient = useQueryClient();
   const toast = useToast();
+  const registerButtonRef = useRef<HTMLButtonElement>(null);
   const [secret, setSecret] = useState<string>();
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string>();
@@ -131,6 +139,15 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
   const [confirmRevoke, setConfirmRevoke] = useState<{ key: AgentKey; asOwner: boolean } | null>(
     null,
   );
+  const [renameTarget, setRenameTarget] = useState<Agent | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameDirty, setRenameDirty] = useState(false);
+  const [renameSubmitError, setRenameSubmitError] = useState<string>();
+  const [renaming, setRenaming] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
+  const [deleteConfirmName, setDeleteConfirmName] = useState("");
+  const [deleteError, setDeleteError] = useState<string>();
+  const [deleting, setDeleting] = useState(false);
 
   async function copySecret(value: string) {
     try {
@@ -170,6 +187,116 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
       queryClient.invalidateQueries({ queryKey: agentKeysQuery(workspaceId).queryKey }),
       queryClient.invalidateQueries({ queryKey: workspaceAgentKeysQuery(workspaceId).queryKey }),
     ]);
+  }
+
+  async function invalidateAgentViews() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: agentsQuery.queryKey }),
+      invalidateKeys(),
+      queryClient.invalidateQueries({ queryKey: workspaceRunsQuery(workspaceId).queryKey }),
+      queryClient.invalidateQueries({ queryKey: workspaceHistoryQuery(workspaceId).queryKey }),
+      queryClient.invalidateQueries({ queryKey: ["runners"] }),
+    ]);
+  }
+
+  function openRenameDialog(agent: Agent) {
+    setRenameTarget(agent);
+    setRenameValue(agent.name);
+    setRenameDirty(false);
+    setRenameSubmitError(undefined);
+  }
+
+  function closeRenameDialog(open: boolean) {
+    if (!open && !renaming) {
+      setRenameTarget(null);
+      setRenameSubmitError(undefined);
+    }
+  }
+
+  const trimmedRename = renameValue.trim();
+  const renameDuplicate =
+    renameTarget !== null &&
+    trimmedRename !== "" &&
+    trimmedRename !== renameTarget.name &&
+    agents.some((other) => other.id !== renameTarget.id && other.name === trimmedRename);
+  const renameValidationError =
+    renameTarget === null || (!renameDirty && trimmedRename === renameTarget.name)
+      ? undefined
+      : trimmedRename.length === 0
+        ? "Agent name is required."
+        : trimmedRename.length > 120
+          ? "Keep the agent name under 120 characters."
+          : renameDuplicate
+            ? "You already have an agent with this name."
+            : undefined;
+  const renameInlineError =
+    renameValidationError ??
+    (renameSubmitError !== undefined && renameSubmitError !== "" ? renameSubmitError : undefined);
+  const isRenameChanged = renameTarget !== null && trimmedRename !== renameTarget.name;
+  const canSaveRename =
+    renameTarget !== null &&
+    !renaming &&
+    isRenameChanged &&
+    renameValidationError === undefined &&
+    trimmedRename.length >= 1 &&
+    trimmedRename.length <= 120;
+
+  async function onSubmitRename(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (renameTarget === null || !canSaveRename) return;
+    setRenaming(true);
+    setRenameSubmitError(undefined);
+    try {
+      const updated = await renameAgent(renameTarget.id, trimmedRename);
+      setRenameTarget(null);
+      await invalidateAgentViews();
+      toast({ body: `Renamed agent to "${updated.name}".` });
+    } catch (cause) {
+      setRenameSubmitError(errorDetail(cause, "Could not rename the agent."));
+    } finally {
+      setRenaming(false);
+    }
+  }
+
+  function openDeleteDialog(agent: Agent) {
+    setDeleteTarget(agent);
+    setDeleteConfirmName("");
+    setDeleteError(undefined);
+  }
+
+  function closeDeleteDialog(open: boolean) {
+    if (!open && !deleting) {
+      setDeleteTarget(null);
+      setDeleteConfirmName("");
+      setDeleteError(undefined);
+    }
+  }
+
+  async function onSubmitDelete(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (deleteTarget === null || deleting || deleteConfirmName !== deleteTarget.name) return;
+    const target = deleteTarget;
+    setDeleting(true);
+    setDeleteError(undefined);
+    try {
+      await deleteAgent(target.id);
+      setDeleteTarget(null);
+      setDeleteConfirmName("");
+      if (issueKeyAgentId === target.id) setIssueKeyAgentId(null);
+      await invalidateAgentViews();
+      toast({ body: `Deleted agent "${target.name}".` });
+      requestAnimationFrame(() => {
+        registerButtonRef.current?.focus();
+      });
+    } catch (cause) {
+      setDeleteError(
+        cause instanceof ApiProblemError && cause.code === "agent_active_session_exists"
+          ? "This agent currently holds an active work session or non-ended dispatch. End or wait for that work to finish before deleting it."
+          : errorDetail(cause, "Could not delete the agent."),
+      );
+    } finally {
+      setDeleting(false);
+    }
   }
 
   async function rotate(key: AgentKey) {
@@ -248,6 +375,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
         <Banner
           container="section"
           status="error"
+          role="alert"
           title="Agent action failed"
           description={error}
           collapsible={false}
@@ -270,6 +398,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
             </Stack>
             {agents.length > 0 && (
               <Button
+                ref={registerButtonRef}
                 type="button"
                 label="Register agent"
                 icon={<Icon icon={Plus} />}
@@ -287,6 +416,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
               headingLevel={3}
               actions={
                 <Button
+                  ref={registerButtonRef}
                   type="button"
                   label="Register agent"
                   icon={<Icon icon={Plus} />}
@@ -376,14 +506,41 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                         )}
                       </TableCell>
                       <TableCell>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          label="Issue key"
-                          icon={<Icon icon={KeyRound} />}
-                          onClick={() => setIssueKeyAgentId(agent.id)}
-                        />
+                        <Stack direction="horizontal" gap={1} vAlign="center">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            label="Issue key"
+                            icon={<Icon icon={KeyRound} />}
+                            onClick={() => setIssueKeyAgentId(agent.id)}
+                          />
+                          {currentSession.signedIn && currentSession.humanId === agent.humanId && (
+                            <MoreMenu
+                              label={`Actions for ${agent.name}`}
+                              size="sm"
+                              variant="ghost"
+                              alignment="end"
+                              data-agent-actions-menu={agent.id}
+                              items={[
+                                {
+                                  id: "rename",
+                                  label: "Rename",
+                                  icon: Pencil,
+                                  onClick: () => openRenameDialog(agent),
+                                },
+                                { type: "divider" },
+                                {
+                                  id: "delete",
+                                  label: "Delete",
+                                  icon: Trash2,
+                                  variant: "destructive",
+                                  onClick: () => openDeleteDialog(agent),
+                                },
+                              ]}
+                            />
+                          )}
+                        </Stack>
                       </TableCell>
                     </TableRow>
                   );
@@ -478,9 +635,14 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                       data-revoked={String(key.revokedAt !== null)}
                     >
                       <TableCell>
-                        <Text type="label" color="primary">
-                          {key.agentName}
-                        </Text>
+                        <Stack direction="horizontal" gap={1} vAlign="center" wrap="wrap">
+                          <Text type="label" color="primary">
+                            {key.agentName}
+                          </Text>
+                          {key.agentDeleted === true && (
+                            <Token size="sm" color="gray" label="Deleted" data-agent-deleted="" />
+                          )}
+                        </Stack>
                       </TableCell>
                       <TableCell>
                         {key.keyHint !== null ? (
@@ -670,6 +832,133 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
         isActionLoading={confirmRevoke !== null && busyKey === confirmRevoke.key.id}
         onAction={() => void executeRevoke()}
       />
+
+      <Dialog
+        isOpen={renameTarget !== null}
+        onOpenChange={closeRenameDialog}
+        purpose="form"
+        width="28rem"
+        padding={4}
+      >
+        <Stack gap={4}>
+          <DialogHeader
+            title={renameTarget !== null ? `Rename "${renameTarget.name}"` : "Rename agent"}
+            subtitle="Changes the agent's display name across tables, runs, activity, and comments."
+            onOpenChange={closeRenameDialog}
+          />
+          <form onSubmit={(event) => void onSubmitRename(event)}>
+            <Stack gap={3}>
+              <TextField
+                label="Agent name"
+                id="rename-agent-name"
+                htmlName="name"
+                value={renameValue}
+                onChange={(value) => {
+                  setRenameValue(value);
+                  setRenameDirty(true);
+                  setRenameSubmitError(undefined);
+                }}
+                {...(renameInlineError !== undefined
+                  ? { status: { type: "error" as const, message: renameInlineError } }
+                  : {})}
+                statusVariant="detached"
+                autoComplete="off"
+                hasAutoFocus
+                required
+                maxLength={120}
+                isDisabled={renaming}
+                width="100%"
+              />
+              <Stack direction="horizontal" hAlign="end" gap={2} wrap="wrap">
+                <Button
+                  type="button"
+                  label="Cancel"
+                  variant="secondary"
+                  isDisabled={renaming}
+                  onClick={() => closeRenameDialog(false)}
+                />
+                <Button
+                  type="submit"
+                  label="Save"
+                  variant="primary"
+                  isLoading={renaming}
+                  isDisabled={!canSaveRename}
+                />
+              </Stack>
+            </Stack>
+          </form>
+        </Stack>
+      </Dialog>
+
+      <Dialog
+        isOpen={deleteTarget !== null}
+        onOpenChange={closeDeleteDialog}
+        purpose="form"
+        width="30rem"
+        padding={4}
+      >
+        <Stack gap={4}>
+          <DialogHeader
+            title={deleteTarget !== null ? `Delete "${deleteTarget.name}"?` : "Delete agent?"}
+            subtitle="This action cannot be undone."
+            onOpenChange={closeDeleteDialog}
+          />
+          <Text as="p" color="secondary">
+            Deleting{" "}
+            <Text as="span" weight="semibold" color="primary">
+              {deleteTarget?.name ?? "this agent"}
+            </Text>{" "}
+            immediately revokes all of its API keys and any bound runners, so it can no longer claim
+            or work on issues. Historical runs, activity, and comments keep its attribution with a
+            deleted indicator.
+          </Text>
+          <form onSubmit={(event) => void onSubmitDelete(event)}>
+            <Stack gap={3}>
+              <TextField
+                label="Type the agent name to confirm"
+                id="delete-agent-confirmation"
+                value={deleteConfirmName}
+                onChange={(value) => {
+                  setDeleteConfirmName(value);
+                  setDeleteError(undefined);
+                }}
+                autoComplete="off"
+                hasAutoFocus
+                required
+                isDisabled={deleting}
+                width="100%"
+              />
+              {deleteError !== undefined && (
+                <Banner
+                  status="error"
+                  role="alert"
+                  title="Could not delete agent"
+                  description={deleteError}
+                  collapsible={false}
+                />
+              )}
+              <Stack direction="horizontal" hAlign="end" gap={2} wrap="wrap">
+                <Button
+                  type="button"
+                  label="Cancel"
+                  variant="secondary"
+                  isDisabled={deleting}
+                  onClick={() => closeDeleteDialog(false)}
+                />
+                <Button
+                  type="submit"
+                  label="Delete agent"
+                  variant="destructive"
+                  isLoading={deleting}
+                  isDisabled={
+                    deleting || deleteTarget === null || deleteConfirmName !== deleteTarget.name
+                  }
+                />
+              </Stack>
+            </Stack>
+          </form>
+        </Stack>
+      </Dialog>
     </Stack>
   );
 }
