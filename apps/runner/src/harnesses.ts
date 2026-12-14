@@ -2,7 +2,7 @@ import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import type { HarnessSource } from "@orrery/contract";
 import { z } from "zod";
-import { configDirectory } from "./credential.ts";
+import { configDirectory } from "./paths.ts";
 
 export type HarnessSourceKind = HarnessSource;
 

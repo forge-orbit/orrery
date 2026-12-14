@@ -138,4 +138,71 @@ describe("repos.json persistence (#267)", () => {
       "proj-2",
     );
   });
+
+  it("reads legacy configDir bindings when ORRERY_RUNNER_DATA_DIR is unset and cleans up on save", async () => {
+    const root = await makeDir();
+    const saved = {
+      ORRERY_RUNNER_CONFIG_DIR: process.env.ORRERY_RUNNER_CONFIG_DIR,
+      ORRERY_RUNNER_DATA_DIR: process.env.ORRERY_RUNNER_DATA_DIR,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+    };
+    try {
+      delete process.env.ORRERY_RUNNER_CONFIG_DIR;
+      delete process.env.ORRERY_RUNNER_DATA_DIR;
+      process.env.XDG_CONFIG_HOME = join(root, "xdg-config");
+      process.env.XDG_DATA_HOME = join(root, "xdg-data");
+
+      const legacyDir = join(root, "xdg-config", "orrery");
+      await saveBinding(
+        binding({ bindingFingerprint: "a".repeat(64), projectId: "proj-legacy" }),
+        legacyDir,
+      );
+
+      // Transparent fallback reads legacy binding.
+      const loaded = await readReposFile();
+      expect(loaded).toHaveLength(1);
+      expect(loaded[0]?.projectId).toBe("proj-legacy");
+
+      // Saving a new binding merges with legacy, writes to XDG_DATA_HOME, and removes the legacy file.
+      const savedPath = await saveBinding(
+        binding({ bindingFingerprint: "b".repeat(64), projectId: "proj-new" }),
+      );
+      expect(savedPath).toBe(join(root, "xdg-data", "orrery", "repos.json"));
+      const { existsSync } = await import("node:fs");
+      expect(existsSync(join(legacyDir, "repos.json"))).toBe(false);
+      const after = await readReposFile();
+      expect(after).toHaveLength(2);
+      expect(after.map((entry) => entry.projectId).toSorted()).toEqual(["proj-legacy", "proj-new"]);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it("disables legacy fallback when ORRERY_RUNNER_DATA_DIR is explicitly set", async () => {
+    const root = await makeDir();
+    const saved = {
+      ORRERY_RUNNER_CONFIG_DIR: process.env.ORRERY_RUNNER_CONFIG_DIR,
+      ORRERY_RUNNER_DATA_DIR: process.env.ORRERY_RUNNER_DATA_DIR,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+    };
+    try {
+      delete process.env.ORRERY_RUNNER_CONFIG_DIR;
+      process.env.XDG_CONFIG_HOME = join(root, "xdg-config");
+      process.env.ORRERY_RUNNER_DATA_DIR = join(root, "explicit-data");
+
+      const legacyDir = join(root, "xdg-config", "orrery");
+      await saveBinding(binding({ projectId: "proj-prod" }), legacyDir);
+
+      expect(await readReposFile()).toEqual([]);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
 });

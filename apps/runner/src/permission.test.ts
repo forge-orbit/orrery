@@ -232,6 +232,9 @@ describe("local worktree permission policy", () => {
         {
           ...process.env,
           ORRERY_RUNNER_CONFIG_DIR: outsideDir,
+          ORRERY_RUNNER_DATA_DIR: outsideDir,
+          ORRERY_RUNNER_STATE_DIR: outsideDir,
+          ORRERY_RUNNER_CACHE_DIR: outsideDir,
           ORRERY_ENCRYPTION_KEY: "host-secret",
         },
         { ORRERY_DISPATCH_TOKEN: "orr_dt_scoped" },
@@ -240,13 +243,16 @@ describe("local worktree permission policy", () => {
         process.execPath,
         [
           "-e",
-          "process.stdout.write(JSON.stringify({ cfg: process.env.ORRERY_RUNNER_CONFIG_DIR ?? null, key: process.env.ORRERY_ENCRYPTION_KEY ?? null, tok: process.env.ORRERY_DISPATCH_TOKEN ?? null }))",
+          "process.stdout.write(JSON.stringify({ cfg: process.env.ORRERY_RUNNER_CONFIG_DIR ?? null, data: process.env.ORRERY_RUNNER_DATA_DIR ?? null, state: process.env.ORRERY_RUNNER_STATE_DIR ?? null, cache: process.env.ORRERY_RUNNER_CACHE_DIR ?? null, key: process.env.ORRERY_ENCRYPTION_KEY ?? null, tok: process.env.ORRERY_DISPATCH_TOKEN ?? null }))",
         ],
         { cwd: root, env: childEnv, encoding: "utf8" },
       );
       expect(probe.status).toBe(0);
       expect(JSON.parse(probe.stdout)).toEqual({
         cfg: null,
+        data: null,
+        state: null,
+        cache: null,
         key: null,
         tok: "orr_dt_scoped",
       });

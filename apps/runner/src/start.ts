@@ -18,6 +18,7 @@ import { loadSupervisionConfig, type SupervisionConfig } from "./config.ts";
 import { delay } from "./delay.ts";
 import {
   detectHarnesses,
+  harnessesJsonPath,
   HarnessLocks,
   loadUserHarnesses,
   resolveDefaultHarness,
@@ -29,6 +30,7 @@ import { resolveCredentialedOrigin } from "./origin.ts";
 import { findBinding, readReposFile, saveBinding } from "./repos.ts";
 import { mapRegistrationError, resolveTargets, type ChooseFn } from "./resolution.ts";
 import { SlotPool, type SlotController } from "./slots.ts";
+import { sweepOrphanedSpools } from "./spool.ts";
 import { superviseDispatch } from "./supervise.ts";
 
 export interface StartOptions {
@@ -101,9 +103,11 @@ export async function start(options: StartOptions): Promise<void> {
     server,
     repoRoot: checkout.repoRoot,
   });
+  const orphanSweep = sweepOrphanedSpools().catch(() => {});
   try {
     return await runWithLock();
   } finally {
+    await orphanSweep;
     await releaseLock();
   }
 
@@ -157,7 +161,7 @@ export async function start(options: StartOptions): Promise<void> {
         const installed = detectHarnesses(detectionOptions);
         if (installed.length === 0) {
           throw new Error(
-            "No Harnesses are installed on PATH. Install one (for example OpenCode) or configure ~/.config/orrery/harnesses.json.",
+            `No Harnesses are installed on PATH. Install one (for example OpenCode) or configure ${harnessesJsonPath()}.`,
           );
         }
         write(

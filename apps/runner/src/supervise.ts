@@ -18,12 +18,7 @@ import {
   type HarnessDefinition,
 } from "./harnesses.ts";
 import { McpAuthError, RunnerMcpClient } from "./mcp-client.ts";
-import {
-  createStreamSpool,
-  mainRepositoryRoot,
-  spoolDirectory,
-  type StreamSpool,
-} from "./spool.ts";
+import { createStreamSpool, spoolDirectory, type StreamSpool } from "./spool.ts";
 import type { Slot, SlotController, SlotPool } from "./slots.ts";
 import {
   cleanupWorktree,
@@ -276,11 +271,11 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
   if (options.signal.aborted) requestCancel("shutdown");
 
   try {
-    // The spool lives in the main checkout, never in the isolated worktree, so
-    // a preserved dirty worktree cannot hide live Studio chunks (#199).
+    // The spool lives under the Runner's XDG state directory (never inside the
+    // target git repository or isolated worktree, ADR-0014).
     try {
       spool = await createStreamSpool({
-        spoolDir: spoolDirectory(mainRepositoryRoot(options.repoPath)),
+        spoolDir: spoolDirectory(),
         dispatchAttemptId: command.dispatchAttemptId,
         apiBaseUrl: options.server,
         runnerId: dispatch.runnerId,
@@ -711,12 +706,17 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
   } finally {
     if (watchdog !== undefined) clearInterval(watchdog);
     if (flushTimer !== undefined) clearInterval(flushTimer);
-    // Final flush safety net for error/abort paths; coalesced with any flush
-    // already in flight, so a repeated call cannot duplicate HTTP batches.
-    await flushSpool();
     options.signal.removeEventListener("abort", abortListener);
     acpRunning = false;
     if (acp !== undefined) await acp.exited;
+    // Final flush safety net for error/abort paths; coalesced with any flush
+    // already in flight, so a repeated call cannot duplicate HTTP batches.
+    await flushSpool();
+    if (spool !== undefined) {
+      await spool.closeAndCleanup().catch((cleanupError: unknown) => {
+        write(`Could not clean up stream spool: ${String(cleanupError)}`);
+      });
+    }
     pool.markDraining(slot);
     pool.release(slot);
     resolveFinished?.();

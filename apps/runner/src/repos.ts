@@ -1,14 +1,15 @@
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Sha256Hex } from "@orrery/contract";
 import { z } from "zod";
-import { configDirectory } from "./credential.ts";
+import { readFileWithLegacyFallback, writePrivateFileAtomic } from "./fs-utils.ts";
 import { canonicalizeServerUrl } from "./origin.ts";
+import { dataDirectory, resolveRunnerPaths } from "./paths.ts";
+
+const REPOS_FILENAME = "repos.json";
 
 /**
- * Remembered per-checkout bindings (`repos.json`, #267). One entry maps the
- * canonical main-checkout fingerprint of a local repository to the
+ * Remembered per-checkout bindings (`repos.json`, #267, ADR-0014). One entry
+ * maps the canonical main-checkout fingerprint of a local repository to the
  * Workspace/Project (and optional default Agent) a `start` should register
  * with. `hostId` and the cached display names are informational only: they
  * are never used for authorization, and a changed `hostId` after
@@ -43,8 +44,8 @@ export function bindingKey(canonicalServer: string, bindingFingerprint: string):
   return `${canonicalServer}\u0000${bindingFingerprint}`;
 }
 
-export function reposPath(configDir?: string): string {
-  return join(configDir ?? configDirectory(), "repos.json");
+export function reposPath(dataDir?: string): string {
+  return join(dataDir ?? dataDirectory(), REPOS_FILENAME);
 }
 
 function duplicateKeyError(path: string): Error {
@@ -53,49 +54,49 @@ function duplicateKeyError(path: string): Error {
   );
 }
 
-function malformedError(path: string): Error {
+function malformedError(path: string, cause?: unknown): Error {
   return new Error(
     `The saved runner bindings file ${path} is malformed or has an unknown version. ` +
       `Inspect or repair it manually (keeping a backup); it was left unchanged. ` +
       `Run 'orrery-runner init --workspace <ID> --project <ID>' to recreate the binding for this checkout.`,
+    cause === undefined ? undefined : { cause },
   );
 }
 
 /**
  * Read the remembered bindings. A missing file means "no bindings yet".
- * Malformed content, an unknown `version`, or duplicate
+ * When `dataDir` is omitted, reads from the XDG data directory and—only on
+ * `ENOENT` when `ORRERY_RUNNER_DATA_DIR` is unset—falls back to the legacy
+ * config directory. Malformed content, an unknown `version`, or duplicate
  * `(server, bindingFingerprint)` entries fail fast naming the file path
  * without wiping user state.
  */
-export async function readReposFile(configDir?: string): Promise<RepoBinding[]> {
-  const path = reposPath(configDir);
-  let text: string;
-  try {
-    text = await readFile(path, "utf8");
-  } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
-      return [];
-    }
-    throw error;
-  }
+export async function readReposFile(dataDir?: string): Promise<RepoBinding[]> {
+  const paths = dataDir === undefined ? resolveRunnerPaths() : undefined;
+  const loaded = await readFileWithLegacyFallback(
+    dataDir ?? paths!.dataDir,
+    REPOS_FILENAME,
+    paths?.legacyDataDir,
+  );
+  if (loaded === null) return [];
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text) as unknown;
-  } catch {
-    throw malformedError(path);
+    parsed = JSON.parse(loaded.text) as unknown;
+  } catch (error) {
+    throw malformedError(loaded.path, error);
   }
   const file = ReposFile.safeParse(parsed);
-  if (!file.success) throw malformedError(path);
+  if (!file.success) throw malformedError(loaded.path);
   const seen = new Set<string>();
   for (const binding of file.data.bindings) {
     let canonical: string;
     try {
       canonical = canonicalizeServerUrl(binding.server);
-    } catch {
-      throw malformedError(path);
+    } catch (error) {
+      throw malformedError(loaded.path, error);
     }
     const key = bindingKey(canonical, binding.bindingFingerprint);
-    if (seen.has(key)) throw duplicateKeyError(path);
+    if (seen.has(key)) throw duplicateKeyError(loaded.path);
     seen.add(key);
   }
   return file.data.bindings;
@@ -119,13 +120,14 @@ export function findBinding(
  * Insert or replace the binding for `(server, bindingFingerprint)` with an
  * atomic temp-file + `rename` write (`0700` dir, `0600` file). Never stores
  * `displayName` or credentials: callers only pass IDs plus informational
- * cached names.
+ * cached names. When migrating from legacy `~/.config/orrery/` (`dataDir`
+ * omitted and `ORRERY_RUNNER_DATA_DIR` unset), preserves existing legacy
+ * bindings and best-effort removes the superseded legacy file after rename.
  */
-export async function saveBinding(binding: RepoBinding, configDir?: string): Promise<string> {
-  const dir = configDir ?? configDirectory();
-  const path = reposPath(dir);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const existing = await readReposFile(dir);
+export async function saveBinding(binding: RepoBinding, dataDir?: string): Promise<string> {
+  const paths = dataDir === undefined ? resolveRunnerPaths() : undefined;
+  const dir = dataDir ?? paths!.dataDir;
+  const existing = await readReposFile(dataDir);
   const canonical = canonicalizeServerUrl(binding.server);
   const stored: RepoBinding = {
     ...binding,
@@ -138,10 +140,5 @@ export async function saveBinding(binding: RepoBinding, configDir?: string): Pro
   );
   next.push(stored);
   const body = `${JSON.stringify({ version: 1, bindings: next }, null, 2)}\n`;
-  const tmp = join(dir, `repos.${process.pid}.${randomUUID()}.tmp`);
-  await writeFile(tmp, body, { mode: 0o600 });
-  await chmod(tmp, 0o600);
-  await rename(tmp, path);
-  await chmod(path, 0o600);
-  return path;
+  return await writePrivateFileAtomic(dir, REPOS_FILENAME, body, paths?.legacyDataDir);
 }

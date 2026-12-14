@@ -428,7 +428,7 @@ describe("zero-flag start and remembered bindings (#267)", () => {
         workspaceId: "ws-acme",
         projectId: "proj-two",
       });
-      const saved = await readReposFile(dir);
+      const saved = await readReposFile(join(dir, "data"));
       expect(saved).toHaveLength(1);
       expect(saved[0]?.projectId).toBe("proj-two");
     } finally {
@@ -514,7 +514,7 @@ describe("zero-flag start and remembered bindings (#267)", () => {
       expect(stub.requests.some((item) => item.includes("/api/runners/targets"))).toBe(false);
       expect(stub.registerBodies[0]).toMatchObject({ workspaceId: ws, projectId: pr });
       // An unbound plain start never writes repos.json, even for explicit UUIDs.
-      await expect(stat(join(dir, "repos.json"))).rejects.toThrow(/ENOENT/);
+      await expect(stat(join(dir, "data", "repos.json"))).rejects.toThrow(/ENOENT/);
     } finally {
       await stub.close();
     }
@@ -555,8 +555,8 @@ describe("zero-flag start and remembered bindings (#267)", () => {
       expect(result.stdout).toContain("Saved binding");
       expect(result.stdout).toContain("orrery-runner start");
       expect(stub.registerBodies).toHaveLength(0);
-      expect((await stat(join(dir, "repos.json"))).mode & 0o777).toBe(0o600);
-      const saved = await readReposFile(dir);
+      expect((await stat(join(dir, "data", "repos.json"))).mode & 0o777).toBe(0o600);
+      const saved = await readReposFile(join(dir, "data"));
       expect(saved[0]).toMatchObject({
         workspaceId: "ws-acme",
         projectId: "proj-one",

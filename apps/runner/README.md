@@ -53,7 +53,7 @@ orrery-runner work PROJ-42
 
 `orrery-runner start` with no `--workspace` or `--project` flags in an unbound repository
 opens a numbered interactive picker (workspace → project → default agent), saves the binding
-outside the repo in `~/.config/orrery/repos.json`, and starts immediately. Later runs reuse
+outside the repo in `~/.local/share/orrery/repos.json`, and starts immediately. Later runs reuse
 the saved binding with no prompts and no extra network round-trip. Pass
 `orrery-runner start --reconfigure` (or `orrery-runner init`) to change the binding;
 explicit `--workspace` / `--project` / `--agent` flags override the saved binding for one
@@ -81,15 +81,18 @@ Built-in `--harness` presets (`opencode`, `codex`, `claude`, `omp`, `grok`, `her
 
 ## Enrollment and bindings
 
-- **Single enrollment per Runner host.** The host credential lives at
-  `~/.config/orrery/runner-credential.json` (`0600`, override the directory with
-  `ORRERY_RUNNER_CONFIG_DIR`). Only one Orrery installation is active at a time; logging in
-  to a different server replaces the stored credential.
+- **Single enrollment per Runner host.** The host credential lives in the XDG data directory at
+  `~/.local/share/orrery/runner-credential.json` (`0600`, honoring `XDG_DATA_HOME`, override with
+  `ORRERY_RUNNER_DATA_DIR`). Only one Orrery installation is active at a time; logging in to a
+  different server replaces the stored credential.
 - The enrolled installation URL is authoritative: `start`, `work`, and `init` fail fast if
   the effective server assertion (`--server`, or `ORRERY_URL` when `--server` is omitted)
   points anywhere else, so the host credential can never leak to the wrong origin.
-- Checkout bindings live in `~/.config/orrery/repos.json` (`0600`), keyed by checkout, and
-  are never stored inside the repository.
+- Checkout bindings live in `~/.local/share/orrery/repos.json` (`0600`), keyed by checkout, and
+  are never stored inside the repository. User-authored harness definitions stay in
+  `~/.config/orrery/harnesses.json`, runtime stream spools and checkout locks live in
+  `~/.local/state/orrery/`, and regenerable catalog caches live in `~/.cache/orrery/`. Existing
+  credentials and bindings in `~/.config/orrery/` are read transparently on upgrade.
 
 ## Local ACP permission policy
 

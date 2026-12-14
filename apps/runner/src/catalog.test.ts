@@ -290,7 +290,7 @@ describe("serialized catalog publication", () => {
       client,
       runnerId: "runner-1",
       repoFingerprint: fingerprintA,
-      configDir: dir,
+      cacheDir: dir,
     });
 
     await publisher.publish(
@@ -325,13 +325,13 @@ describe("serialized catalog publication", () => {
       client,
       runnerId: "runner-a",
       repoFingerprint: fingerprintA,
-      configDir: dir,
+      cacheDir: dir,
     });
     const second = new CatalogPublisher({
       client,
       runnerId: "runner-b",
       repoFingerprint: fingerprintB,
-      configDir: dir,
+      cacheDir: dir,
     });
     const forA = catalogOf(
       "2026-01-01T00:00:00.000Z",
@@ -362,7 +362,7 @@ describe("serialized catalog publication", () => {
       client,
       runnerId: "runner-1",
       repoFingerprint: fingerprintA,
-      configDir: dir,
+      cacheDir: dir,
     });
     await Promise.all([
       publisher.publish(catalogOf("2026-01-01T00:00:00.000Z")),
@@ -676,7 +676,7 @@ describe("catalog publication safety (#255 review)", () => {
       },
       runnerId: "runner-1",
       repoFingerprint: fingerprintA,
-      configDir: dir,
+      cacheDir: dir,
     });
     await expect(
       publisher.publish(
@@ -732,7 +732,7 @@ describe("catalog publication safety (#255 review)", () => {
       runnerId: "runner-cold",
       repoFingerprint: fingerprintA,
       initial: serverInitial,
-      configDir: dir,
+      cacheDir: dir,
     });
     expect(publisher.current).toEqual(serverInitial);
 
@@ -773,7 +773,7 @@ describe("catalog publication safety (#255 review)", () => {
       },
       runnerId: "runner-sync",
       repoFingerprint: fingerprintA,
-      configDir: dir,
+      cacheDir: dir,
     });
 
     await publisher.publish(
@@ -792,6 +792,36 @@ describe("catalog publication safety (#255 review)", () => {
 
     expect(publisher.current).toEqual(serverMerged);
     expect(readCachedCatalog(fingerprintA, dir)).toEqual(serverMerged);
+  });
+
+  it("defaults catalog cache persistence into XDG_CACHE_HOME/orrery (ADR-0014)", async () => {
+    const root = makeDir();
+    const saved = {
+      ORRERY_RUNNER_CONFIG_DIR: process.env.ORRERY_RUNNER_CONFIG_DIR,
+      ORRERY_RUNNER_CACHE_DIR: process.env.ORRERY_RUNNER_CACHE_DIR,
+      XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+    };
+    try {
+      delete process.env.ORRERY_RUNNER_CONFIG_DIR;
+      delete process.env.ORRERY_RUNNER_CACHE_DIR;
+      process.env.XDG_CACHE_HOME = join(root, "xdg-cache");
+      const sample = catalogOf("2026-02-01T00:00:00.000Z", entryOf(knownModel, AT));
+      const publisher = new CatalogPublisher({
+        client: { putCatalog: async () => ({ harnessCatalog: sample }) },
+        runnerId: "runner-xdg",
+        repoFingerprint: fingerprintA,
+      });
+      await publisher.publish(sample);
+      const expected = join(root, "xdg-cache", "orrery", `harness-catalog-${fingerprintA}.json`);
+      expect(catalogCachePath(fingerprintA)).toBe(expected);
+      expect(existsSync(expected)).toBe(true);
+      expect(readCachedCatalog(fingerprintA)).toEqual(sample);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it("rejects pre-aborted signals in start() and startProbe() without spawning", async () => {

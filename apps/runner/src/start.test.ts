@@ -263,7 +263,7 @@ describe("start() target resolution end to end (#267)", () => {
         agentId: "agent-ada",
         displayName: "TestLaptop · repo",
       });
-      await expect(stat(join(dir, "repos.json"))).rejects.toThrow(/ENOENT/);
+      await expect(stat(join(dir, "data", "repos.json"))).rejects.toThrow(/ENOENT/);
     } finally {
       restoreEnv();
       await stub.close();
@@ -304,8 +304,8 @@ describe("start() target resolution end to end (#267)", () => {
         agentId: "agent-bo",
         displayName: "TestLaptop · repo",
       });
-      expect((await stat(join(dir, "repos.json"))).mode & 0o777).toBe(0o600);
-      const bindings = await readReposFile(dir);
+      expect((await stat(join(dir, "data", "repos.json"))).mode & 0o777).toBe(0o600);
+      const bindings = await readReposFile(join(dir, "data"));
       expect(bindings).toHaveLength(1);
       expect(bindings[0]).toMatchObject({
         workspaceId: "ws-acme",
@@ -369,7 +369,7 @@ describe("start() target resolution end to end (#267)", () => {
         workspaceId: "ws-other",
         projectId: "proj-three",
       });
-      const bindings = await readReposFile(dir);
+      const bindings = await readReposFile(join(dir, "data"));
       expect(bindings).toHaveLength(1);
       expect(bindings[0]).toMatchObject({
         workspaceId: "ws-other",
@@ -416,7 +416,7 @@ describe("start() target resolution end to end (#267)", () => {
         isTTY: false,
         reconfigure: true,
       });
-      const bindings = await readReposFile(dir);
+      const bindings = await readReposFile(join(dir, "data"));
       expect(bindings).toHaveLength(1);
       expect(bindings[0]).toMatchObject({
         workspaceId: "ws-other",
@@ -424,7 +424,7 @@ describe("start() target resolution end to end (#267)", () => {
         workspaceName: "Other",
         projectKey: "THREE",
       });
-      const text = await readFile(join(dir, "repos.json"), "utf8");
+      const text = await readFile(join(dir, "data", "repos.json"), "utf8");
       expect(text).not.toContain("Stale");
       expect(text).not.toContain("STALE");
     } finally {
@@ -458,7 +458,7 @@ describe("start() target resolution end to end (#267)", () => {
       });
       expect(seen).not.toContain("Select an agent:");
       expect(stub.registerBodies[0]).toMatchObject({ agentId: "agent-bo" });
-      const bindings = await readReposFile(dir);
+      const bindings = await readReposFile(join(dir, "data"));
       expect(bindings[0]).toMatchObject({ agentId: "agent-bo", agentName: "Bo" });
     } finally {
       restoreEnv();

@@ -193,7 +193,7 @@ describe("orrery-runner CLI against a real HTTP control plane stub", () => {
       expect(sha256(usedVerifier)).toBe(verifierHash);
       expect(exchanges).toBe(2);
 
-      const path = join(dir, "runner-credential.json");
+      const path = join(dir, "data", "runner-credential.json");
       expect((await stat(path)).mode & 0o777).toBe(0o600);
       const stored = z
         .object({ credential: z.string(), hostId: z.string() })
