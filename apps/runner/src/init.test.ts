@@ -159,7 +159,7 @@ describe("orrery-runner init (#267)", () => {
       expect(stub.registers).toBe(0);
       expect(lines.join("\n")).toContain("Saved binding");
       expect(lines.join("\n")).toContain("orrery-runner start");
-      const bindings = await readReposFile(dir);
+      const bindings = await readReposFile(join(dir, "data"));
       expect(bindings).toHaveLength(1);
       expect(bindings[0]).toMatchObject({
         workspaceId: "ws-acme",
@@ -171,7 +171,7 @@ describe("orrery-runner init (#267)", () => {
         agentName: "Ada",
       });
       expect(bindings[0]?.bindingFingerprint).toBe(bindingFingerprint(repo));
-      expect((await stat(join(dir, "repos.json"))).mode & 0o777).toBe(0o600);
+      expect((await stat(join(dir, "data", "repos.json"))).mode & 0o777).toBe(0o600);
     } finally {
       restoreEnv();
       await stub.close();
@@ -199,7 +199,7 @@ describe("orrery-runner init (#267)", () => {
       });
       expect(stub.targetsHits).toBe(0);
       expect(stub.registers).toBe(0);
-      const bindings = await readReposFile(dir);
+      const bindings = await readReposFile(join(dir, "data"));
       expect(bindings).toHaveLength(1);
       expect(bindings[0]).toMatchObject({ workspaceId: ws, projectId: pr, agentId: ag });
     } finally {
@@ -225,7 +225,7 @@ describe("orrery-runner init (#267)", () => {
           isTTY: false,
         }),
       ).rejects.toThrow(/explicit UUIDs/);
-      expect(await readReposFile(dir)).toEqual([]);
+      expect(await readReposFile(join(dir, "data"))).toEqual([]);
     } finally {
       restoreEnv();
       await stub.close();
@@ -250,7 +250,7 @@ describe("orrery-runner init (#267)", () => {
           return (options.find((option) => option.label.includes("Two")) ?? options[0]!).value;
         },
       });
-      const bindings = await readReposFile(dir);
+      const bindings = await readReposFile(join(dir, "data"));
       expect(bindings).toHaveLength(1);
       expect(bindings[0]).toMatchObject({ workspaceId: "ws-acme", projectId: "proj-two" });
       expect(lines.join("\n")).toContain("Saved binding");
@@ -296,7 +296,7 @@ describe("orrery-runner init (#267)", () => {
         });
       await run("ONE");
       await run("TWO");
-      const bindings = await readReposFile(dir);
+      const bindings = await readReposFile(join(dir, "data"));
       expect(bindings).toHaveLength(1);
       expect(bindings[0]?.projectId).toBe("proj-two");
     } finally {
@@ -338,7 +338,7 @@ describe("orrery-runner init (#267)", () => {
           return (options.find((option) => option.label.includes("Two")) ?? options[0]!).value;
         },
       });
-      const bindings = await readReposFile(dir);
+      const bindings = await readReposFile(join(dir, "data"));
       expect(bindings).toHaveLength(1);
       expect(bindings[0]).toMatchObject({
         workspaceId: "ws-acme",

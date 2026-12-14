@@ -476,7 +476,7 @@ describe("origin pinning, transport hardening and offline status (#264)", () => 
         );
         expect(failed.code).toBe(1);
         const { existsSync } = await import("node:fs");
-        expect(existsSync(lockPath(fp(repo), dir))).toBe(false);
+        expect(existsSync(lockPath(fp(repo), join(dir, "state")))).toBe(false);
       } finally {
         await failing.close();
       }
@@ -613,7 +613,7 @@ describe("origin pinning, transport hardening and offline status (#264)", () => 
       fingerprint,
       server: "http://127.0.0.1:8080",
       repoRoot: toplevel,
-      configDir: dir,
+      stateDir: join(dir, "state"),
     });
     const stub = await listen((req, res) => json(res, 500, {}));
     try {
@@ -628,6 +628,68 @@ describe("origin pinning, transport hardening and offline status (#264)", () => 
       expect(stub.requests).toEqual([]);
     } finally {
       await release();
+      await stub.close();
+    }
+  });
+
+  it("blocks start on a live legacy configDir lock without leaving an orphan state lock, and isolates explicit ORRERY_RUNNER_DATA_DIR (ADR-0014)", async () => {
+    const dir = await makeDir();
+    const isolatedData = await makeDir();
+    const repo = await makeRepo();
+    const { execFileSync: execSync } = await import("node:child_process");
+    const { existsSync, realpathSync: realSync } = await import("node:fs");
+    const { resolve: resolvePath } = await import("node:path");
+    const toplevel = realSync(
+      resolvePath(
+        execSync("git", ["-C", repo, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim(),
+      ),
+    );
+    const { createHash } = await import("node:crypto");
+    const fingerprint = createHash("sha256").update(toplevel).digest("hex");
+    const { lockPath } = await import("./lock.ts");
+    const stub = await listen((req, res) => json(res, 500, {}));
+    try {
+      await writeCredential(dir, stub.url);
+      // 1. Explicit ORRERY_RUNNER_DATA_DIR must never fall back to configDir's credential.
+      const isolated = await run(["status"], {
+        ORRERY_RUNNER_CONFIG_DIR: dir,
+        ORRERY_RUNNER_DATA_DIR: isolatedData,
+      });
+      expect(isolated.code).toBe(1);
+      expect(isolated.stderr).toContain("No Runner host credential");
+
+      // 2. Live legacy lockfile in configDir blocks start and releases the newly acquired state lock.
+      await writeFile(
+        join(dir, `runner-${fingerprint}.lock`),
+        JSON.stringify({
+          pid: process.pid,
+          startedAt: new Date().toISOString(),
+          server: stub.url,
+          repoRoot: toplevel,
+        }),
+        { mode: 0o600 },
+      );
+      const blocked = await run(
+        ["start", "--workspace", "w", "--project", "p", "--repo", repo],
+        { ORRERY_RUNNER_CONFIG_DIR: dir },
+        repo,
+      );
+      expect(blocked.code).toBe(1);
+      expect(blocked.stderr).toContain(`pid ${process.pid}`);
+      expect(stub.requests).toEqual([]);
+      expect(existsSync(lockPath(fingerprint, join(dir, "state")))).toBe(false);
+
+      // 3. Explicit ORRERY_RUNNER_STATE_DIR skips legacy configDir lock checks.
+      const explicitState = await makeDir();
+      const unblocked = await run(
+        ["start", "--workspace", "w", "--project", "p", "--repo", repo],
+        { ORRERY_RUNNER_CONFIG_DIR: dir, ORRERY_RUNNER_STATE_DIR: explicitState },
+        repo,
+      );
+      // Gets past lock acquisition and reaches the stub (which returns 500).
+      expect(unblocked.stderr).not.toContain(`pid ${process.pid}`);
+      expect(stub.requests.length).toBeGreaterThan(0);
+    } finally {
       await stub.close();
     }
   });

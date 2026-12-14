@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -207,7 +208,7 @@ async function makeFixture(options: FixtureOptions): Promise<Fixture> {
     await writeCachedCatalog(
       runnerFingerprint(repo),
       options.cachedCatalog,
-      configDir,
+      undefined,
       harnessConfigKey(config.acpOverridden ? { acpOverride: config.acp } : {}),
     );
   }
@@ -1197,6 +1198,107 @@ describe(
       expect(
         fixture.lines.filter((line) => line.includes("Stream flush failed; will retry")),
       ).toEqual([]);
+      // Drain supervision teardown before inspecting the spool on disk.
+      fixture.stop.abort();
+      await fixture.done;
+      // Unacked chunks stay preserved on disk (with owner.lock removed) and never pollute the repo.
+      expect(existsSync(join(fixture.repo, ".orrery"))).toBe(false);
+      const runsDir = join(fixture.root, "config", "state", "runs");
+      const preserved = await readdir(runsDir);
+      expect(preserved).toHaveLength(1);
+      const attemptDir = join(runsDir, preserved[0]!);
+      expect(existsSync(join(attemptDir, "stream.jsonl"))).toBe(true);
+      expect(existsSync(join(attemptDir, "owner.lock"))).toBe(false);
+    });
+
+    it("keeps target repo free of .orrery, prunes clean spools, and sweeps 7d+ orphans on startup (ADR-0014)", async () => {
+      const fixture = await makeFixture({
+        mode: "normal",
+        harnessDefinitions: [
+          {
+            id: "custom",
+            displayName: "Custom",
+            source: "override",
+            command: process.execPath,
+            args: [stubPath],
+          },
+        ],
+      });
+      await until(() => fixture.control.publishedCatalogs().length >= 1);
+      fixture.control.enqueueDispatch("TEST-CLEAN-SPOOL");
+      const session = await settledSession(fixture);
+      expect(session.status).toBe("completed");
+      expect(fixture.control.chunks().length).toBeGreaterThan(0);
+
+      // Drain supervision teardown before checking clean-flush pruning.
+      fixture.stop.abort();
+      await fixture.done;
+
+      // Target git repository has zero .orrery files and a clean git status.
+      expect(existsSync(join(fixture.repo, ".orrery"))).toBe(false);
+      const status = spawnSync("git", ["-C", fixture.repo, "status", "--porcelain"], {
+        encoding: "utf8",
+      });
+      expect(status.stdout).toBe("");
+
+      // Cleanly flushed spool directory was pruned on teardown.
+      const runsDir = join(fixture.root, "config", "state", "runs");
+      const remaining = existsSync(runsDir) ? await readdir(runsDir) : [];
+      expect(remaining).toEqual([]);
+
+      // Harness catalog cache lives in the cache directory, never directly in configDir.
+      const cacheDir = join(fixture.root, "config", "cache");
+      const cacheEntries = existsSync(cacheDir) ? await readdir(cacheDir) : [];
+      expect(cacheEntries.some((name) => name.startsWith("harness-catalog-"))).toBe(true);
+      const configEntries = await readdir(join(fixture.root, "config"));
+      expect(configEntries.some((name) => name.startsWith("harness-catalog-"))).toBe(false);
+
+      // Plant an 8d-old dead orphan + a recent spool + a live-PID spool,
+      // then start a second runner in the same sandbox to verify startup orphan sweep.
+      const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+      const oneDayAgo = new Date(Date.now() - 1 * 24 * 60 * 60 * 1000);
+      const expiredDir = join(runsDir, "orphan-expired");
+      const recentDir = join(runsDir, "orphan-recent");
+      const liveDir = join(runsDir, "orphan-live");
+      await mkdir(expiredDir, { recursive: true, mode: 0o700 });
+      await writeFile(join(expiredDir, "stream.jsonl"), "{}\n");
+      await utimes(join(expiredDir, "stream.jsonl"), eightDaysAgo, eightDaysAgo);
+      await utimes(expiredDir, eightDaysAgo, eightDaysAgo);
+      await mkdir(recentDir, { recursive: true, mode: 0o700 });
+      await writeFile(join(recentDir, "stream.jsonl"), "{}\n");
+      await utimes(join(recentDir, "stream.jsonl"), oneDayAgo, oneDayAgo);
+      await utimes(recentDir, oneDayAgo, oneDayAgo);
+      await mkdir(liveDir, { recursive: true, mode: 0o700 });
+      await writeFile(join(liveDir, "stream.jsonl"), "{}\n");
+      await writeFile(join(liveDir, "owner.lock"), JSON.stringify({ pid: process.pid }));
+      await utimes(join(liveDir, "stream.jsonl"), eightDaysAgo, eightDaysAgo);
+      await utimes(liveDir, eightDaysAgo, eightDaysAgo);
+
+      const stop2 = new AbortController();
+      const lines2: string[] = [];
+      const done2 = start({
+        server: fixture.control.url,
+        workspaceId: "workspace-1",
+        projectId: "project-1",
+        heartbeatMs: 50,
+        commandWaitMs: 50,
+        repoPath: fixture.repo,
+        signal: stop2.signal,
+        supervision: loadSupervisionConfig({
+          acp: { command: process.execPath, args: [stubPath] },
+          worktreeRoot: fixture.worktrees,
+        }),
+        write: (line) => {
+          lines2.push(line);
+          if (line.includes("registered (")) stop2.abort();
+        },
+      });
+      await done2;
+      expect(lines2.some((line) => line.includes("registered ("))).toBe(true);
+      expect(await readdir(runsDir)).toEqual(
+        expect.arrayContaining(["orphan-recent", "orphan-live"]),
+      );
+      expect(await readdir(runsDir)).not.toContain("orphan-expired");
     });
   },
 );

@@ -61,8 +61,10 @@ orrery-runner login --server https://orrery.example.com
 1. The CLI prints a verification URL (`/device?code=XXXX-XXXX`) and a one-time user code.
 2. Open the URL in a signed-in Orrery browser session and approve the host.
 3. The CLI exchanges the verifier-bound device code for a host credential (`orr_rh_...`) and saves
-   it with `0600` permissions at `~/.config/orrery/runner-credential.json` (override the directory
-   with `ORRERY_RUNNER_CONFIG_DIR`).
+   it with `0600` permissions at `~/.local/share/orrery/runner-credential.json` (honoring
+   `XDG_DATA_HOME`, override with `ORRERY_RUNNER_DATA_DIR`). Existing enrollments in
+   `~/.config/orrery/runner-credential.json` are read transparently on upgrade and cleaned up on
+   the next login.
 
 Verify the stored enrollment at any time:
 
@@ -213,9 +215,11 @@ Omitting both resolves the real `opencode` preset; if `opencode` is missing, UI-
 ### Remembered bindings (`repos.json`)
 
 `init`, `start`, and `start --reconfigure` remember the resolved workspace/project/agent in
-`~/.config/orrery/repos.json` (`0700` directory, `0600` file, written atomically; override
-with `ORRERY_RUNNER_CONFIG_DIR`). Bindings are keyed by checkout, live outside your
-repositories, and never store display names — `--name` stays per-run.
+`~/.local/share/orrery/repos.json` (`0700` directory, `0600` file, written atomically; honors
+`XDG_DATA_HOME`, override with `ORRERY_RUNNER_DATA_DIR`). Bindings are keyed by checkout, live
+outside your repositories, and never store display names — `--name` stays per-run. Existing
+bindings in `~/.config/orrery/repos.json` are read transparently on upgrade and migrated on the
+next save.
 
 - Bare `start` in a bound checkout reuses the binding with no prompts and no target lookup.
 - Explicit flags override for one run without touching the file.
@@ -284,7 +288,7 @@ If a Runner misses heartbeats during an active dispatch (for example, your lapto
 marks the attempt `uncertain` instead of auto-rerunning it:
 
 - If the Runner reconnects while the Work session lease is still live, it replays any spooled
-  chunks from `<repo>/.orrery/runs/<dispatchAttemptId>/stream.jsonl` and resumes seamlessly.
+  chunks from `~/.local/state/orrery/runs/<dispatchAttemptId>/stream.jsonl` and resumes seamlessly.
 - If the lease expired or the attempt is no longer running locally, the dispatch stays `uncertain`
   until a human explicitly resolves it in the UI before re-dispatching.
 
@@ -297,8 +301,12 @@ marks the attempt `uncertain` instead of auto-rerunning it:
 - **No silent data loss:** Only clean, fully pushed worktrees are pruned automatically on exit.
   Dirty worktrees, unpushed commits, and `require_human` deadline pauses are always preserved on
   disk and reported in the session activity trail.
-- The local stream spool is stored under `<repo>/.orrery/runs/<dispatchAttemptId>/stream.jsonl` in
-  the main checkout so a preserved worktree never hides live Studio chunks.
+- The local stream spool is stored outside every target repository under the XDG state directory
+  (`~/.local/state/orrery/runs/<dispatchAttemptId>/stream.jsonl`, `0700`/`0600`, honoring
+  `XDG_STATE_HOME` / `ORRERY_RUNNER_STATE_DIR`) so target checkouts stay clean and preserved
+  worktrees never hide live Studio chunks. Clean, fully acknowledged sessions prune their spool
+  directory immediately at teardown; unacknowledged spools are preserved on disk and orphaned
+  spools older than 7 days are swept on Runner startup.
 
 ### Scoped Dispatch tokens & environment hardening
 
@@ -364,10 +372,14 @@ marks the attempt `uncertain` instead of auto-rerunning it:
 | `--cancel-grace-ms N` | `ORRERY_CANCEL_GRACE_MS` | `2000` | `start`, `work` | `SIGTERM` → `SIGKILL` grace period in ms |
 | `--worktree-root PATH` | `ORRERY_WORKTREE_ROOT` | `../.orrery-worktrees` | `start`, `work` | Parent directory for per-slot git worktrees |
 | `-v, --version` | — | — | all | Print the runner version and exit (no enrollment needed) |
-| — | `ORRERY_RUNNER_CONFIG_DIR` | `~/.config/orrery` | all | Directory storing `runner-credential.json` (`0600`) and `repos.json` (`0600`) |
+| — | `ORRERY_RUNNER_CONFIG_DIR` | `$XDG_CONFIG_HOME/orrery` (`~/.config/orrery`) | all | Portable user config (`harnesses.json`); also isolates `data/`, `state/`, `cache/` subdirs when the specific overrides below are unset |
+| — | `ORRERY_RUNNER_DATA_DIR` | `$XDG_DATA_HOME/orrery` (`~/.local/share/orrery`) | all | Machine-local identity & bindings (`runner-credential.json`, `repos.json`, `0600`); disables legacy `~/.config/orrery` fallback when explicitly set |
+| — | `ORRERY_RUNNER_STATE_DIR` | `$XDG_STATE_HOME/orrery` (`~/.local/state/orrery`) | `start`, `work` | Runtime stream spools (`runs/<dispatchAttemptId>/stream.jsonl`) and per-checkout locks (`locks/runner-<fp>.lock`) |
+| — | `ORRERY_RUNNER_CACHE_DIR` | `$XDG_CACHE_HOME/orrery` (`~/.cache/orrery`) | `start`, `work` | Regenerable Harness catalog caches (`harness-catalog-<fp>*.json`) |
 
 For the full architectural specification, lock order, and rejected alternatives, see
-[ADR-0010](../adr/0010-local-agent-runner-and-live-streaming.md).
+[ADR-0010](../adr/0010-local-agent-runner-and-live-streaming.md) and
+[ADR-0014](../adr/0014-runner-xdg-directory-layout.md).
 
 ## 6. Maintainer release process
 

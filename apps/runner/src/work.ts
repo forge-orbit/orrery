@@ -11,6 +11,7 @@ import { loadUserHarnesses, resolveDefaultHarness, validateExplicitHarness } fro
 import { resolveCredentialedOrigin } from "./origin.ts";
 import { resolveWorkAgent } from "./resolution.ts";
 import { SlotPool, type SlotController, type SupervisionOutcome } from "./slots.ts";
+import { sweepOrphanedSpools } from "./spool.ts";
 import { superviseDispatch } from "./supervise.ts";
 
 export interface WorkOptions extends DispatchOptions {
@@ -94,6 +95,8 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
     ephemeral: true,
   });
   write(`Registered ephemeral Runner ${runner.id} for ${resolved.identifier}.`);
+
+  const orphanSweep = sweepOrphanedSpools().catch(() => {});
 
   // A long one-shot (or an agent that parks on a question) must keep proving
   // liveness and polling the outbox for `cancel` and `input_resolved` commands.
@@ -279,6 +282,7 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
     options.signal?.removeEventListener("abort", onExternalAbort);
     if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer);
     await commandLoopPromise;
+    await orphanSweep;
     // Teardown must run even on SIGINT/SIGTERM, when `options.signal` (and any
     // client bound to it) is already aborted. Use a fresh, bounded client.
     const teardown = new OrreryClient({

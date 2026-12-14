@@ -17,7 +17,7 @@ import {
   isUnsupportedSwitchMethod,
 } from "./adapter.ts";
 import { RunnerRequestError } from "./client.ts";
-import { configDirectory } from "./credential.ts";
+import { cacheDirectory, configDirectory } from "./paths.ts";
 import {
   BUILTIN_ACP_HARNESSES,
   commandOnPath,
@@ -553,22 +553,22 @@ export function harnessConfigKey(
 /** One Runner owns one checkout AND one local Harness configuration. */
 export function catalogCachePath(
   repoFingerprint: string,
-  configDir = configDirectory(),
+  cacheDir = cacheDirectory(),
   configKey = "",
 ): string {
   const suffix = configKey === "" ? "" : `-${configKey}`;
-  return join(configDir, `harness-catalog-${repoFingerprint}${suffix}.json`);
+  return join(cacheDir, `harness-catalog-${repoFingerprint}${suffix}.json`);
 }
 
 /** The last successfully published catalog, used to seed a fast startup register. */
 export function readCachedCatalog(
   repoFingerprint: string,
-  configDir = configDirectory(),
+  cacheDir = cacheDirectory(),
   configKey = "",
 ): HarnessCatalog | null {
   let text: string;
   try {
-    text = readFileSync(catalogCachePath(repoFingerprint, configDir, configKey), "utf8");
+    text = readFileSync(catalogCachePath(repoFingerprint, cacheDir, configKey), "utf8");
   } catch {
     return null;
   }
@@ -586,11 +586,12 @@ export function readCachedCatalog(
 export async function writeCachedCatalog(
   repoFingerprint: string,
   value: HarnessCatalog,
-  configDir = configDirectory(),
+  cacheDir = cacheDirectory(),
   configKey = "",
 ): Promise<void> {
-  await mkdir(configDir, { recursive: true, mode: 0o700 });
-  const path = catalogCachePath(repoFingerprint, configDir, configKey);
+  await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+  await chmod(cacheDir, 0o700);
+  const path = catalogCachePath(repoFingerprint, cacheDir, configKey);
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   await chmod(path, 0o600);
 }
@@ -606,7 +607,7 @@ export interface CatalogPublisherOptions {
   repoFingerprint: string;
   /** Server-stored catalog from registerRunner, used when local cache is missing/cold. */
   initial?: HarnessCatalog | undefined;
-  configDir?: string | undefined;
+  cacheDir?: string | undefined;
   configKey?: string | undefined;
   onUnauthorized?: ((message: string) => void) | undefined;
 }
@@ -622,7 +623,7 @@ export class CatalogPublisher {
   private readonly client: CatalogWriter;
   private readonly runnerId: string;
   private readonly repoFingerprint: string;
-  private readonly configDir: string;
+  private readonly cacheDir: string;
   private readonly configKey: string;
   private readonly onUnauthorized: ((message: string) => void) | undefined;
 
@@ -630,10 +631,10 @@ export class CatalogPublisher {
     this.client = options.client;
     this.runnerId = options.runnerId;
     this.repoFingerprint = options.repoFingerprint;
-    this.configDir = options.configDir ?? configDirectory();
+    this.cacheDir = options.cacheDir ?? cacheDirectory();
     this.configKey = options.configKey ?? "";
     this.onUnauthorized = options.onUnauthorized;
-    const cached = readCachedCatalog(this.repoFingerprint, this.configDir, this.configKey);
+    const cached = readCachedCatalog(this.repoFingerprint, this.cacheDir, this.configKey);
     this.latest =
       cached !== null && options.initial !== undefined
         ? mergeHarnessCatalog(options.initial, cached)
@@ -662,7 +663,7 @@ export class CatalogPublisher {
         await writeCachedCatalog(
           this.repoFingerprint,
           this.latest,
-          this.configDir,
+          this.cacheDir,
           this.configKey,
         ).catch(() => {});
         throw error;
@@ -672,7 +673,7 @@ export class CatalogPublisher {
           ? HarnessCatalog.safeParse(response.harnessCatalog)
           : null;
       const persisted = serverCatalog?.success ? serverCatalog.data : merged;
-      await writeCachedCatalog(this.repoFingerprint, persisted, this.configDir, this.configKey);
+      await writeCachedCatalog(this.repoFingerprint, persisted, this.cacheDir, this.configKey);
       this.latest = persisted;
     });
     // A failed write must not wedge the queue: a later refresh can retry.
