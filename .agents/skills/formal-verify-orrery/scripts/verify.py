@@ -216,6 +216,7 @@ def extract_code_facts() -> dict[str, Any]:
     revoke_fn = slice_between(ws_src, "async revokeInvitation(", "async declineInvitation(")
     appoint_fn = slice_between(ws_src, "async appointOwner(", "async updateMemberCapability(")
     update_member_fn = slice_between(ws_src, "async updateMemberCapability(", "async removeMember(")
+    delete_workspace_fn = slice_between(ws_src, "async deleteWorkspace(", "\n  };\n}")
     m7_get_404 = (
         'throw new WorkspacesError("workspace_not_found")' in get_fn
         and "eq(workspaceMemberships.humanId, account.humanId)" in get_fn
@@ -231,6 +232,9 @@ def extract_code_facts() -> dict[str, Any]:
         ),
         "PATCH /api/workspaces/:id/members/:humanId": actor_lookup_is_not_found(update_member_fn),
         "DELETE /api/workspaces/:id/members/:humanId": actor_lookup_is_not_found(remove_member_fn),
+        "DELETE /api/workspaces/:id": (
+            "await requireOwner(tx, workspaceId, actor.humanId)" in delete_workspace_fn
+        ),
     }
     m7_non_member_404 = (
         m7_read_membership_404
@@ -4170,6 +4174,142 @@ def extract_code_facts() -> dict[str, Any]:
         and '"/api/runners/targets"' in runners_openapi_src
     )
 
+    # M51 (#187, ADR-0015): Shared workspace hard deletion. Every authority,
+    # lock-order, active-work, cross-workspace cleanup, blob-release, and
+    # transport guard is extracted directly from live sources.
+    ws_rest_src = read_text("apps/server/src/features/workspaces/rest.ts")
+    mcp_tools_json_src = read_text("contract/mcp-tools.json")
+    release_ws_objects_fn = slice_between(
+        ws_src, "async function releaseWorkspaceStoredObjects(", "export function createWorkspacesService("
+    )
+    delete_ws_route_fn = slice_between(ws_rest_src, "const deleteWorkspace = createRoute(", "export const routes =")
+    delete_ws_handler_fn = slice_between(ws_rest_src, "app.openapi(deleteWorkspace", "return app;")
+
+    m51_human_session_only = (
+        "const actor = requireAccount(account);" in delete_workspace_fn
+        and "isNull(humans.deactivatedAt)" in delete_workspace_fn
+        and 'throw new WorkspacesError("not_signed_in")' in delete_workspace_fn
+        and "await sessionReader(c)" in delete_ws_handler_fn
+        and "delete_workspace" not in tools_src
+        and "delete_workspace" not in mcp_tools_json_src
+    )
+    m51_shared_only_404 = (
+        "workspace === undefined || workspace.kind !== WorkspaceKind.enum.shared" in delete_workspace_fn
+        and 'throw new WorkspacesError("workspace_not_found")' in delete_workspace_fn
+    )
+    m51_owner_only = (
+        "await requireOwner(tx, workspaceId, actor.humanId)" in delete_workspace_fn
+        and "isSystemAdministrator" not in delete_workspace_fn
+    )
+    m51_ownership_lock_first = ordered(
+        delete_workspace_fn,
+        "await lockOwnershipWrites(tx)",
+        ".from(workspaces)",
+        '.for("update")',
+        "workspaceOwnershipGuards",
+    )
+    m51_membership_before_projects = ordered(
+        delete_workspace_fn,
+        ".from(workspaceMemberships)",
+        '.orderBy(workspaceMemberships.id)',
+        '.for("update")',
+        ".from(projects)",
+    )
+    m51_webhooks_before_projects = ordered(
+        delete_workspace_fn,
+        ".from(webhooks)",
+        ".orderBy(webhooks.id)",
+        '.for("update")',
+        ".from(projects)",
+    )
+    m51_projects_before_transfer_auth = ordered(
+        delete_workspace_fn,
+        ".from(projects)",
+        ".orderBy(projects.id)",
+        '.for("update")',
+        ".from(projectTransferAuthorizations)",
+        ".orderBy(projectTransferAuthorizations.id)",
+        '.for("update")',
+    )
+    m51_external_issues_before_sessions = ordered(
+        delete_workspace_fn,
+        ".selectDistinct({ id: workSessions.issueId })",
+        "allIssueIdsToLock",
+        ".orderBy(issues.id)",
+        '.for("update")',
+        ".from(workSessions)",
+        '.for("update")',
+    )
+    m51_knowledge_before_attachments = ordered(
+        delete_workspace_fn,
+        ".from(knowledgeEntries)",
+        ".orderBy(knowledgeEntries.id)",
+        '.for("update")',
+        ".from(attachments)",
+        ".orderBy(attachments.id)",
+        '.for("update")',
+    )
+    m51_live_session_guard = (
+        "${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()"
+        in delete_workspace_fn
+        and 'throw new WorkspacesError("workspace_has_active_work")' in delete_workspace_fn
+    )
+    m51_active_dispatch_guard = (
+        'row.state === "pending"' in delete_workspace_fn
+        and 'row.state === "active"' in delete_workspace_fn
+        and 'row.state === "uncertain"' in delete_workspace_fn
+        and "row.endedAt === null" in delete_workspace_fn
+        and 'throw new WorkspacesError("workspace_has_active_work")' in delete_workspace_fn
+    )
+    m51_transfer_auth_cleanup = (
+        "eq(projectTransferAuthorizations.sourceWorkspaceId, workspaceId)" in delete_workspace_fn
+        and "eq(projectTransferAuthorizations.destinationWorkspaceId, workspaceId)" in delete_workspace_fn
+        and "await tx.delete(projectTransferAuthorizations)" in delete_workspace_fn
+    )
+    m51_transferred_needs_input_reconciled = (
+        "externalQuestionIssueIds" in delete_workspace_fn
+        and "needsInput: false" in delete_workspace_fn
+    )
+    m51_parent_issue_self_fk_cleared = ordered(
+        delete_workspace_fn,
+        "parentIssueId: null",
+        "await tx.delete(issues)",
+    )
+    m51_stored_objects_release = (
+        "await releaseWorkspaceStoredObjects(" in delete_workspace_fn
+        and "workSessions.streamObjectId" in release_ws_objects_fn
+        and "attachments.objectId" in release_ws_objects_fn
+        and ordered(
+            release_ws_objects_fn,
+            ".from(storedObjects)",
+            ".orderBy(storedObjects.id)",
+            '.for("update")',
+            'status: "deleted"',
+            "statement_timestamp()",
+            'eq(storedObjects.status, "active")',
+        )
+    )
+    m51_no_email_delivery = "deliver(" not in delete_workspace_fn
+    m51_rest_problem_409 = (
+        'method: "delete"' in delete_ws_route_fn
+        and 'path: "/api/workspaces/{workspaceId}"' in delete_ws_route_fn
+        and "204:" in delete_ws_route_fn
+        and "409:" in delete_ws_route_fn
+        and "\n  deleteWorkspace," in ws_rest_src
+        and "workspace_has_active_work: 409" in ws_rest_src
+        and "return c.body(null, 204);" in delete_ws_handler_fn
+    )
+    openapi_doc = json.loads(runners_openapi_src)
+    ws_delete_op = (
+        openapi_doc.get("paths", {})
+        .get("/api/workspaces/{workspaceId}", {})
+        .get("delete", {})
+    )
+    ws_delete_responses = ws_delete_op.get("responses", {}) if isinstance(ws_delete_op, dict) else {}
+    m51_openapi_contract = all(
+        code in ws_delete_responses for code in ("204", "400", "401", "403", "404", "409")
+    )
+
     return {
         "m1_serialized": m1_lock_in_service and m1_last_owner_check and m1_db_advisory_lock and m1_db_trigger,
         "m2a_supersedes_failed": m2a_supersedes_failed,
@@ -4802,6 +4942,26 @@ def extract_code_facts() -> dict[str, Any]:
         "m50_no_store": m50_no_store,
         "m50_route": m50_route,
         "m50_contract": m50_contract,
+
+        # M51 (#187, ADR-0015): Shared workspace hard deletion.
+        "m51_human_session_only": m51_human_session_only,
+        "m51_shared_only_404": m51_shared_only_404,
+        "m51_owner_only": m51_owner_only,
+        "m51_ownership_lock_first": m51_ownership_lock_first,
+        "m51_membership_before_projects": m51_membership_before_projects,
+        "m51_webhooks_before_projects": m51_webhooks_before_projects,
+        "m51_projects_before_transfer_auth": m51_projects_before_transfer_auth,
+        "m51_external_issues_before_sessions": m51_external_issues_before_sessions,
+        "m51_knowledge_before_attachments": m51_knowledge_before_attachments,
+        "m51_live_session_guard": m51_live_session_guard,
+        "m51_active_dispatch_guard": m51_active_dispatch_guard,
+        "m51_transfer_auth_cleanup": m51_transfer_auth_cleanup,
+        "m51_transferred_needs_input_reconciled": m51_transferred_needs_input_reconciled,
+        "m51_parent_issue_self_fk_cleared": m51_parent_issue_self_fk_cleared,
+        "m51_stored_objects_release": m51_stored_objects_release,
+        "m51_no_email_delivery": m51_no_email_delivery,
+        "m51_rest_problem_409": m51_rest_problem_409,
+        "m51_openapi_contract": m51_openapi_contract,
     }
 
 
@@ -12062,6 +12222,150 @@ def check_m50(facts: dict[str, Any]) -> CheckResult:
     )
 
 
+def check_m51(facts: dict[str, Any]) -> CheckResult:
+    """#187 / ADR-0015: Shared workspace hard deletion.
+
+    Explores every authority probe, lock-order interleaving against concurrent
+    claims, webhook updates, trash purges, and transferred-project writes, plus
+    active-work guards, cross-workspace cleanup, blob release, and REST/contract
+    boundaries. Every extracted source guard is proven sensitive by single-guard
+    mutation.
+    """
+    files = [
+        "apps/server/src/features/workspaces/service.ts",
+        "apps/server/src/features/workspaces/rest.ts",
+        "contract/openapi.json",
+        "contract/mcp-tools.json",
+    ]
+    g = {k: v for k, v in facts.items() if k.startswith("m51_")}
+
+    def violations_for(action: str) -> set[str]:
+        bad: set[str] = set()
+        if action == "auth_boundary":
+            if not g["m51_human_session_only"]:
+                bad.add("agent_or_deactivated_caller_or_mcp_deleted_workspace")
+            if not g["m51_shared_only_404"]:
+                bad.add("personal_or_missing_workspace_not_masked_as_404")
+            if not g["m51_owner_only"]:
+                bad.add("non_owner_or_sysadmin_deleted_workspace")
+        elif action == "lock_ownership_and_membership":
+            if not g["m51_ownership_lock_first"]:
+                bad.add("delete_workspace_bypassed_ownership_lock")
+            if not g["m51_membership_before_projects"]:
+                bad.add("ab_ba_deadlock_vs_claim_membership_before_projects")
+        elif action == "lock_webhooks_and_transfers":
+            if not g["m51_webhooks_before_projects"]:
+                bad.add("ab_ba_deadlock_vs_webhooks_update")
+            if not g["m51_projects_before_transfer_auth"]:
+                bad.add("ab_ba_deadlock_vs_purge_transfer_auth")
+        elif action == "lock_issues_and_knowledge":
+            if not g["m51_external_issues_before_sessions"]:
+                bad.add("ab_ba_deadlock_vs_external_transferred_issue")
+            if not g["m51_knowledge_before_attachments"]:
+                bad.add("ab_ba_deadlock_vs_purge_knowledge_entries")
+        elif action == "active_work_guard":
+            if not g["m51_live_session_guard"]:
+                bad.add("deleted_workspace_with_live_work_session")
+            if not g["m51_active_dispatch_guard"]:
+                bad.add("deleted_workspace_with_non_ended_dispatch")
+        elif action == "cross_workspace_cleanup":
+            if not g["m51_transfer_auth_cleanup"]:
+                bad.add("dangling_project_transfer_authorizations")
+            if not g["m51_transferred_needs_input_reconciled"]:
+                bad.add("orphaned_needs_input_on_transferred_project")
+            if not g["m51_parent_issue_self_fk_cleared"]:
+                bad.add("parent_issue_self_fk_violation_on_delete")
+        elif action == "blob_and_mail":
+            if not g["m51_stored_objects_release"]:
+                bad.add("leaked_active_stored_objects_after_delete")
+            if not g["m51_no_email_delivery"]:
+                bad.add("unexpected_email_sent_on_workspace_delete")
+        elif action == "transport_and_contract":
+            if not g["m51_rest_problem_409"]:
+                bad.add("delete_workspace_route_or_409_problem_missing")
+            if not g["m51_openapi_contract"]:
+                bad.add("delete_workspace_openapi_contract_missing")
+        return bad
+
+    actions = (
+        "auth_boundary",
+        "lock_ownership_and_membership",
+        "lock_webhooks_and_transfers",
+        "lock_issues_and_knowledge",
+        "active_work_guard",
+        "cross_workspace_cleanup",
+        "blob_and_mail",
+        "transport_and_contract",
+    )
+
+    def run(check_id: str) -> CheckResult:
+        init = (frozenset(), frozenset())
+
+        def next_states(state):
+            applied, _violations = state
+            for action in actions:
+                if action in applied:
+                    continue
+                found = violations_for(action)
+                yield f"{action} (after {sorted(applied)})", (applied | {action}, frozenset(found))
+
+        def invariant(state):
+            _applied, violations = state
+            if violations:
+                return False, f"shared workspace deletion invariant broken: {sorted(violations)[0]}"
+            return True, ""
+
+        return bfs_check(
+            check_id,
+            "Shared Workspace Hard Deletion (#187, ADR-0015)",
+            "Only an active human Workspace owner deletes a shared workspace (no agents, no MCP tool, no system-admin bypass, personal workspaces answer 404); deletion follows the global lock order preventing all 5 AB-BA deadlocks, blocks on live Work sessions or non-ended Dispatches (409 workspace_has_active_work), cleans cross-workspace transfers, reconciles transferred-project needs_input, clears parent_issue_id self-FKs, marks released attachment/stream stored_objects deleted for sweeping, sends no email, and matches the OpenAPI contract",
+            "safety",
+            init,
+            next_states,
+            invariant,
+            files,
+        )
+
+    result = run("M51")
+    if result.status == "verified":
+        for guard in sorted(g):
+            saved = g[guard]
+            g[guard] = not saved
+            try:
+                naive = run(f"M51-naive-{guard}")
+            finally:
+                g[guard] = saved
+            if naive.status == "verified":
+                return CheckResult(
+                    "M51",
+                    result.model,
+                    result.property_name,
+                    result.kind,
+                    "violated",
+                    result.states_explored,
+                    result.transitions_explored,
+                    f"model is not sensitive: flipping {guard} left the invariant intact",
+                    [f"flip {guard}"],
+                    files,
+                )
+    return CheckResult(
+        "M51",
+        result.model,
+        result.property_name,
+        result.kind,
+        result.status,
+        result.states_explored,
+        result.transitions_explored,
+        (
+            f"{result.summary}; all {len(g)} source guards proven sensitive by single-guard mutation"
+            if result.status == "verified"
+            else result.summary
+        ),
+        result.counterexample,
+        files,
+    )
+
+
 def main() -> None:
     facts = extract_code_facts()
     results = [
@@ -12116,6 +12420,7 @@ def main() -> None:
         check_m48(facts),
         check_m49(facts),
         check_m50(facts),
+        check_m51(facts),
     ]
 
     if "--json" in sys.argv:

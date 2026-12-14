@@ -1,6 +1,7 @@
-// Workspace ownership & concurrent removal lock (M1, migrations 0007 & 0008).
-// Every shared workspace must always retain at least one active owner even
-// when two owners concurrently attempt to remove each other.
+// Workspace ownership, concurrent removal lock, and hard deletion (M1, #187, ADR-0015).
+// Every live shared workspace must always retain at least one active owner even
+// when two owners concurrently attempt to remove each other, and hard-deleting
+// a shared workspace requires the ownership write lock and zero active work.
 
 type Human;
 
@@ -11,10 +12,13 @@ const LOCK_WRITES: Bool;
 type Phase =
     | Idle
     | Checked(Human)
+    | Deleting
 
 struct State {
     owners: Set<Human>,
     members: Set<Human>,
+    deleted: Bool,
+    active_work: Bool,
     pc: Map<Writer, Phase>,
     lock_holder: Option<Writer>,
 }
@@ -25,6 +29,8 @@ impl State {
             State {
                 owners: {initial_owner},
                 members: {initial_owner},
+                deleted: false,
+                active_work: false,
                 pc: {w -> Idle for w: Writer},
                 lock_holder: None,
             }
@@ -32,6 +38,8 @@ impl State {
     }
 
     action add_member(self, h: Human) -> State {
+        require !self.deleted;
+        require !LOCK_WRITES || self.lock_holder == None;
         require !(h in self.members);
         Self {
             ..self,
@@ -40,6 +48,8 @@ impl State {
     }
 
     action appoint_owner(self, h: Human) -> State {
+        require !self.deleted;
+        require !LOCK_WRITES || self.lock_holder == None;
         require h in self.members;
         require !(h in self.owners);
         Self {
@@ -48,9 +58,29 @@ impl State {
         }
     }
 
+    action start_work(self) -> State {
+        require !self.deleted;
+        require !LOCK_WRITES || self.lock_holder == None;
+        require !self.active_work;
+        Self {
+            ..self,
+            active_work: true,
+        }
+    }
+
+    action finish_work(self) -> State {
+        require !self.deleted;
+        require self.active_work;
+        Self {
+            ..self,
+            active_work: false,
+        }
+    }
+
     // Step 1 of removeMember: check that at least one other owner remains.
     // When LOCK_WRITES is true, this acquires the workspace ownership lock.
     action begin_remove(self, w: Writer) -> State {
+        require !self.deleted;
         require self.pc[w] == Idle;
         require !LOCK_WRITES || self.lock_holder == None;
         let target = one_of(self.members);
@@ -65,6 +95,7 @@ impl State {
 
     // Step 2 of removeMember: commit the deletion and release the lock.
     action commit_remove(self, w: Writer) -> State {
+        require !self.deleted;
         require let Checked(target) = self.pc[w];
         let next_lock = if self.lock_holder == Some(w) { None } else { self.lock_holder };
         Self {
@@ -76,19 +107,64 @@ impl State {
         }
     }
 
-    action next(self) -> State {
-        any {
-            any h: Human { self.add_member(h), self.appoint_owner(h) },
-            any w: Writer { self.begin_remove(w), self.commit_remove(w) },
+    // Step 1 of deleteWorkspace: any single owner (including the sole owner)
+    // may delete a shared workspace when no active work session or dispatch exists.
+    action begin_delete(self, w: Writer) -> State {
+        require !self.deleted;
+        require self.pc[w] == Idle;
+        require !LOCK_WRITES || self.lock_holder == None;
+        require self.owners.len() >= 1;
+        require !self.active_work;
+        let next_lock = if LOCK_WRITES { Some(w) } else { self.lock_holder };
+        Self {
+            ..self,
+            pc: self.pc.update(w, Deleting),
+            lock_holder: next_lock,
         }
     }
 
+    // Step 2 of deleteWorkspace: hard-delete the workspace and clear all memberships.
+    action commit_delete(self, w: Writer) -> State {
+        require self.pc[w] == Deleting;
+        let next_lock = if self.lock_holder == Some(w) { None } else { self.lock_holder };
+        Self {
+            ..self,
+            owners: {},
+            members: {},
+            deleted: true,
+            pc: self.pc.update(w, Idle),
+            lock_holder: next_lock,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any h: Human { self.add_member(h), self.appoint_owner(h) },
+            self.start_work(),
+            self.finish_work(),
+            any w: Writer {
+                self.begin_remove(w),
+                self.commit_remove(w),
+                self.begin_delete(w),
+                self.commit_delete(w),
+            },
+        }
+    }
+
+    fn is_deleted(self) -> Bool {
+        self.deleted
+    }
+
     fn at_least_one_owner(self) -> Bool {
-        self.owners.len() >= 1
+        !self.deleted ==> self.owners.len() >= 1
     }
 
     fn owners_are_members(self) -> Bool {
         self.owners <= self.members
+    }
+
+    fn deleted_has_no_members_or_work(self) -> Bool {
+        self.deleted ==> (self.members == {} && self.owners == {} && !self.active_work)
     }
 
     fn locked_writer_matches_phase(self) -> Bool {
@@ -104,16 +180,17 @@ model locked_three_humans {
     const LOCK_WRITES = true;
     init = State::init;
     next = State::next;
+    terminal = State::is_deleted;
     invariants = [
         State::at_least_one_owner,
         State::owners_are_members,
+        State::deleted_has_no_members_or_work,
         State::locked_writer_matches_phase,
     ];
     symmetry = [
         Human,
         Writer,
     ];
-    deadlock = false;
     expect = ok;
 }
 
@@ -122,5 +199,19 @@ model locked_three_humans {
 model bug_unlocked_removal {
     ..locked_three_humans;
     const LOCK_WRITES = false;
+    invariants = [State::at_least_one_owner];
     expect = invariant(State::at_least_one_owner);
+}
+
+// Sensitivity model: dropping the ownership lock lets work start while
+// workspace deletion is already in progress, leaving a deleted workspace with active work.
+model bug_unlocked_delete_vs_work {
+    type Human = {h1};
+    type Writer = {w1};
+    const LOCK_WRITES = false;
+    init = State::init;
+    next = State::next;
+    terminal = State::is_deleted;
+    invariants = [State::deleted_has_no_members_or_work,];
+    expect = invariant(State::deleted_has_no_members_or_work);
 }

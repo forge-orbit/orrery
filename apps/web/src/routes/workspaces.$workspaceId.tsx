@@ -4,6 +4,7 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
@@ -40,7 +41,7 @@ import {
 } from "@orrery/contract";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Plus, UserPlus } from "lucide-react";
+import { Plus, Trash2, UserPlus } from "lucide-react";
 import type { FormEvent } from "react";
 import { useRef, useState } from "react";
 import { sessionQuery } from "../features/accounts/index.ts";
@@ -58,12 +59,16 @@ import {
   workspaceTrashProjectsQuery,
 } from "../features/projects/index.ts";
 import { workspaceHistoryQuery } from "../features/history/index.ts";
+import { inboxQuery } from "../features/inbox/index.ts";
+import { myWorkQuery } from "../features/my-work/index.ts";
+import { notificationsQueryKey } from "../features/notifications/index.ts";
 import { RunnersSection } from "../features/runners/index.ts";
 import { RunsSection, workspaceRunsQuery } from "../features/runs/index.ts";
 import { WebhooksSection, workspaceWebhooksQuery } from "../features/webhooks/index.ts";
 import { activeSessionsQuery as workspaceActiveSessionsQuery } from "../features/work-sessions/index.ts";
 import {
   appointWorkspaceOwner,
+  deleteWorkspace,
   humanSuggestionsQuery,
   inviteWorkspaceMember,
   removeWorkspaceMember,
@@ -76,6 +81,7 @@ import {
   workspaceQuery,
   workspacesQuery,
 } from "../features/workspaces/index.ts";
+import { ApiProblemError } from "../lib/api.ts";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { TextAreaField, TextField } from "../lib/fields.tsx";
 import { Link } from "../lib/Link.tsx";
@@ -1454,6 +1460,165 @@ function WorkspaceSettings({ workspace }: { workspace: Workspace }) {
           </form>
         </Stack>
       </Section>
+
+      <WorkspaceDangerZone workspace={workspace} />
     </Stack>
+  );
+}
+
+function WorkspaceDangerZone({ workspace }: { workspace: Workspace }) {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [isOpen, setIsOpen] = useState(false);
+  const [typedName, setTypedName] = useState("");
+  const [error, setError] = useState<string>();
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  function setDialogOpen(open: boolean) {
+    if (!open && isDeleting) return;
+    setIsOpen(open);
+    if (!open) {
+      setTypedName("");
+      setError(undefined);
+    }
+  }
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (isDeleting || typedName !== workspace.name) return;
+
+    setIsDeleting(true);
+    setError(undefined);
+    try {
+      await deleteWorkspace(workspace.id);
+      setDialogOpen(false);
+      let remainingWorkspaces: Workspace[] = [];
+      try {
+        remainingWorkspaces = await queryClient.fetchQuery({ ...workspacesQuery, staleTime: 0 });
+      } catch {
+        remainingWorkspaces = (
+          queryClient.getQueryData<Workspace[]>(workspacesQuery.queryKey) ?? []
+        ).filter((entry) => entry.id !== workspace.id);
+        queryClient.setQueryData<Workspace[]>(workspacesQuery.queryKey, remainingWorkspaces);
+      }
+      const personalWorkspace = remainingWorkspaces.find((entry) => entry.kind === "personal");
+
+      if (personalWorkspace !== undefined) {
+        await navigate({
+          to: "/workspaces/$workspaceId",
+          params: { workspaceId: personalWorkspace.id },
+          replace: true,
+        });
+      } else {
+        await navigate({ to: "/", replace: true });
+      }
+
+      queryClient.removeQueries({ queryKey: workspaceQuery(workspace.id).queryKey });
+      queryClient.removeQueries({ queryKey: workspaceHistoryQuery(workspace.id).queryKey });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: myWorkQuery.queryKey }),
+        queryClient.invalidateQueries({ queryKey: notificationsQueryKey }),
+        queryClient.invalidateQueries({ queryKey: inboxQuery.queryKey }),
+      ]);
+      toast({ body: `Deleted workspace "${workspace.name}".` });
+    } catch (cause) {
+      setError(
+        cause instanceof ApiProblemError && cause.code === "workspace_has_active_work"
+          ? "Active Work sessions or non-ended Dispatches are still running in this workspace. End or wait for that work to finish, then try again."
+          : cause instanceof Error
+            ? cause.message
+            : "Could not delete this workspace.",
+      );
+    } finally {
+      setIsDeleting(false);
+    }
+  }
+
+  return (
+    <>
+      <Section padding={4}>
+        <Stack gap={3}>
+          <Heading level={2} color="inherit">
+            Danger Zone
+          </Heading>
+          <Text as="p" color="secondary">
+            Permanently delete this shared workspace and all of its projects, issues, knowledge,
+            invitations, API keys, webhooks, runs, and runners. This action cannot be undone.
+            Members keep their accounts and personal workspaces.
+          </Text>
+          <Stack direction="horizontal" hAlign="start">
+            <Button
+              type="button"
+              label="Delete workspace"
+              icon={<Icon icon={Trash2} />}
+              variant="destructive"
+              onClick={() => setDialogOpen(true)}
+            />
+          </Stack>
+        </Stack>
+      </Section>
+
+      <Dialog
+        isOpen={isOpen}
+        onOpenChange={setDialogOpen}
+        purpose={isDeleting ? "required" : "form"}
+        width="30rem"
+        padding={4}
+      >
+        {isOpen && (
+          <Stack gap={4}>
+            <DialogHeader
+              title={`Delete "${workspace.name}"?`}
+              subtitle="This action is permanent and cannot be undone."
+              onOpenChange={setDialogOpen}
+            />
+            <Text as="p" color="secondary">
+              This permanently deletes the workspace along with all projects, issues, knowledge,
+              invitations, API keys, webhooks, runs, and runners inside it. Type the exact workspace
+              name to confirm.
+            </Text>
+            <form onSubmit={(event) => void onSubmit(event)}>
+              <Stack gap={3}>
+                <TextField
+                  label="Type the workspace name to confirm"
+                  id="workspace-delete-confirmation"
+                  value={typedName}
+                  onChange={setTypedName}
+                  autoComplete="off"
+                  required
+                  width="100%"
+                />
+                {error !== undefined && (
+                  <Banner
+                    status="error"
+                    role="alert"
+                    title="Could not delete workspace"
+                    description={error}
+                    collapsible={false}
+                  />
+                )}
+                <Stack direction="horizontal" hAlign="end" gap={2} wrap="wrap">
+                  <Button
+                    type="button"
+                    label="Cancel"
+                    variant="secondary"
+                    isDisabled={isDeleting}
+                    onClick={() => setDialogOpen(false)}
+                  />
+                  <Button
+                    type="submit"
+                    label="Delete workspace"
+                    variant="destructive"
+                    isLoading={isDeleting}
+                    isDisabled={isDeleting || typedName !== workspace.name}
+                  />
+                </Stack>
+              </Stack>
+            </form>
+          </Stack>
+        )}
+      </Dialog>
+    </>
   );
 }

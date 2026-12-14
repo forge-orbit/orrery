@@ -10612,6 +10612,77 @@
             }
           }
         }
+      },
+      "delete": {
+        "summary": "Permanently delete a shared workspace",
+        "description": "Owners only (human browser session; agents and system administrators who do not own the workspace are refused). Permanently deletes a shared workspace along with its projects, issues, knowledge, pending invitations, workspace-scoped API keys, runs, work sessions, runners, webhooks, notifications, and transfer authorizations, and marks referenced attachment and session-stream blobs for object-storage sweeping. Blocked with 409 workspace_has_active_work while any live work session or non-ended dispatch exists in the workspace. Personal workspaces cannot be deleted and answer 404.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "workspaceId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The shared workspace was permanently deleted"
+          },
+          "400": {
+            "description": "The workspace id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a shared workspace owner can delete it",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No accessible shared workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An active work session or non-ended dispatch exists in this workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/workspaces/{workspaceId}/members": {

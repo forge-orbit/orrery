@@ -1,0 +1,418 @@
+// Shared workspace hard deletion lock-order & lifecycle verification (#187, ADR-0015).
+// Verifies that deleteWorkspace's lock acquisition order is deadlock-free against
+// concurrent claimWorkSession, webhooks.update, purgeExpiredTrash (both projects ->
+// project_transfer_authorizations and knowledge_entries -> attachments), and
+// external-workspace issue writes on a transferred project.
+
+const FIX_MEMBERSHIP_ORDER: Bool;
+const FIX_WEBHOOK_ORDER: Bool;
+const FIX_TRANSFER_AUTH_ORDER: Bool;
+const FIX_KNOWLEDGE_ORDER: Bool;
+const FIX_EXTERNAL_ISSUE_ORDER: Bool;
+
+type Lock =
+    | LMembership
+    | LWebhook
+    | LProject
+    | LTransferAuth
+    | LIssue
+    | LExternalIssue
+    | LKnowledge
+    | LSession
+    | LAttachment
+
+type Actor =
+    | ADelete
+    | AClaim
+    | AWebhookUpdate
+    | APurgeProject
+    | APurgeKnowledge
+    | AExternal
+
+type DeletePc =
+    | DIdle
+    | DAfterProject
+    | DAfterIssue
+    | DAfterSession
+    | DAfterAttachment
+    | DDone
+
+type ClaimPc =
+    | CIdle
+    | CHasMembership
+    | CDone
+
+type WebhookPc =
+    | WIdle
+    | WHasWebhook
+    | WDone
+
+type PurgeProjectPc =
+    | PPIdle
+    | PPHasProject
+    | PPDone
+
+type PurgeKnowledgePc =
+    | PKIdle
+    | PKHasKnowledge
+    | PKDone
+
+type ExternalPc =
+    | EIdle
+    | EHasExternalIssue
+    | EDone
+
+struct State {
+    owner: Map<Lock, Option<Actor>>,
+    d_pc: DeletePc,
+    c_pc: ClaimPc,
+    w_pc: WebhookPc,
+    pp_pc: PurgeProjectPc,
+    pk_pc: PurgeKnowledgePc,
+    e_pc: ExternalPc,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            owner: {l -> None for l: Lock},
+            d_pc: DIdle,
+            c_pc: CIdle,
+            w_pc: WIdle,
+            pp_pc: PPIdle,
+            pk_pc: PKIdle,
+            e_pc: EIdle,
+        }
+    }
+
+    // --- deleteWorkspace ---
+    // Fixed global lock order:
+    //   workspace_memberships -> webhooks -> projects -> project_transfer_authorizations
+    //   -> issues (+ external transferred-project issues) -> knowledge_entries
+    //   -> work_sessions -> attachments.
+    action delete_acquire_transfer_before_project(self) -> State {
+        require !FIX_TRANSFER_AUTH_ORDER;
+        require self.d_pc == DIdle;
+        require self.owner[LMembership] == None;
+        require self.owner[LWebhook] == None;
+        require self.owner[LTransferAuth] == None;
+        // Bug: locked project_transfer_authorizations before projects.
+        Self {
+            ..self,
+            owner:
+                self.owner.update(LMembership, Some(ADelete)).update(
+                    LWebhook,
+                    Some(ADelete)
+                ).update(LTransferAuth, Some(ADelete)),
+            d_pc: DAfterProject,
+        }
+    }
+
+    action delete_step_1(self) -> State {
+        require FIX_TRANSFER_AUTH_ORDER;
+        require self.d_pc == DIdle;
+        require !FIX_MEMBERSHIP_ORDER || self.owner[LMembership] == None;
+        require !FIX_WEBHOOK_ORDER || self.owner[LWebhook] == None;
+        require self.owner[LProject] == None;
+        require self.owner[LTransferAuth] == None;
+        let o0 = if FIX_MEMBERSHIP_ORDER {
+            self.owner.update(LMembership, Some(ADelete))
+        } else {
+            self.owner
+        };
+        let o1 = if FIX_WEBHOOK_ORDER { o0.update(LWebhook, Some(ADelete)) } else { o0 };
+        Self {
+            ..self,
+            owner: o1.update(LProject, Some(ADelete)).update(LTransferAuth, Some(ADelete)),
+            d_pc: DAfterProject,
+        }
+    }
+
+    action delete_step_2(self) -> State {
+        require self.d_pc == DAfterProject;
+        require FIX_TRANSFER_AUTH_ORDER || self.owner[LProject] == None;
+        require self.owner[LIssue] == None;
+        require !FIX_EXTERNAL_ISSUE_ORDER || self.owner[LExternalIssue] == None;
+        require !FIX_KNOWLEDGE_ORDER || self.owner[LKnowledge] == None;
+        let o0 = if FIX_TRANSFER_AUTH_ORDER {
+            self.owner
+        } else {
+            self.owner.update(LProject, Some(ADelete))
+        };
+        let o1 = o0.update(LIssue, Some(ADelete));
+        let o2 = if FIX_EXTERNAL_ISSUE_ORDER {
+            o1.update(LExternalIssue, Some(ADelete))
+        } else {
+            o1
+        };
+        let o3 = if FIX_KNOWLEDGE_ORDER { o2.update(LKnowledge, Some(ADelete)) } else { o2 };
+        Self {
+            ..self,
+            owner: o3,
+            d_pc: DAfterIssue,
+        }
+    }
+
+    action delete_step_3(self) -> State {
+        require self.d_pc == DAfterIssue;
+        require self.owner[LSession] == None;
+        Self {
+            ..self,
+            owner: self.owner.update(LSession, Some(ADelete)),
+            d_pc: DAfterSession,
+        }
+    }
+
+    action delete_step_4(self) -> State {
+        require self.d_pc == DAfterSession;
+        require self.owner[LAttachment] == None;
+        Self {
+            ..self,
+            owner: self.owner.update(LAttachment, Some(ADelete)),
+            d_pc: DAfterAttachment,
+        }
+    }
+
+    action delete_finish(self) -> State {
+        require self.d_pc == DAfterAttachment;
+        // Any lock not acquired upfront must still be acquired during DELETE/UPDATE.
+        require FIX_MEMBERSHIP_ORDER || self.owner[LMembership] == None;
+        require FIX_WEBHOOK_ORDER || self.owner[LWebhook] == None;
+        require FIX_KNOWLEDGE_ORDER || self.owner[LKnowledge] == None;
+        require FIX_EXTERNAL_ISSUE_ORDER || self.owner[LExternalIssue] == None;
+        Self {
+            ..self,
+            owner:
+                {
+                    l -> if self.owner[l] == Some(ADelete) {
+                        None
+                    } else {
+                        self.owner[l]
+                    } for l: Lock
+                },
+            d_pc: DDone,
+        }
+    }
+
+    // --- claimWorkSession: workspace_memberships -> projects -> issues ---
+    action claim_step_1(self) -> State {
+        require self.c_pc == CIdle;
+        require self.owner[LMembership] == None;
+        Self {
+            ..self,
+            owner: self.owner.update(LMembership, Some(AClaim)),
+            c_pc: CHasMembership,
+        }
+    }
+
+    action claim_finish(self) -> State {
+        require self.c_pc == CHasMembership;
+        require self.owner[LProject] == None;
+        require self.owner[LIssue] == None;
+        Self {
+            ..self,
+            owner:
+                {l -> if self.owner[l] == Some(AClaim) { None } else { self.owner[l] } for l: Lock},
+            c_pc: CDone,
+        }
+    }
+
+    // --- webhooks.update: webhooks -> webhook_projects (FOR KEY SHARE on projects) ---
+    action webhook_step_1(self) -> State {
+        require self.w_pc == WIdle;
+        require self.owner[LWebhook] == None;
+        Self {
+            ..self,
+            owner: self.owner.update(LWebhook, Some(AWebhookUpdate)),
+            w_pc: WHasWebhook,
+        }
+    }
+
+    action webhook_finish(self) -> State {
+        require self.w_pc == WHasWebhook;
+        require self.owner[LProject] == None;
+        Self {
+            ..self,
+            owner:
+                {
+                    l -> if self.owner[l] == Some(AWebhookUpdate) {
+                        None
+                    } else {
+                        self.owner[l]
+                    } for l: Lock
+                },
+            w_pc: WDone,
+        }
+    }
+
+    // --- purgeExpiredTrash (project purge): projects -> project_transfer_authorizations ---
+    action purge_project_step_1(self) -> State {
+        require self.pp_pc == PPIdle;
+        require self.owner[LProject] == None;
+        Self {
+            ..self,
+            owner: self.owner.update(LProject, Some(APurgeProject)),
+            pp_pc: PPHasProject,
+        }
+    }
+
+    action purge_project_finish(self) -> State {
+        require self.pp_pc == PPHasProject;
+        require self.owner[LTransferAuth] == None;
+        Self {
+            ..self,
+            owner:
+                {
+                    l -> if self.owner[l] == Some(APurgeProject) {
+                        None
+                    } else {
+                        self.owner[l]
+                    } for l: Lock
+                },
+            pp_pc: PPDone,
+        }
+    }
+
+    // --- purgeExpiredTrash (knowledge purge): knowledge_entries -> attachments ---
+    action purge_knowledge_step_1(self) -> State {
+        require self.pk_pc == PKIdle;
+        require self.owner[LKnowledge] == None;
+        Self {
+            ..self,
+            owner: self.owner.update(LKnowledge, Some(APurgeKnowledge)),
+            pk_pc: PKHasKnowledge,
+        }
+    }
+
+    action purge_knowledge_finish(self) -> State {
+        require self.pk_pc == PKHasKnowledge;
+        require self.owner[LAttachment] == None;
+        Self {
+            ..self,
+            owner:
+                {
+                    l -> if self.owner[l] == Some(APurgeKnowledge) {
+                        None
+                    } else {
+                        self.owner[l]
+                    } for l: Lock
+                },
+            pk_pc: PKDone,
+        }
+    }
+
+    // --- external workspace answer/claim on transferred project: external_issue -> work_sessions ---
+    action external_step_1(self) -> State {
+        require self.e_pc == EIdle;
+        require self.owner[LExternalIssue] == None;
+        Self {
+            ..self,
+            owner: self.owner.update(LExternalIssue, Some(AExternal)),
+            e_pc: EHasExternalIssue,
+        }
+    }
+
+    action external_finish(self) -> State {
+        require self.e_pc == EHasExternalIssue;
+        require self.owner[LSession] == None;
+        Self {
+            ..self,
+            owner:
+                {
+                    l -> if self.owner[l] == Some(AExternal) {
+                        None
+                    } else {
+                        self.owner[l]
+                    } for l: Lock
+                },
+            e_pc: EDone,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.delete_acquire_transfer_before_project(),
+            self.delete_step_1(),
+            self.delete_step_2(),
+            self.delete_step_3(),
+            self.delete_step_4(),
+            self.delete_finish(),
+            self.claim_step_1(),
+            self.claim_finish(),
+            self.webhook_step_1(),
+            self.webhook_finish(),
+            self.purge_project_step_1(),
+            self.purge_project_finish(),
+            self.purge_knowledge_step_1(),
+            self.purge_knowledge_finish(),
+            self.external_step_1(),
+            self.external_finish(),
+        }
+    }
+
+    fn all_done(self) -> Bool {
+        self.d_pc == DDone
+        && self.c_pc == CDone
+        && self.w_pc == WDone
+        && self.pp_pc == PPDone
+        && self.pk_pc == PKDone
+        && self.e_pc == EDone
+    }
+
+    fn done_releases_locks(self) -> Bool {
+        self.all_done()
+        ==> (
+            all l: Lock {
+                self.owner[l] == None
+            }
+        )
+    }
+}
+
+model safe_lock_order {
+    const FIX_MEMBERSHIP_ORDER = true;
+    const FIX_WEBHOOK_ORDER = true;
+    const FIX_TRANSFER_AUTH_ORDER = true;
+    const FIX_KNOWLEDGE_ORDER = true;
+    const FIX_EXTERNAL_ISSUE_ORDER = true;
+    init = State::init;
+    next = State::next;
+    terminal = State::all_done;
+    invariants = [State::done_releases_locks];
+    expect = ok;
+}
+
+// Sensitivity #1: locking projects before workspace_memberships deadlocks against claimWorkSession.
+model bug_deadlock_membership_vs_claim {
+    ..safe_lock_order;
+    const FIX_MEMBERSHIP_ORDER = false;
+    expect = deadlock;
+}
+
+// Sensitivity #2: locking projects before webhooks deadlocks against webhooks.update.
+model bug_deadlock_webhook_vs_update {
+    ..safe_lock_order;
+    const FIX_WEBHOOK_ORDER = false;
+    expect = deadlock;
+}
+
+// Sensitivity #3: locking project_transfer_authorizations before projects deadlocks against purgeExpiredTrash.
+model bug_deadlock_transfer_auth_vs_purge {
+    ..safe_lock_order;
+    const FIX_TRANSFER_AUTH_ORDER = false;
+    expect = deadlock;
+}
+
+// Sensitivity #4: locking attachments before knowledge_entries deadlocks against purgeExpiredTrash.
+model bug_deadlock_knowledge_vs_purge {
+    ..safe_lock_order;
+    const FIX_KNOWLEDGE_ORDER = false;
+    expect = deadlock;
+}
+
+// Sensitivity #5: locking work_sessions before transferred-project issues deadlocks against destination writes.
+model bug_deadlock_external_issue_vs_session {
+    ..safe_lock_order;
+    const FIX_EXTERNAL_ISSUE_ORDER = false;
+    expect = deadlock;
+}
