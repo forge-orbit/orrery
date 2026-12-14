@@ -74,6 +74,7 @@ Pause ==
 
 Answer ==
   /\ needsInput
+  /\ ~trashed /\ ~purged
   /\ needsInput' = FALSE
   /\ UNCHANGED <<issueStatus, session, trashed, purged, closedAt>>
 
@@ -145,7 +146,8 @@ Restore ==
 Purge ==
   /\ trashed /\ ~purged
   /\ purged' = TRUE
-  /\ UNCHANGED <<issueStatus, needsInput, session, trashed, closedAt>>
+  /\ needsInput' = FALSE
+  /\ UNCHANGED <<issueStatus, session, trashed, closedAt>>
 
 Done ==
   /\ purged
@@ -185,5 +187,8 @@ TrashedHasNoLiveSession ==
 
 PurgedOnlyAfterTrash ==
   purged => trashed
+
+PurgedHasNoNeedsInput ==
+  purged => ~needsInput
 
 =============================================================================

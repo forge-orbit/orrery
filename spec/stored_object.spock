@@ -1,0 +1,142 @@
+// Claim-first stored-object (blob) lifecycle for avatars, attachments, and
+// stream rollups (M36, M38, M39, M45; platform/object-state-machine.ts).
+// Models the concurrent orphan-sweep claim-first race: the sweep claims a
+// stale pending row (`Deleted`, `sweep_claimed = true`) before calling
+// `store.delete`, while upload activation must only promote a still-pending row.
+
+const REQUIRE_PENDING_ON_ACTIVATE: Bool;
+
+type ObjectState =
+    | Pending
+    | Active
+    | Deleted
+    | Reclaimed
+
+type BlobState =
+    | NoBlob
+    | Present
+    | Gone
+
+type OwnerBinding =
+    | Unbound
+    | Bound
+
+struct State {
+    object_state: ObjectState,
+    blob: BlobState,
+    owner: OwnerBinding,
+    sweep_claimed: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { object_state: Pending, blob: NoBlob, owner: Unbound, sweep_claimed: false, }
+    }
+
+    action write_blob(self) -> State {
+        require self.object_state == Pending;
+        require self.blob == NoBlob;
+        Self {
+            ..self,
+            blob: Present,
+        }
+    }
+
+    action activate(self) -> State {
+        require !REQUIRE_PENDING_ON_ACTIVATE || self.object_state == Pending;
+        require self.object_state != Reclaimed;
+        require self.blob == Present;
+        require self.owner == Unbound;
+        Self {
+            ..self,
+            object_state: Active,
+            owner: Bound,
+        }
+    }
+
+    // Orphan sweep claims a stale pending row before issuing store.delete.
+    action abandon(self) -> State {
+        require self.object_state == Pending;
+        Self {
+            ..self,
+            object_state: Deleted,
+            sweep_claimed: true,
+        }
+    }
+
+    action delete_active(self) -> State {
+        require self.object_state == Active;
+        require self.owner == Bound;
+        Self {
+            ..self,
+            object_state: Deleted,
+            owner: Unbound,
+            sweep_claimed: true,
+        }
+    }
+
+    // Sweep finishes deleting the blob for a row it already claimed.
+    action discard(self) -> State {
+        require self.sweep_claimed;
+        require self.object_state != Reclaimed;
+        let next_state = if self.object_state == Deleted { Reclaimed } else { self.object_state };
+        Self {
+            ..self,
+            object_state: next_state,
+            blob: Gone,
+            sweep_claimed: false,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.write_blob(),
+            self.activate(),
+            self.abandon(),
+            self.delete_active(),
+            self.discard(),
+        }
+    }
+
+    fn is_reclaimed(self) -> Bool {
+        self.object_state == Reclaimed
+    }
+
+    fn active_has_blob(self) -> Bool {
+        self.object_state == Active ==> (self.blob == Present && self.owner == Bound)
+    }
+
+    fn bound_owner_is_active(self) -> Bool {
+        self.owner == Bound ==> self.object_state == Active
+    }
+
+    fn reclaimed_has_no_blob(self) -> Bool {
+        self.object_state == Reclaimed ==> self.blob == Gone
+    }
+
+    fn live_never_deleted_directly(self, next: State) -> Bool {
+        !(self.object_state == Active && next.object_state == Reclaimed)
+    }
+}
+
+model safe {
+    const REQUIRE_PENDING_ON_ACTIVATE = true;
+    init = State::init;
+    next = State::next;
+    terminal = State::is_reclaimed;
+    invariants = [
+        State::active_has_blob,
+        State::bound_owner_is_active,
+        State::reclaimed_has_no_blob,
+    ];
+    step_properties = [State::live_never_deleted_directly];
+    expect = ok;
+}
+
+// Sensitivity model (M36): activating after the orphan sweep claimed the row
+// lets the sweep delete the blob out from under an active owner.
+model bug_activate_after_abandon {
+    ..safe;
+    const REQUIRE_PENDING_ON_ACTIVATE = false;
+    expect = invariant(State::active_has_blob);
+}

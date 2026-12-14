@@ -1,0 +1,209 @@
+// Account deactivation, reactivation, shared membership, browser session, and
+// password reset token lifecycle (M15, M22; docs/formal/AccountAccess.tla).
+
+const RETIRE_RESET_ON_DEACTIVATE: Bool;
+
+type AccountStatus =
+    | Active
+    | Deactivated
+
+type MembershipStatus =
+    | NoMembership
+    | Member
+    | Suspended
+    | Removed
+
+type SessionStatus =
+    | SignedOut
+    | SignedIn
+
+type ResetTokenStatus =
+    | NoToken
+    | Pending
+    | Used
+    | Expired
+
+struct State {
+    account: AccountStatus,
+    membership: MembershipStatus,
+    session: SessionStatus,
+    token: ResetTokenStatus,
+    issued_before_deactivate: Bool,
+    revived_redeem: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            account: Active,
+            membership: Member,
+            session: SignedOut,
+            token: NoToken,
+            issued_before_deactivate: false,
+            revived_redeem: false,
+        }
+    }
+
+    action login(self) -> State {
+        require self.account == Active;
+        require self.session == SignedOut;
+        Self {
+            ..self,
+            session: SignedIn,
+        }
+    }
+
+    action logout(self) -> State {
+        require self.session == SignedIn;
+        Self {
+            ..self,
+            session: SignedOut,
+        }
+    }
+
+    action deactivate(self) -> State {
+        require self.account == Active;
+        let next_membership = if self.membership == Member { Suspended } else { self.membership };
+        let next_token = if RETIRE_RESET_ON_DEACTIVATE && self.token == Pending {
+            Used
+        } else {
+            self.token
+        };
+        let carried = !RETIRE_RESET_ON_DEACTIVATE && self.token == Pending;
+        Self {
+            ..self,
+            account: Deactivated,
+            session: SignedOut,
+            membership: next_membership,
+            token: next_token,
+            issued_before_deactivate: carried,
+        }
+    }
+
+    action reactivate(self) -> State {
+        require self.account == Deactivated;
+        Self {
+            ..self,
+            account: Active,
+        }
+    }
+
+    action accept_invite(self) -> State {
+        require self.account == Active;
+        require self.membership == NoMembership || self.membership == Suspended;
+        Self {
+            ..self,
+            membership: Member,
+        }
+    }
+
+    action remove_member(self) -> State {
+        require self.membership == Member;
+        Self {
+            ..self,
+            membership: Removed,
+        }
+    }
+
+    action request_reset(self) -> State {
+        require self.account == Active;
+        require self.token == NoToken || self.token == Used || self.token == Expired;
+        Self {
+            ..self,
+            token: Pending,
+            issued_before_deactivate: false,
+        }
+    }
+
+    action redeem_reset(self) -> State {
+        require self.account == Active;
+        require self.token == Pending;
+        Self {
+            ..self,
+            token: Used,
+            session: SignedOut,
+            issued_before_deactivate: false,
+            revived_redeem: self.revived_redeem || self.issued_before_deactivate,
+        }
+    }
+
+    action expire_token(self) -> State {
+        require self.token == Pending;
+        Self {
+            ..self,
+            token: Expired,
+            issued_before_deactivate: false,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.login(),
+            self.logout(),
+            self.deactivate(),
+            self.reactivate(),
+            self.accept_invite(),
+            self.remove_member(),
+            self.request_reset(),
+            self.redeem_reset(),
+            self.expire_token(),
+        }
+    }
+
+    fn deactivated_has_no_session(self) -> Bool {
+        self.account == Deactivated ==> self.session == SignedOut
+    }
+
+    fn deactivated_has_no_active_membership(self) -> Bool {
+        self.account == Deactivated ==> self.membership != Member
+    }
+
+    fn active_membership_requires_active_account(self) -> Bool {
+        self.membership == Member ==> self.account == Active
+    }
+
+    fn session_requires_active_account(self) -> Bool {
+        self.session == SignedIn ==> self.account == Active
+    }
+
+    fn deactivated_has_no_pending_reset_token(self) -> Bool {
+        self.account == Deactivated ==> self.token != Pending
+    }
+
+    fn pre_deactivation_token_never_redeemed(self) -> Bool {
+        !self.revived_redeem
+    }
+}
+
+model safe {
+    const RETIRE_RESET_ON_DEACTIVATE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::deactivated_has_no_session,
+        State::deactivated_has_no_active_membership,
+        State::active_membership_requires_active_account,
+        State::session_requires_active_account,
+        State::deactivated_has_no_pending_reset_token,
+        State::pre_deactivation_token_never_redeemed,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity model capturing the gap found in deactivation/service.ts:
+// leaving password_reset_tokens live on deactivate violates both token invariants.
+model bug_unretired_reset_token {
+    ..safe;
+    const RETIRE_RESET_ON_DEACTIVATE = false;
+    expect = invariant(State::deactivated_has_no_pending_reset_token);
+}
+
+model bug_revived_reset_token_after_reactivate {
+    const RETIRE_RESET_ON_DEACTIVATE = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::pre_deactivation_token_never_redeemed];
+    deadlock = false;
+    expect = invariant(State::pre_deactivation_token_never_redeemed);
+}

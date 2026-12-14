@@ -2170,6 +2170,9 @@ export function createProjectsService({
     async deleteProject(actorArg, projectId) {
       const actor = requireProjectHuman(actorArg);
       await db.transaction(async (tx) => {
+        // Lock workspace ownership writes BEFORE project_transfer_authorizations
+        // and projects, matching transfers.accept to prevent AB-BA deadlocks.
+        await lockWorkspaceOwnershipWrites(tx);
         await tx
           .select({ id: projectTransferAuthorizations.id })
           .from(projectTransferAuthorizations)
@@ -2181,7 +2184,6 @@ export function createProjectsService({
           )
           .orderBy(projectTransferAuthorizations.id)
           .for("update");
-        await lockWorkspaceOwnershipWrites(tx);
         await lockProjectForMutation(tx, projectId);
         const [project] = await tx
           .select({
@@ -2547,6 +2549,24 @@ export function createProjectsService({
           .where(eq(projects.id, projectId))
           .returning({ fallbackPolicy: projects.fallbackPolicy });
         if (updated === undefined) throw new ProjectsError("project_not_found");
+        if (updated.fallbackPolicy === FallbackPolicy.enum.require_human) {
+          // Tightening to require_human clamps any live session lease to the
+          // open question's 1h deadline so a claim cannot outlive the pause.
+          await tx.execute(sql`
+            update work_sessions ws
+            set lease_expires_at = least(ws.lease_expires_at, q.response_deadline_at),
+                updated_at = statement_timestamp()
+            from questions q
+            inner join issues i on i.id = q.issue_id
+            where ws.issue_id = q.issue_id
+              and ws.status = 'active'
+              and q.status = 'open'
+              and i.project_id = ${projectId}
+              and i.deleted_at is null
+              and i.fallback_policy_override is null
+              and ws.lease_expires_at > q.response_deadline_at
+          `);
+        }
         await recordActivity(tx, {
           projectId,
           type: "project_fallback_policy_changed",
@@ -2606,6 +2626,19 @@ export function createProjectsService({
           .where(eq(issues.id, issueId))
           .returning({ fallbackPolicyOverride: issues.fallbackPolicyOverride });
         if (updated === undefined) throw new ProjectsError("issue_not_found");
+        if (nextEffective === FallbackPolicy.enum.require_human) {
+          await tx.execute(sql`
+            update work_sessions ws
+            set lease_expires_at = least(ws.lease_expires_at, q.response_deadline_at),
+                updated_at = statement_timestamp()
+            from questions q
+            where ws.issue_id = ${issueId}
+              and q.issue_id = ${issueId}
+              and ws.status = 'active'
+              and q.status = 'open'
+              and ws.lease_expires_at > q.response_deadline_at
+          `);
+        }
         await recordActivity(tx, {
           projectId: current.projectId,
           type: "issue_fallback_policy_override_changed",
@@ -3180,11 +3213,13 @@ export function createProjectsService({
                 inArray(issueDependencies.blockedByIssueId, issueIdsToScrub),
               ),
             );
+          await tx.delete(questions).where(inArray(questions.issueId, issueIdsToScrub));
           await tx
             .update(issues)
             .set({
               title: "[deleted]",
               body: "",
+              needsInput: false,
               parentIssueId: null,
               assigneeHumanId: null,
               purgedAt: sql`coalesce(${issues.purgedAt}, statement_timestamp())`,

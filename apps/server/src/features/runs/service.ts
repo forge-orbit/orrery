@@ -235,18 +235,18 @@ async function recordChild(
       await applyChildUpdate(tx, existing, model, target, at);
       return;
     }
-  } else if (input.event === "child_ended" && agentType !== null) {
+  } else if (input.event === "child_ended") {
     // Anonymous children have no stable identity to match on start, so every
     // child_started inserts its own row. An end report can still settle the
-    // oldest still-active row of the same agent type (FIFO) instead of
-    // leaving it active forever beside a separate ended observation.
+    // oldest still-active row with the same agentType (including null) FIFO
+    // instead of leaving it active forever beside a separate ended observation.
     const [oldestActive] = await tx
       .select()
       .from(runChildren)
       .where(
         and(
           eq(runChildren.runId, runId),
-          eq(runChildren.agentType, agentType),
+          byAgentType,
           isNull(runChildren.agentId),
           isNull(runChildren.childRunId),
           eq(runChildren.status, RunStatus.enum.active),

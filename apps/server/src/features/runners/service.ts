@@ -2785,6 +2785,16 @@ export function createRunnersService(deps: RunnersDeps) {
           .limit(1)
           .for("update");
         if (lockedIssue === undefined) throw new RunnersError("issue_not_found");
+        // Lock the runner in global projects -> issues -> runners order and
+        // re-check revocation under lock so a concurrent offboard/revoke cannot
+        // leave an orphaned pending dispatch on a revoked runner.
+        const [lockedRunner] = await tx
+          .select({ id: runners.id })
+          .from(runners)
+          .where(and(eq(runners.id, runnerId), isNull(runners.revokedAt)))
+          .limit(1)
+          .for("update");
+        if (lockedRunner === undefined) throw new RunnersError("runner_unavailable");
         // A disconnected write may have happened but not been acknowledged.
         // Never start a second attempt on this issue until a human resolves it.
         const [uncertain] = await tx
@@ -3453,6 +3463,17 @@ export function createRunnersService(deps: RunnersDeps) {
             .where(eq(issues.id, peek.issueId))
             .limit(1)
             .for("update");
+          // Lock the runner in global projects -> issues -> runners ->
+          // runner_dispatches order and re-check revocation so a concurrent
+          // host revocation or offline teardown cannot race token minting or
+          // AB-BA deadlock on runner_dispatches -> runners.
+          const [lockedRunner] = await tx
+            .select({ id: runners.id })
+            .from(runners)
+            .where(and(eq(runners.id, runnerId), isNull(runners.revokedAt)))
+            .limit(1)
+            .for("update");
+          if (lockedRunner === undefined) throw new RunnersError("runner_revoked");
           const [dispatch] = await tx
             .select()
             .from(runnerDispatches)

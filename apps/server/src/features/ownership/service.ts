@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
 import {
+  InvitationStatus,
   WorkspaceKind,
   type InstallationWorkspace,
   type InstallationWorkspaceMember,
   type OwnershipRecovery,
 } from "@orrery/contract";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import {
   accountRecoveryEvents,
   humans,
   workspaceEvents,
+  workspaceInvitations,
   workspaceMemberships,
   workspaceOwnershipGuards,
   workspaces,
@@ -281,6 +283,34 @@ export function createOwnershipService({ db, deliver, log }: OwnershipDeps): Own
           .update(workspaceMemberships)
           .set({ isOwner: true, suspendedAt: null, isFormerOwner: false })
           .where(eq(workspaceMemberships.id, membership.id));
+
+        // Settle any pending workspace invitation for this email so no pending
+        // invitation outlives the recovered active membership.
+        await tx
+          .update(workspaceInvitations)
+          .set({ status: InvitationStatus.enum.expired, expiredAt: workspaceInvitations.expiresAt })
+          .where(
+            and(
+              eq(workspaceInvitations.workspaceId, workspaceId),
+              eq(workspaceInvitations.email, target.email),
+              eq(workspaceInvitations.status, InvitationStatus.enum.pending),
+              lte(workspaceInvitations.expiresAt, sql`statement_timestamp()`),
+            ),
+          );
+        await tx
+          .update(workspaceInvitations)
+          .set({
+            status: InvitationStatus.enum.revoked,
+            revokedAt: sql`statement_timestamp()`,
+          })
+          .where(
+            and(
+              eq(workspaceInvitations.workspaceId, workspaceId),
+              eq(workspaceInvitations.email, target.email),
+              eq(workspaceInvitations.status, InvitationStatus.enum.pending),
+              gt(workspaceInvitations.expiresAt, sql`statement_timestamp()`),
+            ),
+          );
 
         const [event] = await tx
           .insert(workspaceEvents)

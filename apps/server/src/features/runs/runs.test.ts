@@ -9,6 +9,7 @@ import {
 import { eq, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createTrace } from "vitest-spock";
 import {
   agents,
   humans,
@@ -803,6 +804,69 @@ describe("runs service against real Postgres", () => {
     expect(run).toMatchObject({ status: "ended", endedReason: "stale" });
     expect(run?.endedAt).toBe(createdAt.toISOString());
     expect(run?.lastHeartbeatAt).toBeNull();
+  });
+
+  it("settles a completely anonymous child (null agentType) FIFO on child_ended (spock trace)", async () => {
+    await bootstrap();
+    const trace = createTrace({
+      run_status: "RunNone",
+      run_ended_at: false,
+      run_ended_reason: "ReasonNone",
+      run_model: null,
+      model_changes: 0,
+      child_status: "RunNone",
+      child_ended_at: false,
+    });
+
+    const created = await report({
+      event: "run_started",
+      runKey: { harness: "claude", nativeSessionId: "anon-child-null-type" },
+    });
+    const runId = created.runId ?? "";
+    let run = (await listedRuns()).find((entry) => entry.id === runId);
+    trace.step("report_run", ["RunStarted", null], {
+      run_status: run?.status === "active" ? "RunActive" : "RunEnded",
+      run_ended_at: run?.endedAt !== null,
+      run_ended_reason: "ReasonNone",
+      run_model: null,
+      model_changes: 0,
+      child_status: "RunNone",
+      child_ended_at: false,
+    });
+
+    await report({ event: "child_started", runId });
+    run = (await listedRuns()).find((entry) => entry.id === runId);
+    expect(run?.children).toHaveLength(1);
+    expect(run?.children[0]?.status).toBe("active");
+    trace.step("report_child", ["ChildStarted"], {
+      run_status: "RunActive",
+      run_ended_at: false,
+      run_ended_reason: "ReasonNone",
+      run_model: null,
+      model_changes: 0,
+      child_status: run?.children[0]?.status === "active" ? "RunActive" : "RunEnded",
+      child_ended_at: run?.children[0]?.endedAt !== null,
+    });
+
+    await report({ event: "child_ended", runId });
+    run = (await listedRuns()).find((entry) => entry.id === runId);
+    expect(run?.children).toHaveLength(1);
+    expect(run?.children[0]?.status).toBe("ended");
+    expect(run?.children[0]?.endedAt).not.toBeNull();
+    trace.step("report_child", ["ChildEnded"], {
+      run_status: "RunActive",
+      run_ended_at: false,
+      run_ended_reason: "ReasonNone",
+      run_model: null,
+      model_changes: 0,
+      child_status: run?.children[0]?.status === "ended" ? "RunEnded" : "RunActive",
+      child_ended_at: run?.children[0]?.endedAt !== null,
+    });
+
+    await expect(trace).toConformTo("spec/run_lifecycle.spock", {
+      model: "two_models",
+      requireAllFields: true,
+    });
   });
 });
 

@@ -37,7 +37,7 @@ Deactivate ==
   /\ account' = "deactivated"
   /\ session' = "none"
   /\ membership' = IF membership = "active" THEN "suspended" ELSE membership
-  /\ UNCHANGED token
+  /\ token' = IF token = "pending" THEN "used" ELSE token
 
 Reactivate ==
   /\ account = "deactivated"
@@ -98,6 +98,9 @@ ActiveMembershipRequiresActiveAccount ==
 
 SessionRequiresActiveAccount ==
   (session = "active") => (account = "active")
+
+DeactivatedHasNoPendingResetToken ==
+  (account = "deactivated") => (token /= "pending")
 
 \* Removed is terminal in this model: no action leads out of it (the code
 \* deletes the membership row, so rejoining is a fresh row, not this slot).

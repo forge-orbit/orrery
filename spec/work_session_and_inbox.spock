@@ -1,0 +1,318 @@
+// Coupled Work Session leases, Inbox Questions (3-resolution lifecycle),
+// needs_input synchronization, and Member Removal (M17-M20;
+// docs/formal/WorkSessionAndInbox.tla).
+
+type Agent;
+
+const PRESERVE_EXPIRED_STATUS: Bool;
+
+type IssueState =
+    | Open
+    | Closed
+
+type SessionState =
+    | NoSession
+    | ActiveSession
+    | Completed
+    | Released
+    | Expired
+
+type QuestionState =
+    | NoQuestion
+    | QOpen
+    | QPaused
+    | QAnswered
+    | QFallbackUsed
+
+struct State {
+    issue_status: IssueState,
+    needs_input: Bool,
+    session_status: SessionState,
+    session_owner: Option<Agent>,
+    lease_lapsed: Bool,
+    progress: 0..=2,
+    progress_at_expiry: 0..=2,
+    was_effectively_expired: Bool,
+    question_status: QuestionState,
+    deadline_passed: Bool,
+    has_follow_up: Bool,
+    member_active: Map<Agent, Bool>,
+}
+
+impl State {
+    fn effective_session_status(self) -> SessionState {
+        if self.session_status == ActiveSession && self.lease_lapsed {
+            Expired
+        } else {
+            self.session_status
+        }
+    }
+
+    fn has_live_session(self, a: Agent) -> Bool {
+        self.session_status == ActiveSession && !self.lease_lapsed && self.session_owner == Some(a)
+    }
+
+    fn any_live_session(self) -> Bool {
+        self.session_status == ActiveSession && !self.lease_lapsed
+    }
+
+    action init() -> State {
+        State {
+            issue_status: Open,
+            needs_input: false,
+            session_status: NoSession,
+            session_owner: None,
+            lease_lapsed: false,
+            progress: 0,
+            progress_at_expiry: 0,
+            was_effectively_expired: false,
+            question_status: NoQuestion,
+            deadline_passed: false,
+            has_follow_up: false,
+            member_active: {a -> true for a: Agent},
+        }
+    }
+
+    action lease_lapses(self) -> State {
+        require self.session_status == ActiveSession;
+        require !self.lease_lapsed;
+        Self {
+            ..self,
+            lease_lapsed: true,
+            progress_at_expiry: self.progress,
+            was_effectively_expired: true,
+        }
+    }
+
+    action question_deadline_passes(self) -> State {
+        require self.question_status == QOpen;
+        require !self.deadline_passed;
+        Self {
+            ..self,
+            deadline_passed: true,
+        }
+    }
+
+    action expire_stale(self) -> State {
+        require self.session_status == ActiveSession;
+        require self.lease_lapsed;
+        Self {
+            ..self,
+            session_status: Expired,
+        }
+    }
+
+    action claim(self, a: Agent) -> State {
+        require self.member_active[a];
+        require !self.needs_input;
+        require !self.any_live_session();
+        Self {
+            ..self,
+            session_status: ActiveSession,
+            session_owner: Some(a),
+            lease_lapsed: false,
+            was_effectively_expired: false,
+        }
+    }
+
+    action renew(self, a: Agent) -> State {
+        require self.member_active[a];
+        require self.has_live_session(a);
+        require !(self.question_status == QOpen && self.deadline_passed);
+        Self {
+            ..self,
+            lease_lapsed: false,
+        }
+    }
+
+    action report_progress(self, a: Agent) -> State {
+        require self.member_active[a];
+        require self.has_live_session(a);
+        require !(self.question_status == QOpen && self.deadline_passed);
+        require self.progress < 2;
+        Self {
+            ..self,
+            progress: self.progress + 1,
+        }
+    }
+
+    action stop_completed(self, a: Agent) -> State {
+        require self.member_active[a];
+        require self.has_live_session(a);
+        require !(self.question_status == QOpen && self.deadline_passed);
+        Self {
+            ..self,
+            session_status: Completed,
+        }
+    }
+
+    action stop_released(self, a: Agent) -> State {
+        require self.member_active[a];
+        require self.has_live_session(a);
+        require !(self.question_status == QOpen && self.deadline_passed);
+        Self {
+            ..self,
+            session_status: Released,
+        }
+    }
+
+    action reacquire(self, a: Agent) -> State {
+        require self.member_active[a];
+        require self.issue_status == Open;
+        require !self.needs_input;
+        require self.effective_session_status() == Expired;
+        require self.session_owner == Some(a);
+        Self {
+            ..self,
+            session_status: ActiveSession,
+            lease_lapsed: false,
+            was_effectively_expired: false,
+        }
+    }
+
+    action ask_question(self, a: Agent) -> State {
+        require self.member_active[a];
+        require self.issue_status == Open;
+        require self.has_live_session(a);
+        require self.question_status != QOpen && self.question_status != QPaused;
+        Self {
+            ..self,
+            question_status: QOpen,
+            deadline_passed: false,
+            has_follow_up: false,
+            needs_input: true,
+        }
+    }
+
+    action evaluate_deadline(self) -> State {
+        require self.question_status == QOpen;
+        require self.deadline_passed;
+        let next_session = if self.session_status == ActiveSession && !self.lease_lapsed {
+            Released
+        } else if self.session_status == ActiveSession && self.lease_lapsed {
+            if PRESERVE_EXPIRED_STATUS { Expired } else { Released }
+        } else {
+            self.session_status
+        };
+        Self {
+            ..self,
+            question_status: QPaused,
+            needs_input: true,
+            session_status: next_session,
+        }
+    }
+
+    action answer_question(self) -> State {
+        require (self.question_status == QOpen && !self.deadline_passed)
+        || self.question_status == QPaused;
+        Self {
+            ..self,
+            question_status: QAnswered,
+            needs_input: false,
+        }
+    }
+
+    action follow_up_fallback(self) -> State {
+        require self.question_status == QFallbackUsed;
+        require !self.has_follow_up;
+        Self {
+            ..self,
+            has_follow_up: true,
+        }
+    }
+
+    action toggle_issue_status(self) -> State {
+        let next_issue = if self.issue_status == Open { Closed } else { Open };
+        Self {
+            ..self,
+            issue_status: next_issue,
+        }
+    }
+
+    action remove_member(self, a: Agent) -> State {
+        require self.member_active[a];
+        let owns = self.session_owner == Some(a);
+        let next_session = if owns && self.session_status == ActiveSession && !self.lease_lapsed {
+            Released
+        } else if owns && self.session_status == ActiveSession && self.lease_lapsed {
+            if PRESERVE_EXPIRED_STATUS { Expired } else { Released }
+        } else {
+            self.session_status
+        };
+        Self {
+            ..self,
+            member_active: self.member_active.update(a, false),
+            session_status: next_session,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.lease_lapses(),
+            self.question_deadline_passes(),
+            self.expire_stale(),
+            self.evaluate_deadline(),
+            self.answer_question(),
+            self.follow_up_fallback(),
+            self.toggle_issue_status(),
+            any a: Agent {
+                self.claim(a),
+                self.renew(a),
+                self.report_progress(a),
+                self.stop_completed(a),
+                self.stop_released(a),
+                self.reacquire(a),
+                self.ask_question(a),
+                self.remove_member(a),
+            },
+        }
+    }
+
+    fn needs_input_sync(self) -> Bool {
+        self.needs_input == (self.question_status == QOpen || self.question_status == QPaused)
+    }
+
+    fn expired_session_never_clobbered(self) -> Bool {
+        self.was_effectively_expired
+        ==> (self.session_status != Released && self.session_status != Completed)
+    }
+
+    fn removed_member_no_live_session(self) -> Bool {
+        all a: Agent {
+            (!self.member_active[a]) ==> !self.has_live_session(a)
+        }
+    }
+
+    fn progress_monotonic(self) -> Bool {
+        self.progress >= self.progress_at_expiry
+    }
+
+    fn paused_question_no_live_session(self) -> Bool {
+        self.question_status == QPaused ==> !self.any_live_session()
+    }
+}
+
+model two_agents {
+    type Agent = {a1, a2};
+    const PRESERVE_EXPIRED_STATUS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::needs_input_sync,
+        State::expired_session_never_clobbered,
+        State::removed_member_no_live_session,
+        State::progress_monotonic,
+        State::paused_question_no_live_session,
+    ];
+    symmetry = [Agent];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity model: blindly updating active sessions to Released without
+// checking DB-time lease expiry clobbers an already-expired session.
+model bug_clobber_expired_session {
+    ..two_agents;
+    const PRESERVE_EXPIRED_STATUS = false;
+    expect = invariant(State::expired_session_never_clobbered);
+}

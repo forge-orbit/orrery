@@ -1275,6 +1275,36 @@ describe("fallback deadline and late answers against real Postgres", () => {
     expect(fromHistory?.authorizedFallback).toBe("Use v1");
   });
 
+  it("clamps a live session lease to the open question deadline when tightening to require_human", async () => {
+    const f = await bootstrap();
+    await projectsService.setProjectFallbackPolicy((await humanActor(f)).account, f.projectId, {
+      fallbackPolicy: "fallback_allowed",
+    });
+    const issue = await newIssue(f, "Tightened policy lease");
+    const runId = await newRun(f);
+    await claim(f, issue.id, runId);
+    await ask(f, issue.id, runId);
+    const question = (await inbox.list(await humanActor(f)))[0];
+    if (question === undefined) throw new Error("the question was not found");
+
+    // Under fallback_allowed, a renewal near the 1h mark can set lease_expires_at
+    // beyond response_deadline_at.
+    await setDeadline(question.id, "statement_timestamp() + interval '2 minutes'");
+    await sessions.renew({ kind: "agent", identity: f.identity }, issue.id);
+
+    await projectsService.setProjectFallbackPolicy((await humanActor(f)).account, f.projectId, {
+      fallbackPolicy: "require_human",
+    });
+    const [sessionRow] = await database.db
+      .select({ leaseExpiresAt: workSessions.leaseExpiresAt })
+      .from(workSessions)
+      .where(eq(workSessions.issueId, issue.id));
+    const storedQuestion = await questionOf(question.id);
+    expect(sessionRow?.leaseExpiresAt.getTime()).toBeLessThanOrEqual(
+      storedQuestion!.responseDeadlineAt.getTime(),
+    );
+  });
+
   it("reverts an in_progress issue to todo at the require_human pause and re-offers it when answered", async () => {
     const f = await bootstrap();
     const issue = await newIssue(f, "Paused work");

@@ -1,0 +1,231 @@
+// Project Transfer Authorization coupled with Project ownership, Work Sessions,
+// and Inbox Questions (M21, M24; docs/formal/ProjectTransfer.tla).
+
+type Dest;
+
+const MIGRATE_QUESTION_WORKSPACE: Bool;
+
+type Workspace =
+    | Personal
+    | Shared(Dest)
+
+type AuthStatus =
+    | NoAuth
+    | PendingAuth
+    | AcceptedAuth
+    | RevokedAuth
+    | ExpiredAuth
+
+type SessionStatus =
+    | NoSession
+    | ActiveSession
+    | ExpiredSession
+
+type QuestionStatus =
+    | NoQuestion
+    | QOpen
+    | QPaused
+    | QAnswered
+
+struct State {
+    project_workspace: Workspace,
+    auth_status: Map<Dest, AuthStatus>,
+    auth_expired: Map<Dest, Bool>,
+    dest_authority: Map<Dest, Bool>,
+    source_authority: Bool,
+    session_status: SessionStatus,
+    session_workspace: Option<Workspace>,
+    lease_lapsed: Bool,
+    question_status: QuestionStatus,
+    question_workspace: Option<Workspace>,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            project_workspace: Personal,
+            auth_status: {d -> NoAuth for d: Dest},
+            auth_expired: {d -> false for d: Dest},
+            dest_authority: {d -> true for d: Dest},
+            source_authority: true,
+            session_status: NoSession,
+            session_workspace: None,
+            lease_lapsed: false,
+            question_status: NoQuestion,
+            question_workspace: None,
+        }
+    }
+
+    action authorize(self, d: Dest) -> State {
+        require self.project_workspace == Personal;
+        require self.source_authority;
+        require self.auth_status[d] == NoAuth;
+        Self {
+            ..self,
+            auth_status: self.auth_status.update(d, PendingAuth),
+            auth_expired: self.auth_expired.update(d, false),
+        }
+    }
+
+    action expire_auth(self, d: Dest) -> State {
+        require self.auth_status[d] == PendingAuth;
+        require !self.auth_expired[d];
+        Self {
+            ..self,
+            auth_expired: self.auth_expired.update(d, true),
+        }
+    }
+
+    action toggle_dest_authority(self, d: Dest) -> State {
+        Self {
+            ..self,
+            dest_authority: self.dest_authority.update(d, !self.dest_authority[d]),
+        }
+    }
+
+    action claim_work(self) -> State {
+        require self.session_status != ActiveSession;
+        require self.question_status != QOpen && self.question_status != QPaused;
+        Self {
+            ..self,
+            session_status: ActiveSession,
+            session_workspace: Some(self.project_workspace),
+            lease_lapsed: false,
+        }
+    }
+
+    action lease_lapses(self) -> State {
+        require self.session_status == ActiveSession;
+        require !self.lease_lapsed;
+        Self {
+            ..self,
+            lease_lapsed: true,
+        }
+    }
+
+    action ask_question(self) -> State {
+        require self.session_status == ActiveSession && !self.lease_lapsed;
+        require self.question_status != QOpen && self.question_status != QPaused;
+        Self {
+            ..self,
+            question_status: QOpen,
+            question_workspace: Some(self.project_workspace),
+        }
+    }
+
+    action pause_question(self) -> State {
+        require self.question_status == QOpen;
+        let next_session = if self.session_status == ActiveSession && !self.lease_lapsed {
+            NoSession
+        } else if self.session_status == ActiveSession && self.lease_lapsed {
+            ExpiredSession
+        } else {
+            self.session_status
+        };
+        Self {
+            ..self,
+            question_status: QPaused,
+            session_status: next_session,
+        }
+    }
+
+    action accept_transfer(self, d: Dest) -> State {
+        require self.auth_status[d] == PendingAuth;
+        require !self.auth_expired[d];
+        require self.source_authority;
+        require self.dest_authority[d];
+        require self.project_workspace == Personal;
+        require !(self.session_status == ActiveSession && !self.lease_lapsed);
+        let next_session = if self.session_status == ActiveSession && self.lease_lapsed {
+            ExpiredSession
+        } else {
+            self.session_status
+        };
+        let next_q_ws = if MIGRATE_QUESTION_WORKSPACE && self.question_status != NoQuestion {
+            Some(Shared(d))
+        } else {
+            self.question_workspace
+        };
+        let next_auth = {
+            x -> if x == d {
+                AcceptedAuth
+            } else if self.auth_status[x] == PendingAuth {
+                RevokedAuth
+            } else {
+                self.auth_status[x]
+            } for x: Dest
+        };
+        Self {
+            ..self,
+            project_workspace: Shared(d),
+            session_status: next_session,
+            question_workspace: next_q_ws,
+            auth_status: next_auth,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.claim_work(),
+            self.lease_lapses(),
+            self.ask_question(),
+            self.pause_question(),
+            any d: Dest {
+                self.authorize(d),
+                self.expire_auth(d),
+                self.toggle_dest_authority(d),
+                self.accept_transfer(d),
+            },
+        }
+    }
+
+    fn at_most_one_accepted(self) -> Bool {
+        {d for d: Dest if self.auth_status[d] == AcceptedAuth}.len() <= 1
+    }
+
+    fn accepted_implies_moved_and_rivals_revoked(self) -> Bool {
+        all d: Dest {
+            self.auth_status[d] == AcceptedAuth
+            ==> (
+                self.project_workspace == Shared(d)
+                && all r: Dest {
+                    r != d ==> self.auth_status[r] != PendingAuth
+                }
+            )
+        }
+    }
+
+    fn question_workspace_matches_project(self) -> Bool {
+        self.question_status != NoQuestion
+        ==> self.question_workspace == Some(self.project_workspace)
+    }
+
+    fn no_live_session_in_wrong_workspace(self) -> Bool {
+        (self.session_status == ActiveSession && !self.lease_lapsed)
+        ==> self.session_workspace == Some(self.project_workspace)
+    }
+}
+
+model two_destinations {
+    type Dest = {shared1, shared2};
+    const MIGRATE_QUESTION_WORKSPACE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::at_most_one_accepted,
+        State::accepted_implies_moved_and_rivals_revoked,
+        State::question_workspace_matches_project,
+        State::no_live_session_in_wrong_workspace,
+    ];
+    symmetry = [Dest];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity model: omitting questions.workspace_id update during transfer
+// leaves an existing question pointing at the old workspace.
+model bug_stale_question_workspace {
+    ..two_destinations;
+    const MIGRATE_QUESTION_WORKSPACE = false;
+    expect = invariant(State::question_workspace_matches_project);
+}

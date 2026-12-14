@@ -1,0 +1,189 @@
+// Run and RunChild lifecycles: endedReason heartbeat revival fence, model
+// history monotonicity, and parent-end child cascade (M14, #297;
+// apps/server/src/features/runs/state-machine.ts).
+
+type ModelName;
+
+const CASCADE_CHILD_ON_RUN_END: Bool;
+
+type RunState =
+    | RunNone
+    | RunActive
+    | RunEnded
+
+type EndReason =
+    | ReasonNone
+    | ReasonReported
+    | ReasonStale
+
+type RunEvent =
+    | RunStarted
+    | RunHeartbeat
+    | RunEndedEv
+
+type ChildEvent =
+    | ChildStarted
+    | ChildEnded
+
+struct State {
+    run_status: RunState,
+    run_ended_at: Bool,
+    run_ended_reason: EndReason,
+    run_model: Option<ModelName>,
+    model_changes: 0..=3,
+    child_status: RunState,
+    child_ended_at: Bool,
+}
+
+fn next_run_status(cur: RunState, ev: RunEvent, reason: EndReason) -> RunState {
+    if ev == RunEndedEv {
+        RunEnded
+    } else if ev == RunStarted && cur == RunEnded {
+        RunActive
+    } else if ev == RunHeartbeat && cur == RunEnded && reason == ReasonStale {
+        RunActive
+    } else if cur == RunNone {
+        RunActive
+    } else {
+        cur
+    }
+}
+
+impl State {
+    action init() -> State {
+        State {
+            run_status: RunNone,
+            run_ended_at: false,
+            run_ended_reason: ReasonNone,
+            run_model: None,
+            model_changes: 0,
+            child_status: RunNone,
+            child_ended_at: false,
+        }
+    }
+
+    action report_run(self, ev: RunEvent, m: Option<ModelName>) -> State {
+        let inserted = self.run_status == RunNone;
+        let base_status = if inserted { RunActive } else { self.run_status };
+        let base_reason = if inserted { ReasonNone } else { self.run_ended_reason };
+        let next_s = next_run_status(base_status, ev, base_reason);
+        let next_reason = if next_s == RunEnded {
+            if ev == RunEndedEv { ReasonReported } else { base_reason }
+        } else {
+            ReasonNone
+        };
+        let changed = !inserted && m != None && m != self.run_model;
+        require !changed || self.model_changes < 3;
+        let next_child = if CASCADE_CHILD_ON_RUN_END
+        && ev == RunEndedEv
+        && self.child_status == RunActive {
+            RunEnded
+        } else {
+            self.child_status
+        };
+        let next_model = if inserted || changed { m } else { self.run_model };
+        let next_changes = if changed { self.model_changes + 1 } else { self.model_changes };
+        Self {
+            ..self,
+            run_status: next_s,
+            run_ended_at: next_s == RunEnded,
+            run_ended_reason: next_reason,
+            run_model: next_model,
+            model_changes: next_changes,
+            child_status: next_child,
+            child_ended_at: next_child == RunEnded,
+        }
+    }
+
+    action expire_stale(self) -> State {
+        require self.run_status == RunActive;
+        let next_child = if CASCADE_CHILD_ON_RUN_END && self.child_status == RunActive {
+            RunEnded
+        } else {
+            self.child_status
+        };
+        Self {
+            ..self,
+            run_status: RunEnded,
+            run_ended_at: true,
+            run_ended_reason: ReasonStale,
+            child_status: next_child,
+            child_ended_at: next_child == RunEnded,
+        }
+    }
+
+    action report_child(self, ev: ChildEvent) -> State {
+        require self.run_status != RunNone;
+        let next_c = if self.run_status == RunEnded || ev == ChildEnded {
+            RunEnded
+        } else {
+            RunActive
+        };
+        Self {
+            ..self,
+            child_status: next_c,
+            child_ended_at: next_c == RunEnded,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.expire_stale(),
+            self.report_child(ChildStarted),
+            self.report_child(ChildEnded),
+            self.report_run(RunStarted, None),
+            self.report_run(RunHeartbeat, None),
+            self.report_run(RunEndedEv, None),
+            any m: ModelName {
+                self.report_run(RunStarted, Some(m)),
+                self.report_run(RunHeartbeat, Some(m)),
+                self.report_run(RunEndedEv, Some(m)),
+            },
+        }
+    }
+
+    fn run_ended_at_matches_status(self) -> Bool {
+        self.run_ended_at == (self.run_status == RunEnded)
+    }
+
+    fn ended_reason_matches_status(self) -> Bool {
+        (self.run_ended_reason != ReasonNone) == (self.run_status == RunEnded)
+    }
+
+    fn child_ended_at_matches_status(self) -> Bool {
+        self.child_ended_at == (self.child_status == RunEnded)
+    }
+
+    fn known_model_never_erased(self) -> Bool {
+        self.model_changes > 0 ==> self.run_model != None
+    }
+
+    fn ended_parent_has_no_active_child(self) -> Bool {
+        self.run_status == RunEnded ==> self.child_status != RunActive
+    }
+}
+
+model two_models {
+    type ModelName = {m1, m2};
+    const CASCADE_CHILD_ON_RUN_END = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::run_ended_at_matches_status,
+        State::ended_reason_matches_status,
+        State::child_ended_at_matches_status,
+        State::known_model_never_erased,
+        State::ended_parent_has_no_active_child,
+    ];
+    symmetry = [ModelName];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity model (#297): if run end does not settle active children, an
+// ended parent can strand an active child row.
+model bug_orphaned_active_child {
+    ..two_models;
+    const CASCADE_CHILD_ON_RUN_END = false;
+    expect = invariant(State::ended_parent_has_no_active_child);
+}

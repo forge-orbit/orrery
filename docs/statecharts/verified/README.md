@@ -35,7 +35,8 @@ stateDiagram-v2
       s4 --> s3: you cancel it [when Live]
       s4 --> s5: you accept the review [when Live]
       s5 --> s1: you reopen it [when Live]
-      s6 --> s1: a Human answers the question
+      s6 --> s1: a Human answers the question [when Live]
+      s6 --> s1: the 30-day Trash window ends [when In Trash]
     }
     --
     state "Trash" as r1 {
@@ -177,7 +178,7 @@ stateDiagram-v2
       [*] --> s7
       s7 --> s8: the person requests a password reset [when Account is Active]
       s8 --> s9: the reset link expires
-      s8 --> s10: the reset link is used [when Account is Active]
+      s8 --> s10: the reset link is used or an administrator deactivates the account
       s9 --> s8: the person requests a password reset [when Account is Active]
       s10 --> s8: the person requests a password reset [when Account is Active]
     }

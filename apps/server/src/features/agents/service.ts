@@ -572,7 +572,12 @@ async function resolveKeyInTransaction(
     const [live] = await tx
       .select({ id: agentApiKeys.id })
       .from(agentApiKeys)
-      .where(and(eq(agentApiKeys.id, row.key.id), gt(agentApiKeys.expiresAt, sql`now()`)))
+      .where(
+        and(
+          eq(agentApiKeys.id, row.key.id),
+          gt(agentApiKeys.expiresAt, sql`statement_timestamp()`),
+        ),
+      )
       .limit(1);
     const keyState = effectiveAgentKeyState({
       revokedAt: null,
@@ -795,7 +800,12 @@ export function createAgentsService({
           const [live] = await tx
             .select({ id: agentApiKeys.id })
             .from(agentApiKeys)
-            .where(and(eq(agentApiKeys.id, keyId), gt(agentApiKeys.expiresAt, sql`now()`)))
+            .where(
+              and(
+                eq(agentApiKeys.id, keyId),
+                gt(agentApiKeys.expiresAt, sql`statement_timestamp()`),
+              ),
+            )
             .limit(1);
           sourceExpired = live === undefined;
         }

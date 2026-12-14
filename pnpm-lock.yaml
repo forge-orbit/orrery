@@ -190,9 +190,15 @@ importers:
       oxlint-tsgolint:
         specifier: 7.0.2007
         version: 7.0.2007
+      spock-cli:
+        specifier: ^0.17.0
+        version: 0.17.0
       typescript:
         specifier: 7.0.2
         version: 7.0.2
+      vitest-spock:
+        specifier: ^0.17.0
+        version: 0.17.0(vitest@5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))
 
   apps/runner:
     devDependencies:
@@ -269,6 +275,9 @@ importers:
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      vitest-spock:
+        specifier: ^0.17.0
+        version: 0.17.0(vitest@5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))
 
   apps/web:
     dependencies:
@@ -3896,6 +3905,11 @@ packages:
   split-ca@1.0.1:
     resolution: {integrity: sha512-Q5thBSxp5t8WPTTJQS59LrGqOZqOsrhDGDVm8azCqIBjSBd7nd9o2PM+mDulQQkh8h//4U6hFZnc/mul8t5pWQ==}
 
+  spock-cli@0.17.0:
+    resolution: {integrity: sha512-qAKApvrx4WZPaaNOWGI6d7JKUSEqm/0evMUNRlnPp5a7N3X0uABJyNTSL6TOiHrtqaWFbxzYY1YNvWhlmegf0Q==}
+    engines: {node: '>=18'}
+    hasBin: true
+
   ssh-remote-port-forward@1.0.4:
     resolution: {integrity: sha512-x0LV1eVDwjf1gmG7TTnfqIzf+3VPRz7vrNIjX6oYLbeCrf/PeVY6hkT68Mg+q02qXxQhrLjB0jfgvhevoCRmLQ==}
 
@@ -4143,6 +4157,15 @@ packages:
       tsx:
         optional: true
       yaml:
+        optional: true
+
+  vitest-spock@0.17.0:
+    resolution: {integrity: sha512-oxxZIthqb9TqJCayhGGSXCfbegMN9G9mPVepy3gSEbQqJIYGDYB45eS/SR3qcL5TRknTXPS7ec19TeOsAE1cvw==}
+    engines: {node: '>=18'}
+    peerDependencies:
+      vitest: '>=2.0.0'
+    peerDependenciesMeta:
+      vitest:
         optional: true
 
   vitest@5.1.0:
@@ -7763,6 +7786,8 @@ snapshots:
 
   split-ca@1.0.1: {}
 
+  spock-cli@0.17.0: {}
+
   ssh-remote-port-forward@1.0.4:
     dependencies:
       '@types/ssh2': 0.5.52
@@ -8044,6 +8069,10 @@ snapshots:
       jiti: 2.7.0
       tsx: 4.23.15
       yaml: 2.9.1
+
+  vitest-spock@0.17.0(vitest@5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))):
+    optionalDependencies:
+      vitest: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
   vitest@5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:
