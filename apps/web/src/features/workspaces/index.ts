@@ -8,6 +8,7 @@ export {
   removeWorkspaceMember,
   resendWorkspaceInvitation,
   revokeWorkspaceInvitation,
+  updateWorkspace,
   updateWorkspaceMember,
 } from "./commands.ts";
 export {

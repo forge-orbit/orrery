@@ -51,6 +51,13 @@ export const CreateWorkspaceRequest = z
   .meta({ id: "CreateWorkspaceRequest" });
 export type CreateWorkspaceRequest = z.infer<typeof CreateWorkspaceRequest>;
 
+export const UpdateWorkspaceRequest = z
+  .object({
+    name: z.string().trim().min(1, "Name the workspace.").max(120),
+  })
+  .meta({ id: "UpdateWorkspaceRequest" });
+export type UpdateWorkspaceRequest = z.infer<typeof UpdateWorkspaceRequest>;
+
 
 
 export const WorkspaceMember = z

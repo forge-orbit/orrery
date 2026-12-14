@@ -10,11 +10,21 @@ import {
   type InviteWorkspaceMemberRequest,
   type RegisterThroughWorkspaceInvitationRequest,
   type UpdateWorkspaceMemberRequest,
+  type UpdateWorkspaceRequest,
 } from "@orrery/contract";
 import { deleteRequest, patchJson, post, postJson, postNoContent } from "../../lib/api.ts";
 
 export function createWorkspace(input: CreateWorkspaceRequest): Promise<Workspace> {
   return postJson("/api/workspaces", input, (value) => Workspace.parse(value));
+}
+
+export function updateWorkspace(
+  workspaceId: string,
+  input: UpdateWorkspaceRequest,
+): Promise<Workspace> {
+  return patchJson(`/api/workspaces/${encodeURIComponent(workspaceId)}`, input, (value) =>
+    Workspace.parse(value),
+  );
 }
 
 export function inviteWorkspaceMember(
