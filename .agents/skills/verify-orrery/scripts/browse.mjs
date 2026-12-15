@@ -1,6 +1,7 @@
 // Drive the Orrery web app in headless Chromium and save proof.
 //   node browse.mjs <rundir> <path> [--expect-text "Workspaces"] [--expect-role heading:Workspaces]
 //     [--click-link Orrery] [--fill "Email=admin@orrery.test"] [--click-button "Sign in"]
+//     [--expect-steady "[data-studio-connection]=Live"] [--steady-ms 3000]
 //     [--allow-http 401] [--allow-console ZodError] [--slug home-fresh]
 // Writes <rundir>/evidence/<slug>.{png,aria.txt,json} and exits non-zero if an expectation fails
 // or the page logged console errors / failed requests. --allow-http is repeatable and marks a
@@ -71,8 +72,8 @@ page.on(
 const results = [];
 const check = async (label, fn) => {
   try {
-    await fn();
-    results.push({ label, ok: true });
+    const detail = await fn();
+    results.push({ label, ok: true, ...(detail === undefined ? {} : { detail }) });
   } catch (e) {
     results.push({ label, ok: false, error: String(e.message).split("\n")[0] });
   }
@@ -102,6 +103,43 @@ for (const r of flag("--expect-role")) {
       .first()
       .waitFor({ timeout: 5000 }),
   );
+}
+const steadyMs = Number(flag("--steady-ms")[0] ?? 2500);
+for (const spec of flag("--expect-steady")) {
+  const at = spec.indexOf("=");
+  if (at < 1) throw new Error(`--expect-steady needs selector=text, got "${spec}"`);
+  const selector = spec.slice(0, at);
+  const expected = spec.slice(at + 1);
+  await check(`steady ${selector} = "${expected}" for ${steadyMs}ms`, async () => {
+    const locator = page.locator(selector).first();
+    const sample = async () =>
+      (await locator.textContent({ timeout: 1000 }).catch(() => null))?.trim() ?? "";
+    // Let the initial data load settle to the expected value, then hold it.
+    const settleDeadline = Date.now() + 5000;
+    let actual = await sample();
+    while (actual !== expected) {
+      if (Date.now() >= settleDeadline) {
+        throw new Error(`never reached "${expected}" (last "${actual}")`);
+      }
+      await page.waitForTimeout(100);
+      actual = await sample();
+    }
+    const deadline = Date.now() + steadyMs;
+    let samples = 0;
+    const seen = new Set();
+    for (;;) {
+      actual = await sample();
+      seen.add(actual);
+      if (actual !== expected) {
+        throw new Error(`saw "${actual}" after ${samples} sample(s), expected "${expected}"`);
+      }
+      samples += 1;
+      if (Date.now() >= deadline) break;
+      await page.waitForTimeout(100);
+    }
+    if (seen.size !== 1) throw new Error(`badge changed: ${[...seen].join(", ")}`);
+    return { samples, values: [...seen] };
+  });
 }
 
 const slug =
