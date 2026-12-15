@@ -19,6 +19,7 @@ import {
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createTrace } from "vitest-spock";
 import {
   agents,
   browserSessions,
@@ -244,6 +245,55 @@ async function acceptedFixture(): Promise<Fixture> {
     acceptance,
     sessionId: row.workSessionId,
     attemptId: dispatch.dispatchAttemptId,
+  };
+}
+
+async function pendingDispatch() {
+  const host = await enrollHost(adminCookie);
+  const runner = await registerRunner(host.credential);
+  const issue = await createIssue(`dispatch-trace-${randomUUID()}`);
+  const created = await request(`/api/issues/${issue.id}/dispatches`, {
+    method: "POST",
+    body: { runnerId: runner.id },
+    cookie: adminCookie,
+  });
+  expect(created.status).toBe(201);
+  return { host, runner, issue, dispatch: Dispatch.parse(await created.json()) };
+}
+
+type DispatchTraceState = {
+  dispatch_state: "Pending" | "Active" | "Uncertain" | "Ended";
+  accepted_at: boolean;
+  ended_at: boolean;
+  token: "NoToken" | "ActiveToken" | "RevokedToken";
+};
+
+async function observeDispatch(dispatchId: string): Promise<DispatchTraceState> {
+  const [row] = await database.db
+    .select()
+    .from(runnerDispatches)
+    .where(eq(runnerDispatches.id, dispatchId));
+  if (row === undefined) throw new Error("the dispatch row was not found");
+  const tokens = await database.db
+    .select({ revokedAt: dispatchTokens.revokedAt })
+    .from(dispatchTokens)
+    .where(eq(dispatchTokens.dispatchId, dispatchId));
+  const states: Record<string, DispatchTraceState["dispatch_state"]> = {
+    pending: "Pending",
+    active: "Active",
+    uncertain: "Uncertain",
+    ended: "Ended",
+  };
+  return {
+    dispatch_state: states[row.state] ?? "Ended",
+    accepted_at: row.acceptedAt !== null,
+    ended_at: row.endedAt !== null,
+    token:
+      tokens.length === 0
+        ? "NoToken"
+        : tokens.some((token) => token.revokedAt === null)
+          ? "ActiveToken"
+          : "RevokedToken",
   };
 }
 
@@ -962,6 +1012,96 @@ describe("structured stream ingestion and ObjectStore rollup (#199)", () => {
       cookie: outsiderCookie,
     });
     await expectProblem(resolved, 404, "dispatch_not_found");
+  });
+
+  it("conforms to runner dispatch accept, disconnect, reconnect and resolve trace (spock trace)", async () => {
+    const { host, runner, dispatch } = await pendingDispatch();
+    const trace = createTrace(await observeDispatch(dispatch.id));
+
+    const accepted = await request(`/api/runners/${runner.id}/dispatches/${dispatch.id}/accept`, {
+      method: "POST",
+      token: host.credential,
+    });
+    expect(accepted.status).toBe(200);
+    trace.step("accept", await observeDispatch(dispatch.id));
+
+    await database.db
+      .update(runners)
+      .set({ lastSeenAt: sql`statement_timestamp() - interval '31 seconds'` })
+      .where(eq(runners.id, runner.id));
+    expect(await service.markDisconnectedDispatches()).toBeGreaterThanOrEqual(1);
+    trace.step("disconnect", await observeDispatch(dispatch.id));
+
+    const reconnected = await request(`/api/runners/${runner.id}/reconnect`, {
+      method: "POST",
+      token: host.credential,
+      body: {
+        activeAttempts: [{ dispatchAttemptId: dispatch.dispatchAttemptId, lastSeq: 0 }],
+      },
+    });
+    expect(reconnected.status).toBe(200);
+    trace.step("reconnect", await observeDispatch(dispatch.id));
+
+    await database.db
+      .update(runners)
+      .set({ lastSeenAt: sql`statement_timestamp() - interval '31 seconds'` })
+      .where(eq(runners.id, runner.id));
+    expect(await service.markDisconnectedDispatches()).toBeGreaterThanOrEqual(1);
+    trace.step("disconnect", await observeDispatch(dispatch.id));
+
+    const resolved = await request(`/api/runners/dispatches/${dispatch.id}/resolve`, {
+      method: "POST",
+      body: { outcome: "released" },
+      cookie: adminCookie,
+    });
+    expect(resolved.status).toBe(200);
+    trace.step("resolve_uncertain", await observeDispatch(dispatch.id));
+
+    await expect(trace).toConformTo("spec/runner_dispatch.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("conforms to runner dispatch cancel_pending trace (spock trace)", async () => {
+    const { host, dispatch } = await pendingDispatch();
+    const trace = createTrace(await observeDispatch(dispatch.id));
+
+    const revoked = await request(`/api/runner-hosts/${host.hostId}/revoke`, {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    expect(revoked.status).toBe(200);
+    trace.step("cancel_pending", await observeDispatch(dispatch.id));
+
+    await expect(trace).toConformTo("spec/runner_dispatch.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("conforms to runner dispatch cancel_active trace (spock trace)", async () => {
+    const { host, runner, dispatch } = await pendingDispatch();
+    const trace = createTrace(await observeDispatch(dispatch.id));
+
+    const accepted = await request(`/api/runners/${runner.id}/dispatches/${dispatch.id}/accept`, {
+      method: "POST",
+      token: host.credential,
+    });
+    expect(accepted.status).toBe(200);
+    trace.step("accept", await observeDispatch(dispatch.id));
+
+    const revoked = await request(`/api/runner-hosts/${host.hostId}/revoke`, {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    expect(revoked.status).toBe(200);
+    trace.step("cancel_active", await observeDispatch(dispatch.id));
+
+    await expect(trace).toConformTo("spec/runner_dispatch.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
   });
 
   it("guards double-start and clears background ticks on stop", async () => {
