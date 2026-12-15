@@ -12,6 +12,7 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createTrace } from "vitest-spock";
 import {
   agentKeyEvents,
   browserSessions,
@@ -20,6 +21,7 @@ import {
   issues,
   projectAccessGrants,
   projects,
+  questions as questionRows,
   runnerHosts,
   runners,
   runs as runRows,
@@ -35,6 +37,7 @@ import { migrate } from "../../platform/migrate.ts";
 import { tokenHash } from "../../platform/tokens.ts";
 import { createAccountsFeature } from "../accounts/index.ts";
 import { createAgentsFeature, revokeMemberWorkspaceKeys } from "../agents/index.ts";
+import { createInboxService, type InboxService } from "../inbox/index.ts";
 import { createInvitationsFeature } from "../invitations/index.ts";
 import { createProjectsFeature, type WorkSessionGate } from "../projects/index.ts";
 import { createRunnersFeature, revokeWorkspaceRunnersForMember } from "../runners/index.ts";
@@ -70,6 +73,7 @@ let database: Database;
 let app: Hono;
 let projectsService: ReturnType<typeof createProjectsFeature>["service"];
 let sessionsService: SessionsService;
+let inboxService: InboxService;
 let inviteMailBox: { to: string; text: string }[];
 
 const postJson = (path: string, body: unknown, cookie?: string, bearer?: string) =>
@@ -168,6 +172,14 @@ beforeAll(async () => {
   });
   gate = (tx, agentId, workspaceId, issueId) =>
     sessionsFeature.agentHoldsSession(tx, agentId, workspaceId, issueId);
+  inboxService = createInboxService({
+    db: database.db,
+    projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+      projectsFeature.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
+    projectAccessAtLeast: atLeast,
+    deliver: async () => {},
+    log: silentLogger,
+  });
   const workspacesFeature = createWorkspacesFeature({
     db: database.db,
     publicUrl: PUBLIC_URL,
@@ -226,6 +238,7 @@ const cleanupTables = [
   "runner_hosts",
   "runner_device_codes",
   "runner_device_code_attempts",
+  "questions",
   "work_sessions",
   "agent_key_events",
   "agent_api_key_projects",
@@ -528,6 +541,128 @@ async function adminHumanId() {
   const [admin] = await database.db.select().from(humans).where(eq(humans.email, EMAIL));
   if (admin === undefined) throw new Error("no administrator");
   return admin.id;
+}
+
+type TraceAgent = "a1" | "a2";
+
+async function adminActor() {
+  const humanId = await adminHumanId();
+  return {
+    kind: "human" as const,
+    account: {
+      humanId,
+      email: EMAIL,
+      isSystemAdministrator: false,
+      emailVerifiedAt: new Date(),
+    },
+  };
+}
+
+async function createAgentFor(cookie: string, workspaceId: string, projectId: string) {
+  const created = await postJson("/api/agents", { name: `trace-agent-${randomUUID()}` }, cookie);
+  expect(created.status).toBe(201);
+  const agentId = idOf(await created.json(), "agent");
+  const secret = await issueKey(cookie, agentId, workspaceId, projectId);
+  const me = await getJson("/api/agents/me", secret);
+  expect(me.status).toBe(200);
+  return { agentId, identity: AgentIdentity.parse(await me.json()) };
+}
+
+function makeSessionInboxObserver(input: {
+  issueId: string;
+  workspaceId: string;
+  agentIds: Record<TraceAgent, string>;
+  humanIds: Record<TraceAgent, string>;
+}) {
+  let progressAtExpiry = 0;
+  const observe = async () => {
+    const [clock] = await database.sql<{ now: string | Date }[]>`
+      select statement_timestamp() as now
+    `;
+    const now = clock === undefined ? Date.now() : new Date(clock.now).getTime();
+    const [issue] = await database.db.select().from(issues).where(eq(issues.id, input.issueId));
+    if (issue === undefined) throw new Error("the trace issue was not found");
+    const sessionRows = await database.db
+      .select()
+      .from(workSessions)
+      .where(eq(workSessions.issueId, input.issueId));
+    const session = sessionRows.toSorted(
+      (left, right) => right.createdAt.getTime() - left.createdAt.getTime(),
+    )[0];
+    const sessionStatus =
+      session === undefined
+        ? "NoSession"
+        : session.status === "active"
+          ? "ActiveSession"
+          : session.status === "completed"
+            ? "Completed"
+            : session.status === "released"
+              ? "Released"
+              : "Expired";
+    const leaseLapsed = session !== undefined && session.leaseExpiresAt.getTime() <= now;
+    const progressMap: Record<string, number> = {
+      "": 0,
+      "trace-progress-1": 1,
+      "trace-progress-2": 2,
+    };
+    const progress = progressMap[session?.progress ?? ""] ?? 0;
+    if (leaseLapsed) progressAtExpiry = progress;
+    const sessionOwner =
+      session === undefined
+        ? "None"
+        : session.agentId === input.agentIds.a1
+          ? { Some: "a1" }
+          : session.agentId === input.agentIds.a2
+            ? { Some: "a2" }
+            : (() => {
+                throw new Error(`unknown session owner agent: ${session.agentId}`);
+              })();
+    const questions = await database.db
+      .select()
+      .from(questionRows)
+      .where(eq(questionRows.issueId, input.issueId));
+    const question = questions.toSorted(
+      (left, right) => right.createdAt.getTime() - left.createdAt.getTime(),
+    )[0];
+    const questionStatus =
+      question === undefined
+        ? "NoQuestion"
+        : question.status === "open"
+          ? "QOpen"
+          : question.status === "paused"
+            ? "QPaused"
+            : question.status === "answered"
+              ? "QAnswered"
+              : "QFallbackUsed";
+    const deadlinePassed = question !== undefined && question.responseDeadlineAt.getTime() <= now;
+    const hasFollowUp = question?.followUp !== null && question?.followUp !== undefined;
+    const memberships = await database.db
+      .select()
+      .from(workspaceMemberships)
+      .where(eq(workspaceMemberships.workspaceId, input.workspaceId));
+    const memberActive = (humanId: string) => {
+      const membership = memberships.find((row) => row.humanId === humanId);
+      return membership !== undefined && membership.suspendedAt === null;
+    };
+    return {
+      issue_status: issue.status === "done" || issue.status === "cancelled" ? "Closed" : "Open",
+      needs_input: issue.needsInput,
+      session_status: sessionStatus,
+      session_owner: sessionOwner,
+      lease_lapsed: leaseLapsed,
+      progress,
+      progress_at_expiry: progressAtExpiry,
+      was_effectively_expired: leaseLapsed,
+      question_status: questionStatus,
+      deadline_passed: deadlinePassed,
+      has_follow_up: hasFollowUp,
+      member_active: [
+        ["a1", memberActive(input.humanIds.a1)],
+        ["a2", memberActive(input.humanIds.a2)],
+      ],
+    };
+  };
+  return { observe };
 }
 
 describe("member removal and voluntary leave against real Postgres (#37)", () => {
@@ -941,5 +1076,142 @@ describe("member removal and voluntary leave against real Postgres (#37)", () =>
       hostCredential,
     );
     await expectProblem(heartbeat, 401, "runner_revoked");
+  });
+
+  it("conforms to work-session lease, progress, reacquire and stop trace (spock trace)", async () => {
+    const f = await fixtureSetup("Trace Session Team");
+    const adminId = await adminHumanId();
+    const observer = makeSessionInboxObserver({
+      issueId: f.issueId,
+      workspaceId: f.workspaceId,
+      agentIds: { a1: f.agentId, a2: randomUUID() },
+      humanIds: { a1: f.memberHumanId, a2: adminId },
+    });
+    const trace = createTrace(await observer.observe());
+
+    const admin = await adminActor();
+    await projectsService.updateIssue(admin, f.issueId, { status: "done" });
+    trace.step("toggle_issue_status", await observer.observe());
+    await projectsService.updateIssue(admin, f.issueId, { status: "todo" });
+    trace.step("toggle_issue_status", await observer.observe());
+
+    const runId = await newRun(f.identity);
+    await sessionsService.claim(
+      { kind: "agent", identity: f.identity },
+      { issueId: f.issueId, runId },
+    );
+    trace.step("claim", ["a1"], await observer.observe());
+
+    await sessionsService.progress(
+      { kind: "agent", identity: f.identity },
+      f.issueId,
+      "trace-progress-1",
+    );
+    trace.step("report_progress", ["a1"], await observer.observe());
+
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 minute'` })
+      .where(eq(workSessions.issueId, f.issueId));
+    trace.step("lease_lapses", await observer.observe());
+
+    await expect(
+      sessionsService.renew({ kind: "agent", identity: f.identity }, f.issueId),
+    ).rejects.toMatchObject({ kind: "session_required" });
+    trace.step("expire_stale", await observer.observe());
+
+    await sessionsService.reacquire(
+      { kind: "agent", identity: f.identity },
+      { issueId: f.issueId, runId },
+    );
+    trace.step("reacquire", ["a1"], await observer.observe());
+
+    await sessionsService.stop({ kind: "agent", identity: f.identity }, f.issueId, "review");
+    trace.step("stop_completed", ["a1"], await observer.observe());
+
+    await expect(trace).toConformTo("spec/work_session_and_inbox.spock", {
+      model: "two_agents",
+      requireAllFields: true,
+    });
+  });
+
+  it("conforms to question deadline, answer, reacquire, stop and member removal trace (spock trace)", async () => {
+    const f = await fixtureSetup("Trace Inbox Team");
+    const adminId = await adminHumanId();
+    const adminAgent = await createAgentFor(f.adminCookie, f.workspaceId, f.projectId);
+    const observer = makeSessionInboxObserver({
+      issueId: f.issueId,
+      workspaceId: f.workspaceId,
+      agentIds: { a1: f.agentId, a2: adminAgent.agentId },
+      humanIds: { a1: f.memberHumanId, a2: adminId },
+    });
+    const trace = createTrace(await observer.observe());
+
+    const runId = await newRun(f.identity);
+    await sessionsService.claim(
+      { kind: "agent", identity: f.identity },
+      { issueId: f.issueId, runId },
+    );
+    trace.step("claim", ["a1"], await observer.observe());
+
+    await inboxService.ask(
+      { kind: "agent", identity: f.identity },
+      {
+        issueId: f.issueId,
+        runId,
+        question: "Which branch should I use?",
+        proposedFallback: "main",
+      },
+    );
+    trace.step("ask_question", ["a1"], await observer.observe());
+
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 minute'` })
+      .where(eq(workSessions.issueId, f.issueId));
+    trace.step("lease_lapses", await observer.observe());
+
+    await database.db.execute(
+      sql`update questions set created_at = statement_timestamp() - interval '2 hours', response_deadline_at = statement_timestamp() - interval '1 minute' where issue_id = ${f.issueId} and status = 'open'`,
+    );
+    trace.step("question_deadline_passes", await observer.observe());
+
+    await database.db.transaction((tx) => inboxService.evaluateDeadline(tx, f.issueId));
+    trace.step("evaluate_deadline", await observer.observe());
+
+    const [question] = await database.db
+      .select()
+      .from(questionRows)
+      .where(eq(questionRows.issueId, f.issueId));
+    if (question === undefined) throw new Error("the trace question was not found");
+    await inboxService.answer(await adminActor(), question.id, "Use main");
+    trace.step("answer_question", await observer.observe());
+
+    await sessionsService.reacquire(
+      { kind: "agent", identity: f.identity },
+      { issueId: f.issueId, runId },
+    );
+    trace.step("reacquire", ["a1"], await observer.observe());
+
+    await sessionsService.stop({ kind: "agent", identity: f.identity }, f.issueId, "released");
+    trace.step("stop_released", ["a1"], await observer.observe());
+
+    await sessionsService.claim(
+      { kind: "agent", identity: f.identity },
+      { issueId: f.issueId, runId },
+    );
+    trace.step("claim", ["a1"], await observer.observe());
+
+    const removed = await deletePath(
+      `/api/workspaces/${f.workspaceId}/members/${f.memberHumanId}`,
+      f.adminCookie,
+    );
+    expect(removed.status).toBe(204);
+    trace.step("remove_member", ["a1"], await observer.observe());
+
+    await expect(trace).toConformTo("spec/work_session_and_inbox.spock", {
+      model: "two_agents",
+      requireAllFields: true,
+    });
   });
 });
