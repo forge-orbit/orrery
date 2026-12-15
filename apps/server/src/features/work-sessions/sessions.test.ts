@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { McpServer } from "@modelcontextprotocol/server";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
   ActivityDetailBlockV1,
@@ -35,6 +34,7 @@ import {
 } from "../../db/schema.ts";
 import { createDb, type Database } from "../../platform/db.ts";
 import { rootCause } from "../../platform/errors.ts";
+import type { ToolHandler, ToolRegistrar } from "../../platform/feature.ts";
 import { createApp } from "../../platform/http.ts";
 import { createLogger, type Logger } from "../../platform/log.ts";
 import { migrate } from "../../platform/migrate.ts";
@@ -1126,21 +1126,14 @@ describe("work sessions against real Postgres", () => {
     expect(await restIds("")).toEqual(all);
 
     // MCP ready_work takes the same optional labels filter.
-    type ToolResult = { structuredContent?: unknown; isError?: boolean };
-    const handlers = new Map<string, (args: Record<string, unknown>) => Promise<ToolResult>>();
-    const registrar = {
-      registerTool(
-        name: string,
-        _config: unknown,
-        handler: (args: Record<string, unknown>) => Promise<ToolResult>,
-      ) {
-        handlers.set(name, handler);
+    const handlers = new Map<string, ToolHandler>();
+    const tools: ToolRegistrar = {
+      registerTool(tool, handler) {
+        handlers.set(tool.name, handler);
       },
     };
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- MCP SDK seam
-    const toolServer = registrar as unknown as McpServer;
     sessionsFeatureForApp.registerTools?.(
-      toolServer,
+      tools,
       new Request(`${PUBLIC_URL}/mcp`, {
         headers: { authorization: `Bearer ${f.secret}` },
       }),

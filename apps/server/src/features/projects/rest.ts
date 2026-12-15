@@ -1,4 +1,4 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
   AddBlockedByRequest,
@@ -35,6 +35,15 @@ import {
   UpdateKnowledgeEntryRequest,
   UpdateProjectLabelRequest,
   UpdateProjectRequest,
+  IssueDependencyParams,
+  IssueLabelParams,
+  IssueLinkParams,
+  IssueParams,
+  KnowledgeEntryParams,
+  LabelParams,
+  ProjectAccessParams,
+  ProjectParams,
+  WorkspaceParams,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -52,25 +61,13 @@ import { assertDispatchRestAllowed } from "../agents/index.ts";
 import type { WorkActor } from "./service.ts";
 import { ProjectsError, type ProjectsErrorKind, type ProjectsService } from "./service.ts";
 
-const workspaceParams = z.object({ workspaceId: z.string().min(1).max(200) });
-const projectParams = z.object({ projectId: z.string().min(1).max(200) });
-const issueParams = z.object({ issueId: z.string().min(1).max(200) });
-const dependencyParams = issueParams.extend({
-  blockedByIssueId: z.string().min(1).max(200),
-});
-const linkParams = issueParams.extend({ linkId: z.string().min(1).max(200) });
-const labelParams = z.object({ labelId: z.string().min(1).max(200) });
-const issueLabelParams = issueParams.extend({ labelId: z.string().min(1).max(200) });
-const knowledgeParams = z.object({ entryId: z.string().min(1).max(200) });
-const accessParams = projectParams.extend({ humanId: z.string().min(1).max(200) });
-
 const listProjects = createRoute({
   method: "get",
   path: "/api/workspaces/{workspaceId}/projects",
   summary: "The projects the caller can access in a workspace",
   description:
     "A personal workspace's owner sees its projects. A shared workspace's owner sees every project; an ordinary member sees only the projects explicitly granted to them. Membership alone never reveals a project. A workspace outside the caller's access answers exactly like a missing one. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     200: {
       description: "The accessible projects in the workspace",
@@ -92,7 +89,7 @@ const createProject = createRoute({
   description:
     "A personal workspace's owner or a shared workspace's owner can always create a project. A shared member needs the Create projects capability; the member who creates a project receives Manage on it. The project belongs to the workspace, its creator is recorded as authorship, and the creation is recorded in the project's activity. Supply an optional description and a workspace-unique uppercase key, or let the server derive a key from the name.",
   request: {
-    params: workspaceParams,
+    params: WorkspaceParams,
     body: { required: true, content: { "application/json": { schema: CreateProjectRequest } } },
   },
   responses: {
@@ -115,7 +112,7 @@ const updateProject = createRoute({
   description:
     "Manage access may rename the project or update its description. A request that changes neither returns the project unchanged and records no event. A project's key is immutable and cannot be changed here.",
   request: {
-    params: projectParams,
+    params: ProjectParams,
     body: { required: true, content: { "application/json": { schema: UpdateProjectRequest } } },
   },
   responses: {
@@ -137,7 +134,7 @@ const deleteProject = createRoute({
   summary: "Move a project to Workspace Trash",
   description:
     "Only a human Workspace owner can move a project to Trash. Projects with a live Work session or a pending, active, or uncertain Dispatch cannot be trashed. Pending project transfers are revoked in the same transaction.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     204: { description: "The project was moved to Trash" },
     400: problem("The project id is invalid"),
@@ -156,7 +153,7 @@ const restoreProject = createRoute({
   summary: "Restore a project from Workspace Trash",
   description:
     "Only a human Workspace owner can restore a project within 30 days of deletion. A trashed project past its recovery window cannot be restored, even before the purge sweep runs.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The restored project",
@@ -176,7 +173,7 @@ const listWorkspaceProjectTrash = createRoute({
   summary: "List restorable trashed projects in a workspace",
   description:
     "Only a human Workspace owner can view project Trash. The response includes projects deleted within the last 30 days that have not been purged.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     200: {
       description: "The workspace's restorable trashed projects",
@@ -196,7 +193,7 @@ const setProjectFallbackPolicy = createRoute({
   description:
     "Human, Manage only. `require_human` (the default) pauses a question at its one-hour deadline; `fallback_allowed` authorizes returning the agent's proposed fallback and lets work continue. No agent key is accepted: an agent cannot authorize its own fallback. A real change is recorded in the project's activity.",
   request: {
-    params: projectParams,
+    params: ProjectParams,
     body: {
       required: true,
       content: { "application/json": { schema: SetProjectFallbackPolicyRequest } },
@@ -220,7 +217,7 @@ const listProjectAccess = createRoute({
   summary: "The explicit access grants on a project",
   description:
     "Manage only. Workspace owners have implicit Manage and are not listed; a personal project has no collaborators and answers with an empty list.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The project's explicit grants",
@@ -239,7 +236,7 @@ const projectAccessHumanIds = createRoute({
   summary: "The Humans who currently hold project access",
   description:
     "Contribute access is enough: only someone who can assign issues needs the warning that a workspace Member without a grant will not see the issue in My Work. Workspace owners have implicit access and are not listed. A Reader is refused with insufficient_project_access; an outsider and a missing project both get 404.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The human ids with an active grant",
@@ -258,7 +255,7 @@ const listProjectAccessCandidates = createRoute({
   summary: "Workspace members who can still be granted project access",
   description:
     "Manage only. Lists active members of the project's shared workspace who are not workspace owners and do not already hold a grant, so a Project manager can search for a person without reading the full member directory. Suspended and deactivated people are never suggested, and a personal project has no collaborators.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The members who can still receive a grant",
@@ -278,7 +275,7 @@ const setProjectAccess = createRoute({
   description:
     "Manage only. The target must be a current member of the project's shared workspace. The level is one of Read, Contribute, or Manage; a real change records an attributed access event in the same transaction.",
   request: {
-    params: projectParams,
+    params: ProjectParams,
     body: { required: true, content: { "application/json": { schema: SetProjectAccessRequest } } },
   },
   responses: {
@@ -302,7 +299,7 @@ const removeProjectAccess = createRoute({
   summary: "Revoke a member's project access",
   description:
     "Manage only. Revoking is idempotent: a person with no grant is already in the desired state. A real revocation records an attributed access event.",
-  request: { params: accessParams },
+  request: { params: ProjectAccessParams },
   responses: {
     204: { description: "The grant was removed" },
     400: problem("The project or member id is invalid"),
@@ -321,7 +318,7 @@ const getProject = createRoute({
   summary: "One project the caller can access",
   description:
     "A project's own view. A project outside the caller's access answers exactly like a missing one, so ids cannot be enumerated. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The project",
@@ -342,7 +339,7 @@ const listIssues = createRoute({
   summary: "The issues in a project",
   description:
     "Every issue in the project, oldest number first, with its author and last editor.A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The project's issues",
@@ -363,7 +360,7 @@ const listMentionCandidates = createRoute({
   summary: "Humans and agents that can be @mentioned in a project",
   description:
     "Read access. Returns project-accessible Humans with their handle and display name, plus workspace Agents whose live API key grants project access. Used by the editor's @ autocomplete.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The actors that may be mentioned",
@@ -383,7 +380,7 @@ const createIssue = createRoute({
   description:
     "Contribute or Manage. The issue gets the project's next local number, starts ready work, and records its creator. Optional `assigneeHumanId` (an active human with access to the project's workspace) and `labelIds` (labels in the project) are validated and applied in the same transaction as the issue, so an invalid value creates nothing. An optional `parentIssueId` creates a one-level subtask in the same project; it cannot be self, cross-project, or a second nesting level. The creation is recorded in the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
   request: {
-    params: projectParams,
+    params: ProjectParams,
     body: { required: true, content: { "application/json": { schema: CreateIssueRequest } } },
   },
   responses: {
@@ -409,7 +406,7 @@ const getIssue = createRoute({
   summary: "One issue the caller can access",
   description:
     "The issue's title, Markdown body, status, authorship, and structured links (each with its kind). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: issueParams },
+  request: { params: IssueParams },
   responses: {
     200: {
       description: "The issue with its links",
@@ -430,7 +427,7 @@ const deleteIssue = createRoute({
   summary: "Move an issue to the project's trash",
   description:
     "Human Contribute or Manage only. Agents cannot delete issues. A soft-deleted issue leaves the board, ready work and blocker checks immediately and can be restored by a Project manager within 30 days. An issue with a live work session cannot be trashed; a lapsed lease is expired first. Trashing records issue_deleted in the project activity in the same transaction.",
-  request: { params: issueParams },
+  request: { params: IssueParams },
   responses: {
     204: { description: "The issue was moved to trash" },
     400: problem("The issue id is invalid"),
@@ -447,7 +444,7 @@ const restoreIssue = createRoute({
   summary: "Restore a trashed issue",
   description:
     "Human Manage (Project manager) only. Restores an issue from trash within 30 days, clearing its deletion metadata and recording issue_restored in the project activity in the same transaction. An already purged tombstone, or one past the 30-day boundary in database time, answers 409. Agents and members below Manage answer 403; non-members answer 404.",
-  request: { params: issueParams },
+  request: { params: IssueParams },
   responses: {
     200: {
       description: "The restored issue",
@@ -467,7 +464,7 @@ const listTrash = createRoute({
   summary: "The project's recoverable trashed issues",
   description:
     "Manage only. Lists soft-deleted issues that have not been purged, so a Project manager can decide what to restore. Purged tombstones never appear here. An agent key is rejected exactly like a human without Manage.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The recoverable trashed issues",
@@ -487,7 +484,7 @@ const updateIssue = createRoute({
   description:
     "Contribute or Manage. Every field is optional. A title, body, assignee or priority change records an edit; a status change records a close or a reopen; `parentIssueId` sets or clears a one-level parent in the same project. Set `assigneeHumanId` to a human id or null to clear it; the identity must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. A request that changes nothing returns the issue unchanged and records no event. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: { required: true, content: { "application/json": { schema: UpdateIssueRequest } } },
   },
   responses: {
@@ -515,7 +512,7 @@ const listLabels = createRoute({
   summary: "The project's labels",
   description:
     "Read access is enough. Lists the project-scoped labels with their names, hex colors and creators. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The project's labels",
@@ -537,7 +534,7 @@ const createLabel = createRoute({
   description:
     "Contribute or Manage. A name is unique per project ignoring case, and a color is a six-digit hex value. The creation is recorded in the project's activity. A workspace-scoped agent API key is accepted on this project-work route.",
   request: {
-    params: projectParams,
+    params: ProjectParams,
     body: {
       required: true,
       content: { "application/json": { schema: CreateProjectLabelRequest } },
@@ -565,7 +562,7 @@ const updateLabel = createRoute({
   description:
     "Contribute or Manage. Both fields are optional; a request that changes nothing records no event. A new name must stay unique in the project ignoring case. A workspace-scoped agent API key is accepted on this project-work route.",
   request: {
-    params: labelParams,
+    params: LabelParams,
     body: {
       required: true,
       content: { "application/json": { schema: UpdateProjectLabelRequest } },
@@ -592,7 +589,7 @@ const deleteLabel = createRoute({
   summary: "Delete a project label",
   description:
     "Contribute or Manage. Deleting detaches the label from every issue. A workspace-scoped agent API key is accepted on this project-work route.",
-  request: { params: labelParams },
+  request: { params: LabelParams },
   responses: {
     204: { description: "The label is gone" },
     400: problem("The label id is invalid"),
@@ -610,7 +607,7 @@ const attachIssueLabel = createRoute({
   summary: "Attach a label to an issue",
   description:
     "Contribute or Manage. The label must belong to the issue's project. Attaching a label that is already attached is a no-op. Answers with the issue and its labels. A workspace-scoped agent API key is accepted on this project-work route.",
-  request: { params: issueLabelParams },
+  request: { params: IssueLabelParams },
   responses: {
     201: {
       description: "The issue with its labels",
@@ -631,7 +628,7 @@ const detachIssueLabel = createRoute({
   summary: "Detach a label from an issue",
   description:
     "Contribute or Manage. Detaching a label that is not attached is a no-op. Answers with the issue and its labels. A workspace-scoped agent API key is accepted on this project-work route.",
-  request: { params: issueLabelParams },
+  request: { params: IssueLabelParams },
   responses: {
     200: {
       description: "The issue with its labels",
@@ -653,7 +650,7 @@ const setIssueFallbackPolicyOverride = createRoute({
   description:
     "Human, Contribute or Manage. `require_human` tightens an issue below a fallback_allowed project and needs only Contribute. Loosening — an explicit `fallback_allowed` override, or clearing a `require_human` override under a fallback_allowed project — needs Manage. `null` clears the override so the issue uses its project's policy. No agent key is accepted, and the fallback never grants project access: fenced writes still check the current access ceiling.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: {
       required: true,
       content: { "application/json": { schema: SetIssueFallbackPolicyRequest } },
@@ -678,7 +675,7 @@ const addBlockedBy = createRoute({
   description:
     "Contribute or Manage. The edge is added in one transaction with an activity event; a self-link, a cross-project link, and a cycle are refused. Re-adding an existing edge is a no-op. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: { required: true, content: { "application/json": { schema: AddBlockedByRequest } } },
   },
   responses: {
@@ -704,7 +701,7 @@ const removeBlockedBy = createRoute({
   summary: "Remove a blocked_by relation from an issue",
   description:
     "Contribute or Manage. Removing an edge that is not there is a no-op. A real removal is recorded in the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: dependencyParams },
+  request: { params: IssueDependencyParams },
   responses: {
     204: { description: "The relation is no longer in place" },
     400: problem("The issue ids are invalid"),
@@ -722,7 +719,7 @@ const listBlockedBy = createRoute({
   summary: "The issues that block an issue",
   description:
     "Read access is enough. Lists the issue's prerequisites, open or closed, in issue-number order. An issue with any blocker that is not closed is omitted from ready work. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: issueParams },
+  request: { params: IssueParams },
   responses: {
     200: {
       description: "The issues that block this one",
@@ -743,7 +740,7 @@ const listBlocking = createRoute({
   summary: "The issues that an issue blocks",
   description:
     "Read access is enough. Lists the issue's dependants, open or closed, in issue-number order. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: issueParams },
+  request: { params: IssueParams },
   responses: {
     200: {
       description: "The issues this one blocks",
@@ -764,7 +761,7 @@ const listComments = createRoute({
   summary: "The comments on an issue",
   description:
     "The issue's comments in the order they were written, each with its author.A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: issueParams },
+  request: { params: IssueParams },
   responses: {
     200: {
       description: "The issue's comments",
@@ -785,7 +782,7 @@ const listIssueActivity = createRoute({
   summary: "An issue's lifecycle activity",
   description:
     "Read access is enough. Lists this issue's structured lifecycle events in the order they happened, each with its actor and, for events recorded after #178, structured detail. Historical rows without detail keep their summary. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: issueParams },
+  request: { params: IssueParams },
   responses: {
     200: {
       description: "The issue's activity",
@@ -807,7 +804,7 @@ const createComment = createRoute({
   description:
     "Contribute or Manage. A comment needs no work session (#20), only project access. It records its author and appears in the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: {
       required: true,
       content: { "application/json": { schema: CreateIssueCommentRequest } },
@@ -834,7 +831,7 @@ const createIssueLink = createRoute({
   description:
     "Contribute or Manage. Attaches an http or https URL classified as a PR, commit, doc, or general link. The same URL cannot be attached twice to one issue. Like a comment, a link needs no work session, and it is recorded in the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: {
       required: true,
       content: { "application/json": { schema: CreateIssueLinkRequest } },
@@ -861,7 +858,7 @@ const removeIssueLink = createRoute({
   summary: "Remove a structured link from an issue",
   description:
     "Contribute or Manage. Removes one link by id from an issue and records the removal in the project's activity. Removing a link that is not attached is a 404, not a silent no-op. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: linkParams },
+  request: { params: IssueLinkParams },
   responses: {
     204: { description: "The link was removed" },
     400: problem("The issue or link id is invalid"),
@@ -879,7 +876,7 @@ const listActivity = createRoute({
   summary: "A project's activity",
   description:
     "Project creation, issue creation, edits, comments, closes, reopens, and knowledge creation and edits, in the order they happened, each with the human who caused it. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The project's activity",
@@ -900,7 +897,7 @@ const listKnowledge = createRoute({
   summary: "The basic Markdown knowledge entries in a project",
   description:
     "A title and a Markdown body per entry, with who created and last edited it. This is the basic entry from #26, not the full vault editor (#6). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The project's knowledge entries",
@@ -922,7 +919,7 @@ const createKnowledge = createRoute({
   description:
     "Contribute or Manage. Stores the title and Markdown body as written, records the creator, and adds a creation event to the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
   request: {
-    params: projectParams,
+    params: ProjectParams,
     body: {
       required: true,
       content: { "application/json": { schema: CreateKnowledgeEntryRequest } },
@@ -948,7 +945,7 @@ const getKnowledge = createRoute({
   summary: "One knowledge entry the caller can access",
   description:
     "The entry's title, Markdown body, and authorship.A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: knowledgeParams },
+  request: { params: KnowledgeEntryParams },
   responses: {
     200: {
       description: "The knowledge entry",
@@ -970,7 +967,7 @@ const updateKnowledge = createRoute({
   description:
     "Contribute or Manage. Every field is optional. A real change records the editor and adds an edit event; a no-op returns the entry unchanged. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
   request: {
-    params: knowledgeParams,
+    params: KnowledgeEntryParams,
     body: {
       required: true,
       content: { "application/json": { schema: UpdateKnowledgeEntryRequest } },
@@ -996,7 +993,7 @@ const deleteKnowledge = createRoute({
   summary: "Move a knowledge entry to the project's trash",
   description:
     "Human Contribute or Manage only; agents cannot delete knowledge. A soft-deleted entry leaves the project's knowledge list and the MCP tools immediately, keeps its attachment references, and a Project manager can restore it within 30 days. Trashing records knowledge_deleted in the project activity in the same transaction.",
-  request: { params: knowledgeParams },
+  request: { params: KnowledgeEntryParams },
   responses: {
     204: { description: "The knowledge entry was moved to trash" },
     400: problem("The entry id is invalid"),
@@ -1014,7 +1011,7 @@ const restoreKnowledge = createRoute({
   summary: "Restore a trashed knowledge entry",
   description:
     "Human Manage (Project manager) only. Restores an entry from trash within 30 days, clearing its deletion metadata and recording knowledge_restored in the project activity in the same transaction. An already purged entry, or one past the 30-day boundary in database time, answers 409. Agents and members below Manage answer 403; non-members answer 404.",
-  request: { params: knowledgeParams },
+  request: { params: KnowledgeEntryParams },
   responses: {
     200: {
       description: "The restored knowledge entry",
@@ -1036,7 +1033,7 @@ const listKnowledgeTrash = createRoute({
   summary: "The project's recoverable trashed knowledge entries",
   description:
     "Manage only. Lists soft-deleted knowledge entries that have not been purged, so a Project manager can decide what to restore. Purged tombstones never appear here.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The recoverable trashed knowledge entries",

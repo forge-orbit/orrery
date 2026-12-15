@@ -1,9 +1,10 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
   ListNotificationsQuery,
   MarkAllReadResponse,
   NotificationsResponse,
+  NotificationParams,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -19,8 +20,6 @@ import {
   type NotificationsErrorKind,
   type NotificationsService,
 } from "./service.ts";
-
-const notificationParams = z.object({ notificationId: z.string().min(1).max(200) });
 
 const listNotifications = createRoute({
   method: "get",
@@ -46,7 +45,7 @@ const markNotificationRead = createRoute({
   summary: "Mark one notification read",
   description:
     "Idempotently sets the notification's read time. A notification the caller does not own or can no longer access answers exactly like a missing one.",
-  request: { params: notificationParams },
+  request: { params: NotificationParams },
   responses: {
     204: { description: "The notification is read" },
     400: problem("The notification id is invalid"),

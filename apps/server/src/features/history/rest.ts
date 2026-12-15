@@ -1,6 +1,6 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
-import { HistoryResponse } from "@orrery/contract";
+import { HistoryResponse, ProjectParams, WorkspaceParams } from "@orrery/contract";
 import {
   problemContent as problem,
   problemResponse,
@@ -9,16 +9,13 @@ import {
 import type { SessionReader } from "../accounts/index.ts";
 import { HistoryError, type HistoryErrorKind, type HistoryService } from "./service.ts";
 
-const workspaceParams = z.object({ workspaceId: z.string().min(1).max(200) });
-const projectParams = z.object({ projectId: z.string().min(1).max(200) });
-
 const workspaceHistory = createRoute({
   method: "get",
   path: "/api/workspaces/{workspaceId}/history",
   summary: "The access history of a workspace the caller manages",
   description:
     "Workspace owners see membership, permission, credential, and project access events in this workspace; a delegated permission manager sees membership and permission events plus access changes on projects they Manage. An ordinary member or a non-member gets no history: a non-member answers exactly like a missing workspace. No credential secret is ever returned.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     200: {
       description: "The workspace's access events, newest first",
@@ -37,7 +34,7 @@ const projectHistory = createRoute({
   summary: "The activity and access history of a granted project",
   description:
     "Any human with granted access to the project sees its attributed activity. Only a project manager, including a workspace owner, additionally sees who granted, changed, or revoked project access. A project outside the caller's access answers exactly like a missing one, so history cannot enumerate projects.",
-  request: { params: projectParams },
+  request: { params: ProjectParams },
   responses: {
     200: {
       description: "The project's visible events, newest first",

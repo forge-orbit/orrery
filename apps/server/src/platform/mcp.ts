@@ -1,12 +1,28 @@
 import { createMcpHonoApp } from "@modelcontextprotocol/hono";
 import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
-import type { Feature } from "./feature.ts";
+import type { Feature, ToolRegistrar } from "./feature.ts";
 import { version } from "./version.ts";
 
 declare module "hono" {
   interface ContextVariableMap {
     parsedBody: unknown;
   }
+}
+
+function createToolRegistrar(server: McpServer): ToolRegistrar {
+  return {
+    registerTool(tool, handler) {
+      server.registerTool(
+        tool.name,
+        {
+          description: tool.description,
+          inputSchema: tool.input,
+          outputSchema: tool.output,
+        },
+        async (args) => await handler(args),
+      );
+    },
+  };
 }
 
 export function createMcpApp(features: readonly Feature[], publicUrl: string) {
@@ -19,7 +35,8 @@ export function createMcpApp(features: readonly Feature[], publicUrl: string) {
 
   app.all("/", async (c) => {
     const server = new McpServer({ name: "orrery", version });
-    for (const feature of features) feature.registerTools?.(server, c.req.raw);
+    const tools = createToolRegistrar(server);
+    for (const feature of features) feature.registerTools?.(tools, c.req.raw);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
     });

@@ -19,6 +19,9 @@ import {
   StopWorkSessionInput,
   WorkSession,
   WorkSessionsResponse,
+  IssueParams,
+  ProjectParams,
+  WorkspaceParams,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -36,9 +39,6 @@ import {
 import type { WorkActor } from "../projects/index.ts";
 import { SessionsError, type SessionsErrorKind, type SessionsService } from "./service.ts";
 
-const issueParams = z.object({ issueId: z.string().min(1).max(200) });
-const projectParams = z.object({ projectId: z.string().min(1).max(200) });
-const workspaceParams = z.object({ workspaceId: z.string().min(1).max(200) });
 const claimBody = ClaimWorkSessionInput.omit({ issueId: true });
 const renewBody = RenewWorkSessionInput.omit({ issueId: true });
 const progressBody = ReportProgressInput.omit({ issueId: true });
@@ -72,7 +72,7 @@ const claim = createRoute({
   description:
     "Start a work session. The session belongs to the authenticated agent, the named run, the key's workspace and the issue — not to the key itself. An agent may claim only work that is unassigned or assigned to its owner human. At most one active session can hold an issue; helpers passing the same (agent, run, issue) join it. The claim is a five-minute lease evaluated in database time.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: { required: true, content: { "application/json": { schema: claimBody } } },
   },
   responses: {
@@ -97,7 +97,7 @@ const renew = createRoute({
   description:
     "Refresh the five-minute lease in database time for the live session this agent holds on the issue. An expired or released session is never renewed or silently reacquired. An optional sessionId fences a delayed call from an interrupted session.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: { required: false, content: { "application/json": { schema: renewBody } } },
   },
   responses: {
@@ -120,7 +120,7 @@ const progress = createRoute({
   description:
     "Store a progress summary on the live session this agent holds. Progress is held independently of the lease, so expiry never erases it. Requires a live session; an optional sessionId fences a delayed report from an expired one.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: { required: true, content: { "application/json": { schema: progressBody } } },
   },
   responses: {
@@ -143,7 +143,7 @@ const stop = createRoute({
   description:
     "End the live session this agent holds. Stopping is distinct from closing the issue; the outcome records whether the work completed or was released for another worker. An optional sessionId fences a delayed completion from an expired session.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: { required: true, content: { "application/json": { schema: stopBody } } },
   },
   responses: {
@@ -168,7 +168,7 @@ const requestStop = createRoute({
   description:
     "A human with Contribute or Manage on the project asks the agent holding the live session to stop. The session stays active (shown as stopping) and the agent learns of the request on its next renew or progress check-in. The five-minute lease remains the hard backstop. Agents, Readers and non-members are refused; an inactive or expired session cannot be stopped.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: { required: false, content: { "application/json": { schema: stopRequestBody } } },
   },
   responses: {
@@ -191,7 +191,7 @@ const resume = createRoute({
   description:
     "Report how the named run's claim on this issue stands: active, expired, ended or none, with the progress recorded before any interruption. Evaluated in database time as a read; it never renews or resurrects an expired lease.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: { required: true, content: { "application/json": { schema: resumeBody } } },
   },
   responses: {
@@ -213,7 +213,7 @@ const reacquire = createRoute({
   description:
     "Re-arm the named run's expired claim on this issue as a new active session for the same agent, run, workspace and issue, carrying forward the recorded progress. Allowed only while no other worker holds a live claim and the issue is not paused for input. Retries with the same run return the same session; a stale call is never turned into a fresh claim.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: { required: true, content: { "application/json": { schema: reacquireBody } } },
   },
   responses: {
@@ -237,7 +237,7 @@ const current = createRoute({
   summary: "The most recent work session for an issue",
   description:
     "Read the last session recorded for an issue, including its progress and the lease deadline. A stale active lease is reported as expired in database time. This read needs no claim and never renews one.",
-  request: { params: issueParams },
+  request: { params: IssueParams },
   responses: {
     200: {
       description: "The most recent session",
@@ -257,7 +257,7 @@ const all = createRoute({
   summary: "Every work session recorded for an issue",
   description:
     "Read the full history of sessions for an issue, newest first: active, completed, released and expired. This read needs no claim.",
-  request: { params: issueParams },
+  request: { params: IssueParams },
   responses: {
     200: {
       description: "The issue's sessions",
@@ -277,7 +277,7 @@ const logActivity = createRoute({
   description:
     "Append an ephemeral thought, action or status entry to the live work session this agent holds on the issue. Entries are kept in their own append-only timeline, independent of the claim lease and never in issue_comments, so an interrupted or completed session stays inspectable. An optional sessionId fences a delayed write from an interrupted session.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: { required: true, content: { "application/json": { schema: logActivityBody } } },
   },
   responses: {
@@ -318,7 +318,7 @@ const activeSessions = createRoute({
   summary: "Active work sessions in a workspace",
   description:
     "The live sessions in a workspace that the caller can read, evaluated in database time and including any stop request. A read only: it never renews a lease. Projects without access are omitted, so the listing cannot enumerate issues.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     200: {
       description: "The active sessions, newest first",
@@ -336,7 +336,7 @@ const readyWork = createRoute({
   summary: "Minimal ready-work listing for a project",
   description:
     "Open issues that are not Needs input, have no live active session, and have no blocker whose status is not closed, evaluated in database time. `filter` selects all claimable work (the default), only work assigned to the caller (for an agent, its owner human), or only unassigned work; an agent never sees work assigned to another human. `labels` keeps only work carrying every named project label, matched case-insensitively; repeat the parameter for more labels. Assigned work sorts first, then priority, sortOrder and createdAt. Needs no claim; a full board is out of scope.",
-  request: { params: projectParams, query: readyWorkQuery },
+  request: { params: ProjectParams, query: readyWorkQuery },
   responses: {
     200: {
       description: "The ready issues",

@@ -1,4 +1,4 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
   Agent,
@@ -11,6 +11,11 @@ import {
   CreateAgentRequest,
   RotateAgentKeyRequest,
   UpdateAgentRequest,
+  AgentKeyParams,
+  AgentParams,
+  ListAgentKeysQuery,
+  WorkspaceKeyParams,
+  WorkspaceParams,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -51,8 +56,6 @@ const listAgents = createRoute({
   },
 });
 
-const agentParams = z.object({ agentId: z.string().min(1).max(200) });
-
 const renameAgent = createRoute({
   method: "patch",
   path: "/api/agents/{agentId}",
@@ -60,7 +63,7 @@ const renameAgent = createRoute({
   description:
     "Human browser sessions only. Only the owning human can rename their agent; non-owners, missing agents, and deleted agents answer 404. Historical activity, runs, and comments reflect the updated name.",
   request: {
-    params: agentParams,
+    params: AgentParams,
     body: { required: true, content: { "application/json": { schema: UpdateAgentRequest } } },
   },
   responses: {
@@ -78,7 +81,7 @@ const deleteAgent = createRoute({
   summary: "Delete one of the signed-in human's agents",
   description:
     "Human browser sessions only. Soft-deletes the agent, revokes all of its non-revoked API keys, and revokes any non-revoked runners bound to it in the same transaction. Refused with 409 while the agent holds an active work session or non-ended runner dispatch.",
-  request: { params: agentParams },
+  request: { params: AgentParams },
   responses: {
     204: { description: "The agent was deleted and its keys and runners were revoked" },
     400: problem("The agent id is invalid"),
@@ -111,8 +114,6 @@ const issueKey = createRoute({
   },
 });
 
-const keyParams = z.object({ keyId: z.string().min(1).max(200) });
-
 const rotateKey = createRoute({
   method: "post",
   path: "/api/agents/keys/{keyId}/rotate",
@@ -120,7 +121,7 @@ const rotateKey = createRoute({
   description:
     "Creates a second key for the same agent and workspace. Both keys work during the overlap, and each has its own expiry: revoking or letting either one expire never affects the other. Omitted validity and project grants are preserved from the source key; the replacement's grants are re-capped by the human owner's current access. Only the replacement's secret is returned, once. A revoked, expired, foreign, or inaccessible source key is refused.",
   request: {
-    params: keyParams,
+    params: AgentKeyParams,
     body: {
       required: true,
       content: { "application/json": { schema: RotateAgentKeyRequest } },
@@ -144,7 +145,7 @@ const listKeys = createRoute({
   summary: "List the signed-in human's keys, optionally in one workspace",
   description:
     "Keys are listed without their secrets. An owner also has a separate, workspace-scoped view of every key in their workspace, including keys issued by other humans.",
-  request: { query: z.object({ workspaceId: z.string().min(1).optional() }) },
+  request: { query: ListAgentKeysQuery },
   responses: {
     200: {
       description: "The keys",
@@ -161,7 +162,7 @@ const revokeKey = createRoute({
   summary: "Revoke one of the human's own keys",
   description:
     "Revocation takes effect on the next request, including for a Never key. The secret is neither required nor returned.",
-  request: { params: keyParams },
+  request: { params: AgentKeyParams },
   responses: {
     204: { description: "The key was revoked; repeating the call writes no second event" },
     400: problem("The key id is invalid"),
@@ -170,19 +171,13 @@ const revokeKey = createRoute({
   },
 });
 
-const workspaceParams = z.object({ workspaceId: z.string().min(1).max(200) });
-const workspaceKeyParams = z.object({
-  workspaceId: z.string().min(1).max(200),
-  keyId: z.string().min(1).max(200),
-});
-
 const workspaceKeys = createRoute({
   method: "get",
   path: "/api/workspaces/{workspaceId}/agent-keys",
   summary: "List every key scoped to a workspace (owner only)",
   description:
     "A workspace owner sees all keys scoped to the workspace, whoever issued them, without any secret. Keys in other workspaces are never included.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     200: {
       description: "The workspace's keys",
@@ -200,7 +195,7 @@ const ownerRevokeKey = createRoute({
   summary: "Revoke any key scoped to a workspace (owner only)",
   description:
     "A workspace owner can revoke any key scoped to that workspace without seeing its secret. The workspace is part of the key lookup, so a key in another workspace cannot be affected. A non-owner answers 403.",
-  request: { params: workspaceKeyParams },
+  request: { params: WorkspaceKeyParams },
   responses: {
     204: { description: "The key was revoked; repeating the call writes no second event" },
     400: problem("The workspace or key id is invalid"),

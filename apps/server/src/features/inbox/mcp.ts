@@ -1,6 +1,6 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import type { AgentIdentity } from "@orrery/contract";
 import { questionTools } from "@orrery/contract";
+import type { ToolRegistrar } from "../../platform/feature.ts";
 import {
   assertDispatchToolAllowed,
   isAgentError,
@@ -40,45 +40,37 @@ export function createInboxMcp(service: InboxService, authenticate: AgentAuthent
     if (!(tool.name in strategies)) throw new Error(`no strategy for MCP tool ${tool.name}`);
   }
 
-  return (server: McpServer, request: Request): void => {
+  return (tools: ToolRegistrar, request: Request): void => {
     for (const tool of questionTools) {
       const strategy = strategies[tool.name];
       if (strategy === undefined) continue;
-      server.registerTool(
-        tool.name,
-        {
-          description: tool.description,
-          inputSchema: tool.input,
-          outputSchema: tool.output,
-        },
-        async (rawArgs) => {
-          try {
-            const identity = await authenticate(request);
-            if (identity === null) throw new InboxError("not_signed_in");
-            const parsed = tool.input.parse(rawArgs);
-            assertDispatchToolAllowed(identity, tool.name, parsed);
-            const result = await strategy(identity, parsed);
+      tools.registerTool(tool, async (rawArgs) => {
+        try {
+          const identity = await authenticate(request);
+          if (identity === null) throw new InboxError("not_signed_in");
+          const parsed = tool.input.parse(rawArgs);
+          assertDispatchToolAllowed(identity, tool.name, parsed);
+          const result = await strategy(identity, parsed);
+          return {
+            content: [{ type: "text" as const, text: JSON.stringify(result) }],
+            structuredContent: result,
+          };
+        } catch (error) {
+          if (isAgentError(error) || error instanceof InboxError) {
             return {
-              content: [{ type: "text" as const, text: JSON.stringify(result) }],
-              structuredContent: result,
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify({ code: error.kind, message: error.message }),
+                },
+              ],
+              structuredContent: { code: error.kind, message: error.message },
+              isError: true,
             };
-          } catch (error) {
-            if (isAgentError(error) || error instanceof InboxError) {
-              return {
-                content: [
-                  {
-                    type: "text" as const,
-                    text: JSON.stringify({ code: error.kind, message: error.message }),
-                  },
-                ],
-                structuredContent: { code: error.kind, message: error.message },
-                isError: true,
-              };
-            }
-            throw error;
           }
-        },
-      );
+          throw error;
+        }
+      });
     }
   };
 }

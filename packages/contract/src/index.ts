@@ -13,6 +13,7 @@ export * from "./mentions.ts";
 export * from "./my-work.ts";
 export * from "./notifications.ts";
 export * from "./ownership.ts";
+export * from "./params.ts";
 export * from "./projects.ts";
 export * from "./questions.ts";
 export * from "./recovery.ts";

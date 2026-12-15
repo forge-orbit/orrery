@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { CallToolResult } from "@modelcontextprotocol/server";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type { HarnessCatalog } from "@orrery/contract";
 import {
@@ -35,6 +35,7 @@ import {
 } from "../../db/schema.ts";
 import { loadConfig } from "../../platform/config.ts";
 import { createDb, type Database } from "../../platform/db.ts";
+import type { ToolRegistrar } from "../../platform/feature.ts";
 import { createApp } from "../../platform/http.ts";
 import { createLogger } from "../../platform/log.ts";
 import { migrate } from "../../platform/migrate.ts";
@@ -250,21 +251,18 @@ async function acceptedFixture() {
   };
 }
 
-type ToolResult = { structuredContent?: unknown; isError?: boolean };
+type ToolResult = CallToolResult;
 async function mcpTools(token: string) {
   const handlers = new Map<string, (args: unknown) => Promise<ToolResult>>();
-  // The MCP SDK's registerTool signature is the only seam we need to observe.
-  const server = {
-    registerTool(name: string, _config: unknown, handler: (args: unknown) => Promise<ToolResult>) {
-      handlers.set(name, handler);
+  const tools: ToolRegistrar = {
+    registerTool(tool, handler) {
+      handlers.set(tool.name, handler);
     },
   };
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- MCP SDK seam
-  const toolServer = server as unknown as McpServer;
   const bearerRequest = new Request(`${PUBLIC_URL}/mcp`, {
     headers: { authorization: `Bearer ${token}` },
   });
-  for (const feature of features) feature.registerTools?.(toolServer, bearerRequest);
+  for (const feature of features) feature.registerTools?.(tools, bearerRequest);
   return handlers;
 }
 

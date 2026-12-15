@@ -5,7 +5,6 @@ import { Divider } from "@astryxdesign/core/Divider";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
-import { Link as AstryxLink } from "@astryxdesign/core/Link";
 import { Layout, LayoutPanel } from "@astryxdesign/core/Layout";
 import { MultiSelector } from "@astryxdesign/core/MultiSelector";
 import { Selector } from "@astryxdesign/core/Selector";
@@ -163,12 +162,18 @@ function NewIssuePage() {
         attachments: [],
       });
       if (createMore) {
-        // The toast renders in a portal outside the router context, so use a plain link.
         toast({
-          body: (
-            <AstryxLink data-new-issue-created-link="" href={`/issues/${created.id}`}>
-              Created {created.identifier}
-            </AstryxLink>
+          body: `Created ${created.identifier}.`,
+          endContent: (
+            <Button
+              data-new-issue-created-link=""
+              size="sm"
+              variant="ghost"
+              label={`View ${created.identifier}`}
+              onClick={() =>
+                void navigate({ to: "/issues/$issueId", params: { issueId: created.id } })
+              }
+            />
           ),
         });
         setTitle("");
