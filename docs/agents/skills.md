@@ -7,7 +7,12 @@ Project-local skills live in `.agents/skills/` and are committed to this reposit
 | Skill | Purpose | When to run |
 | --- | --- | --- |
 | `verify-orrery` | Boots an isolated Orrery (Hono + React + Postgres + Mailpit) and proves user flows end-to-end. | Before merging user-facing API, web, MCP, or mail changes. |
-| `formal-verify-orrery` | Exhaustively model-checks server concurrency, lifecycle, and access-boundary invariants (`M1`–`M9`). | Before merging changes to `apps/server/src/features/*/service.ts` or ownership migrations (`0007`–`0008`, `0012`). |
+| `formal-verify-orrery` | Exhaustively model-checks server concurrency, lifecycle, and access-boundary invariants (`M1`–`M51`, including `M50` runner target discovery and `M51` workspace hard deletion), and keeps the source-guard verifier aligned with the Spock models in `spec/`. | Before merging changes to `apps/server/src/features/*/service.ts`, ownership/trash migrations, or `spec/*.spock`; run `python3 .agents/skills/formal-verify-orrery/scripts/verify.py` and `pnpm spock`. |
+
+## Formal verification
+
+- **Spock models (`spec/`):** Executable state-machine and concurrency models live in `spec/*.spock`. Run them all with `pnpm spock` (also checked in `pnpm check` via `spock fmt --check spec/ && spock spec/ --quiet`) and format with `pnpm spock:fmt`. Update the relevant `.spock` spec and its `vitest-spock` trace test whenever a modeled protocol or state machine changes.
+- **Source-guard verifier:** `formal-verify-orrery` runs `python3 .agents/skills/formal-verify-orrery/scripts/verify.py` against `M1`–`M51` and records the sync commit and coverage in its `SKILL.md`.
 
 ## Recommended global skill packs
 

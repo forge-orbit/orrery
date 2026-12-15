@@ -1,4 +1,4 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
   DeclineInvitationRequest,
@@ -8,6 +8,7 @@ import {
   InvitationSummary,
   InviteInstallationRequest,
   SessionResponse,
+  InvitationParams,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -45,8 +46,6 @@ const inviteInstallation = createRoute({
   },
 });
 
-const invitationParams = z.object({ invitationId: z.string().min(1).max(200) });
-
 const listInstallationInvitations = createRoute({
   method: "get",
   path: "/api/invitations/installation",
@@ -69,7 +68,7 @@ const resendInstallationInvitation = createRoute({
   summary: "Resend an installation invitation",
   description:
     "System administrators only. Rotates the link: a still-live pending invitation becomes revoked at replacement time, one past its deadline becomes expired at the deadline it passed, and a new pending invitation with a fresh seven-day deadline keeps the history. The previous link stops working. A delivery failure is recorded on the new invitation and answered as a delivery Problem; the invitation's lifecycle stays pending. Answers 409 invitation_not_pending when the invitation is accepted, declined, or revoked; invitation_pending when a concurrent invitation already owns the address; smtp_unconfigured when SMTP is missing; and smtp_password_unreadable when the stored password cannot be read. Answers 502 smtp_unreachable, smtp_auth_failed, smtp_tls_failed, or smtp_send_failed when the relay refuses the message.",
-  request: { params: invitationParams },
+  request: { params: InvitationParams },
   responses: {
     200: {
       description: "The new pending invitation, with its delivery recorded",
@@ -92,7 +91,7 @@ const revokeInstallationInvitation = createRoute({
   summary: "Revoke an installation invitation",
   description:
     "System administrators only. Only a pending, unexpired invitation is revoked; the link stops working and the row keeps its history and revocation timestamp.",
-  request: { params: invitationParams },
+  request: { params: InvitationParams },
   responses: {
     200: {
       description: "The revoked invitation",

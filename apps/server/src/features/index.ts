@@ -20,7 +20,7 @@ import { createDeactivationFeature, deactivationRoutes } from "./deactivation/in
 import type { AgentAuthenticator } from "./agents/index.ts";
 import type { IssueSessionGate, WorkSessionGate } from "./projects/index.ts";
 import { createHistoryFeature, historyRoutes } from "./history/index.ts";
-import { createInboxFeature, inboxRoutes } from "./inbox/index.ts";
+import { createInboxFeature, inboxRoutes, type InboxFeature } from "./inbox/index.ts";
 import { createInvitationsFeature, invitationsRoutes } from "./invitations/index.ts";
 import { createMyWorkFeature, myWorkRoutes } from "./my-work/index.ts";
 import {
@@ -377,6 +377,11 @@ export function createFeatures(
     }),
     runners,
   ];
+}
+
+/** Narrow the feature registry in tests when a feature needs its typed seam. */
+export function findInboxFeature(features: readonly Feature[]): InboxFeature | undefined {
+  return features.find((feature): feature is InboxFeature => feature.name === "inbox");
 }
 
 export const routes = [

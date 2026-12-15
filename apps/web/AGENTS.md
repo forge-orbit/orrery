@@ -1,7 +1,22 @@
 # AGENTS
 
+<!-- intent-skills:start -->
+## Web router skill loading
+
+The repository installs only `@tanstack/*` web router skills through Intent, so this step applies
+to web routing work under `apps/web/`. If Intent is unavailable, report the missing dependency
+instead of downloading a replacement.
+Before editing web router files for a substantial task:
+- Run `pnpm exec intent list` from the workspace root to see available local skills.
+- If a listed skill matches the task, run `pnpm exec intent load <package>#<skill>` before changing files.
+- Use the loaded `SKILL.md` guidance while making the change.
+- Multiple matches: prefer the most specific local skill for the package or concern you are changing;
+  load additional skills only when the task spans multiple concerns.
+<!-- intent-skills:end -->
+
 Read the [Orrery web UI design](../../docs/design/web-ui.md) before changing web layouts or
-colors. Run Astryx commands from the repository root with `pnpm astryx <cmd>`.
+colors. Run Astryx commands from the repository root with `pnpm astryx <cmd>` (the root script
+filters to `@orrery/web`; `pnpm exec astryx` fails from the repository root).
 
 Use the component reference that ships with the pinned CLI. Preserve native form constraints
 and route behavior when adopting Astryx controls. Edit `src/themes/orrery/orreryTheme.ts` to
@@ -20,7 +35,7 @@ change theme tokens and rebuild the generated theme.
 
 <!-- ASTRYX:START -->
 Astryx v0.7.16 · 174 components
-CLI: run every command as `pnpm exec astryx <cmd>` (shown below as `astryx ...`).
+CLI: run every command as `pnpm astryx <cmd>` (shown below as `astryx ...`).
 
 SETUP (once, in app entry e.g. main.tsx) — without these, components render unstyled:
   import "@astryxdesign/core/reset.css";

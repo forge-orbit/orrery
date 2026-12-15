@@ -79,6 +79,7 @@ import {
   SessionStatus,
 } from "../features/work-sessions/index.ts";
 import { workspaceMembersQuery, workspaceQuery } from "../features/workspaces/index.ts";
+import { ActorAvatar } from "../lib/actor.tsx";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { TextField } from "../lib/fields.tsx";
 import { AgentAvatar } from "../lib/harness.tsx";
@@ -186,13 +187,6 @@ function describeActivity(activity: ProjectActivity): string {
     default:
       return activity.summary;
   }
-}
-
-function ActorAvatar({ actor }: { actor: Actor }) {
-  if (actor.agentId != null) return <AgentAvatar name={actor.displayName} size={16} />;
-  return (
-    <HumanAvatar name={actor.displayName} avatarUrl={actor.avatarUrl} size="xsm" tooltip={false} />
-  );
 }
 
 function ActorLabel({ actor }: { actor: Actor }) {
