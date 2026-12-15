@@ -40,6 +40,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DbTransaction } from "../../platform/db.ts";
 import { errorNameAndCode, uniqueConstraintName } from "../../platform/errors.ts";
 import type { Logger } from "../../platform/log.ts";
+import { lockRows } from "../../platform/locks.ts";
 import { tokenHash } from "../../platform/tokens.ts";
 import { toSessionResponse, type SessionAccount } from "../accounts/index.ts";
 import { canResendInvitation, supersedeTargetForPending } from "../invitations/index.ts";
@@ -781,16 +782,20 @@ async function redeemWorkspaceInvitation(tx: DbTransaction, token: string) {
 
   const workspace = await lockWorkspaceForMutation(tx, located.workspaceId, "invitation_invalid");
 
-  const [locked] = await tx
-    .select({ id: workspaceInvitations.id })
-    .from(workspaceInvitations)
-    .where(
-      and(
-        eq(workspaceInvitations.tokenHash, tokenHash(token)),
-        eq(workspaceInvitations.workspaceId, located.workspaceId),
+  const [locked] = await lockRows(
+    tx,
+    tx
+      .select({ id: workspaceInvitations.id })
+      .from(workspaceInvitations)
+      .where(
+        and(
+          eq(workspaceInvitations.tokenHash, tokenHash(token)),
+          eq(workspaceInvitations.workspaceId, located.workspaceId),
+        ),
       ),
-    )
-    .for("update");
+    workspaceInvitations,
+    { strength: "update" },
+  );
   if (locked === undefined) throw new WorkspacesError("invitation_invalid");
 
   const [invitation] = await tx
@@ -887,12 +892,15 @@ async function releaseWorkspaceStoredObjects(
   ].toSorted();
   if (releasedObjectIds.length === 0) return 0;
 
-  await tx
-    .select({ id: storedObjects.id })
-    .from(storedObjects)
-    .where(inArray(storedObjects.id, releasedObjectIds))
-    .orderBy(storedObjects.id)
-    .for("update");
+  await lockRows(
+    tx,
+    tx
+      .select({ id: storedObjects.id })
+      .from(storedObjects)
+      .where(inArray(storedObjects.id, releasedObjectIds)),
+    storedObjects,
+    { strength: "update" },
+  );
   await tx
     .update(storedObjects)
     .set({ status: "deleted", deletedAt: sql`statement_timestamp()` })
@@ -1185,17 +1193,21 @@ export function createWorkspacesService({
           .limit(1);
         if (activeActor === undefined) throw new WorkspacesError("not_signed_in");
 
-        const [workspace] = await tx
-          .select({
-            id: workspaces.id,
-            kind: workspaces.kind,
-            name: workspaces.name,
-            personalOwnerHumanId: workspaces.personalOwnerHumanId,
-          })
-          .from(workspaces)
-          .where(eq(workspaces.id, workspaceId))
-          .limit(1)
-          .for("update");
+        const [workspace] = await lockRows(
+          tx,
+          tx
+            .select({
+              id: workspaces.id,
+              kind: workspaces.kind,
+              name: workspaces.name,
+              personalOwnerHumanId: workspaces.personalOwnerHumanId,
+            })
+            .from(workspaces)
+            .where(eq(workspaces.id, workspaceId))
+            .limit(1),
+          workspaces,
+          { strength: "update" },
+        );
         if (workspace === undefined) throw new WorkspacesError("workspace_not_found");
         if (workspace.kind === WorkspaceKind.enum.personal) {
           if (workspace.personalOwnerHumanId !== actor.humanId) {
@@ -1441,21 +1453,25 @@ export function createWorkspacesService({
 
           await requireVerifiedInviter(tx, actor.humanId);
 
-          const [row] = await tx
-            .select({
-              id: workspaceInvitations.id,
-              email: workspaceInvitations.email,
-              status: workspaceInvitations.status,
-              live: sql<boolean>`${workspaceInvitations.expiresAt} > statement_timestamp()`,
-            })
-            .from(workspaceInvitations)
-            .where(
-              and(
-                eq(workspaceInvitations.workspaceId, workspaceId),
-                eq(workspaceInvitations.id, invitationId),
+          const [row] = await lockRows(
+            tx,
+            tx
+              .select({
+                id: workspaceInvitations.id,
+                email: workspaceInvitations.email,
+                status: workspaceInvitations.status,
+                live: sql<boolean>`${workspaceInvitations.expiresAt} > statement_timestamp()`,
+              })
+              .from(workspaceInvitations)
+              .where(
+                and(
+                  eq(workspaceInvitations.workspaceId, workspaceId),
+                  eq(workspaceInvitations.id, invitationId),
+                ),
               ),
-            )
-            .for("update");
+            workspaceInvitations,
+            { strength: "update" },
+          );
           if (row === undefined) throw new WorkspacesError("invitation_not_found");
           if (!canResendInvitation(row.status)) {
             throw new WorkspacesError("invitation_not_pending");
@@ -1564,20 +1580,24 @@ export function createWorkspacesService({
         await lockWorkspaceForMutation(tx, workspaceId);
         const inviter = await requireInviter(tx, workspaceId, actor.humanId);
 
-        const [row] = await tx
-          .select({
-            id: workspaceInvitations.id,
-            status: workspaceInvitations.status,
-            invitedByHumanId: workspaceInvitations.invitedByHumanId,
-          })
-          .from(workspaceInvitations)
-          .where(
-            and(
-              eq(workspaceInvitations.workspaceId, workspaceId),
-              eq(workspaceInvitations.id, invitationId),
+        const [row] = await lockRows(
+          tx,
+          tx
+            .select({
+              id: workspaceInvitations.id,
+              status: workspaceInvitations.status,
+              invitedByHumanId: workspaceInvitations.invitedByHumanId,
+            })
+            .from(workspaceInvitations)
+            .where(
+              and(
+                eq(workspaceInvitations.workspaceId, workspaceId),
+                eq(workspaceInvitations.id, invitationId),
+              ),
             ),
-          )
-          .for("update");
+          workspaceInvitations,
+          { strength: "update" },
+        );
         if (row === undefined) throw new WorkspacesError("invitation_not_found");
         if (row.status !== InvitationStatus.enum.pending) {
           throw new WorkspacesError("invitation_not_pending");
@@ -2071,12 +2091,16 @@ export function createWorkspacesService({
           .limit(1);
         if (activeActor === undefined) throw new WorkspacesError("not_signed_in");
 
-        const [workspace] = await tx
-          .select({ id: workspaces.id, kind: workspaces.kind })
-          .from(workspaces)
-          .where(eq(workspaces.id, workspaceId))
-          .limit(1)
-          .for("update");
+        const [workspace] = await lockRows(
+          tx,
+          tx
+            .select({ id: workspaces.id, kind: workspaces.kind })
+            .from(workspaces)
+            .where(eq(workspaces.id, workspaceId))
+            .limit(1),
+          workspaces,
+          { strength: "update" },
+        );
         if (workspace === undefined || workspace.kind !== WorkspaceKind.enum.shared) {
           throw new WorkspacesError("workspace_not_found");
         }
@@ -2092,24 +2116,30 @@ export function createWorkspacesService({
         // Lock workspace_memberships BEFORE projects/issues so DELETE cannot
         // AB-BA deadlock with claimWorkSession/renew/requestStop (which lock
         // workspace_memberships FOR KEY SHARE before projects/issues).
-        await tx
-          .select({ id: workspaceMemberships.id })
-          .from(workspaceMemberships)
-          .where(eq(workspaceMemberships.workspaceId, workspaceId))
-          .orderBy(workspaceMemberships.id)
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: workspaceMemberships.id })
+            .from(workspaceMemberships)
+            .where(eq(workspaceMemberships.workspaceId, workspaceId)),
+          workspaceMemberships,
+          { strength: "update" },
+        );
 
         await requireOwner(tx, workspaceId, actor.humanId);
 
         // Lock webhooks BEFORE projects so DELETE cannot AB-BA deadlock with
         // webhooks.update (which locks webhooks FOR UPDATE before inserting
         // webhook_projects and taking FOR KEY SHARE on projects).
-        const workspaceWebhookRows = await tx
-          .select({ id: webhooks.id })
-          .from(webhooks)
-          .where(eq(webhooks.workspaceId, workspaceId))
-          .orderBy(webhooks.id)
-          .for("update");
+        const workspaceWebhookRows = await lockRows(
+          tx,
+          tx
+            .select({ id: webhooks.id })
+            .from(webhooks)
+            .where(eq(webhooks.workspaceId, workspaceId)),
+          webhooks,
+          { strength: "update" },
+        );
         const workspaceWebhookIds = workspaceWebhookRows.map((row) => row.id);
 
         // Lock projects BEFORE project_transfer_authorizations so DELETE cannot
@@ -2117,24 +2147,30 @@ export function createWorkspacesService({
         // lock_workspace_ownership_writes and locks projects before deleting
         // project_transfer_authorizations). Concurrent transfers/deleteProject
         // are already serialized by lock_workspace_ownership_writes above.
-        const workspaceProjects = await tx
-          .select({ id: projects.id })
-          .from(projects)
-          .where(eq(projects.workspaceId, workspaceId))
-          .orderBy(projects.id)
-          .for("update");
+        const workspaceProjects = await lockRows(
+          tx,
+          tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(eq(projects.workspaceId, workspaceId)),
+          projects,
+          { strength: "update" },
+        );
         const workspaceProjectIds = workspaceProjects.map((row) => row.id);
 
         const transferCondition = or(
           eq(projectTransferAuthorizations.sourceWorkspaceId, workspaceId),
           eq(projectTransferAuthorizations.destinationWorkspaceId, workspaceId),
         );
-        await tx
-          .select({ id: projectTransferAuthorizations.id })
-          .from(projectTransferAuthorizations)
-          .where(transferCondition)
-          .orderBy(projectTransferAuthorizations.id)
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: projectTransferAuthorizations.id })
+            .from(projectTransferAuthorizations)
+            .where(transferCondition),
+          projectTransferAuthorizations,
+          { strength: "update" },
+        );
 
         const workspaceIssueRows =
           workspaceProjectIds.length === 0
@@ -2156,24 +2192,27 @@ export function createWorkspacesService({
           ...new Set([...workspaceIssueIds, ...externalSessionIssueRows.map((row) => row.id)]),
         ].toSorted();
         if (allIssueIdsToLock.length > 0) {
-          await tx
-            .select({ id: issues.id })
-            .from(issues)
-            .where(inArray(issues.id, allIssueIdsToLock))
-            .orderBy(issues.id)
-            .for("update");
+          await lockRows(
+            tx,
+            tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, allIssueIdsToLock)),
+            issues,
+            { strength: "update" },
+          );
         }
 
         // Lock knowledge_entries BEFORE attachments so DELETE cannot AB-BA
         // deadlock with purgeExpiredTrash/updateKnowledge (which lock
         // knowledge_entries before attachments).
         if (workspaceProjectIds.length > 0) {
-          await tx
-            .select({ id: knowledgeEntries.id })
-            .from(knowledgeEntries)
-            .where(inArray(knowledgeEntries.projectId, workspaceProjectIds))
-            .orderBy(knowledgeEntries.id)
-            .for("update");
+          await lockRows(
+            tx,
+            tx
+              .select({ id: knowledgeEntries.id })
+              .from(knowledgeEntries)
+              .where(inArray(knowledgeEntries.projectId, workspaceProjectIds)),
+            knowledgeEntries,
+            { strength: "update" },
+          );
         }
 
         const runnerCondition =
@@ -2183,12 +2222,12 @@ export function createWorkspacesService({
                 inArray(runners.projectId, workspaceProjectIds),
               )
             : eq(runners.workspaceId, workspaceId);
-        await tx
-          .select({ id: runners.id })
-          .from(runners)
-          .where(runnerCondition)
-          .orderBy(runners.id)
-          .for("update");
+        await lockRows(
+          tx,
+          tx.select({ id: runners.id }).from(runners).where(runnerCondition),
+          runners,
+          { strength: "update" },
+        );
 
         const dispatchCondition =
           workspaceProjectIds.length > 0
@@ -2197,16 +2236,19 @@ export function createWorkspacesService({
                 inArray(runnerDispatches.projectId, workspaceProjectIds),
               )
             : eq(runnerDispatches.workspaceId, workspaceId);
-        const lockedDispatches = await tx
-          .select({
-            id: runnerDispatches.id,
-            state: runnerDispatches.state,
-            endedAt: runnerDispatches.endedAt,
-          })
-          .from(runnerDispatches)
-          .where(dispatchCondition)
-          .orderBy(runnerDispatches.id)
-          .for("update");
+        const lockedDispatches = await lockRows(
+          tx,
+          tx
+            .select({
+              id: runnerDispatches.id,
+              state: runnerDispatches.state,
+              endedAt: runnerDispatches.endedAt,
+            })
+            .from(runnerDispatches)
+            .where(dispatchCondition),
+          runnerDispatches,
+          { strength: "update" },
+        );
 
         const sessionCondition =
           workspaceIssueIds.length > 0
@@ -2215,16 +2257,19 @@ export function createWorkspacesService({
                 inArray(workSessions.issueId, workspaceIssueIds),
               )
             : eq(workSessions.workspaceId, workspaceId);
-        const lockedSessions = await tx
-          .select({
-            id: workSessions.id,
-            streamObjectId: workSessions.streamObjectId,
-            isLive: sql<boolean>`${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
-          })
-          .from(workSessions)
-          .where(sessionCondition)
-          .orderBy(workSessions.id)
-          .for("update");
+        const lockedSessions = await lockRows(
+          tx,
+          tx
+            .select({
+              id: workSessions.id,
+              streamObjectId: workSessions.streamObjectId,
+              isLive: sql<boolean>`${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
+            })
+            .from(workSessions)
+            .where(sessionCondition),
+          workSessions,
+          { strength: "update" },
+        );
 
         const hasActiveDispatch = lockedDispatches.some(
           (row) =>
@@ -2248,12 +2293,15 @@ export function createWorkspacesService({
         const lockedAttachments =
           workspaceProjectIds.length === 0
             ? []
-            : await tx
-                .select({ id: attachments.id, objectId: attachments.objectId })
-                .from(attachments)
-                .where(inArray(attachments.projectId, workspaceProjectIds))
-                .orderBy(attachments.id)
-                .for("update");
+            : await lockRows(
+                tx,
+                tx
+                  .select({ id: attachments.id, objectId: attachments.objectId })
+                  .from(attachments)
+                  .where(inArray(attachments.projectId, workspaceProjectIds)),
+                attachments,
+                { strength: "update" },
+              );
         const attachmentObjectIds = [...new Set(lockedAttachments.map((row) => row.objectId))];
 
         const workspaceRunRows = await tx

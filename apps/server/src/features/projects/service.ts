@@ -48,6 +48,7 @@ import { alias } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DbTransaction } from "../../platform/db.ts";
 import { uniqueConstraintName } from "../../platform/errors.ts";
+import { lockRows, sortedLockIds } from "../../platform/locks.ts";
 import {
   agentApiKeyProjects,
   agentApiKeys,
@@ -1368,12 +1369,15 @@ async function lockSubtaskWrite(
   parentIssueId: string,
 ) {
   await lockProjectForMutation(tx, projectId);
-  await tx
-    .select({ id: issues.id })
-    .from(issues)
-    .where(inArray(issues.id, [issueId, parentIssueId].toSorted()))
-    .orderBy(issues.id)
-    .for("update");
+  await lockRows(
+    tx,
+    tx
+      .select({ id: issues.id })
+      .from(issues)
+      .where(inArray(issues.id, sortedLockIds([issueId, parentIssueId]))),
+    issues,
+    { strength: "update" },
+  );
 }
 
 async function validateParent(
@@ -1416,40 +1420,52 @@ async function validateAssignee(
     .limit(1);
   if (workspace === undefined) throw new ProjectsError("assignee_not_found");
 
-  const [human] = await tx
-    .select({ id: humans.id, email: humans.email, avatarObjectId: humans.avatarObjectId })
-    .from(humans)
-    .where(and(eq(humans.id, assigneeHumanId), isNull(humans.deactivatedAt)))
-    .limit(1)
-    .for("key share");
+  const [human] = await lockRows(
+    tx,
+    tx
+      .select({ id: humans.id, email: humans.email, avatarObjectId: humans.avatarObjectId })
+      .from(humans)
+      .where(and(eq(humans.id, assigneeHumanId), isNull(humans.deactivatedAt)))
+      .limit(1),
+    humans,
+    { strength: "key share" },
+  );
   if (human === undefined) throw new ProjectsError("assignee_not_found");
 
   if (workspace.personalOwnerHumanId !== human.id) {
-    const [membership] = await tx
-      .select({ id: workspaceMemberships.id, isOwner: workspaceMemberships.isOwner })
-      .from(workspaceMemberships)
-      .where(
-        and(
-          eq(workspaceMemberships.workspaceId, workspaceId),
-          eq(workspaceMemberships.humanId, human.id),
-          isNull(workspaceMemberships.suspendedAt),
-        ),
-      )
-      .limit(1)
-      .for("key share");
-    if (membership === undefined) throw new ProjectsError("assignee_not_found");
-    if (workspace.kind === WorkspaceKind.enum.shared && !membership.isOwner) {
-      const [grant] = await tx
-        .select({ id: projectAccessGrants.id })
-        .from(projectAccessGrants)
+    const [membership] = await lockRows(
+      tx,
+      tx
+        .select({ id: workspaceMemberships.id, isOwner: workspaceMemberships.isOwner })
+        .from(workspaceMemberships)
         .where(
           and(
-            eq(projectAccessGrants.projectId, projectId),
-            eq(projectAccessGrants.humanId, human.id),
+            eq(workspaceMemberships.workspaceId, workspaceId),
+            eq(workspaceMemberships.humanId, human.id),
+            isNull(workspaceMemberships.suspendedAt),
           ),
         )
-        .limit(1)
-        .for("key share");
+        .limit(1),
+      workspaceMemberships,
+      { strength: "key share" },
+    );
+    if (membership === undefined) throw new ProjectsError("assignee_not_found");
+    if (workspace.kind === WorkspaceKind.enum.shared && !membership.isOwner) {
+      const [grant] = await lockRows(
+        tx,
+        tx
+          .select({ id: projectAccessGrants.id })
+          .from(projectAccessGrants)
+          .where(
+            and(
+              eq(projectAccessGrants.projectId, projectId),
+              eq(projectAccessGrants.humanId, human.id),
+            ),
+          )
+          .limit(1),
+        projectAccessGrants,
+        { strength: "key share" },
+      );
       if (grant === undefined) throw new ProjectsError("assignee_not_found");
     }
   }
@@ -1770,15 +1786,21 @@ async function lockWorkspaceOwnershipWrites(tx: DbTransaction) {
 }
 
 async function lockProjectForMutation(tx: DbTransaction, projectId: string) {
-  await tx
-    .select({ id: projects.id })
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .for("update");
+  await lockRows(
+    tx,
+    tx.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)),
+    projects,
+    { strength: "update" },
+  );
 }
 
 async function lockIssueForMutation(tx: DbTransaction, issueId: string) {
-  await tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)).for("update");
+  await lockRows(
+    tx,
+    tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)),
+    issues,
+    { strength: "update" },
+  );
 }
 
 const grantColumns = {
@@ -1841,13 +1863,13 @@ async function freezeDueQuestions(
   evaluateQuestionDeadline: ProjectsDeps["evaluateQuestionDeadline"],
 ): Promise<void> {
   if (evaluateQuestionDeadline === undefined || issueIds.length === 0) return;
-  const ids = [...new Set(issueIds)].toSorted();
-  await tx
-    .select({ id: issues.id })
-    .from(issues)
-    .where(inArray(issues.id, ids))
-    .orderBy(issues.id)
-    .for("update");
+  const ids = sortedLockIds(issueIds);
+  await lockRows(
+    tx,
+    tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, ids)),
+    issues,
+    { strength: "update" },
+  );
   for (const id of ids) await evaluateQuestionDeadline(tx, id);
 }
 
@@ -2206,21 +2228,25 @@ export function createProjectsService({
     async deleteProject(actorArg, projectId) {
       const actor = requireProjectHuman(actorArg);
       await db.transaction(async (tx) => {
-        // Lock workspace ownership writes BEFORE project_transfer_authorizations
-        // and projects, matching transfers.accept to prevent AB-BA deadlocks.
+        // Lock workspace ownership writes first, then the project before its
+        // transfer authorizations to match the global projects ->
+        // project_transfer_authorizations order used by purgeExpiredTrash.
         await lockWorkspaceOwnershipWrites(tx);
-        await tx
-          .select({ id: projectTransferAuthorizations.id })
-          .from(projectTransferAuthorizations)
-          .where(
-            and(
-              eq(projectTransferAuthorizations.projectId, projectId),
-              eq(projectTransferAuthorizations.status, "pending"),
-            ),
-          )
-          .orderBy(projectTransferAuthorizations.id)
-          .for("update");
         await lockProjectForMutation(tx, projectId);
+        await lockRows(
+          tx,
+          tx
+            .select({ id: projectTransferAuthorizations.id })
+            .from(projectTransferAuthorizations)
+            .where(
+              and(
+                eq(projectTransferAuthorizations.projectId, projectId),
+                eq(projectTransferAuthorizations.status, "pending"),
+              ),
+            ),
+          projectTransferAuthorizations,
+          { strength: "update" },
+        );
         const [project] = await tx
           .select({
             id: projects.id,
@@ -3015,12 +3041,12 @@ export function createProjectsService({
       if (actor.kind !== "human") throw new ProjectsError("agents_cannot_delete_issues");
       return db.transaction(async (tx) => {
         await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
-        await tx
-          .select({ id: issues.id })
-          .from(issues)
-          .where(eq(issues.id, issueId))
-          .limit(1)
-          .for("update");
+        await lockRows(
+          tx,
+          tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)).limit(1),
+          issues,
+          { strength: "update" },
+        );
 
         if (await issueSessionGate(tx, issueId)) {
           throw new ProjectsError("issue_active_session_exists");
@@ -3054,12 +3080,12 @@ export function createProjectsService({
       if (actor.kind !== "human") throw new ProjectsError("insufficient_project_access");
       return db.transaction(async (tx) => {
         await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.manage, true);
-        await tx
-          .select({ id: issues.id })
-          .from(issues)
-          .where(eq(issues.id, issueId))
-          .limit(1)
-          .for("update");
+        await lockRows(
+          tx,
+          tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)).limit(1),
+          issues,
+          { strength: "update" },
+        );
         const current = await requireIssue(
           tx,
           issueId,
@@ -3116,57 +3142,66 @@ export function createProjectsService({
 
     async purgeExpiredTrash() {
       return db.transaction(async (tx) => {
-        const expiredProjects = await tx
-          .select({
-            id: projects.id,
-            deletedAt: projects.deletedAt,
-            deletedByHumanId: projects.deletedByHumanId,
-          })
-          .from(projects)
-          .where(
-            and(
-              isNotNull(projects.deletedAt),
-              isNull(projects.purgedAt),
-              sql`${projects.deletedAt} <= ${THIRTY_DAYS_AGO}`,
+        const expiredProjects = await lockRows(
+          tx,
+          tx
+            .select({
+              id: projects.id,
+              deletedAt: projects.deletedAt,
+              deletedByHumanId: projects.deletedByHumanId,
+            })
+            .from(projects)
+            .where(
+              and(
+                isNotNull(projects.deletedAt),
+                isNull(projects.purgedAt),
+                sql`${projects.deletedAt} <= ${THIRTY_DAYS_AGO}`,
+              ),
             ),
-          )
-          .orderBy(projects.id)
-          .for("update", { skipLocked: true });
+          projects,
+          { strength: "update", skipLocked: true },
+        );
         const expiredProjectIds = expiredProjects.map((row) => row.id);
         const expiredIssueClause = and(
           isNotNull(issues.deletedAt),
           isNull(issues.purgedAt),
           sql`${issues.deletedAt} <= ${THIRTY_DAYS_AGO}`,
         );
-        const lockedIssues = await tx
-          .select({ id: issues.id, projectId: issues.projectId, purgedAt: issues.purgedAt })
-          .from(issues)
-          .where(
-            expiredProjectIds.length > 0
-              ? or(inArray(issues.projectId, expiredProjectIds), expiredIssueClause)
-              : expiredIssueClause,
-          )
-          .orderBy(issues.id)
-          .for("update", { skipLocked: true });
+        const lockedIssues = await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id, projectId: issues.projectId, purgedAt: issues.purgedAt })
+            .from(issues)
+            .where(
+              expiredProjectIds.length > 0
+                ? or(inArray(issues.projectId, expiredProjectIds), expiredIssueClause)
+                : expiredIssueClause,
+            ),
+          issues,
+          { strength: "update", skipLocked: true },
+        );
         const expiredKnowledgeClause = and(
           isNotNull(knowledgeEntries.deletedAt),
           isNull(knowledgeEntries.purgedAt),
           sql`${knowledgeEntries.deletedAt} <= ${THIRTY_DAYS_AGO}`,
         );
-        const lockedKnowledge = await tx
-          .select({
-            id: knowledgeEntries.id,
-            projectId: knowledgeEntries.projectId,
-            purgedAt: knowledgeEntries.purgedAt,
-          })
-          .from(knowledgeEntries)
-          .where(
-            expiredProjectIds.length > 0
-              ? or(inArray(knowledgeEntries.projectId, expiredProjectIds), expiredKnowledgeClause)
-              : expiredKnowledgeClause,
-          )
-          .orderBy(knowledgeEntries.id)
-          .for("update", { skipLocked: true });
+        const lockedKnowledge = await lockRows(
+          tx,
+          tx
+            .select({
+              id: knowledgeEntries.id,
+              projectId: knowledgeEntries.projectId,
+              purgedAt: knowledgeEntries.purgedAt,
+            })
+            .from(knowledgeEntries)
+            .where(
+              expiredProjectIds.length > 0
+                ? or(inArray(knowledgeEntries.projectId, expiredProjectIds), expiredKnowledgeClause)
+                : expiredKnowledgeClause,
+            ),
+          knowledgeEntries,
+          { strength: "update", skipLocked: true },
+        );
 
         if (expiredProjectIds.length > 0) {
           await tx
@@ -3282,18 +3317,21 @@ export function createProjectsService({
         }
         let releasedStreamObjectIds: string[] = [];
         if (expiredProjectIds.length > 0) {
-          const projectSessions = await tx
-            .select({ id: workSessions.id, streamObjectId: workSessions.streamObjectId })
-            .from(workSessions)
-            .innerJoin(issues, eq(issues.id, workSessions.issueId))
-            .where(
-              and(
-                inArray(issues.projectId, expiredProjectIds),
-                isNotNull(workSessions.streamObjectId),
+          const projectSessions = await lockRows(
+            tx,
+            tx
+              .select({ id: workSessions.id, streamObjectId: workSessions.streamObjectId })
+              .from(workSessions)
+              .innerJoin(issues, eq(issues.id, workSessions.issueId))
+              .where(
+                and(
+                  inArray(issues.projectId, expiredProjectIds),
+                  isNotNull(workSessions.streamObjectId),
+                ),
               ),
-            )
-            .orderBy(workSessions.id)
-            .for("update", { of: workSessions });
+            workSessions,
+            { strength: "update" },
+          );
           const sessionIds = projectSessions.map((session) => session.id);
           const streamObjectIds = [
             ...new Set(projectSessions.flatMap((session) => session.streamObjectId ?? [])),
@@ -3327,12 +3365,15 @@ export function createProjectsService({
           ...new Set([...releasedStreamObjectIds, ...releasedAttachmentObjectIds]),
         ].toSorted();
         if (releasedObjectIds.length > 0) {
-          await tx
-            .select({ id: storedObjects.id })
-            .from(storedObjects)
-            .where(inArray(storedObjects.id, releasedObjectIds))
-            .orderBy(storedObjects.id)
-            .for("update");
+          await lockRows(
+            tx,
+            tx
+              .select({ id: storedObjects.id })
+              .from(storedObjects)
+              .where(inArray(storedObjects.id, releasedObjectIds)),
+            storedObjects,
+            { strength: "update" },
+          );
           await tx
             .update(storedObjects)
             .set({ status: "deleted", deletedAt: sql`statement_timestamp()` })
@@ -3515,27 +3556,47 @@ export function createProjectsService({
     async createIssue(actorArg, projectId, input) {
       const actor = requireActor(actorArg);
       return db.transaction(async (tx) => {
-        // transfers.accept holds this row FOR UPDATE until it commits the new
-        // workspace, key and access grants. Lock first so the access check and
-        // every value derived from project cannot use a pre-transfer snapshot.
-        await lockProjectForMutation(tx, projectId);
-        const project = await requireProject(
+        // Authorize and lock assignee guards before the parent project row so
+        // the global order stays humans/memberships/grants -> projects -> issues.
+        let project = await requireProject(
           tx,
           projectId,
           actor,
           ProjectAccessLevel.enum.contribute,
         );
+        let resolvedAssignee =
+          input.assigneeHumanId === undefined || input.assigneeHumanId === null
+            ? null
+            : await validateAssignee(tx, project.workspaceId, projectId, input.assigneeHumanId);
+        // transfers.accept holds this row FOR UPDATE until it commits the new
+        // workspace, key and access grants. Lock first so every value derived
+        // from project cannot use a pre-transfer snapshot.
+        await lockProjectForMutation(tx, projectId);
+        const lockedProject = await requireProject(
+          tx,
+          projectId,
+          actor,
+          ProjectAccessLevel.enum.contribute,
+        );
+        if (
+          input.assigneeHumanId !== undefined &&
+          input.assigneeHumanId !== null &&
+          lockedProject.workspaceId !== project.workspaceId
+        ) {
+          resolvedAssignee = await validateAssignee(
+            tx,
+            lockedProject.workspaceId,
+            projectId,
+            input.assigneeHumanId,
+          );
+        }
+        project = lockedProject;
         const [counter] = await tx
           .update(projects)
           .set({ nextIssueNumber: sql`${projects.nextIssueNumber} + 1` })
           .where(eq(projects.id, projectId))
           .returning({ number: sql<number>`${projects.nextIssueNumber} - 1` });
         if (counter === undefined) throw new ProjectsError("project_not_found");
-
-        const resolvedAssignee =
-          input.assigneeHumanId === undefined || input.assigneeHumanId === null
-            ? null
-            : await validateAssignee(tx, project.workspaceId, projectId, input.assigneeHumanId);
         const requestedLabelIds = new Set(input.labelIds ?? []);
         const labels = await requireProjectLabels(tx, projectId, requestedLabelIds);
 
@@ -3665,11 +3726,12 @@ export function createProjectsService({
           await requireParent(tx, requestedParent, target.projectId, issueId, actor);
           await lockSubtaskWrite(tx, target.projectId, issueId, requestedParent);
         } else {
-          await tx
-            .select({ id: issues.id })
-            .from(issues)
-            .where(eq(issues.id, issueId))
-            .for("update");
+          await lockRows(
+            tx,
+            tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)),
+            issues,
+            { strength: "update" },
+          );
         }
         const current = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
         let parentChanged = false;
@@ -3906,18 +3968,22 @@ export function createProjectsService({
         // Lock projects before issues, matching transfers.accept's order, then
         // re-check access: a transfer may have committed between the reads
         // above and the locks, revoking the actor's source-workspace grant.
-        await tx
-          .select({ id: projects.id })
-          .from(projects)
-          .where(eq(projects.id, current.projectId))
-          .for("update");
+        await lockRows(
+          tx,
+          tx.select({ id: projects.id }).from(projects).where(eq(projects.id, current.projectId)),
+          projects,
+          { strength: "update" },
+        );
 
-        await tx
-          .select({ id: issues.id })
-          .from(issues)
-          .where(inArray(issues.id, [issueId, blockedByIssueId].toSorted()))
-          .orderBy(issues.id)
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(inArray(issues.id, sortedLockIds([issueId, blockedByIssueId]))),
+          issues,
+          { strength: "update" },
+        );
 
         current = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
         blocker = await requireIssue(tx, blockedByIssueId, actor, ProjectAccessLevel.enum.read);
@@ -4393,11 +4459,15 @@ export function createProjectsService({
         // Lock the parent project before the entry and its authorization read,
         // matching transfers.accept's projects -> child lock order.
         if (target !== undefined) await lockProjectForMutation(tx, target.projectId);
-        await tx
-          .select({ id: knowledgeEntries.id })
-          .from(knowledgeEntries)
-          .where(eq(knowledgeEntries.id, entryId))
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: knowledgeEntries.id })
+            .from(knowledgeEntries)
+            .where(eq(knowledgeEntries.id, entryId)),
+          knowledgeEntries,
+          { strength: "update" },
+        );
         const current = await requireKnowledge(
           tx,
           entryId,
@@ -4474,11 +4544,15 @@ export function createProjectsService({
         // Lock the parent project before the entry, matching updateKnowledge and
         // transfers.accept's projects -> child lock order.
         await lockProjectForMutation(tx, target.projectId);
-        await tx
-          .select({ id: knowledgeEntries.id })
-          .from(knowledgeEntries)
-          .where(eq(knowledgeEntries.id, entryId))
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: knowledgeEntries.id })
+            .from(knowledgeEntries)
+            .where(eq(knowledgeEntries.id, entryId)),
+          knowledgeEntries,
+          { strength: "update" },
+        );
         const current = await requireKnowledge(
           tx,
           entryId,
@@ -4521,11 +4595,15 @@ export function createProjectsService({
           .limit(1);
         if (target === undefined) throw new ProjectsError("knowledge_entry_not_found");
         await lockProjectForMutation(tx, target.projectId);
-        await tx
-          .select({ id: knowledgeEntries.id })
-          .from(knowledgeEntries)
-          .where(eq(knowledgeEntries.id, entryId))
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: knowledgeEntries.id })
+            .from(knowledgeEntries)
+            .where(eq(knowledgeEntries.id, entryId)),
+          knowledgeEntries,
+          { strength: "update" },
+        );
         const current = await requireKnowledge(
           tx,
           entryId,
@@ -4678,11 +4756,15 @@ export function createProjectsService({
         // Lock the parent project before the label and its authorization read,
         // matching transfers.accept's projects -> child lock order.
         if (target !== undefined) await lockProjectForMutation(tx, target.projectId);
-        await tx
-          .select({ id: projectLabels.id })
-          .from(projectLabels)
-          .where(eq(projectLabels.id, labelId))
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: projectLabels.id })
+            .from(projectLabels)
+            .where(eq(projectLabels.id, labelId)),
+          projectLabels,
+          { strength: "update" },
+        );
         const current = await requireLabel(tx, labelId, actor, ProjectAccessLevel.enum.contribute);
         const name = input.name ?? current.name;
         const color = input.color ?? current.color;
