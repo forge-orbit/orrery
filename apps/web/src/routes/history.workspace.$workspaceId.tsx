@@ -1,9 +1,9 @@
-import { Stack } from "@astryxdesign/core/Stack";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { HistoryList, workspaceHistoryQuery } from "../features/history/index.ts";
 import { ResourceLoadError } from "../features/projects/index.ts";
 import { workspaceQuery } from "../features/workspaces/index.ts";
+import { PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 
@@ -22,7 +22,7 @@ function WorkspaceHistoryPage() {
   const { data: events } = useSuspenseQuery(workspaceHistoryQuery(workspaceId));
 
   return (
-    <Stack gap={5}>
+    <PageFrame width="detail">
       <PageHeader
         breadcrumbs={[
           <Link
@@ -35,13 +35,13 @@ function WorkspaceHistoryPage() {
             Back to {workspace.name}
           </Link>,
         ]}
-        title="Workspace access history"
-        badge={workspace.name}
+        title={`${workspace.name} · Access history`}
+        subtitle="Immutable workspace-level security, membership, and agent key audit trail."
       />
       <HistoryList
         events={events}
         emptyMessage="No access changes have been recorded in this workspace."
       />
-    </Stack>
+    </PageFrame>
   );
 }

@@ -1,11 +1,9 @@
-import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
-import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Heading } from "@astryxdesign/core/Heading";
 import { NumberInput } from "@astryxdesign/core/NumberInput";
-import { Section } from "@astryxdesign/core/Section";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Stack } from "@astryxdesign/core/Stack";
+import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
@@ -15,7 +13,7 @@ import {
   type SmtpSettingsResponse,
 } from "@orrery/contract";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import type { FormEvent } from "react";
 import { useState } from "react";
 import { sessionQuery, toSession, type Session } from "../features/accounts/index.ts";
@@ -25,7 +23,9 @@ import {
   smtpSettingsQuery,
   verifyEmail,
 } from "../features/settings/index.ts";
+import { FeedbackBanner } from "../lib/FeedbackBanner.tsx";
 import { TextField } from "../lib/fields.tsx";
+import { PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 
@@ -54,23 +54,24 @@ function SmtpSettingsPage() {
   const { token: initialToken } = Route.useSearch();
   const { data: session } = useSuspenseQuery(sessionQuery);
   const { data: settings } = useSuspenseQuery(smtpSettingsQuery);
+  const navigate = useNavigate();
 
   const emailVerified = session.signedIn && session.emailVerified;
   const configured = settings !== null && settings.host !== null;
 
   return (
-    <Stack gap={5}>
+    <PageFrame width="reading">
       <PageHeader
         breadcrumbs={[
           <Link key="home" to="/" color="secondary" weight="medium">
-            Back to your workspaces
+            Instance Admin
           </Link>,
         ]}
-        title="SMTP settings"
-        subtitle="Configure outgoing email delivery and verify administrator email."
+        title="Instance admin"
+        subtitle="Installation-wide email transport, invitations, and audit trail."
         statusToken={
           settings !== null ? (
-            <Stack direction="horizontal" gap={1} wrap="wrap">
+            <Stack direction="horizontal" gap={1.5} wrap="wrap">
               <Token
                 label={configured ? "Configured" : "Not configured"}
                 color={configured ? "green" : "gray"}
@@ -85,14 +86,40 @@ function SmtpSettingsPage() {
           ) : undefined
         }
       />
+
+      <Stack data-tab-bar-scroll="">
+        <TabList
+          value="smtp"
+          onChange={(value) => {
+            if (value === "history") void navigate({ to: "/history/installation" });
+          }}
+          role="tablist"
+          aria-label="Instance admin sections"
+          size="sm"
+          hasDivider
+        >
+          <Tab value="smtp" label="SMTP & Email" />
+          <Tab value="history" label="Installation History" />
+        </TabList>
+      </Stack>
+
       {settings === null ? (
-        <Banner
+        <FeedbackBanner
           status="error"
           title="Administrator access required"
           description="SMTP settings are available to system administrators only."
         />
       ) : (
-        <>
+        <Stack gap={4}>
+          <FeedbackBanner
+            status={configured ? "success" : "info"}
+            title={configured ? "SMTP transport configured" : "SMTP transport not configured"}
+            description={
+              configured
+                ? `Outgoing email uses ${settings.host}:${settings.port ?? ""} (${settings.security?.toUpperCase() ?? "STARTTLS"}).`
+                : "Save your SMTP relay details below to enable invitations, password resets, and daily summary digests."
+            }
+          />
           <SmtpForm settings={settings} />
           <TestAndVerification
             key={initialToken ?? ""}
@@ -100,9 +127,9 @@ function SmtpSettingsPage() {
             emailVerified={emailVerified}
             initialToken={initialToken ?? ""}
           />
-        </>
+        </Stack>
       )}
-    </Stack>
+    </PageFrame>
   );
 }
 
@@ -153,20 +180,21 @@ function SmtpForm({ settings }: { settings: SmtpSettingsResponse }) {
   }
 
   return (
-    <Section padding={4}>
-      <Stack gap={3}>
-        <Stack gap={1}>
-          <Heading level={2} color="inherit">
-            SMTP configuration
-          </Heading>
-          <Text as="p" display="block" type="supporting" color="secondary">
-            Orrery uses this relay for invitations, password resets, and verification emails.
-          </Text>
-        </Stack>
-        <form onSubmit={(event) => void onSubmit(event)}>
-          <FormLayout>
+    <Stack padding={4} gap={4} data-direction-panel="">
+      <Stack gap={0.5}>
+        <Heading level={2} weight="semibold" color="inherit">
+          SMTP configuration
+        </Heading>
+        <Text as="p" display="block" type="supporting" color="secondary">
+          Orrery uses this relay for invitations, password resets, notification alerts, and daily
+          summary digests.
+        </Text>
+      </Stack>
+      <form onSubmit={(event) => void onSubmit(event)}>
+        <Stack gap={3}>
+          <Stack data-form-pair-grid="">
             <TextField
-              label="Host"
+              label="SMTP Host"
               id="smtp-host"
               htmlName="host"
               value={host}
@@ -174,9 +202,8 @@ function SmtpForm({ settings }: { settings: SmtpSettingsResponse }) {
               required
               maxLength={255}
               placeholder="smtp.example.com"
-              width="min(100%, 28rem)"
+              width="100%"
             />
-
             <NumberInput
               label="Port"
               id="smtp-port"
@@ -186,37 +213,11 @@ function SmtpForm({ settings }: { settings: SmtpSettingsResponse }) {
               onEntryErrorChange={(entry) => setInvalidPortEntry(entry !== null)}
               isIntegerOnly
               isRequired
-              width="min(100%, 14rem)"
+              width="100%"
             />
+          </Stack>
 
-            <Selector
-              label="Security"
-              id="smtp-security"
-              htmlName="security"
-              value={security}
-              width="min(100%, 14rem)"
-              onChange={(value) => {
-                const parsed = SmtpSecurity.safeParse(value);
-                if (parsed.success) setSecurity(parsed.data);
-              }}
-              options={SECURITY_OPTIONS.map((option) => ({
-                value: option.value,
-                label: option.label,
-              }))}
-            />
-
-            <TextField
-              label="From address"
-              id="smtp-from"
-              htmlName="from"
-              type="email"
-              value={from}
-              onChange={setFrom}
-              required
-              placeholder="orrery@example.com"
-              width="min(100%, 28rem)"
-            />
-
+          <Stack data-form-pair-grid="">
             <TextField
               label="Username (optional)"
               id="smtp-username"
@@ -224,9 +225,8 @@ function SmtpForm({ settings }: { settings: SmtpSettingsResponse }) {
               value={username}
               onChange={setUsername}
               maxLength={255}
-              width="min(100%, 28rem)"
+              width="100%"
             />
-
             <TextField
               label="Password (optional)"
               id="smtp-password"
@@ -236,40 +236,67 @@ function SmtpForm({ settings }: { settings: SmtpSettingsResponse }) {
               onChange={setPassword}
               maxLength={1024}
               autoComplete="new-password"
-              width="min(100%, 28rem)"
+              width="100%"
             />
-            {settings.hasPassword && (
-              <Banner
-                status="warning"
-                title="A password is already stored"
-                description="Saving replaces the whole configuration, so re-enter the password to keep it; leaving this field empty removes it."
-              />
-            )}
+          </Stack>
 
-            {status !== undefined && (
-              <Banner
-                status="success"
-                title={status}
-                isDismissable
-                onDismiss={() => setStatus(undefined)}
-              />
-            )}
-            {error !== undefined && (
-              <Banner status="error" title="Could not save SMTP settings" description={error} />
-            )}
-            <Stack hAlign="start">
-              <Button
-                type="submit"
-                isDisabled={saving}
-                isLoading={saving}
-                label="Save SMTP settings"
-                variant="primary"
-              />
-            </Stack>
-          </FormLayout>
-        </form>
-      </Stack>
-    </Section>
+          <Stack data-form-pair-grid="">
+            <Selector
+              label="Security"
+              id="smtp-security"
+              htmlName="security"
+              value={security}
+              width="100%"
+              onChange={(value) => {
+                const parsed = SmtpSecurity.safeParse(value);
+                if (parsed.success) setSecurity(parsed.data);
+              }}
+              options={SECURITY_OPTIONS.map((option) => ({
+                value: option.value,
+                label: option.label,
+              }))}
+            />
+            <TextField
+              label="From address"
+              id="smtp-from"
+              htmlName="from"
+              type="email"
+              value={from}
+              onChange={setFrom}
+              required
+              placeholder="orrery@example.com"
+              width="100%"
+            />
+          </Stack>
+
+          {settings.hasPassword && (
+            <FeedbackBanner
+              status="warning"
+              title="A password is already stored"
+              description="Saving replaces the whole configuration, so re-enter the password to keep it; leaving this field empty removes it."
+            />
+          )}
+
+          {status !== undefined && <FeedbackBanner status="success" title={status} />}
+          {error !== undefined && (
+            <FeedbackBanner
+              status="error"
+              title="Could not save SMTP settings"
+              description={error}
+            />
+          )}
+          <Stack hAlign="start">
+            <Button
+              type="submit"
+              isDisabled={saving}
+              isLoading={saving}
+              label="Save SMTP settings"
+              variant="primary"
+            />
+          </Stack>
+        </Stack>
+      </form>
+    </Stack>
   );
 }
 
@@ -333,81 +360,78 @@ function TestAndVerification({
   }
 
   return (
-    <Section padding={4}>
-      <Stack gap={3} hAlign="start">
-        <Stack gap={1}>
-          <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-            <Heading level={2} color="inherit">
-              Test email and verification
-            </Heading>
-            <Token
-              label={emailVerified ? "Verified" : "Unverified"}
-              color={emailVerified ? "green" : "yellow"}
-              size="sm"
+    <Stack padding={4} gap={3} hAlign="start" data-direction-panel="">
+      <Stack gap={0.5}>
+        <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
+          <Heading level={2} weight="semibold" color="inherit">
+            Test email and verification
+          </Heading>
+          <Token
+            label={emailVerified ? "Verified" : "Unverified"}
+            color={emailVerified ? "green" : "yellow"}
+            size="sm"
+          />
+        </Stack>
+        <Text as="p" display="block" type="supporting" color="secondary">
+          {emailVerified
+            ? "Your email address is verified."
+            : "Send a test email and paste the single-use token to verify your administrator email address."}
+        </Text>
+      </Stack>
+
+      <Button
+        type="button"
+        onClick={() => void onSend()}
+        isDisabled={sending || !configured}
+        isLoading={sending}
+        label="Send test email"
+        variant="secondary"
+      />
+
+      {!configured && (
+        <FeedbackBanner
+          status="info"
+          title="Save SMTP settings first"
+          description="Save your SMTP configuration above before sending a test email."
+        />
+      )}
+      {sendStatus !== undefined && (
+        <FeedbackBanner status="success" title="Test email sent" description={sendStatus} />
+      )}
+      {sendError !== undefined && (
+        <FeedbackBanner status="error" title="Could not send test email" description={sendError} />
+      )}
+
+      {!emailVerified && (
+        <form onSubmit={(event) => void onVerify(event)}>
+          <Stack gap={3} hAlign="start">
+            <TextField
+              label="Verification token from the test email"
+              id="verify-token"
+              htmlName="token"
+              value={token}
+              onChange={setToken}
+              required
+              autoComplete="off"
+              width="min(100%, 24rem)"
+            />
+            {verifyError !== undefined && (
+              <FeedbackBanner
+                status="error"
+                title="Verification failed"
+                description={verifyError}
+              />
+            )}
+            <Button
+              type="submit"
+              isDisabled={verifying}
+              isLoading={verifying}
+              label="Verify email"
+              variant="primary"
             />
           </Stack>
-          <Text as="p" display="block" type="supporting" color="secondary">
-            {emailVerified
-              ? "Your email address is verified."
-              : "Send a test email and paste the single-use token to verify your administrator email address."}
-          </Text>
-        </Stack>
-
-        <Button
-          type="button"
-          onClick={() => void onSend()}
-          isDisabled={sending || !configured}
-          isLoading={sending}
-          label="Send test email"
-          variant="secondary"
-        />
-
-        {!configured && (
-          <Banner
-            status="info"
-            title="Save SMTP settings first"
-            description="Save your SMTP configuration above before sending a test email."
-          />
-        )}
-        {sendStatus !== undefined && (
-          <Banner
-            status="success"
-            title="Test email sent"
-            description={sendStatus}
-            isDismissable
-            onDismiss={() => setSendStatus(undefined)}
-          />
-        )}
-        {sendError !== undefined && (
-          <Banner status="error" title="Could not send test email" description={sendError} />
-        )}
-
-        {!emailVerified && (
-          <form onSubmit={(event) => void onVerify(event)}>
-            <Stack gap={3} hAlign="start">
-              <TextField
-                label="Verification token from the test email"
-                id="verify-token"
-                htmlName="token"
-                value={token}
-                onChange={setToken}
-                required
-                autoComplete="off"
-              />
-              {verifyError !== undefined && (
-                <Banner status="error" title="Verification failed" description={verifyError} />
-              )}
-              <Button
-                type="submit"
-                isDisabled={verifying}
-                isLoading={verifying}
-                label="Verify email"
-                variant="primary"
-              />
-            </Stack>
-          </form>
-        )}
-      </Stack>
-    </Section>
+        </form>
+      )}
+    </Stack>
   );
 }
