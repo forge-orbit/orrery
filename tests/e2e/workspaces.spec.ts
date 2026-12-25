@@ -626,8 +626,9 @@ test("accepts a workspace invitation through sign-in, then an owner appoints", a
   await page.getByRole("button", { name: "Accept invitation" }).click();
 
   await expect(page.getByRole("heading", { name: "Rocket Team" })).toBeVisible();
-  await expect(page.getByText(/^Shared · \d+ project/)).toBeVisible();
-  await expect(page.getByText(/Shared · Owner/)).toHaveCount(0);
+  const header = page.locator("[data-page-header]");
+  await expect(header.getByText(/^Shared · \d+ project/)).toBeVisible();
+  await expect(header.getByText(/Shared · Owner/)).toHaveCount(0);
 
   await expect(page.getByRole("heading", { name: "Members" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Make owner" })).toHaveCount(0);
@@ -655,7 +656,9 @@ test("accepts a workspace invitation through sign-in, then an owner appoints", a
     await expect(memberRow.getByRole("button", { name: "Make owner" })).toHaveCount(0);
 
     await page.reload();
-    await expect(page.getByText(/^Shared · Owner · \d+ project/)).toBeVisible();
+    await expect(
+      page.locator("[data-page-header]").getByText(/^Shared · Owner · \d+ project/),
+    ).toBeVisible();
     await page.getByRole("tab", { name: "Members" }).click();
     await expect(page.getByRole("heading", { name: "Members" })).toBeVisible();
   } finally {
