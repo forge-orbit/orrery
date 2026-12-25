@@ -415,7 +415,7 @@ function ProjectPage() {
       {activeTab === "issues" && (
         <section id="panel-issues" role="tabpanel">
           {issues.length === 0 ? (
-            <Stack padding={4}>
+            <Stack paddingInline={4} paddingBlock={6}>
               <EmptyState
                 title="No issues yet"
                 description="Create your first issue or open the Board to start staging work."
@@ -454,7 +454,7 @@ function ProjectPage() {
                 onReset={resetIssueFilters}
               />
               {visibleIssues.length === 0 ? (
-                <Stack padding={4}>
+                <Stack paddingInline={4} paddingBlock={6}>
                   <EmptyState
                     title="No matching issues"
                     description="Try adjusting or clearing your filters to see more issues."
@@ -668,12 +668,11 @@ function ProjectPage() {
             )}
 
             {knowledge.length === 0 ? (
-              <Stack padding={4} data-direction-panel="">
+              <Stack paddingInline={4} paddingBlock={6}>
                 <EmptyState
                   title="No knowledge entries yet"
                   description="Capture architecture notes and decisions for humans and agents."
-                  isCompact
-                  headingLevel={3}
+                  headingLevel={2}
                   actions={
                     canContribute ? (
                       <Button
@@ -688,18 +687,17 @@ function ProjectPage() {
                 />
               </Stack>
             ) : filteredKnowledgeQuery.isPending && activeKnowledgeFilter !== undefined ? (
-              <Stack padding={4} data-direction-panel="">
+              <Stack paddingInline={4} paddingBlock={6}>
                 <Text as="p" display="block" type="supporting" role="status">
                   Searching knowledge…
                 </Text>
               </Stack>
             ) : visibleKnowledge.length === 0 ? (
-              <Stack padding={4} data-direction-panel="">
+              <Stack paddingInline={4} paddingBlock={6}>
                 <EmptyState
                   title="No matching documents"
                   description="Try adjusting or clearing your search query or tag filter."
-                  isCompact
-                  headingLevel={3}
+                  headingLevel={2}
                   actions={
                     <Button
                       type="button"
@@ -1406,8 +1404,8 @@ function Activity({ projectId }: { projectId: string }) {
   const { data: activity } = useSuspenseQuery(projectActivityQuery(projectId));
   if (activity.length === 0) {
     return (
-      <Stack padding={4}>
-        <EmptyState title="No activity yet" headingLevel={3} />
+      <Stack paddingInline={4} paddingBlock={6}>
+        <EmptyState title="No activity yet" headingLevel={2} />
       </Stack>
     );
   }

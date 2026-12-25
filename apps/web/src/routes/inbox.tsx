@@ -250,7 +250,7 @@ function QuestionCard({
     const resolvedAt = question.resolvedAt ?? question.answeredAt ?? question.responseDeadlineAt;
     return (
       <Stack as="li" data-question-id={question.id} data-inbox-card="resolved">
-        <Card data-pending="false" padding={4} elevation="none">
+        <Card data-pending="false" padding={4}>
           <Stack gap={3}>
             <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
               <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
@@ -349,7 +349,7 @@ function QuestionCard({
 
   return (
     <Stack as="li" data-question-id={question.id} data-inbox-card="open">
-      <Card data-pending="true" padding={4} elevation={defaultExpanded ? "low" : "none"}>
+      <Card data-pending="true" padding={4}>
         <Stack gap={3}>
           <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
             <Stack

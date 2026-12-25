@@ -993,7 +993,7 @@ a[data-color="primary"]:hover {
 }
 
 [data-notifications-group-header] {
-  background: var(--orrery-recessed);
+  min-inline-size: 0;
 }
 
 [data-notifications-list] {
