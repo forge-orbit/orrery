@@ -608,12 +608,11 @@ function WorkspaceTrash({ workspaceId }: { workspaceId: string }) {
       )}
 
       {projects.length === 0 ? (
-        <Stack padding={4} data-direction-panel="">
+        <Stack paddingInline={4} paddingBlock={6}>
           <EmptyState
             title="Trash is empty"
             description="Projects moved to Trash will appear here for 30 days."
-            isCompact
-            headingLevel={3}
+            headingLevel={2}
           />
         </Stack>
       ) : (
@@ -789,7 +788,7 @@ function Projects({
 
   if (projects.length === 0) {
     return (
-      <Stack paddingInline={5} paddingBlock={8}>
+      <Stack paddingInline={4} paddingBlock={6}>
         <EmptyState
           title="No projects yet"
           description={

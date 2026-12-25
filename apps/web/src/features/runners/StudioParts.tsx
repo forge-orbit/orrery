@@ -237,7 +237,7 @@ export function SessionMetadataCard({
 }) {
   const presence = runner?.presence ?? (host === undefined ? "offline" : "online");
   return (
-    <Card padding={4} elevation="none" data-studio-meta-card="">
+    <Card padding={4} data-studio-meta-card="">
       <Stack gap={3}>
         <Heading level={2} accessibilityLevel={3} color="inherit">
           Session Metadata
@@ -341,7 +341,7 @@ export function ContextRail({
   const promptIsLong = dispatchPrompt.length > 280;
   const showStreamPlan = plan.length > 0 || !hasStructuredPlan;
   return (
-    <Card padding={4} elevation="none" data-context-rail="">
+    <Card padding={4} data-context-rail="">
       <Stack gap={4}>
         {dispatchPrompt !== "" && (
           <>

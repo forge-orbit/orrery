@@ -181,13 +181,13 @@ export function NotificationsList({
   return (
     <Stack gap={4} aria-label="Notifications" data-notifications-groups="">
       {groups.map((group) => (
-        <Card key={group.id} padding={0} elevation="none" data-notifications-group-card={group.id}>
+        <Card key={group.id} padding={0} data-notifications-group-card={group.id}>
           <Stack gap={0}>
             <Stack
               direction="horizontal"
               justify="between"
               vAlign="center"
-              paddingBlock={2}
+              paddingBlock={3}
               paddingInline={4}
               data-notifications-group-header=""
             >
