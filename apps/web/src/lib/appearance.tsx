@@ -1,6 +1,13 @@
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { Theme } from "@astryxdesign/core/theme";
-import { createContext, createElement, type ReactNode, use, useState } from "react";
+import {
+  createContext,
+  createElement,
+  type ReactNode,
+  use,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { defaultThemeSlug, themes } from "../astryx-themes.ts";
 
 type Appearance = "system" | "light" | "dark";
@@ -80,18 +87,40 @@ function MoonIcon() {
   );
 }
 
+const DARK_MODE_QUERY = "(prefers-color-scheme: dark)";
+
+export function subscribePrefersDark(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => {};
+  }
+  const media = window.matchMedia(DARK_MODE_QUERY);
+  media.addEventListener("change", onStoreChange);
+  return () => {
+    media.removeEventListener("change", onStoreChange);
+  };
+}
+
+export function getPrefersDarkSnapshot(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia(DARK_MODE_QUERY).matches;
+}
+
+function getPrefersDarkServerSnapshot(): boolean {
+  return false;
+}
+
 export function useResolvedAppearance(): "light" | "dark" {
   const appearance = use(AppearanceContext);
   const mode = appearance?.[0] ?? "system";
+  const prefersDark = useSyncExternalStore(
+    subscribePrefersDark,
+    getPrefersDarkSnapshot,
+    getPrefersDarkServerSnapshot,
+  );
   if (mode === "light" || mode === "dark") return mode;
-  if (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-color-scheme: dark)").matches
-  ) {
-    return "dark";
-  }
-  return "light";
+  return prefersDark ? "dark" : "light";
 }
 
 export function DarkThemeScope({ children }: { children: ReactNode }) {

@@ -305,7 +305,36 @@ a[data-color="primary"]:hover {
   padding-inline-start: 0.22em;
 }
 
+/* Page frame */
+[data-page-frame] {
+  inline-size: 100%;
+  min-inline-size: 0;
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+[data-page-frame="reading"] {
+  max-inline-size: calc(47.5rem + var(--gutter) * 2);
+}
+
+[data-page-frame="detail"] {
+  max-inline-size: calc(60rem + var(--gutter) * 2);
+}
+
+[data-page-frame="wide"] {
+  max-inline-size: 100%;
+}
+
 @media (max-width: 40rem) {
+  [data-dialog-actions] {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  [data-dialog-actions] > button {
+    inline-size: 100%;
+  }
+
   [data-access-layout] {
     display: block;
   }
