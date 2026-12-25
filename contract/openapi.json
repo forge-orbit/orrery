@@ -1748,62 +1748,158 @@
           }
         }
       },
-      "ProjectsResponse": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/Project"
-        }
+      "ReviewQueueResponse": {
+        "type": "object",
+        "properties": {
+          "waitingOnYou": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewQueueItem"
+            }
+          },
+          "everyoneElse": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewQueueItem"
+            }
+          },
+          "waitingOnYouCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "everyoneElseCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "totalCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "waitingOnYou",
+          "everyoneElse",
+          "waitingOnYouCount",
+          "everyoneElseCount",
+          "totalCount"
+        ]
       },
-      "Project": {
+      "ReviewQueueItem": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string"
           },
-          "workspaceId": {
+          "identifier": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "projectKey": {
+            "type": "string"
+          },
+          "projectName": {
+            "type": "string"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/IssuePriority"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectLabel"
+            }
+          },
+          "assignee": {
+            "$ref": "#/components/schemas/IssueAssignee"
+          },
+          "needsInput": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "actor": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "identifier",
+          "title",
+          "projectId",
+          "projectKey",
+          "projectName",
+          "priority",
+          "labels",
+          "assignee",
+          "needsInput",
+          "updatedAt",
+          "actor"
+        ]
+      },
+      "IssuePriority": {
+        "type": "string",
+        "enum": [
+          "urgent",
+          "high",
+          "medium",
+          "low",
+          "none"
+        ]
+      },
+      "ProjectLabel": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "projectId": {
             "type": "string"
           },
           "name": {
             "type": "string"
           },
-          "description": {
-            "type": "string"
-          },
-          "key": {
-            "$ref": "#/components/schemas/ProjectKey"
+          "color": {
+            "$ref": "#/components/schemas/LabelColor"
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
           "createdBy": {
             "$ref": "#/components/schemas/Actor"
-          },
-          "workspaceKind": {
-            "$ref": "#/components/schemas/WorkspaceKind"
-          },
-          "accessLevel": {
-            "$ref": "#/components/schemas/ProjectAccessLevel"
-          },
-          "fallbackPolicy": {
-            "$ref": "#/components/schemas/FallbackPolicy"
           }
         },
         "required": [
           "id",
-          "workspaceId",
+          "projectId",
           "name",
-          "description",
-          "key",
+          "color",
           "createdAt",
-          "createdBy",
-          "workspaceKind",
-          "accessLevel",
-          "fallbackPolicy"
+          "updatedAt",
+          "createdBy"
         ]
       },
-      "ProjectKey": {
+      "LabelColor": {
         "type": "string",
-        "pattern": "^[A-Z][A-Z0-9]{1,9}$"
+        "pattern": "^#[0-9a-fA-F]{6}$"
       },
       "Actor": {
         "type": "object",
@@ -1876,12 +1972,277 @@
           "avatarUrl"
         ]
       },
+      "IssueAssignee": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "humanId": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "avatarUrl": {
+            "$ref": "#/components/schemas/AvatarUrl"
+          }
+        },
+        "required": [
+          "humanId",
+          "displayName",
+          "avatarUrl"
+        ]
+      },
+      "AcceptReviewQueueResponse": {
+        "type": "object",
+        "properties": {
+          "acceptedIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "acceptedCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "acceptedIds",
+          "acceptedCount"
+        ]
+      },
+      "AcceptReviewQueueRequest": {
+        "type": "object",
+        "properties": {
+          "issueIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "minItems": 1,
+            "maxItems": 200
+          }
+        },
+        "required": [
+          "issueIds"
+        ]
+      },
+      "Issue": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "identifier": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/IssueStatus"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/IssuePriority"
+          },
+          "sortOrder": {
+            "$ref": "#/components/schemas/IssueSortOrder"
+          },
+          "needsInput": {
+            "type": "boolean"
+          },
+          "assignee": {
+            "$ref": "#/components/schemas/IssueAssignee"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "closedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "createdBy": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "updatedBy": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "fallbackPolicyOverride": {
+            "$ref": "#/components/schemas/FallbackPolicyOverride"
+          },
+          "effectiveFallbackPolicy": {
+            "$ref": "#/components/schemas/FallbackPolicy"
+          },
+          "parentIssueId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectLabel"
+            }
+          },
+          "blockedByIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "projectId",
+          "number",
+          "identifier",
+          "title",
+          "body",
+          "status",
+          "priority",
+          "sortOrder",
+          "needsInput",
+          "assignee",
+          "createdAt",
+          "updatedAt",
+          "closedAt",
+          "createdBy",
+          "updatedBy",
+          "fallbackPolicyOverride",
+          "effectiveFallbackPolicy",
+          "parentIssueId",
+          "labels",
+          "blockedByIds"
+        ]
+      },
+      "IssueStatus": {
+        "type": "string",
+        "enum": [
+          "backlog",
+          "todo",
+          "in_progress",
+          "review",
+          "done",
+          "cancelled"
+        ]
+      },
+      "IssueSortOrder": {
+        "type": "number"
+      },
+      "FallbackPolicyOverride": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "require_human",
+          "fallback_allowed",
+          null
+        ]
+      },
       "FallbackPolicy": {
         "type": "string",
         "enum": [
           "require_human",
           "fallback_allowed"
         ]
+      },
+      "SendBackIssueRequest": {
+        "type": "object",
+        "properties": {
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000
+          }
+        },
+        "required": [
+          "body"
+        ]
+      },
+      "ProjectsResponse": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Project"
+        }
+      },
+      "Project": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "key": {
+            "$ref": "#/components/schemas/ProjectKey"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "createdBy": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "workspaceKind": {
+            "$ref": "#/components/schemas/WorkspaceKind"
+          },
+          "accessLevel": {
+            "$ref": "#/components/schemas/ProjectAccessLevel"
+          },
+          "fallbackPolicy": {
+            "$ref": "#/components/schemas/FallbackPolicy"
+          }
+        },
+        "required": [
+          "id",
+          "workspaceId",
+          "name",
+          "description",
+          "key",
+          "createdAt",
+          "createdBy",
+          "workspaceKind",
+          "accessLevel",
+          "fallbackPolicy"
+        ]
+      },
+      "ProjectKey": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9]{1,9}$"
       },
       "CreateProjectRequest": {
         "type": "object",
@@ -2114,213 +2475,6 @@
         "items": {
           "$ref": "#/components/schemas/Issue"
         }
-      },
-      "Issue": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "projectId": {
-            "type": "string"
-          },
-          "number": {
-            "type": "integer",
-            "exclusiveMinimum": 0
-          },
-          "identifier": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "body": {
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/IssueStatus"
-          },
-          "priority": {
-            "$ref": "#/components/schemas/IssuePriority"
-          },
-          "sortOrder": {
-            "$ref": "#/components/schemas/IssueSortOrder"
-          },
-          "needsInput": {
-            "type": "boolean"
-          },
-          "assignee": {
-            "$ref": "#/components/schemas/IssueAssignee"
-          },
-          "createdAt": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "updatedAt": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "closedAt": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Timestamp"
-              },
-              {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            ]
-          },
-          "createdBy": {
-            "$ref": "#/components/schemas/Actor"
-          },
-          "updatedBy": {
-            "$ref": "#/components/schemas/Actor"
-          },
-          "fallbackPolicyOverride": {
-            "$ref": "#/components/schemas/FallbackPolicyOverride"
-          },
-          "effectiveFallbackPolicy": {
-            "$ref": "#/components/schemas/FallbackPolicy"
-          },
-          "parentIssueId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "labels": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProjectLabel"
-            }
-          },
-          "blockedByIds": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "id",
-          "projectId",
-          "number",
-          "identifier",
-          "title",
-          "body",
-          "status",
-          "priority",
-          "sortOrder",
-          "needsInput",
-          "assignee",
-          "createdAt",
-          "updatedAt",
-          "closedAt",
-          "createdBy",
-          "updatedBy",
-          "fallbackPolicyOverride",
-          "effectiveFallbackPolicy",
-          "parentIssueId",
-          "labels",
-          "blockedByIds"
-        ]
-      },
-      "IssueStatus": {
-        "type": "string",
-        "enum": [
-          "backlog",
-          "todo",
-          "in_progress",
-          "review",
-          "done",
-          "cancelled"
-        ]
-      },
-      "IssuePriority": {
-        "type": "string",
-        "enum": [
-          "urgent",
-          "high",
-          "medium",
-          "low",
-          "none"
-        ]
-      },
-      "IssueSortOrder": {
-        "type": "number"
-      },
-      "IssueAssignee": {
-        "type": [
-          "object",
-          "null"
-        ],
-        "properties": {
-          "humanId": {
-            "type": "string"
-          },
-          "displayName": {
-            "type": "string"
-          },
-          "avatarUrl": {
-            "$ref": "#/components/schemas/AvatarUrl"
-          }
-        },
-        "required": [
-          "humanId",
-          "displayName",
-          "avatarUrl"
-        ]
-      },
-      "FallbackPolicyOverride": {
-        "type": [
-          "string",
-          "null"
-        ],
-        "enum": [
-          "require_human",
-          "fallback_allowed",
-          null
-        ]
-      },
-      "ProjectLabel": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "projectId": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "color": {
-            "$ref": "#/components/schemas/LabelColor"
-          },
-          "createdAt": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "updatedAt": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "createdBy": {
-            "$ref": "#/components/schemas/Actor"
-          }
-        },
-        "required": [
-          "id",
-          "projectId",
-          "name",
-          "color",
-          "createdAt",
-          "updatedAt",
-          "createdBy"
-        ]
-      },
-      "LabelColor": {
-        "type": "string",
-        "pattern": "^#[0-9a-fA-F]{6}$"
       },
       "MentionCandidatesResponse": {
         "type": "object",
@@ -12091,6 +12245,256 @@
           },
           "409": {
             "description": "The caller is the last owner of the workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{workspaceId}/review-queue": {
+      "get": {
+        "summary": "The workspace Review queue",
+        "description": "Human-only. Lists every non-trashed issue in `review` across non-trashed projects the caller can read, grouped into `waitingOnYou` (assigned to the caller) and `everyoneElse`, oldest first by `updatedAt`, with group counts and `totalCount`. Ungranted and trashed projects and issues are omitted, and each item includes its display fields and the nullable handing-off actor from the latest `issue_review_handoff` activity.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "workspaceId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The workspace's grouped Review queue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewQueueResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The workspace id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agents cannot use the Review queue",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workspace with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{workspaceId}/review-queue/accept": {
+      "post": {
+        "summary": "Accept review issues in bulk",
+        "description": "Human Contribute or Manage only. Deduplicates the requested issue ids, locks them in canonical ascending id order, verifies every issue belongs to this workspace, is non-trashed with a non-trashed parent project, is in `review`, and has no unanswered `needsInput`, then transitions all of them to `done` with `closedAt` set and records project activity and webhooks. Any failure aborts the whole transaction so zero issues change; ungranted or foreign-workspace ids answer as missing.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "workspaceId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptReviewQueueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The accepted issue ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptReviewQueueResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agents cannot accept review issues, or the caller lacks Contribute access",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No issue with one of these ids is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An issue is not in review or has an unanswered question",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/send-back": {
+      "post": {
+        "summary": "Send a review issue back for changes",
+        "description": "Human Contribute or Manage only. Atomically inserts the required trimmed feedback comment, transitions the issue from `review` to `todo`, clears `closedAt`, records project activity and webhooks, notifies `@handle` mentions via `issue_mentioned`, and notifies the human assignee when set and distinct from the actor. Read-only members, non-review issues, trashed issues, and issues in trashed projects are rejected without partial writes.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendBackIssueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The issue after sending back",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agents cannot send issues back, or the caller lacks Contribute access",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No issue with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The issue is not in review",
             "content": {
               "application/problem+json": {
                 "schema": {

@@ -1,6 +1,8 @@
 import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
+  AcceptReviewQueueRequest,
+  AcceptReviewQueueResponse,
   AddBlockedByRequest,
   CreateIssueCommentRequest,
   CreateIssueLinkRequest,
@@ -30,6 +32,8 @@ import {
   ProjectLabelsResponse,
   ProjectsResponse,
   PurgeResult,
+  ReviewQueueResponse,
+  SendBackIssueRequest,
   TrashedProjectsResponse,
   SetIssueFallbackPolicyRequest,
   SetProjectAccessRequest,
@@ -63,6 +67,83 @@ import {
 import { assertDispatchRestAllowed } from "../agents/index.ts";
 import type { WorkActor } from "./service.ts";
 import { ProjectsError, type ProjectsErrorKind, type ProjectsService } from "./service.ts";
+
+const listReviewQueue = createRoute({
+  method: "get",
+  path: "/api/workspaces/{workspaceId}/review-queue",
+  summary: "The workspace Review queue",
+  description:
+    "Human-only. Lists every non-trashed issue in `review` across non-trashed projects the caller can read, grouped into `waitingOnYou` (assigned to the caller) and `everyoneElse`, oldest first by `updatedAt`, with group counts and `totalCount`. Ungranted and trashed projects and issues are omitted, and each item includes its display fields and the nullable handing-off actor from the latest `issue_review_handoff` activity.",
+  request: { params: WorkspaceParams },
+  responses: {
+    200: {
+      description: "The workspace's grouped Review queue",
+      content: { "application/json": { schema: ReviewQueueResponse } },
+    },
+    400: problem("The workspace id is invalid"),
+    401: problem(
+      "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+    ),
+    403: problem("Agents cannot use the Review queue"),
+    404: problem("No workspace with this id is accessible to the caller"),
+  },
+});
+
+const acceptReviewQueue = createRoute({
+  method: "post",
+  path: "/api/workspaces/{workspaceId}/review-queue/accept",
+  summary: "Accept review issues in bulk",
+  description:
+    "Human Contribute or Manage only. Deduplicates the requested issue ids, locks them in canonical ascending id order, verifies every issue belongs to this workspace, is non-trashed with a non-trashed parent project, is in `review`, and has no unanswered `needsInput`, then transitions all of them to `done` with `closedAt` set and records project activity and webhooks. Any failure aborts the whole transaction so zero issues change; ungranted or foreign-workspace ids answer as missing.",
+  request: {
+    params: WorkspaceParams,
+    body: {
+      required: true,
+      content: { "application/json": { schema: AcceptReviewQueueRequest } },
+    },
+  },
+  responses: {
+    200: {
+      description: "The accepted issue ids",
+      content: { "application/json": { schema: AcceptReviewQueueResponse } },
+    },
+    400: problem("The request is invalid"),
+    401: problem(
+      "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+    ),
+    403: problem("Agents cannot accept review issues, or the caller lacks Contribute access"),
+    404: problem("No issue with one of these ids is accessible to the caller"),
+    409: problem("An issue is not in review or has an unanswered question"),
+  },
+});
+
+const sendBackIssue = createRoute({
+  method: "post",
+  path: "/api/issues/{issueId}/send-back",
+  summary: "Send a review issue back for changes",
+  description:
+    "Human Contribute or Manage only. Atomically inserts the required trimmed feedback comment, transitions the issue from `review` to `todo`, clears `closedAt`, records project activity and webhooks, notifies `@handle` mentions via `issue_mentioned`, and notifies the human assignee when set and distinct from the actor. Read-only members, non-review issues, trashed issues, and issues in trashed projects are rejected without partial writes.",
+  request: {
+    params: IssueParams,
+    body: {
+      required: true,
+      content: { "application/json": { schema: SendBackIssueRequest } },
+    },
+  },
+  responses: {
+    200: {
+      description: "The issue after sending back",
+      content: { "application/json": { schema: Issue } },
+    },
+    400: problem("The request is invalid"),
+    401: problem(
+      "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+    ),
+    403: problem("Agents cannot send issues back, or the caller lacks Contribute access"),
+    404: problem("No issue with this id is accessible to the caller"),
+    409: problem("The issue is not in review"),
+  },
+});
 
 const listProjects = createRoute({
   method: "get",
@@ -1154,6 +1235,9 @@ const listKnowledgeTrash = createRoute({
 });
 
 export const routes = [
+  listReviewQueue,
+  acceptReviewQueue,
+  sendBackIssue,
   listProjects,
   createProject,
   getProject,
@@ -1233,8 +1317,10 @@ const statusFor = {
   subtask_depth_exceeded: 409,
   agents_cannot_delete_issues: 403,
   agents_cannot_delete_knowledge: 403,
+  agents_cannot_use_review_queue: 403,
   issue_active_session_exists: 409,
   issue_needs_input: 409,
+  issue_not_in_review: 409,
   issue_purged: 409,
   knowledge_entry_purged: 409,
   agents_cannot_delete_projects: 403,
@@ -1251,6 +1337,26 @@ function isKind<K extends readonly ProjectsErrorKind[]>(
 }
 
 const workspaceListKinds = ["not_signed_in", "workspace_not_found"] as const;
+const reviewQueueKinds = [
+  "not_signed_in",
+  "agents_cannot_use_review_queue",
+  "workspace_not_found",
+] as const;
+const acceptReviewKinds = [
+  "not_signed_in",
+  "agents_cannot_use_review_queue",
+  "issue_not_found",
+  "insufficient_project_access",
+  "issue_not_in_review",
+  "issue_needs_input",
+] as const;
+const sendBackKinds = [
+  "not_signed_in",
+  "agents_cannot_use_review_queue",
+  "issue_not_found",
+  "insufficient_project_access",
+  "issue_not_in_review",
+] as const;
 const workspaceCreateKinds = [
   ...workspaceListKinds,
   "project_creation_not_allowed",
@@ -1420,6 +1526,39 @@ export function createProjectsRest(
       throw new AgentsError("dispatch_forbidden");
     }
   };
+
+  app.openapi(listReviewQueue, async (c) => {
+    try {
+      const { workspaceId } = c.req.valid("param");
+      return c.json(await service.listReviewQueue(await workActor(c), workspaceId), 200);
+    } catch (error) {
+      return failure(c, error, reviewQueueKinds);
+    }
+  });
+
+  app.openapi(acceptReviewQueue, async (c) => {
+    try {
+      const { workspaceId } = c.req.valid("param");
+      return c.json(
+        await service.acceptReviewQueue(await workActor(c), workspaceId, c.req.valid("json")),
+        200,
+      );
+    } catch (error) {
+      return failure(c, error, acceptReviewKinds);
+    }
+  });
+
+  app.openapi(sendBackIssue, async (c) => {
+    try {
+      const { issueId } = c.req.valid("param");
+      return c.json(
+        await service.sendBackIssue(await workActor(c), issueId, c.req.valid("json")),
+        200,
+      );
+    } catch (error) {
+      return failure(c, error, sendBackKinds);
+    }
+  });
 
   app.openapi(listProjects, async (c) => {
     try {

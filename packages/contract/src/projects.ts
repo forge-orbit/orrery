@@ -573,6 +573,66 @@ export const CreateIssueCommentRequest = z
   .meta({ id: "CreateIssueCommentRequest" });
 export type CreateIssueCommentRequest = z.infer<typeof CreateIssueCommentRequest>;
 
+export const REVIEW_QUEUE_ACCEPT_MAX = 200;
+
+export const ReviewQueueItem = z
+  .object({
+    id: z.string(),
+    identifier: z.string(),
+    title: z.string(),
+    projectId: z.string(),
+    projectKey: z.string(),
+    projectName: z.string(),
+    priority: IssuePriority,
+    labels: z.array(ProjectLabel),
+    assignee: IssueAssignee,
+    needsInput: z.boolean(),
+    updatedAt: Timestamp,
+    actor: Actor.nullable(),
+  })
+  .meta({ id: "ReviewQueueItem" });
+export type ReviewQueueItem = z.infer<typeof ReviewQueueItem>;
+
+export const ReviewQueueResponse = z
+  .object({
+    waitingOnYou: z.array(ReviewQueueItem),
+    everyoneElse: z.array(ReviewQueueItem),
+    waitingOnYouCount: z.int().nonnegative(),
+    everyoneElseCount: z.int().nonnegative(),
+    totalCount: z.int().nonnegative(),
+  })
+  .meta({ id: "ReviewQueueResponse" });
+export type ReviewQueueResponse = z.infer<typeof ReviewQueueResponse>;
+
+export const AcceptReviewQueueRequest = z
+  .object({
+    issueIds: z
+      .array(z.string().trim().min(1).max(200))
+      .min(1, "Choose at least one issue.")
+      .max(REVIEW_QUEUE_ACCEPT_MAX),
+  })
+  .meta({ id: "AcceptReviewQueueRequest" });
+export type AcceptReviewQueueRequest = z.infer<typeof AcceptReviewQueueRequest>;
+
+export const AcceptReviewQueueResponse = z
+  .object({
+    acceptedIds: z.array(z.string()),
+    acceptedCount: z.int().nonnegative(),
+  })
+  .meta({ id: "AcceptReviewQueueResponse" });
+export type AcceptReviewQueueResponse = z.infer<typeof AcceptReviewQueueResponse>;
+
+export const SendBackIssueRequest = z
+  .object({
+    body: z
+      .string()
+      .trim()
+      .min(1, "Write a comment explaining what should change.")
+      .max(20_000),
+  })
+  .meta({ id: "SendBackIssueRequest" });
+export type SendBackIssueRequest = z.infer<typeof SendBackIssueRequest>;
+
 
 
 

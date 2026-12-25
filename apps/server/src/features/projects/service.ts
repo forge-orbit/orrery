@@ -11,6 +11,8 @@ import {
   type Actor,
   type AgentIdentity,
   type AddBlockedByRequest,
+  type AcceptReviewQueueRequest,
+  type AcceptReviewQueueResponse,
   type CreateIssueCommentRequest,
   type CreateIssueLinkRequest,
   type CreateIssueRequest,
@@ -36,6 +38,9 @@ import {
   type ProjectActivityType,
   type ProjectLabel,
   type PurgeResult,
+  type ReviewQueueItem,
+  type ReviewQueueResponse,
+  type SendBackIssueRequest,
   type TrashedProject,
   type SetIssueFallbackPolicyRequest,
   type SetProjectAccessRequest,
@@ -138,9 +143,11 @@ export type ProjectsErrorKind =
   | "issue_purged"
   | "knowledge_entry_purged"
   | "agents_cannot_delete_projects"
+  | "agents_cannot_use_review_queue"
   | "workspace_owner_required"
   | "project_active_work_exists"
-  | "project_purged";
+  | "project_purged"
+  | "issue_not_in_review";
 
 const messages = {
   not_signed_in: "Not signed in.",
@@ -179,10 +186,12 @@ const messages = {
     "This knowledge entry's trash window has ended and it can no longer be restored.",
   agents_cannot_delete_projects:
     "Agents cannot delete or restore projects; only a workspace owner can.",
+  agents_cannot_use_review_queue: "Only a human may use the Review queue.",
   workspace_owner_required: "Only a workspace owner can manage project Trash.",
   project_active_work_exists:
     "This project has active work or a dispatch; stop it before deleting the project.",
   project_purged: "This project's trash window has ended and it can no longer be restored.",
+  issue_not_in_review: "Only an issue in review can be accepted or sent back.",
 } as const satisfies Record<ProjectsErrorKind, string>;
 
 const ACCESS_RANK: Record<ProjectAccessLevel, number> = {
@@ -356,6 +365,22 @@ function requireProjectHuman(actorArg: WorkActor | null): Extract<WorkActor, { k
   const actor = requireActor(actorArg);
   if (actor.kind === "agent") throw new ProjectsError("agents_cannot_delete_projects");
   return actor;
+}
+
+function requireReviewHuman(actorArg: WorkActor | null): Extract<WorkActor, { kind: "human" }> {
+  const actor = requireActor(actorArg);
+  if (actor.kind === "agent") throw new ProjectsError("agents_cannot_use_review_queue");
+  return actor;
+}
+
+function emptyReviewQueue(): ReviewQueueResponse {
+  return {
+    waitingOnYou: [],
+    everyoneElse: [],
+    waitingOnYouCount: 0,
+    everyoneElseCount: 0,
+    totalCount: 0,
+  };
 }
 
 function humanIdOf(actor: WorkActor): string | null {
@@ -1597,7 +1622,7 @@ async function insertActivityRow(
   input: RecordActivityInput,
   onActivity: EnqueueWebhookActivity,
   notifyActivity: NotifyActivity,
-) {
+): Promise<string> {
   const activityId = randomUUID();
   await tx.insert(projectActivity).values({
     id: activityId,
@@ -1628,6 +1653,7 @@ async function insertActivityRow(
       mentionHandles: input.mentionHandles,
     });
   }
+  return activityId;
 }
 
 type AccessEventInput = {
@@ -1893,6 +1919,17 @@ async function freezeDueQuestions(
 
 export interface ProjectsService {
   listProjects(actor: WorkActor | null, workspaceId: string): Promise<Project[]>;
+  listReviewQueue(actor: WorkActor | null, workspaceId: string): Promise<ReviewQueueResponse>;
+  acceptReviewQueue(
+    actor: WorkActor | null,
+    workspaceId: string,
+    input: AcceptReviewQueueRequest,
+  ): Promise<AcceptReviewQueueResponse>;
+  sendBackIssue(
+    actor: WorkActor | null,
+    issueId: string,
+    input: SendBackIssueRequest,
+  ): Promise<Issue>;
   getProject(actor: WorkActor | null, projectId: string): Promise<Project>;
   deleteProject(actor: WorkActor | null, projectId: string): Promise<void>;
   restoreProject(actor: WorkActor | null, projectId: string): Promise<Project>;
@@ -2477,6 +2514,283 @@ export function createProjectsService({
     );
   }
   return {
+    async listReviewQueue(actorArg, workspaceId) {
+      const actor = requireReviewHuman(actorArg);
+      const humanId = actor.account.humanId;
+      return db.transaction(
+        async (tx) => {
+          await readWorkspaceFacts(tx, workspaceId, humanId);
+          const projectRows = await tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(and(eq(projects.workspaceId, workspaceId), isNull(projects.deletedAt)));
+          const projectIds = projectRows.map((row) => row.id);
+          if (projectIds.length === 0) return emptyReviewQueue();
+          const ceiling = await projectAccessCeilingInTransaction(
+            tx,
+            workspaceId,
+            humanId,
+            projectIds,
+          );
+          const readable = projectIds.filter((projectId) => {
+            const level = ceiling.get(projectId) ?? null;
+            return level !== null && projectAccessAtLeast(level, ProjectAccessLevel.enum.read);
+          });
+          if (readable.length === 0) return emptyReviewQueue();
+
+          const rows = await tx
+            .select({
+              id: issues.id,
+              number: issues.number,
+              title: issues.title,
+              projectId: projects.id,
+              projectKey: projects.key,
+              projectName: projects.name,
+              priority: issues.priority,
+              needsInput: issues.needsInput,
+              updatedAt: issues.updatedAt,
+              assigneeHumanId: issues.assigneeHumanId,
+              assigneeHumanEmail: assigneeHuman.email,
+              assigneeHumanAvatarObjectId: assigneeHuman.avatarObjectId,
+              assigneeHumanDeactivatedAt: assigneeHuman.deactivatedAt,
+            })
+            .from(issues)
+            .innerJoin(projects, eq(projects.id, issues.projectId))
+            .leftJoin(assigneeHuman, eq(assigneeHuman.id, issues.assigneeHumanId))
+            .where(
+              and(
+                inArray(issues.projectId, readable),
+                eq(projects.workspaceId, workspaceId),
+                isNull(projects.deletedAt),
+                isNull(issues.deletedAt),
+                eq(issues.status, IssueStatus.enum.review),
+              ),
+            )
+            .orderBy(asc(issues.updatedAt), asc(issues.id));
+          const issueIds = rows.map((row) => row.id);
+          const labels = await loadLabelsForIssues(tx, issueIds);
+          const handoffActors = new Map<string, Actor>();
+          if (issueIds.length > 0) {
+            const activityRows = await tx
+              .select(activityColumns)
+              .from(projectActivity)
+              .leftJoin(activityActor, eq(activityActor.id, projectActivity.actorHumanId))
+              .leftJoin(activityAgentActor, eq(activityAgentActor.id, projectActivity.actorAgentId))
+              .leftJoin(
+                activityAgentActorOwner,
+                eq(activityAgentActorOwner.id, activityAgentActor.humanId),
+              )
+              .where(
+                and(
+                  inArray(projectActivity.issueId, issueIds),
+                  eq(projectActivity.type, "issue_review_handoff"),
+                ),
+              )
+              .orderBy(desc(projectActivity.createdAt), desc(projectActivity.id));
+            for (const row of activityRows) {
+              if (row.issueId === null || handoffActors.has(row.issueId)) continue;
+              handoffActors.set(
+                row.issueId,
+                actorFromRow(
+                  row.actorHumanId,
+                  row.actorEmail,
+                  row.actorAgentId,
+                  row.actorAgentName,
+                  row.actorDeactivatedAt,
+                  row.actorAvatarObjectId,
+                  null,
+                  row.actorAgentOwnerEmail ?? null,
+                  row.actorAgentDeletedAt ?? null,
+                ),
+              );
+            }
+          }
+
+          const waitingOnYou: ReviewQueueItem[] = [];
+          const everyoneElse: ReviewQueueItem[] = [];
+          for (const row of rows) {
+            const item: ReviewQueueItem = {
+              id: row.id,
+              identifier: `${row.projectKey}-${row.number}`,
+              title: row.title,
+              projectId: row.projectId,
+              projectKey: row.projectKey,
+              projectName: row.projectName,
+              priority: IssuePriority.parse(row.priority),
+              labels: labels.get(row.id) ?? [],
+              assignee: assigneeFromRow(row),
+              needsInput: row.needsInput,
+              updatedAt: row.updatedAt.toISOString(),
+              actor: handoffActors.get(row.id) ?? null,
+            };
+            if (row.assigneeHumanId === humanId) waitingOnYou.push(item);
+            else everyoneElse.push(item);
+          }
+          return {
+            waitingOnYou,
+            everyoneElse,
+            waitingOnYouCount: waitingOnYou.length,
+            everyoneElseCount: everyoneElse.length,
+            totalCount: waitingOnYou.length + everyoneElse.length,
+          };
+        },
+        { accessMode: "read only" },
+      );
+    },
+
+    async acceptReviewQueue(actorArg, workspaceId, input) {
+      const actor = requireReviewHuman(actorArg);
+      const humanId = actor.account.humanId;
+      const ids = sortedLockIds(input.issueIds);
+      return db.transaction(async (tx) => {
+        const locked = await lockRows(
+          tx,
+          tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, ids)),
+          issues,
+          { strength: "update" },
+        );
+        const lockedIds = new Set(locked.map((row) => row.id));
+        const validated: Awaited<ReturnType<typeof requireIssue>>[] = [];
+        for (const issueId of ids) {
+          if (!lockedIds.has(issueId)) throw new ProjectsError("issue_not_found");
+          // Resolve Read access first so a foreign-workspace id is always
+          // non-enumerating 404, even when the caller can read it there.
+          const issue = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.read);
+          if (issue.workspaceId !== workspaceId) throw new ProjectsError("issue_not_found");
+          if (!projectAccessAtLeast(issue.accessLevel, ProjectAccessLevel.enum.contribute)) {
+            throw new ProjectsError("insufficient_project_access");
+          }
+          if (issue.status !== IssueStatus.enum.review) {
+            throw new ProjectsError("issue_not_in_review");
+          }
+          if (issue.needsInput) throw new ProjectsError("issue_needs_input");
+          validated.push(issue);
+        }
+        if (validated.length === 0) return { acceptedIds: [], acceptedCount: 0 };
+        const acceptedIds = validated.map((issue) => issue.id);
+        const closeAction = closedAtAction(IssueStatus.enum.done, false);
+        if (closeAction !== "set_now") throw new Error("done must set closed_at");
+        await tx
+          .update(issues)
+          .set({
+            status: IssueStatus.enum.done,
+            closedAt: sql`statement_timestamp()`,
+            updatedByHumanId: humanId,
+            updatedByAgentId: null,
+            updatedAt: sql`statement_timestamp()`,
+          })
+          .where(inArray(issues.id, acceptedIds));
+        for (const issue of validated) {
+          await recordActivity(tx, {
+            projectId: issue.projectId,
+            type: "issue_closed",
+            actor,
+            issueId: issue.id,
+            summary: issue.title,
+            detail: {
+              kind: "issue_closed",
+              from: IssueStatus.enum.review,
+              to: IssueStatus.enum.done,
+            },
+          });
+        }
+        return { acceptedIds, acceptedCount: acceptedIds.length };
+      });
+    },
+
+    async sendBackIssue(actorArg, issueId, input) {
+      const actor = requireReviewHuman(actorArg);
+      const humanId = actor.account.humanId;
+      return db.transaction(async (tx) => {
+        await lockIssueForMutation(tx, issueId);
+        const issue = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
+        if (issue.status !== IssueStatus.enum.review) {
+          throw new ProjectsError("issue_not_in_review");
+        }
+        const body = input.body;
+        const commentId = randomUUID();
+        const [created] = await tx
+          .insert(issueComments)
+          .values({
+            id: commentId,
+            issueId,
+            body,
+            createdByHumanId: humanId,
+            createdByAgentId: null,
+            createdAt: sql`statement_timestamp()`,
+          })
+          .returning({
+            id: issueComments.id,
+            issueId: issueComments.issueId,
+            body: issueComments.body,
+            createdAt: issueComments.createdAt,
+          });
+        if (created === undefined) throw new Error("the comment was not created");
+        const closeAction = closedAtAction(
+          IssueStatus.enum.todo,
+          isTerminalIssueStatus(issue.status),
+        );
+        const closedAt =
+          closeAction === "set_now"
+            ? sql`statement_timestamp()`
+            : closeAction === "keep"
+              ? issue.closedAt
+              : null;
+        await tx
+          .update(issues)
+          .set({
+            status: IssueStatus.enum.todo,
+            closedAt,
+            updatedByHumanId: humanId,
+            updatedByAgentId: null,
+            updatedAt: sql`statement_timestamp()`,
+          })
+          .where(eq(issues.id, issueId));
+        await recordActivity(tx, {
+          projectId: issue.projectId,
+          type: "issue_commented",
+          actor,
+          issueId,
+          summary: issue.title,
+          mentionHandles: extractMentionHandles(body),
+        });
+        const editActivityId = await recordActivity(tx, {
+          projectId: issue.projectId,
+          type: "issue_edited",
+          actor,
+          issueId,
+          summary: issue.title,
+          detail: {
+            kind: "issue_edited",
+            changes: [{ kind: "status", from: IssueStatus.enum.review, to: IssueStatus.enum.todo }],
+          },
+        });
+        if (issue.assigneeHumanId !== null && issue.assigneeHumanId !== humanId) {
+          await notifyActivity(tx, {
+            activityId: editActivityId,
+            projectId: issue.projectId,
+            issueId,
+            kind: "handoff",
+            summary: "Work sent back for changes",
+            actorHumanId: humanId,
+            actorAgentId: null,
+          });
+        }
+        await syncBody(tx, {
+          holderType: "comment",
+          holderId: commentId,
+          projectId: issue.projectId,
+          body,
+        });
+        const updated = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
+        return toIssue(
+          updated,
+          await loadIssueLabels(tx, issueId),
+          await loadBlockedByIds(tx, issueId),
+        );
+      });
+    },
+
     async listProjects(actorArg, workspaceId) {
       const actor = requireActor(actorArg);
 
