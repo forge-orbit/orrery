@@ -305,6 +305,56 @@ a[data-color="primary"]:hover {
   padding-inline-start: 0.22em;
 }
 
+/* Agent identity logos */
+[data-agent-logo-frame] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  inline-size: var(--spacing-6);
+  block-size: var(--spacing-6);
+  padding: var(--spacing-0-5);
+  border: 1px solid var(--orrery-border);
+  border-radius: var(--radius-inner);
+  background: var(--color-on-dark);
+  color: var(--orrery-text);
+  overflow: hidden;
+  line-height: 1;
+}
+
+[data-agent-logo-frame][data-size="sm"] {
+  inline-size: var(--spacing-5);
+  block-size: var(--spacing-5);
+  padding: var(--spacing-0-5);
+}
+
+[data-agent-logo-frame][data-size="lg"] {
+  inline-size: var(--spacing-8);
+  block-size: var(--spacing-8);
+  padding: var(--spacing-1);
+  border-radius: var(--orrery-radius);
+}
+
+[data-agent-logo-frame][data-agent-logo-state="fallback"] {
+  background: var(--orrery-agent-fill);
+  border-color: color-mix(in srgb, var(--orrery-agent) 28%, transparent);
+  color: var(--orrery-agent);
+}
+
+[data-agent-logo-img] {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+[data-agent-badge] {
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: 0;
+  vertical-align: middle;
+}
+
 @media (max-width: 40rem) {
   [data-access-layout] {
     display: block;
