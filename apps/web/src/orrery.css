@@ -23,12 +23,15 @@
 
   a {
     color: var(--orrery-accent);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
     text-underline-offset: 0.2em;
     overflow-wrap: anywhere;
   }
 
   a:hover {
     color: var(--orrery-accent-hover);
+    text-decoration-color: currentColor;
   }
 
   :where(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
@@ -109,9 +112,9 @@ dialog[data-app-sidebar] nav > * {
 [data-access-content] {
   display: grid;
   grid-template-rows: 1fr auto;
-  gap: 1.5rem;
+  gap: var(--spacing-6);
   min-block-size: 100%;
-  padding: clamp(1.5rem, 5vw, 5rem) var(--gutter) 1.5rem;
+  padding: clamp(var(--spacing-6), 5vw, 5rem) var(--gutter) var(--spacing-6);
 }
 
 [data-access-content] > * {
@@ -124,7 +127,7 @@ dialog[data-app-sidebar] nav > * {
 }
 
 [data-access-footer] {
-  padding-block-start: 0.85rem;
+  padding-block-start: var(--spacing-3);
   border-block-start: 1px solid var(--orrery-border);
   text-align: center;
 }
@@ -133,9 +136,9 @@ dialog[data-app-sidebar] nav > * {
 [data-board] {
   display: grid;
   grid-template-columns: repeat(6, minmax(17.5rem, 1fr));
-  gap: 0.75rem;
+  gap: var(--spacing-3);
   overflow-x: auto;
-  padding: 0.15rem 0.1rem 1rem;
+  padding: var(--spacing-0-5) var(--spacing-0-5) var(--spacing-4);
 }
 
 [data-board][data-dragging-active="true"] {
@@ -162,7 +165,7 @@ dialog[data-app-sidebar] nav > * {
 }
 
 [data-board-lane][data-drop-active="true"] {
-  padding-block-end: calc(var(--drag-height, 6rem) + var(--spacing-2, 0.5rem));
+  padding-block-end: calc(var(--drag-height, 6rem) + var(--spacing-2));
 }
 
 [data-board-issue-id][data-draggable="true"] {
@@ -188,11 +191,11 @@ dialog[data-app-sidebar] nav > * {
 }
 
 [data-board-issue-id][data-shift="down"] {
-  transform: translate3d(0, calc(var(--drag-height, 6rem) + var(--spacing-2, 0.5rem)), 0);
+  transform: translate3d(0, calc(var(--drag-height, 6rem) + var(--spacing-2)), 0);
 }
 
 [data-board-issue-id][data-shift="up"] {
-  transform: translate3d(0, calc(-1 * (var(--drag-height, 6rem) + var(--spacing-2, 0.5rem))), 0);
+  transform: translate3d(0, calc(-1 * (var(--drag-height, 6rem) + var(--spacing-2))), 0);
 }
 
 [data-board-drop-slot] {
@@ -219,7 +222,8 @@ dialog[data-app-sidebar] nav > * {
   pointer-events: none;
   z-index: 1000;
   will-change: transform;
-  filter: drop-shadow(0 14px 28px color-mix(in srgb, var(--orrery-ink) 32%, transparent));
+  border-radius: var(--radius-container);
+  box-shadow: var(--shadow-high);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -242,24 +246,24 @@ dialog[data-app-sidebar] nav > * {
 }
 
 [data-markdown] :where(th, td) {
-  padding: 0.35rem 0.55rem;
+  padding: var(--spacing-1-5) var(--spacing-2);
   border: 1px solid var(--orrery-border);
   text-align: start;
 }
 
 [data-markdown] :where(ul) {
   list-style-type: disc;
-  padding-inline-start: 1.35rem;
+  padding-inline-start: var(--spacing-5);
 }
 
 [data-markdown] :where(ol) {
   list-style-type: decimal;
-  padding-inline-start: 1.5rem;
+  padding-inline-start: var(--spacing-6);
 }
 
 [data-markdown] :where(ul:has(> li > input[type="checkbox"])) {
   list-style-type: none;
-  padding-inline-start: 0.2rem;
+  padding-inline-start: var(--spacing-1);
 }
 
 [data-mermaid] svg {
@@ -282,15 +286,15 @@ a[data-color="primary"]:hover {
 
 [data-device-endpoint] {
   min-inline-size: 0;
-  padding: 0.25rem 0.6rem;
+  padding: var(--spacing-1) var(--spacing-2-5);
   border: 1px solid var(--orrery-border);
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--orrery-canvas);
 }
 
 [data-device-code-well] {
   border: 1px solid var(--orrery-border);
-  border-radius: 0.65rem;
+  border-radius: var(--radius-element);
   background: var(--orrery-canvas);
 }
 
@@ -310,8 +314,8 @@ a[data-color="primary"]:hover {
     position: relative;
     min-block-size: 0;
     block-size: auto;
-    gap: 1.25rem;
-    padding: 1.25rem var(--gutter) 1.5rem;
+    gap: var(--spacing-5);
+    padding: var(--spacing-5) var(--gutter) var(--spacing-6);
   }
 
   [data-orbit-diagram] {

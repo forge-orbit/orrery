@@ -4,8 +4,11 @@ Read the [Orrery web UI design](../../docs/design/web-ui.md) before changing web
 colors. Run Astryx commands from the repository root with `pnpm astryx <cmd>`.
 
 Use the component reference that ships with the pinned CLI. Preserve native form constraints
-and route behavior when adopting Astryx controls. Edit `src/themes/orrery/orreryTheme.ts` to
-change theme tokens and rebuild the generated theme.
+and route behavior when adopting Astryx controls. Edit
+`src/themes/direction-b/directionBTheme.ts` to change active Direction B theme tokens and rebuild
+with `pnpm astryx theme build src/themes/direction-b/directionBTheme.ts`. Keep `localTokens` key
+parity with the internal rollback theme `src/themes/orrery/orreryTheme.ts` (enforced by
+`src/themes/themes.test.ts`). Do not add a user-facing theme picker.
 
 - Zero `className=`, `style={`, raw layout/text/list HTML tags, or literal `<svg>` JSX in
   `apps/web/src/{lib,routes,features}` (enforced by `src/astryx-purity.test.ts` and

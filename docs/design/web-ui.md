@@ -1,11 +1,26 @@
 # Orrery web UI
 
-Orrery uses the existing mark on the account pages, in the workspace navigation, and as the
-favicon. The [mark](../../assets/orrery-mark.svg) supplies charcoal `#14161B`, cream
-`#F6F3EC`, and orange `#F2561D`. The navigation and account illustration use charcoal.
-Light mode uses a cream canvas. Dark mode uses charcoal with lighter surfaces for forms,
-lists, and issue cards. Orange marks a selected navigation item or a question that needs
-attention. Link and action colors adapt to the active mode. A state always has a text label.
+Orrery ships **Direction B** (`direction-b`) as its active Astryx theme, with the original
+`orrery` theme retained solely as an internal rollback theme. The exported Direction B design
+variables live in [`docs/design/direction-b/`](direction-b/tokens.css).
+
+Direction B uses a monochrome Ink & Paper palette: white canvas (`#FFFFFF`) and warm stone
+sidebar (`#F1F0EC`) in light mode, charcoal canvas (`#141416`) and near-black sidebar (`#09090A`)
+in dark mode, with Ink (`#111113` / `#F2F2F4`) for primary actions, Teal (`#0B7A6F` / `#3FD0BC`)
+for agent identity and activity, and Amber (`#8A4A06` / `#F7C26B` text on `#FEF6EA` / `#241B0D`
+fill) for attention states. Headings use **Manrope Variable** (`--orrery-display`), body text
+uses **Inter Variable** (`--orrery-sans`), and code uses the monospace stack (`--orrery-mono`).
+Both families are declared in `directionBTheme.ts`'s `typography` and `tokens` so the `<1024px`
+touch scale does not revert to the base theme's Figtree. Controls use `10px` radius
+(`--radius-element`) and panels use `16px` (`--radius-container`). Elevation pairs light and dark
+shadows per color stop via `light-dark(...)` for cards (`--orrery-shadow-card` → `--shadow-low`),
+sheets (`--orrery-shadow-sheet` → `--shadow-med`), and overlays (`--orrery-shadow-overlay` →
+`--shadow-high`). Dark and sheet shadow values are inferred and flagged for designer sign-off.
+A state always has a text label, and links inside `@layer orrery-base` remain underlined so
+monochrome links pass WCAG 1.4.1.
+
+The [mark](../../assets/orrery-mark.svg) supplies the brand mark on account pages, in workspace
+navigation, and as the favicon.
 
 The appearance control offers **System**, **Light**, and **Dark**. System follows the device
 setting and updates when it changes. The browser saves an explicit choice on that device.
@@ -45,9 +60,14 @@ adopting a control. For example, from the repository root run
 surfaces. Keep native form submission and validation, and use the shared link for client-side
 navigation.
 
-Change palette and type tokens in
-[`orreryTheme.ts`](../../apps/web/src/themes/orrery/orreryTheme.ts), then run
-`pnpm astryx theme build src/themes/orrery/orreryTheme.ts`.
-The generated app module selects the built theme. Its CSS, the Astryx reset and component
-styles, and the packaged font files ship with the web app.
+Change Direction B palette, type, radius, or shadow tokens in
+[`directionBTheme.ts`](../../apps/web/src/themes/direction-b/directionBTheme.ts), then run
+`pnpm astryx theme build src/themes/direction-b/directionBTheme.ts`. Keep `localTokens` key parity
+with the rollback theme [`orreryTheme.ts`](../../apps/web/src/themes/orrery/orreryTheme.ts)
+(rebuilt with `pnpm astryx theme build src/themes/orrery/orreryTheme.ts`), enforced by
+`apps/web/src/themes/themes.test.ts`.
+The generated app module [`astryx-themes.ts`](../../apps/web/src/astryx-themes.ts) registers both
+themes and selects `direction-b` as the default (matching `data-astryx-theme="direction-b"` in
+`apps/web/index.html`). Its CSS, the Astryx reset and component styles, and the packaged font
+files ship with the web app.
 Use [Astryx's theme guide](https://astryx.atmeta.com/docs/theme) to change how the app loads themes.

@@ -56,7 +56,7 @@ test("follows the system and saves an explicit appearance choice", async ({ page
   await page.goto("/setup");
   const picker = page.getByRole("radiogroup", { name: "Appearance" });
   const canvas = page.locator("body");
-  const darkCanvas = "rgb(17, 19, 24)";
+  const darkCanvas = "rgb(20, 20, 22)";
   const lightCanvas = "rgb(255, 255, 255)";
   await expect(picker.getByRole("radio", { name: "System" })).toBeChecked();
   await expect(canvas).toHaveCSS("background-color", darkCanvas);

@@ -110,6 +110,31 @@ describe("Astryx purity guardrails", () => {
     expect(selectors.filter((selector) => /\.[A-Za-z_][\w-]*/.test(selector))).toEqual([]);
   });
 
+  it("keeps orrery.css free of raw color literals", () => {
+    const css = readFileSync(join(srcDir, "orrery.css"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "") // comments
+      .replace(/^\s*@import[^;]*;\s*$/gm, ""); // Astryx stylesheet imports
+
+    // Reject hex literals and color function literals (including inside color-mix()).
+    // Valid color-mix() calls use only var(--...), transparent, or currentColor.
+    const rawColor = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab)\s*\(/g;
+    const matches = css.match(rawColor) ?? [];
+    expect(matches).toEqual([]);
+
+    const colorMixCalls = css.match(/color-mix\([^;{}]*\)/g) ?? [];
+    for (const call of colorMixCalls) {
+      expect(call).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab)\s*\(/);
+      const inner = call.slice("color-mix(".length, -1);
+      const parts = inner
+        .split(",")
+        .slice(1)
+        .map((part) => part.trim().replace(/\s+\d+(?:\.\d+)?%$/, ""));
+      for (const token of parts) {
+        expect(token).toMatch(/^(?:var\(--[a-z0-9-]+\)|transparent|currentColor)$/);
+      }
+    }
+  });
+
   it("wraps Button and IconButton icon props in <Icon>", () => {
     const offenders: string[] = [];
     const tags = /<(?:Button|IconButton)(?=[\s/>])/g;

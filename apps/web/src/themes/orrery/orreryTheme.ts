@@ -12,12 +12,15 @@ export const orreryTheme = defineTheme({
     "--orrery-text": ["#18181b", "#f4f4f5"],
     "--orrery-surface": ["#ffffff", "#181a20"],
     "--orrery-recessed": ["#f8f9fa", "#15171d"],
+    "--orrery-sidebar": ["#f8f9fa", "#15171d"],
     "--orrery-muted": ["#6b7280", "#9ca3af"],
     "--orrery-border": ["#cbd5e1", "#3b4252"],
     "--orrery-control-border": ["#8291a7", "#5c677d"],
     "--orrery-accent": ["#cf4312", "#ff8a56"],
     "--orrery-accent-hover": ["#ad350c", "#ffa47a"],
     "--orrery-on-accent": ["#ffffff", "#111318"],
+    "--orrery-agent": ["#0b7a6f", "#3fd0bc"],
+    "--orrery-agent-fill": ["#e6f4f1", "#0f2a27"],
     "--orrery-attention-text": ["#89330f", "#ffc19f"],
     "--orrery-attention-fill": ["#fff0e4", "#38271f"],
     "--orrery-attention-line": ["#c87141", "#ad6b4f"],
@@ -28,8 +31,17 @@ export const orreryTheme = defineTheme({
     "--orrery-radius": "6px",
     "--orrery-panel-radius": "8px",
     "--orrery-sans": "Figtree, system-ui, sans-serif",
+    "--orrery-display": "Figtree, system-ui, sans-serif",
     "--orrery-serif": "Georgia, serif",
     "--orrery-mono": 'ui-monospace, "SFMono-Regular", Consolas, monospace',
+    // `light-dark()` only accepts `<color>`, never a full shadow list, so each layer pairs its
+    // light and dark colors individually (matching Astryx neutralTheme).
+    "--orrery-shadow-card":
+      "0 1px 2px 0 light-dark(rgb(24 24 27 / 5%), rgb(0 0 0 / 28%)), 0 1px 3px 0 light-dark(rgb(24 24 27 / 3%), rgb(0 0 0 / 40%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 6%))",
+    "--orrery-shadow-sheet":
+      "0 2px 4px light-dark(rgb(0 0 0 / 5%), rgb(0 0 0 / 35%)), 0 4px 12px light-dark(rgb(0 0 0 / 10%), rgb(0 0 0 / 50%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 9%))",
+    "--orrery-shadow-overlay":
+      "0 4px 6px light-dark(rgb(0 0 0 / 10%), rgb(0 0 0 / 50%)), 0 12px 24px light-dark(rgb(0 0 0 / 15%), rgb(0 0 0 / 70%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 12%))",
   },
   tokens: {
     "--color-background-body": "var(--orrery-canvas)",
@@ -65,6 +77,9 @@ export const orreryTheme = defineTheme({
     "--font-family-code": "var(--orrery-mono)",
     "--radius-element": "var(--orrery-radius)",
     "--radius-container": "var(--orrery-panel-radius)",
+    "--shadow-low": "var(--orrery-shadow-card)",
+    "--shadow-med": "var(--orrery-shadow-sheet)",
+    "--shadow-high": "var(--orrery-shadow-overlay)",
     "--shadow-inset-hover":
       "inset 0px 0px 0px 2px color-mix(in srgb, var(--orrery-accent) 28%, transparent)",
     "--shadow-inset-selected":
