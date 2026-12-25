@@ -64,11 +64,27 @@ setting and updates when it changes. The browser saves an explicit choice on tha
   `Enter` navigation (ignoring IME composition), and inline loading/empty/retryable-error states.
 - **Projects** show issues and knowledge beneath the project heading. Keep the Board and history
   links at the same level. Show settings and access controls according to the user's project level.
-- **Board** uses a simple page heading with workspace and project links in the breadcrumb. Keep
-  the six issue statuses in fixed order when filtering for issues that need input or are ready
-  to claim. "New issue" opens the dedicated `/projects/$projectId/issues/new` page while the
-  session inspector stays in its board drawer. An open question links directly to the Inbox.
-  On narrow screens the board scrolls horizontally within the page.
+- **My work** uses `PageFrame width="reading"` with a summary subtitle and a project-picking
+  "New issue" dialog. Open questions lead with a Focus Card for the soonest deadline showing
+  the agent callout, duration-neutral countdown pill, warm attention **Plan B** box
+  (`proposedFallback`), and inline answer composer when `canAnswer` is true (plus "Answer in
+  Inbox" links on every question). **Assigned to me** frames dense hairline-divided rows inside
+  one container with `Cross-workspace` context, `StatusPill`, `PriorityBadge`, and "Check work"
+  / "Open issue" actions. **My active agent sessions** renders a responsive 2-column card grid
+  (1 column on `<48rem`) with `AgentBadge`, `PlanStepsList`, optional runner/branch/effort/
+  disconnected metadata (collapsing cleanly for direct MCP sessions with null dispatch fields),
+  and a teal "Watch live" link for runner-backed sessions. Unbacked pause/resume controls and
+  token/cost/duration telemetry are omitted.
+- **Board** uses `PageFrame width="wide"` with workspace and project breadcrumbs, a
+  `<Project> · Board` heading, `#318` summary counts (`open · in review · active agents`), and
+  underline filter tabs (`All issues`, conditional `Needs input`, `Ready to claim`) beside
+  compact assignee, priority, label, and search controls. Keep the six issue statuses in fixed
+  order inside rounded recessed column wells with count pills, crisp cards (`key`,
+  `PriorityBadge`, title, labels, live session status/branch/effort/disconnected metadata, teal
+  `AgentBadge` pill, and human avatar), and a `+ New issue` footer row per column. "New issue"
+  opens `/projects/$projectId/issues/new` while the session inspector stays in its `OverlayDrawer`.
+  An open question links directly to the Inbox. Horizontal scroll stays strictly contained inside
+  `[data-board]` on narrow screens.
 - **Issue detail** places the description and subtasks card, dependencies/links, and comments &
   timeline card in the main column (`PageFrame width="detail"`) and the Properties & Active session
   inspector cards in the right rail on desktop. On tablet and narrow screens the inspector stacks
