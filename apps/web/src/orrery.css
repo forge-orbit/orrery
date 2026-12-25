@@ -248,6 +248,7 @@ dialog[data-app-sidebar] nav > * {
   grid-template-rows: 1fr auto;
   gap: var(--spacing-6);
   min-block-size: 100%;
+  background: var(--orrery-sidebar);
   padding: clamp(var(--spacing-6), 5vw, 5rem) var(--gutter) var(--spacing-6);
 }
 
@@ -489,9 +490,25 @@ a[data-color="primary"]:hover {
 }
 
 [data-device-code-well] {
-  border: 1px solid var(--orrery-border);
+  border: 1px solid color-mix(in srgb, var(--orrery-agent) 55%, var(--orrery-border));
   border-radius: var(--radius-element);
   background: var(--orrery-canvas);
+}
+
+[data-device-approve-cta] {
+  --orrery-accent: var(--orrery-agent);
+  --orrery-accent-hover: color-mix(in srgb, var(--orrery-agent) 86%, var(--orrery-ink));
+}
+
+[data-invitation-workspace-card] {
+  min-inline-size: 0;
+  border: 1px solid var(--orrery-border);
+  border-radius: var(--orrery-radius);
+  background: var(--orrery-recessed);
+}
+
+[data-shortcuts-list] > [data-shortcut-row] + [data-shortcut-row] {
+  border-block-start: 1px solid var(--orrery-border);
 }
 
 [data-device-code-value] {
@@ -1152,7 +1169,13 @@ a[data-color="primary"]:hover {
   }
 
   [data-access-layout] {
-    display: block;
+    display: flex;
+    flex-direction: column;
+    min-block-size: 100svh;
+  }
+
+  [data-access-content] {
+    flex: 1 0 auto;
   }
 
   [data-access-cover] {

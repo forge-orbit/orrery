@@ -27,9 +27,17 @@ setting and updates when it changes. The browser saves an explicit choice on tha
 
 ## Page layouts
 
-- **Setup, sign-in, invitations, and password recovery** share the account layout. Use a single
-  column for each form and show the error beside the action. Setup asks for the server's setup
-  secret and the first administrator's credentials. Email configuration happens after sign-in.
+- **Setup, sign-in, invitations, password recovery, and device enrollment** share the split
+  Direction B account layout: a sticky dark ink cover panel with the teal-accented orbit diagram
+  and a warm stone / near-black right surface framing the centered card. Forms use a single column
+  and show errors beside the action. Setup requires the server's `BOOTSTRAP_SECRET` and the first
+  administrator's credentials; email configuration happens after sign-in. Registration (`/register`)
+  is strictly **invite-only** and requires an invitation token (never open self-signup). Password
+  recovery uses a single-use reset link valid for 1 hour. Workspace invitations
+  (`/workspace-invitation`) render `#318` preview summary counts (`projectCount`, `memberCount`,
+  `activeAgentCount`) inside a recessed workspace card alongside explicit project grants and expiry.
+  Device enrollment (`/device`) accepts and displays the backend's **8-character** `XXXX-XXXX`
+  `UserCode` (never 12-character `ORRY-XXXX-XXXX`).
 - **App shell and sidebar** use a `256px` (`16rem`) warm stone / near-black rail grouped into
   three visually distinct scopes:
   1. **Header & search:** `WorkspaceSwitcher` at the top (showing workspace kind and `#318`
@@ -128,14 +136,21 @@ setting and updates when it changes. The browser saves an explicit choice on tha
   **Send back**, and single-row **Accept**. **Send back** opens a centered `OverlayDialog` with a
   dirty-form discard guard and required feedback comment that atomically comments and moves the
   issue back to **Todo** (`ADR-0005`), never "In Progress".
-- **Overlays and dialogs** use centered `OverlayDialog` surfaces (`--radius-page` / `24px`,
-  `--orrery-shadow-overlay`) for focused creation and action forms, and edge-anchored
-  `OverlayDrawer` panels (`--radius-container` / `16px`, `--orrery-shadow-overlay`) for
-  inspectors such as the Board session preview. Popovers and menus share the `16px` surface with
-  `--orrery-shadow-sheet`. Both overlay wrappers keep headers and footers pinned around a
+- **Overlays, dialogs, and keyboard shortcuts** use centered `OverlayDialog` surfaces
+  (`--radius-page` / `24px`, `--orrery-shadow-overlay`) for focused creation and action forms, and
+  edge-anchored `OverlayDrawer` panels (`--radius-container` / `16px`, `--orrery-shadow-overlay`)
+  for inspectors such as the Board session preview. Popovers and menus share the `16px` surface
+  with `--orrery-shadow-sheet`. Both overlay wrappers keep headers and footers pinned around a
   scrollable content region, rely on Astryx's top-most-layer `Escape` stack and trigger focus
   restoration, dismiss clean or read-only overlays immediately on `Escape`, and guard dirty forms
-  with an inline discard confirmation bar rather than stacking a second modal.
+  with an inline discard confirmation bar rather than stacking a second modal. Global shortcuts are
+  registered through `useAppShortcuts` (`apps/web/src/lib/shortcuts.ts`, backed by Astryx
+  `useHotkeys`), which ignores IME composition (`isComposing` / `keyCode === 229`), never intercepts
+  browser/OS chords (`Cmd/Ctrl+T/W/R/L/C/V/X/Z` plus `Shift+R`/`Shift+Z`) or `Alt`-modified text
+  input, and suppresses single-key shortcuts (`?`, `J`/`K`/`A`/`S`, etc.) inside editable controls
+  and open dialogs, menus, or listboxes. Pressing `?` (or clicking the sidebar footer's keyboard
+  icon button) opens the centered **Keyboard shortcuts** `OverlayDialog` documenting `Cmd/Ctrl+K`,
+  `?`, `Escape`, and command palette navigation.
 - **Knowledge, history, and SMTP settings** use the same reading width, heading hierarchy, and
   form controls as project pages. Keep each history page's scope in the heading and retain its
   back link. Group SMTP configuration, test delivery, and verification by purpose.

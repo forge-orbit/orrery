@@ -26,13 +26,14 @@ import {
   CircleCheck,
   Clock,
   Inbox,
+  Keyboard,
   ListChecks,
   LogOut,
   Mail,
   Plus,
   Settings,
 } from "lucide-react";
-import { createElement } from "react";
+import { createElement, useState } from "react";
 import wordmarkDark from "../../../../assets/orrery-wordmark-dark.png";
 import wordmarkLight from "../../../../assets/orrery-wordmark-light.png";
 import {
@@ -56,6 +57,7 @@ import {
 import { workspacesQuery } from "../features/workspaces/index.ts";
 import { AppearancePicker, DarkThemeScope, useResolvedAppearance } from "../lib/appearance.tsx";
 import { HumanAvatar } from "../lib/avatar.tsx";
+import { KeyboardShortcutsDialog } from "../lib/KeyboardShortcutsDialog.tsx";
 import { Link, RouterAnchor } from "../lib/Link.tsx";
 import { timeSince } from "../lib/time.ts";
 
@@ -129,6 +131,7 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 });
 
 function RootLayout() {
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const accessCover = useMatches({
     select: (matches) => {
       const match = matches.toReversed().find((item) => item.staticData.accessPage === true);
@@ -177,6 +180,7 @@ function RootLayout() {
             </footer>
           </Stack>
         </Stack>
+        <KeyboardShortcutsDialog isOpen={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       </LinkProvider>
     );
   }
@@ -190,7 +194,11 @@ function RootLayout() {
         data-app-layout=""
         mobileNav={{ breakpoint: "md" }}
         sideNav={
-          <SideNav data-app-sidebar="" header={<SidebarHeader />} footer={<SidebarFooter />}>
+          <SideNav
+            data-app-sidebar=""
+            header={<SidebarHeader />}
+            footer={<SidebarFooter onOpenShortcuts={() => setShortcutsOpen(true)} />}
+          >
             <SidebarLinks />
           </SideNav>
         }
@@ -205,6 +213,7 @@ function RootLayout() {
           </Layout>
         )}
       </AppShell>
+      <KeyboardShortcutsDialog isOpen={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </LinkProvider>
   );
 }
@@ -269,9 +278,9 @@ function OrbitDiagram() {
             { transform: reducedMotion ? "translate(374 200)" : undefined },
             createElement("circle", {
               r: 11,
-              fill: "color-mix(in srgb, var(--orrery-orange) 22%, transparent)",
+              fill: "color-mix(in srgb, var(--orrery-agent) 22%, transparent)",
             }),
-            createElement("circle", { r: 5, fill: "var(--orrery-orange)" }),
+            createElement("circle", { r: 5, fill: "var(--orrery-agent)" }),
             !reducedMotion &&
               createElement(
                 "animateMotion",
@@ -321,7 +330,7 @@ function OrbitDiagram() {
               r: 2.4,
               cx: reducedMotion ? 314 : undefined,
               cy: reducedMotion ? 200 : undefined,
-              fill: "color-mix(in srgb, var(--orrery-orange) 72%, var(--orrery-cream))",
+              fill: "color-mix(in srgb, var(--orrery-agent) 72%, var(--orrery-cream))",
             },
             !reducedMotion &&
               createElement(
@@ -335,9 +344,9 @@ function OrbitDiagram() {
           cx: 200,
           cy: 200,
           r: 11,
-          fill: "color-mix(in srgb, var(--orrery-cream) 15%, transparent)",
+          fill: "color-mix(in srgb, var(--orrery-agent) 20%, transparent)",
         }),
-        createElement("circle", { cx: 200, cy: 200, r: 5, fill: "var(--orrery-cream)" }),
+        createElement("circle", { cx: 200, cy: 200, r: 5, fill: "var(--orrery-agent)" }),
       )}
     </Stack>
   );
@@ -677,9 +686,11 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
 
 function SidebarFooter({
   onNavigate,
+  onOpenShortcuts,
   showAppearance = true,
 }: {
   onNavigate?: () => void;
+  onOpenShortcuts?: () => void;
   showAppearance?: boolean;
 }) {
   const { data: session } = useQuery(sessionQuery);
@@ -707,8 +718,19 @@ function SidebarFooter({
     <footer data-sidebar-footer="">
       <Stack gap={2} paddingBlockStart={2}>
         {showAppearance && (
-          <Stack direction="horizontal" hAlign="start">
+          <Stack direction="horizontal" justify="between" vAlign="center" gap={2}>
             <AppearancePicker />
+            {onOpenShortcuts !== undefined && (
+              <IconButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                label="Keyboard shortcuts"
+                icon={<Icon icon={Keyboard} />}
+                data-shortcuts-trigger=""
+                onClick={onOpenShortcuts}
+              />
+            )}
           </Stack>
         )}
         {showAppearance && session?.signedIn && <Divider />}

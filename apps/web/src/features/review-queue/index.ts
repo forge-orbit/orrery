@@ -1,4 +1,5 @@
-export { acceptReviewQueueIssues, sendBackIssue } from "./commands.ts";
+export { sendBackIssue } from "../projects/index.ts";
+export { acceptReviewQueueIssues } from "./commands.ts";
 export {
   ReviewQueueErrorState,
   ReviewQueueLoadingState,

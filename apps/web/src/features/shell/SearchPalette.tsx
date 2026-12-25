@@ -1,7 +1,6 @@
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Divider } from "@astryxdesign/core/Divider";
-import { useHotkeys } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Item } from "@astryxdesign/core/Item";
 import { Kbd } from "@astryxdesign/core/Kbd";
@@ -32,6 +31,7 @@ import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { LoadingRows } from "../../lib/LoadingRows.tsx";
 import { OverlayDialog } from "../../lib/Overlay.tsx";
 import { PriorityBadge } from "../../lib/PriorityBadge.tsx";
+import { useAppShortcuts } from "../../lib/shortcuts.ts";
 import { StatusPill } from "../../lib/StatusPill.tsx";
 import { workspaceSearchQuery } from "./queries.ts";
 import { formatProjectSummary, formatWorkspaceCounts } from "./workspace-format.ts";
@@ -324,7 +324,7 @@ export function SearchPalette({
     }, SEARCH_DEBOUNCE_MS);
   }
 
-  useHotkeys([
+  useAppShortcuts([
     {
       keys: "mod+k",
       allowInInputs: true,

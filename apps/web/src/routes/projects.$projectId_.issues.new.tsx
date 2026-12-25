@@ -317,6 +317,8 @@ function NewIssuePage() {
         <CheckboxInput
           label="Create more"
           description="Keep this page open and clear the title and description after each issue."
+          size="sm"
+          width="100%"
           value={createMore}
           onChange={setCreateMore}
         />

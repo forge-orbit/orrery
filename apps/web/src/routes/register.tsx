@@ -16,9 +16,15 @@ import {
 } from "../features/invitations/index.ts";
 import { TextField } from "../lib/fields.tsx";
 import { Link } from "../lib/Link.tsx";
+import { StatusPill } from "../lib/StatusPill.tsx";
 
 export const Route = createFileRoute("/register")({
-  staticData: { accessPage: true },
+  staticData: {
+    accessPage: true,
+    accessCoverHeading: "Join your team on Orrery.",
+    accessCoverBody:
+      "Registration is invite-only. Open your invitation link to create an account and join your workspace.",
+  },
   validateSearch: (search: Record<string, unknown>) => ({
     token: typeof search.token === "string" ? search.token : "",
   }),
@@ -118,15 +124,23 @@ function RegisterPage() {
   if (token === "") {
     return (
       <Stack as="main" gap={5}>
-        <Heading level={1} color="inherit">
-          Accept your invitation
-        </Heading>
+        <Stack gap={1.5}>
+          <Stack direction="horizontal" align="center" gap={1.5}>
+            <StatusPill status="backlog" label="Invite-only" size="sm" hasIcon={false} />
+          </Stack>
+          <Heading level={1} color="inherit">
+            Accept your invitation
+          </Heading>
+        </Stack>
         <Stack gap={3} align="start">
           <Banner
             status="error"
             role="alert"
             title="This invitation link is incomplete. Ask for a fresh invitation."
           />
+          <Text as="p" display="block" type="supporting" color="secondary">
+            Accounts on this Orrery installation can only be created with a valid invitation link.
+          </Text>
           <Link to="/signin" isStandalone hasUnderline>
             Back to sign in
           </Link>
@@ -138,6 +152,9 @@ function RegisterPage() {
   return (
     <Stack as="main" gap={5}>
       <Stack gap={1.5}>
+        <Stack direction="horizontal" align="center" gap={1.5}>
+          <StatusPill status="active_agent" label="Invite-only" size="sm" hasIcon={false} />
+        </Stack>
         <Heading level={1} color="inherit">
           Accept your invitation
         </Heading>
@@ -182,6 +199,12 @@ function RegisterPage() {
           variant="ghost"
           size="sm"
         />
+        <Text as="p" display="block" type="supporting" color="secondary">
+          Already have an account?{" "}
+          <Link to="/signin" hasUnderline>
+            Sign in
+          </Link>
+        </Text>
       </Stack>
 
       <AlertDialog
