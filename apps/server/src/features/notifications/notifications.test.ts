@@ -1,6 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import { AgentIdentity, NotificationsResponse } from "@orrery/contract";
+import {
+  AgentIdentity,
+  NotificationPreferences,
+  NotificationsResponse,
+  Problem,
+} from "@orrery/contract";
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -8,6 +13,7 @@ import {
   agentApiKeys,
   agents,
   browserSessions,
+  humanNotificationPreferences,
   humans,
   issues,
   projectAccessGrants,
@@ -19,6 +25,7 @@ import {
   workspaces,
 } from "../../db/schema.ts";
 import { createDb, type Database } from "../../platform/db.ts";
+import { rootCause } from "../../platform/errors.ts";
 import { createApp } from "../../platform/http.ts";
 import { createLogger, type Logger } from "../../platform/log.ts";
 import { migrate } from "../../platform/migrate.ts";
@@ -200,6 +207,16 @@ async function insertHuman(email: string) {
     .returning();
   if (human === undefined) throw new Error("human not created");
   return human;
+}
+
+async function rejectedMessage(promise: Promise<unknown>): Promise<string> {
+  const error = await promise.then(
+    () => {
+      throw new Error("expected the write to be rejected");
+    },
+    (cause: unknown) => cause,
+  );
+  return rootCause(error)?.message ?? String(error);
 }
 
 async function bootstrap(): Promise<Fixture> {
@@ -870,5 +887,350 @@ describe("notifications", () => {
     });
     expect(page2.items.map((item) => item.id)).toEqual([secondId]);
     expect(page2.nextCursor).toBeNull();
+  });
+
+  it("serves defaults, persists updates, and refuses invalid or non-human callers for notification preferences", async () => {
+    const f = await bootstrap();
+    const accounts = createAccountsFeature({
+      db: database.db,
+      setupSecret: SECRET,
+      publicUrl: PUBLIC_URL,
+    });
+    const feature = createNotificationsFeature({
+      db: database.db,
+      sessionReader: accounts.sessionReader,
+      authenticate: liveAuth!,
+      log: silentLogger,
+    });
+    const app = createApp({
+      features: [accounts, agentsFeature, feature],
+      publicUrl: PUBLIC_URL,
+      log: silentLogger,
+    });
+
+    const anonymous = await app.request("/api/account/notification-preferences");
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get("content-type")).toBe("application/problem+json");
+    expect(Problem.parse(await anonymous.json())).toMatchObject({
+      status: 401,
+      code: "not_signed_in",
+    });
+
+    const anonymousPatch = await app.request("/api/account/notification-preferences", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ notifyOnQuestion: false }),
+    });
+    expect(anonymousPatch.status).toBe(401);
+    expect(anonymousPatch.headers.get("content-type")).toBe("application/problem+json");
+
+    const agentGet = await app.request("/api/account/notification-preferences", {
+      headers: { authorization: `Bearer ${f.secret}` },
+    });
+    expect(agentGet.status).toBe(403);
+    expect(agentGet.headers.get("content-type")).toBe("application/problem+json");
+    expect(Problem.parse(await agentGet.json())).toMatchObject({
+      status: 403,
+      code: "agents_cannot_use_notifications",
+    });
+
+    const agentPatch = await app.request("/api/account/notification-preferences", {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${f.secret}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ notifyOnQuestion: false }),
+    });
+    expect(agentPatch.status).toBe(403);
+    expect(agentPatch.headers.get("content-type")).toBe("application/problem+json");
+
+    const token = randomBytes(32).toString("base64url");
+    await database.db.insert(browserSessions).values({
+      id: randomUUID(),
+      humanId: f.owner,
+      tokenHash: tokenHash(token),
+      expiresAt: sql`now() + interval '1 hour'`,
+    });
+    const cookie = `orrery_session=${token}`;
+
+    const initial = await app.request("/api/account/notification-preferences", {
+      headers: { cookie },
+    });
+    expect(initial.status).toBe(200);
+    expect(NotificationPreferences.parse(await initial.json())).toEqual({
+      notifyOnQuestion: true,
+      notifyOnHandoff: true,
+      dailyDigestEnabled: false,
+      dailyDigestHourUtc: 8,
+      lastDigestUtcDate: null,
+      lastDigestSentAt: null,
+    });
+    expect(await database.db.select().from(humanNotificationPreferences)).toHaveLength(0);
+
+    const invalid = await app.request("/api/account/notification-preferences", {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ dailyDigestHourUtc: 24 }),
+    });
+    expect(invalid.status).toBe(400);
+    expect(invalid.headers.get("content-type")).toBe("application/problem+json");
+    expect(Problem.parse(await invalid.json())).toMatchObject({ code: "validation_failed" });
+    expect(await database.db.select().from(humanNotificationPreferences)).toHaveLength(0);
+
+    const updated = await app.request("/api/account/notification-preferences", {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        notifyOnQuestion: false,
+        dailyDigestEnabled: true,
+        dailyDigestHourUtc: 23,
+      }),
+    });
+    expect(updated.status).toBe(200);
+    expect(NotificationPreferences.parse(await updated.json())).toEqual({
+      notifyOnQuestion: false,
+      notifyOnHandoff: true,
+      dailyDigestEnabled: true,
+      dailyDigestHourUtc: 23,
+      lastDigestUtcDate: null,
+      lastDigestSentAt: null,
+    });
+    const [stored] = await database.db
+      .select()
+      .from(humanNotificationPreferences)
+      .where(eq(humanNotificationPreferences.humanId, f.owner));
+    expect(stored).toMatchObject({
+      notifyOnQuestion: false,
+      notifyOnHandoff: true,
+      dailyDigestEnabled: true,
+      dailyDigestHourUtc: 23,
+      lastDigestUtcDate: null,
+      lastDigestSentAt: null,
+    });
+    expect(stored?.updatedAt).toBeInstanceOf(Date);
+
+    const partial = await app.request("/api/account/notification-preferences", {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ notifyOnHandoff: false }),
+    });
+    expect(partial.status).toBe(200);
+    expect(NotificationPreferences.parse(await partial.json())).toMatchObject({
+      notifyOnQuestion: false,
+      notifyOnHandoff: false,
+      dailyDigestEnabled: true,
+      dailyDigestHourUtc: 23,
+    });
+
+    await database.db
+      .update(humanNotificationPreferences)
+      .set({
+        lastDigestUtcDate: "2026-12-25",
+        lastDigestSentAt: new Date("2026-12-25T08:15:00.000Z"),
+      })
+      .where(eq(humanNotificationPreferences.humanId, f.owner));
+    const persisted = await app.request("/api/account/notification-preferences", {
+      headers: { cookie },
+    });
+    expect(persisted.status).toBe(200);
+    expect(NotificationPreferences.parse(await persisted.json())).toEqual({
+      notifyOnQuestion: false,
+      notifyOnHandoff: false,
+      dailyDigestEnabled: true,
+      dailyDigestHourUtc: 23,
+      lastDigestUtcDate: "2026-12-25",
+      lastDigestSentAt: "2026-12-25T08:15:00.000Z",
+    });
+  });
+
+  it("enforces the daily digest hour CHECK constraint at the database layer", async () => {
+    const f = await bootstrap();
+    expect(
+      await rejectedMessage(
+        database.db
+          .insert(humanNotificationPreferences)
+          .values({ humanId: f.owner, dailyDigestHourUtc: 24 }),
+      ),
+    ).toContain("human_notification_preferences_daily_digest_hour_utc");
+    expect(
+      await rejectedMessage(
+        database.db
+          .insert(humanNotificationPreferences)
+          .values({ humanId: f.owner, dailyDigestHourUtc: -1 }),
+      ),
+    ).toContain("human_notification_preferences_daily_digest_hour_utc");
+    const [valid] = await database.db
+      .insert(humanNotificationPreferences)
+      .values({ humanId: f.owner, dailyDigestHourUtc: 0 })
+      .returning();
+    expect(valid?.dailyDigestHourUtc).toBe(0);
+  });
+
+  it("gates needs_input notifications by notifyOnQuestion without hiding the question", async () => {
+    const f = await bootstrap();
+    await database.db
+      .insert(humanNotificationPreferences)
+      .values({ humanId: f.owner, notifyOnQuestion: false });
+    const issue = await newIssue(f, { assigneeHumanId: f.member });
+    const runId = await claim(f, issue.id, true);
+    const question = await inbox.ask(
+      { kind: "agent", identity: f.identity },
+      { issueId: issue.id, runId, question: "Which API?", proposedFallback: "v1" },
+    );
+
+    expect(delivered).toHaveLength(0);
+    expect((await notificationsService.list(humanActor(f.owner))).items).toEqual([]);
+    expect(kinds((await notificationsService.list(humanActor(f.member))).items)).toEqual([
+      "needs_input",
+    ]);
+    expect((await inbox.list(humanActor(f.owner))).some((row) => row.id === question.id)).toBe(
+      true,
+    );
+    const [state] = await database.db
+      .select({ needsInput: issues.needsInput })
+      .from(issues)
+      .where(eq(issues.id, issue.id));
+    expect(state?.needsInput).toBe(true);
+
+    await database.db.execute(
+      sql`update questions set response_deadline_at = statement_timestamp() - interval '1 minute', created_at = statement_timestamp() - interval '2 hours' where issue_id = ${issue.id}`,
+    );
+    await sessions.sweep();
+
+    expect((await notificationsService.list(humanActor(f.owner))).items).toEqual([]);
+    expect(kinds((await notificationsService.list(humanActor(f.member))).items)).toEqual([
+      "needs_input",
+      "needs_input",
+    ]);
+  });
+
+  it("gates handoff notifications by notifyOnHandoff without hiding the handed-off issue", async () => {
+    const f = await bootstrap();
+    await database.db
+      .insert(humanNotificationPreferences)
+      .values({ humanId: f.owner, notifyOnHandoff: false });
+    const issue = await newIssue(f, { assigneeHumanId: f.member });
+    await claim(f, issue.id, true);
+    await sessions.stop({ kind: "agent", identity: f.identity }, issue.id, "review");
+
+    expect((await notificationsService.list(humanActor(f.owner))).items).toEqual([]);
+    expect(kinds((await notificationsService.list(humanActor(f.member))).items)).toEqual([
+      "handoff",
+    ]);
+    const [state] = await database.db
+      .select({ status: issues.status })
+      .from(issues)
+      .where(eq(issues.id, issue.id));
+    expect(state?.status).toBe("review");
+
+    await database.db
+      .insert(humanNotificationPreferences)
+      .values({ humanId: f.member, notifyOnHandoff: false });
+    const second = await newIssue(f, { assigneeHumanId: f.member });
+    await claim(f, second.id, true);
+    await sessions.stop({ kind: "agent", identity: f.identity }, second.id, "review");
+
+    expect((await notificationsService.list(humanActor(f.owner))).items).toEqual([]);
+    expect(kinds((await notificationsService.list(humanActor(f.member))).items)).toEqual([
+      "handoff",
+    ]);
+    const [secondState] = await database.db
+      .select({ status: issues.status })
+      .from(issues)
+      .where(eq(issues.id, second.id));
+    expect(secondState?.status).toBe("review");
+  });
+
+  it("keeps issue_mentioned and session_expired notifications when both preferences are off", async () => {
+    const f = await bootstrap();
+    await database.db.insert(humanNotificationPreferences).values([
+      { humanId: f.owner, notifyOnQuestion: false, notifyOnHandoff: false },
+      { humanId: f.member, notifyOnQuestion: false, notifyOnHandoff: false },
+    ]);
+    const issue = await newIssue(f, { assigneeHumanId: f.member });
+    await claim(f, issue.id, true);
+    await database.db.execute(
+      sql`update work_sessions set lease_expires_at = statement_timestamp() - interval '1 minute' where issue_id = ${issue.id}`,
+    );
+    await sessions.sweep();
+
+    expect(kinds((await notificationsService.list(humanActor(f.owner))).items)).toEqual([
+      "session_expired",
+    ]);
+    expect(kinds((await notificationsService.list(humanActor(f.member))).items)).toEqual([
+      "session_expired",
+    ]);
+
+    const [member] = await database.db
+      .select({ handle: humans.handle })
+      .from(humans)
+      .where(eq(humans.id, f.member));
+    const memberHandle = member?.handle;
+    if (memberHandle === null || memberHandle === undefined) {
+      throw new Error("member handle not derived");
+    }
+    const activityId = randomUUID();
+    await database.db.transaction(async (tx) => {
+      await tx.insert(projectActivity).values({
+        id: activityId,
+        projectId: f.projectId,
+        issueId: issue.id,
+        type: "issue_edited",
+        actorHumanId: f.owner,
+        summary: "Mentioned with both preferences off",
+      });
+      await notificationsService.createForActivity(tx, {
+        activityId,
+        projectId: f.projectId,
+        issueId: issue.id,
+        kind: "issue_mentioned",
+        summary: "Mentioned with both preferences off",
+        actorHumanId: f.owner,
+        mentionHandles: [memberHandle],
+      });
+    });
+
+    expect(kinds((await notificationsService.list(humanActor(f.member))).items)).toEqual([
+      "issue_mentioned",
+      "session_expired",
+    ]);
+  });
+
+  it("reads notification preferences without blocking on another transaction's row lock", async () => {
+    const f = await bootstrap();
+    await database.db
+      .insert(humanNotificationPreferences)
+      .values({ humanId: f.owner, notifyOnHandoff: false });
+
+    let markLocked!: () => void;
+    const locked = new Promise<void>((resolve) => {
+      markLocked = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const holder = database.sql.begin(async (tx) => {
+      await tx`select human_id from human_notification_preferences where human_id = ${f.owner} for update`;
+      markLocked();
+      await gate;
+    });
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await locked;
+      const lookup = await Promise.race([
+        notificationsService.preferences(humanActor(f.owner)),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("preference lookup blocked")), 1_000);
+        }),
+      ]);
+      expect(lookup.notifyOnHandoff).toBe(false);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      release();
+      await holder;
+    }
   });
 });

@@ -34,6 +34,7 @@ import {
   type AnyPgColumn,
   boolean,
   check,
+  date,
   doublePrecision,
   index,
   integer,
@@ -1367,6 +1368,32 @@ export const notifications = pgTable(
     index("notifications_human_unread")
       .on(t.humanId, t.createdAt.desc())
       .where(sql`${t.readAt} is null`),
+  ],
+);
+
+/**
+ * Per-human alert choices. The absence of a row resolves to defaults: question
+ * and handoff alerts on, daily digest off at 08:00 UTC, and no digest sent yet.
+ */
+export const humanNotificationPreferences = pgTable(
+  "human_notification_preferences",
+  {
+    humanId: text("human_id")
+      .primaryKey()
+      .references(() => humans.id, { onDelete: "cascade" }),
+    notifyOnQuestion: boolean("notify_on_question").notNull().default(true),
+    notifyOnHandoff: boolean("notify_on_handoff").notNull().default(true),
+    dailyDigestEnabled: boolean("daily_digest_enabled").notNull().default(false),
+    dailyDigestHourUtc: integer("daily_digest_hour_utc").notNull().default(8),
+    lastDigestUtcDate: date("last_digest_utc_date"),
+    lastDigestSentAt: timestamp("last_digest_sent_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check(
+      "human_notification_preferences_daily_digest_hour_utc",
+      sql`${t.dailyDigestHourUtc} between 0 and 23`,
+    ),
   ],
 );
 

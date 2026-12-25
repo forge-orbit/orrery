@@ -1,10 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { NotificationKind, type NotificationsResponse } from "@orrery/contract";
+import {
+  NotificationKind,
+  type NotificationPreferences,
+  type NotificationsResponse,
+  type UpdateNotificationPreferencesRequest,
+} from "@orrery/contract";
 import { and, desc, eq, inArray, isNull, lt, or, sql, type SQLWrapper } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { z } from "zod";
 import {
   agents,
+  humanNotificationPreferences,
   humans,
   issues,
   notifications,
@@ -73,6 +79,52 @@ export interface NotificationsService {
   markRead(actor: WorkActor | null, notificationId: string): Promise<void>;
   markAllRead(actor: WorkActor | null): Promise<number>;
   prune(): Promise<number>;
+  preferences(actor: WorkActor | null): Promise<NotificationPreferences>;
+  updatePreferences(
+    actor: WorkActor | null,
+    input: UpdateNotificationPreferencesRequest,
+  ): Promise<NotificationPreferences>;
+}
+
+const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  notifyOnQuestion: true,
+  notifyOnHandoff: true,
+  dailyDigestEnabled: false,
+  dailyDigestHourUtc: 8,
+  lastDigestUtcDate: null,
+  lastDigestSentAt: null,
+};
+
+type PreferencesRunner = PostgresJsDatabase | DbTransaction;
+
+function toNotificationPreferences(
+  row: typeof humanNotificationPreferences.$inferSelect,
+): NotificationPreferences {
+  return {
+    notifyOnQuestion: row.notifyOnQuestion,
+    notifyOnHandoff: row.notifyOnHandoff,
+    dailyDigestEnabled: row.dailyDigestEnabled,
+    dailyDigestHourUtc: row.dailyDigestHourUtc,
+    lastDigestUtcDate: row.lastDigestUtcDate,
+    lastDigestSentAt: row.lastDigestSentAt?.toISOString() ?? null,
+  };
+}
+
+/**
+ * Read a human's alert choices, resolving the lazy default row when none was
+ * stored. This is a plain read: callers may run it inside a transaction after
+ * acquiring row locks, so it must never take a lock of its own.
+ */
+export async function readNotificationPreferences(
+  runner: PreferencesRunner,
+  humanId: string,
+): Promise<NotificationPreferences> {
+  const [row] = await runner
+    .select()
+    .from(humanNotificationPreferences)
+    .where(eq(humanNotificationPreferences.humanId, humanId))
+    .limit(1);
+  return row === undefined ? DEFAULT_NOTIFICATION_PREFERENCES : toNotificationPreferences(row);
 }
 
 const Cursor = z.object({ createdAt: z.iso.datetime(), id: z.string().min(1) });
@@ -202,10 +254,36 @@ const createForActivity: NotifyActivity = async (tx, input) => {
       ),
     );
   if (live.length === 0) return;
+
+  let deliverable = live;
+  if (input.kind === "needs_input" || input.kind === "handoff") {
+    const preferenceColumn =
+      input.kind === "needs_input"
+        ? humanNotificationPreferences.notifyOnQuestion
+        : humanNotificationPreferences.notifyOnHandoff;
+    const suppressed = await tx
+      .select({ humanId: humanNotificationPreferences.humanId })
+      .from(humanNotificationPreferences)
+      .where(
+        and(
+          inArray(
+            humanNotificationPreferences.humanId,
+            live.map(({ id }) => id),
+          ),
+          eq(preferenceColumn, false),
+        ),
+      );
+    if (suppressed.length > 0) {
+      const suppressedIds = new Set(suppressed.map((row) => row.humanId));
+      deliverable = live.filter(({ id }) => !suppressedIds.has(id));
+    }
+  }
+  if (deliverable.length === 0) return;
+
   await tx
     .insert(notifications)
     .values(
-      live.map(({ id: humanId }) => ({
+      deliverable.map(({ id: humanId }) => ({
         id: randomUUID(),
         humanId,
         projectId: input.projectId,
@@ -389,6 +467,54 @@ export function createNotificationsService(deps: NotificationsDeps): Notificatio
           .returning({ id: notifications.id });
         return removed.length;
       });
+    },
+
+    async preferences(actor) {
+      const humanId = requireHumanId(actor);
+      return readNotificationPreferences(db, humanId);
+    },
+
+    async updatePreferences(actor, input) {
+      const humanId = requireHumanId(actor);
+      const [row] = await db
+        .insert(humanNotificationPreferences)
+        .values({
+          humanId,
+          ...(input.notifyOnQuestion === undefined
+            ? {}
+            : { notifyOnQuestion: input.notifyOnQuestion }),
+          ...(input.notifyOnHandoff === undefined
+            ? {}
+            : { notifyOnHandoff: input.notifyOnHandoff }),
+          ...(input.dailyDigestEnabled === undefined
+            ? {}
+            : { dailyDigestEnabled: input.dailyDigestEnabled }),
+          ...(input.dailyDigestHourUtc === undefined
+            ? {}
+            : { dailyDigestHourUtc: input.dailyDigestHourUtc }),
+          updatedAt: sql`statement_timestamp()`,
+        })
+        .onConflictDoUpdate({
+          target: humanNotificationPreferences.humanId,
+          set: {
+            ...(input.notifyOnQuestion === undefined
+              ? {}
+              : { notifyOnQuestion: input.notifyOnQuestion }),
+            ...(input.notifyOnHandoff === undefined
+              ? {}
+              : { notifyOnHandoff: input.notifyOnHandoff }),
+            ...(input.dailyDigestEnabled === undefined
+              ? {}
+              : { dailyDigestEnabled: input.dailyDigestEnabled }),
+            ...(input.dailyDigestHourUtc === undefined
+              ? {}
+              : { dailyDigestHourUtc: input.dailyDigestHourUtc }),
+            updatedAt: sql`statement_timestamp()`,
+          },
+        })
+        .returning();
+      if (row === undefined) throw new Error("failed to persist notification preferences");
+      return toNotificationPreferences(row);
     },
   };
 }

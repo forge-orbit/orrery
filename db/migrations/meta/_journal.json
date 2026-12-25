@@ -470,6 +470,13 @@
       "when": 1797228871812,
       "tag": "0066_tough_grim_reaper",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1798186992567,
+      "tag": "0067_lonely_adam_warlock",
+      "breakpoints": true
     }
   ]
 }
