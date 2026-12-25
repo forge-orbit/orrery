@@ -576,12 +576,38 @@ export type CreateIssueCommentRequest = z.infer<typeof CreateIssueCommentRequest
 
 
 
+export const KnowledgeTag = z
+  .string()
+  .regex(
+    /^[a-z0-9][a-z0-9-]{0,47}$/,
+    "Use a lowercase slug tag: letters, digits or hyphens, starting with a letter or digit, up to 48 characters.",
+  )
+  .meta({ id: "KnowledgeTag" });
+export type KnowledgeTag = z.infer<typeof KnowledgeTag>;
+
+export const KnowledgeTags = z
+  .array(KnowledgeTag)
+  .max(10, "Attach at most 10 tags.")
+  .refine((tags) => new Set(tags).size === tags.length, {
+    message: "Tags must be distinct.",
+  })
+  .meta({ id: "KnowledgeTags" });
+export type KnowledgeTags = z.infer<typeof KnowledgeTags>;
+
+/** Requested tag filters; duplicates are harmless because containment AND dedupes. */
+export const KnowledgeTagFilter = z
+  .array(KnowledgeTag)
+  .max(10, "Filter by at most 10 tags.")
+  .meta({ id: "KnowledgeTagFilter" });
+export type KnowledgeTagFilter = z.infer<typeof KnowledgeTagFilter>;
+
 export const KnowledgeEntry = z
   .object({
     id: z.string(),
     projectId: z.string(),
     title: z.string(),
     body: z.string(),
+    tags: KnowledgeTags,
     createdAt: Timestamp,
     updatedAt: Timestamp,
     createdBy: Actor,
@@ -599,10 +625,24 @@ export type KnowledgeEntriesResponse = z.infer<typeof KnowledgeEntriesResponse>;
 export const KnowledgeBody = z.string().max(100_000).meta({ id: "KnowledgeBody" });
 export type KnowledgeBody = z.infer<typeof KnowledgeBody>;
 
+export const ListKnowledgeQuery = z
+  .object({
+    q: z.string().max(500).optional(),
+    // Hono collapses a single repeated query value to a scalar, so accept both
+    // `?tag=one` and `?tag=one&tag=two` for the same validated tag array.
+    tag: z.preprocess(
+      (value) => (typeof value === "string" ? [value] : value),
+      KnowledgeTagFilter.optional(),
+    ),
+  })
+  .meta({ id: "ListKnowledgeQuery" });
+export type ListKnowledgeQuery = z.infer<typeof ListKnowledgeQuery>;
+
 export const CreateKnowledgeEntryRequest = z
   .object({
     title: z.string().trim().min(1, "Give the entry a title.").max(200),
     body: KnowledgeBody.optional(),
+    tags: KnowledgeTags.optional(),
   })
   .meta({ id: "CreateKnowledgeEntryRequest" });
 export type CreateKnowledgeEntryRequest = z.infer<typeof CreateKnowledgeEntryRequest>;
@@ -611,6 +651,7 @@ export const UpdateKnowledgeEntryRequest = z
   .object({
     title: z.string().trim().min(1, "Give the entry a title.").max(200).optional(),
     body: KnowledgeBody.optional(),
+    tags: KnowledgeTags.optional(),
   })
   .meta({ id: "UpdateKnowledgeEntryRequest" });
 export type UpdateKnowledgeEntryRequest = z.infer<typeof UpdateKnowledgeEntryRequest>;

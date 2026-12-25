@@ -19,6 +19,7 @@ import {
   MentionCandidatesResponse,
   KnowledgeEntriesResponse,
   KnowledgeEntry,
+  ListKnowledgeQuery,
   Project,
   ProjectAccessCandidatesResponse,
   ProjectAccessGrant,
@@ -982,14 +983,14 @@ const listKnowledge = createRoute({
   path: "/api/projects/{projectId}/knowledge",
   summary: "The basic Markdown knowledge entries in a project",
   description:
-    "A title and a Markdown body per entry, with who created and last edited it. This is the basic entry from #26, not the full vault editor (#6). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
-  request: { params: ProjectParams },
+    "A title and a Markdown body per entry, with who created and last edited it. Optional `q` ranks entries by Postgres full-text relevance across title (weight A) and body (weight B), ignoring blank or whitespace-only queries. Optional repeatable `tag` parameters keep only entries carrying every requested tag (AND containment). Trashed entries are always excluded. This is the basic entry from #26, not the full vault editor (#6). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+  request: { params: ProjectParams, query: ListKnowledgeQuery },
   responses: {
     200: {
       description: "The project's knowledge entries",
       content: { "application/json": { schema: KnowledgeEntriesResponse } },
     },
-    400: problem("The project id is invalid"),
+    400: problem("The project id or query is invalid"),
     401: problem(
       "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
     ),
@@ -1003,7 +1004,7 @@ const createKnowledge = createRoute({
   path: "/api/projects/{projectId}/knowledge",
   summary: "Create a basic Markdown knowledge entry",
   description:
-    "Contribute or Manage. Stores the title and Markdown body as written, records the creator, and adds a creation event to the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+    "Contribute or Manage. Stores the title, Markdown body and optional normalized free-form tags as written, records the creator, and adds a creation event to the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
   request: {
     params: ProjectParams,
     body: {
@@ -1862,7 +1863,14 @@ export function createProjectsRest(
   app.openapi(listKnowledge, async (c) => {
     try {
       const { projectId } = c.req.valid("param");
-      return c.json(await service.listKnowledge(await workActor(c), projectId), 200);
+      const query = c.req.valid("query");
+      return c.json(
+        await service.listKnowledge(await workActor(c), projectId, {
+          q: query.q,
+          tags: query.tag,
+        }),
+        200,
+      );
     } catch (error) {
       return failure(c, error, projectReadKinds);
     }

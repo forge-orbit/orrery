@@ -45,7 +45,20 @@ import {
   type UpdateProjectLabelRequest,
   type UpdateProjectRequest,
 } from "@orrery/contract";
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  arrayContains,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DbTransaction } from "../../platform/db.ts";
@@ -583,6 +596,7 @@ const knowledgeColumns = {
   projectId: knowledgeEntries.projectId,
   title: knowledgeEntries.title,
   body: knowledgeEntries.body,
+  tags: knowledgeEntries.tags,
   createdAt: knowledgeEntries.createdAt,
   updatedAt: knowledgeEntries.updatedAt,
   deletedAt: knowledgeEntries.deletedAt,
@@ -760,6 +774,7 @@ type KnowledgeRow = {
   projectId: string;
   title: string;
   body: string;
+  tags: string[];
   createdAt: Date;
   updatedAt: Date;
   deletedAt: Date | null;
@@ -1023,6 +1038,7 @@ function toKnowledge(row: KnowledgeRow): KnowledgeEntry {
     projectId: row.projectId,
     title: row.title,
     body: row.body,
+    tags: row.tags,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     createdBy: actorFromRow(
@@ -2009,7 +2025,11 @@ export interface ProjectsService {
   removeIssueLink(actor: WorkActor | null, issueId: string, linkId: string): Promise<void>;
   listActivity(actor: WorkActor | null, projectId: string): Promise<ProjectActivity[]>;
   listIssueActivity(actor: WorkActor | null, issueId: string): Promise<ProjectActivity[]>;
-  listKnowledge(actor: WorkActor | null, projectId: string): Promise<KnowledgeEntry[]>;
+  listKnowledge(
+    actor: WorkActor | null,
+    projectId: string,
+    filter?: { q?: string | undefined; tags?: readonly string[] | undefined },
+  ): Promise<KnowledgeEntry[]>;
   listKnowledgeTrash(actor: WorkActor | null, projectId: string): Promise<KnowledgeEntry[]>;
   deleteKnowledge(actor: WorkActor | null, entryId: string): Promise<void>;
   restoreKnowledge(actor: WorkActor | null, entryId: string): Promise<KnowledgeEntry>;
@@ -2382,6 +2402,7 @@ export function createProjectsService({
     actor: WorkActor,
     projectId: string,
     scope: "active" | "trash" = "active",
+    filter: { q?: string | undefined; tags?: readonly string[] | undefined } = {},
   ): Promise<KnowledgeEntry[]> {
     return db.transaction(
       async (tx) => {
@@ -2391,6 +2412,9 @@ export function createProjectsService({
           actor,
           scope === "trash" ? ProjectAccessLevel.enum.manage : ProjectAccessLevel.enum.read,
         );
+        const searchQuery = scope === "active" ? filter.q?.trim() : undefined;
+        const hasSearch = searchQuery !== undefined && searchQuery.length > 0;
+        const requestedTags = scope === "active" ? [...new Set(filter.tags ?? [])] : [];
         const rows = await tx
           .select(knowledgeColumns)
           .from(knowledgeEntries)
@@ -2412,9 +2436,30 @@ export function createProjectsService({
                   isNull(knowledgeEntries.purgedAt),
                   gt(knowledgeEntries.deletedAt, THIRTY_DAYS_AGO),
                 )
-              : and(eq(knowledgeEntries.projectId, projectId), isNull(knowledgeEntries.deletedAt)),
+              : and(
+                  eq(knowledgeEntries.projectId, projectId),
+                  isNull(knowledgeEntries.deletedAt),
+                  ...(hasSearch
+                    ? [
+                        sql`${knowledgeEntries.searchVector} @@ websearch_to_tsquery('english', ${searchQuery})`,
+                      ]
+                    : []),
+                  ...(requestedTags.length === 0
+                    ? []
+                    : [arrayContains(knowledgeEntries.tags, requestedTags)]),
+                ),
           )
-          .orderBy(knowledgeEntries.createdAt, knowledgeEntries.id);
+          .orderBy(
+            ...(hasSearch
+              ? [
+                  desc(
+                    sql`ts_rank(${knowledgeEntries.searchVector}, websearch_to_tsquery('english', ${searchQuery}))`,
+                  ),
+                  asc(knowledgeEntries.createdAt),
+                  asc(knowledgeEntries.id),
+                ]
+              : [asc(knowledgeEntries.createdAt), asc(knowledgeEntries.id)]),
+          );
         const grouped =
           attachmentSeams === undefined || rows.length === 0
             ? null
@@ -4664,8 +4709,8 @@ export function createProjectsService({
       );
     },
 
-    async listKnowledge(actorArg, projectId) {
-      return readKnowledge(requireActor(actorArg), projectId);
+    async listKnowledge(actorArg, projectId, filter) {
+      return readKnowledge(requireActor(actorArg), projectId, "active", filter);
     },
 
     async listKnowledgeTrash(actorArg, projectId) {
@@ -4704,6 +4749,7 @@ export function createProjectsService({
         await lockProjectForMutation(tx, projectId);
         await requireProject(tx, projectId, actor, ProjectAccessLevel.enum.contribute);
         const id = randomUUID();
+        const tags = input.tags ?? [];
         const [created] = await tx
           .insert(knowledgeEntries)
           .values({
@@ -4711,6 +4757,7 @@ export function createProjectsService({
             projectId,
             title: input.title,
             body: input.body ?? "",
+            tags,
             createdByHumanId: humanIdOf(actor),
             createdByAgentId: agentIdOf(actor),
             updatedByHumanId: humanIdOf(actor),
@@ -4723,6 +4770,7 @@ export function createProjectsService({
             projectId: knowledgeEntries.projectId,
             title: knowledgeEntries.title,
             body: knowledgeEntries.body,
+            tags: knowledgeEntries.tags,
             createdAt: knowledgeEntries.createdAt,
             updatedAt: knowledgeEntries.updatedAt,
           });
@@ -4746,6 +4794,7 @@ export function createProjectsService({
           projectId: created.projectId,
           title: created.title,
           body: created.body,
+          tags: created.tags,
           createdAt: created.createdAt.toISOString(),
           updatedAt: created.updatedAt.toISOString(),
           createdBy: author,
@@ -4783,7 +4832,11 @@ export function createProjectsService({
         );
         const title = input.title ?? current.title;
         const body = input.body ?? current.body;
-        if (title === current.title && body === current.body) {
+        const tags = input.tags ?? current.tags;
+        const tagsUnchanged =
+          tags.length === current.tags.length &&
+          tags.every((tag, index) => tag === current.tags[index]);
+        if (title === current.title && body === current.body && tagsUnchanged) {
           const unchanged = toKnowledge(current);
           unchanged.attachments = await metadataFor(tx, "knowledge", entryId);
           return unchanged;
@@ -4793,6 +4846,7 @@ export function createProjectsService({
           .set({
             title,
             body,
+            tags,
             updatedByHumanId: humanIdOf(actor),
             updatedByAgentId: agentIdOf(actor),
             updatedAt: sql`statement_timestamp()`,
@@ -4818,6 +4872,7 @@ export function createProjectsService({
           projectId: current.projectId,
           title,
           body,
+          tags,
           createdAt: current.createdAt.toISOString(),
           updatedAt: updated.updatedAt.toISOString(),
           createdBy: actorFromRow(

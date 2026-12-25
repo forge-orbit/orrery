@@ -484,6 +484,13 @@
       "when": 1798188228246,
       "tag": "0068_sloppy_sunspot",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1798188489170,
+      "tag": "0069_polite_human_robot",
+      "breakpoints": true
     }
   ]
 }
