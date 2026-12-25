@@ -60,7 +60,7 @@ function SmtpSettingsPage() {
   const configured = settings !== null && settings.host !== null;
 
   return (
-    <PageFrame width="reading">
+    <PageFrame width="detail">
       <PageHeader
         breadcrumbs={[
           <Link key="home" to="/" color="secondary" weight="medium">

@@ -341,7 +341,7 @@ function ProjectPage() {
                 to="/board/$projectId"
                 params={{ projectId: project.id }}
                 color="secondary"
-                weight="semibold"
+                weight="medium"
                 isStandalone
                 data-board-link=""
               >

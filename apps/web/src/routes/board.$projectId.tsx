@@ -505,10 +505,17 @@ function BoardPage() {
               to="/workspaces/$workspaceId"
               params={{ workspaceId: workspace.id }}
               color="secondary"
+              weight="medium"
             >
               {workspace.name}
             </Link>,
-            <Link key="project" to="/projects/$projectId" params={{ projectId }} color="secondary">
+            <Link
+              key="project"
+              to="/projects/$projectId"
+              params={{ projectId }}
+              color="secondary"
+              weight="medium"
+            >
               {project.name}
             </Link>,
           ]}
