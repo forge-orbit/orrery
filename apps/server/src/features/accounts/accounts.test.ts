@@ -856,7 +856,8 @@ describe("accounts", () => {
       const thirdCookie = sessionCookie(third)?.split(";")[0] ?? "";
       const currentToken = currentCookie.split("=")[1] ?? "";
 
-      // Expired rows for the same human are still other sessions and are removed too.
+      // Expired rows for the same human are still cleaned up, but only live
+      // sessions are counted in revokedCount.
       await database.db.insert(browserSessions).values({
         id: randomUUID(),
         humanId: admin.id,
@@ -866,7 +867,7 @@ describe("accounts", () => {
 
       const res = await revokeOthers(app, { cookie: currentCookie });
       expect(res.status).toBe(200);
-      expect(RevokeOtherSessionsResponse.parse(await res.json())).toEqual({ revokedCount: 3 });
+      expect(RevokeOtherSessionsResponse.parse(await res.json())).toEqual({ revokedCount: 2 });
 
       const stillActive = await app.request("/api/auth/session", {
         headers: { cookie: currentCookie },

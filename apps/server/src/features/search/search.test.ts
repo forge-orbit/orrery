@@ -816,4 +816,22 @@ describe("workspace search", () => {
       "workspace_not_found",
     );
   });
+
+  it("still returns live workspace agents when a member has zero readable projects", async () => {
+    const { f, app } = await harness();
+    const zeroAccessMemberId = await insertHuman();
+    await insertMembership(f.workspaceId, zeroAccessMemberId, false);
+    const zeroAccessCookie = await sessionFor(zeroAccessMemberId);
+    const liveAgent = await insertAgent({
+      humanId: f.ownerId,
+      name: "Orrery Zero Access Agent",
+    });
+    await insertKey(liveAgent, f.workspaceId, f.ownerId);
+
+    const body = await searchFor(app, f.workspaceId, zeroAccessCookie, "zero access");
+    expect(body.projects).toEqual([]);
+    expect(body.issues).toEqual([]);
+    expect(body.knowledge).toEqual([]);
+    expect(body.agents.map((agent) => agent.id)).toEqual([liveAgent]);
+  });
 });

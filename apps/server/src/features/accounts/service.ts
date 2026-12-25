@@ -150,8 +150,10 @@ async function deleteOtherBrowserSessions(
     .where(
       and(eq(browserSessions.humanId, humanId), ne(browserSessions.tokenHash, currentTokenHash)),
     )
-    .returning({ id: browserSessions.id });
-  return deleted.length;
+    .returning({
+      wasLive: sql<boolean>`${browserSessions.expiresAt} > statement_timestamp()`,
+    });
+  return deleted.filter((row) => row.wasLive).length;
 }
 
 /** Mirrors the Postgres handle derivation for callers that supply only an email. */

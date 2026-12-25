@@ -550,7 +550,7 @@ describe("daily summary digest worker", () => {
     expect(result).toEqual({ delivered: 1, skipped: 0, failed: 0 });
     expect(delivered).toHaveLength(1);
     const text = delivered[0]!.text;
-    expect(text).toContain("Readable open question");
+    expect(text).not.toContain("Readable open question");
     expect(text).toContain("Readable review item");
     expect(text).toContain("Readable unread notification");
     expect(text).toContain("Personal review item");

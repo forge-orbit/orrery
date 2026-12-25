@@ -508,6 +508,7 @@ describe("manual trash purge", () => {
     const entry = await service.createKnowledge(manager, f.projectId, {
       title: "Purge me",
       body: "secret body",
+      tags: ["secret-tag", "internal"],
     });
     const attachment = await insertAttachment(f, store, f.projectId, {
       holderType: "knowledge",
@@ -543,6 +544,7 @@ describe("manual trash purge", () => {
     expect(row).toMatchObject({
       title: "[deleted]",
       body: "",
+      tags: [],
       purgedAt: expect.any(Date),
       deletedByHumanId: f.managerHumanId,
     });

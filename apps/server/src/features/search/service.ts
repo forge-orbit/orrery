@@ -145,106 +145,106 @@ export function createSearchService(deps: SearchDeps): SearchService {
           }
 
           const readableIds = [...readableProjects.keys()];
-          if (readableIds.length === 0) {
-            return { projects: [], issues: [], knowledge: [], agents: [] };
-          }
-
           const contains = containsPattern(q);
           const prefix = prefixPattern(q);
 
-          const projectRank = sql`case
+          const projectResults: WorkspaceSearchProject[] = [];
+          let issueResults: WorkspaceSearchIssue[] = [];
+          let knowledgeResults: WorkspaceSearchKnowledgeEntry[] = [];
+
+          if (readableIds.length > 0) {
+            const projectRank = sql`case
             when lower(${projects.name}) = lower(${q}) or upper(${projects.key}) = upper(${q}) then 0
             when ${projects.name} ilike ${prefix} escape '\\' or ${projects.key} ilike ${prefix} escape '\\' then 1
             else 2
           end`;
-          const projectRows = await tx
-            .select({
-              id: projects.id,
-              workspaceId: projects.workspaceId,
-              name: projects.name,
-              key: projects.key,
-              description: projects.description,
-            })
-            .from(projects)
-            .where(
-              and(
-                inArray(projects.id, readableIds),
-                eq(projects.workspaceId, workspaceId),
-                isNull(projects.deletedAt),
-                or(
-                  sql`${projects.name} ilike ${contains} escape '\\'`,
-                  sql`${projects.key} ilike ${contains} escape '\\'`,
-                  sql`${projects.description} ilike ${contains} escape '\\'`,
+            const projectRows = await tx
+              .select({
+                id: projects.id,
+                workspaceId: projects.workspaceId,
+                name: projects.name,
+                key: projects.key,
+                description: projects.description,
+              })
+              .from(projects)
+              .where(
+                and(
+                  inArray(projects.id, readableIds),
+                  eq(projects.workspaceId, workspaceId),
+                  isNull(projects.deletedAt),
+                  or(
+                    sql`${projects.name} ilike ${contains} escape '\\'`,
+                    sql`${projects.key} ilike ${contains} escape '\\'`,
+                    sql`${projects.description} ilike ${contains} escape '\\'`,
+                  ),
                 ),
-              ),
-            )
-            .orderBy(projectRank, asc(projects.name), asc(projects.id))
-            .limit(limit);
+              )
+              .orderBy(projectRank, asc(projects.name), asc(projects.id))
+              .limit(limit);
 
-          const projectResults: WorkspaceSearchProject[] = [];
-          for (const row of projectRows) {
-            const accessLevel = readableProjects.get(row.id);
-            if (accessLevel === undefined) continue;
-            projectResults.push({
-              id: row.id,
-              workspaceId: row.workspaceId,
-              name: row.name,
-              key: row.key,
-              description: row.description,
-              accessLevel,
-            });
-          }
+            for (const row of projectRows) {
+              const accessLevel = readableProjects.get(row.id);
+              if (accessLevel === undefined) continue;
+              projectResults.push({
+                id: row.id,
+                workspaceId: row.workspaceId,
+                name: row.name,
+                key: row.key,
+                description: row.description,
+                accessLevel,
+              });
+            }
 
-          const identifier = sql`(${projects.key} || '-' || ${issues.number}::text)`;
-          const issueRank = sql`case
+            const identifier = sql`(${projects.key} || '-' || ${issues.number}::text)`;
+            const issueRank = sql`case
             when lower(${identifier}) = lower(${q}) then 0
             when ${identifier} ilike ${prefix} escape '\\' then 1
             when ${issues.title} ilike ${prefix} escape '\\' then 2
             else 3
           end`;
-          const issueRows = await tx
-            .select({
-              id: issues.id,
-              projectId: issues.projectId,
-              projectKey: projects.key,
-              projectName: projects.name,
-              number: issues.number,
-              title: issues.title,
-              status: issues.status,
-              priority: issues.priority,
-              updatedAt: issues.updatedAt,
-            })
-            .from(issues)
-            .innerJoin(projects, eq(projects.id, issues.projectId))
-            .where(
-              and(
-                inArray(issues.projectId, readableIds),
-                eq(projects.workspaceId, workspaceId),
-                isNull(projects.deletedAt),
-                isNull(issues.deletedAt),
-                or(
-                  sql`${identifier} ilike ${contains} escape '\\'`,
-                  sql`${issues.title} ilike ${contains} escape '\\'`,
+            const issueRows = await tx
+              .select({
+                id: issues.id,
+                projectId: issues.projectId,
+                projectKey: projects.key,
+                projectName: projects.name,
+                number: issues.number,
+                title: issues.title,
+                status: issues.status,
+                priority: issues.priority,
+                updatedAt: issues.updatedAt,
+              })
+              .from(issues)
+              .innerJoin(projects, eq(projects.id, issues.projectId))
+              .where(
+                and(
+                  inArray(issues.projectId, readableIds),
+                  eq(projects.workspaceId, workspaceId),
+                  isNull(projects.deletedAt),
+                  isNull(issues.deletedAt),
+                  or(
+                    sql`${identifier} ilike ${contains} escape '\\'`,
+                    sql`${issues.title} ilike ${contains} escape '\\'`,
+                  ),
                 ),
-              ),
-            )
-            .orderBy(issueRank, desc(issues.updatedAt), asc(issues.id))
-            .limit(limit);
-          const issueResults: WorkspaceSearchIssue[] = issueRows.map((row) => ({
-            id: row.id,
-            projectId: row.projectId,
-            projectKey: row.projectKey,
-            projectName: row.projectName,
-            number: row.number,
-            identifier: `${row.projectKey}-${row.number}`,
-            title: row.title,
-            status: row.status,
-            priority: row.priority,
-            updatedAt: row.updatedAt.toISOString(),
-          }));
+              )
+              .orderBy(issueRank, desc(issues.updatedAt), asc(issues.id))
+              .limit(limit);
+            issueResults = issueRows.map((row) => ({
+              id: row.id,
+              projectId: row.projectId,
+              projectKey: row.projectKey,
+              projectName: row.projectName,
+              number: row.number,
+              identifier: `${row.projectKey}-${row.number}`,
+              title: row.title,
+              status: row.status,
+              priority: row.priority,
+              updatedAt: row.updatedAt.toISOString(),
+            }));
 
-          const tsQuery = sql`websearch_to_tsquery('english', ${q})`;
-          const knowledgeScore = sql`(
+            const tsQuery = sql`websearch_to_tsquery('english', ${q})`;
+            const knowledgeScore = sql`(
             case
               when lower(${knowledgeEntries.title}) = lower(${q}) then 1000
               when ${knowledgeEntries.title} ilike ${prefix} escape '\\' then 100
@@ -252,49 +252,50 @@ export function createSearchService(deps: SearchDeps): SearchService {
               else 0
             end
           ) + ts_rank(${knowledgeEntries.searchVector}, ${tsQuery})`;
-          const knowledgeRows = await tx
-            .select({
-              id: knowledgeEntries.id,
-              projectId: knowledgeEntries.projectId,
-              projectKey: projects.key,
-              projectName: projects.name,
-              title: knowledgeEntries.title,
-              body: knowledgeEntries.body,
-              tags: knowledgeEntries.tags,
-              createdAt: knowledgeEntries.createdAt,
-              updatedAt: knowledgeEntries.updatedAt,
-            })
-            .from(knowledgeEntries)
-            .innerJoin(projects, eq(projects.id, knowledgeEntries.projectId))
-            .where(
-              and(
-                inArray(knowledgeEntries.projectId, readableIds),
-                eq(projects.workspaceId, workspaceId),
-                isNull(projects.deletedAt),
-                isNull(knowledgeEntries.deletedAt),
-                or(
-                  sql`${knowledgeEntries.title} ilike ${contains} escape '\\'`,
-                  sql`${knowledgeEntries.searchVector} @@ ${tsQuery}`,
+            const knowledgeRows = await tx
+              .select({
+                id: knowledgeEntries.id,
+                projectId: knowledgeEntries.projectId,
+                projectKey: projects.key,
+                projectName: projects.name,
+                title: knowledgeEntries.title,
+                body: knowledgeEntries.body,
+                tags: knowledgeEntries.tags,
+                createdAt: knowledgeEntries.createdAt,
+                updatedAt: knowledgeEntries.updatedAt,
+              })
+              .from(knowledgeEntries)
+              .innerJoin(projects, eq(projects.id, knowledgeEntries.projectId))
+              .where(
+                and(
+                  inArray(knowledgeEntries.projectId, readableIds),
+                  eq(projects.workspaceId, workspaceId),
+                  isNull(projects.deletedAt),
+                  isNull(knowledgeEntries.deletedAt),
+                  or(
+                    sql`${knowledgeEntries.title} ilike ${contains} escape '\\'`,
+                    sql`${knowledgeEntries.searchVector} @@ ${tsQuery}`,
+                  ),
                 ),
-              ),
-            )
-            .orderBy(
-              desc(knowledgeScore),
-              desc(knowledgeEntries.updatedAt),
-              asc(knowledgeEntries.id),
-            )
-            .limit(limit);
-          const knowledgeResults: WorkspaceSearchKnowledgeEntry[] = knowledgeRows.map((row) => ({
-            id: row.id,
-            projectId: row.projectId,
-            projectKey: row.projectKey,
-            projectName: row.projectName,
-            title: row.title,
-            body: row.body,
-            tags: row.tags,
-            createdAt: row.createdAt.toISOString(),
-            updatedAt: row.updatedAt.toISOString(),
-          }));
+              )
+              .orderBy(
+                desc(knowledgeScore),
+                desc(knowledgeEntries.updatedAt),
+                asc(knowledgeEntries.id),
+              )
+              .limit(limit);
+            knowledgeResults = knowledgeRows.map((row) => ({
+              id: row.id,
+              projectId: row.projectId,
+              projectKey: row.projectKey,
+              projectName: row.projectName,
+              title: row.title,
+              body: row.body,
+              tags: row.tags,
+              createdAt: row.createdAt.toISOString(),
+              updatedAt: row.updatedAt.toISOString(),
+            }));
+          }
 
           const ownerHasWorkspaceAccess =
             workspace.kind === WorkspaceKind.enum.personal

@@ -194,8 +194,12 @@ async function callerIsActive(tx: DbTransaction, humanId: string): Promise<boole
  * a project grant. Project transfers are reflected immediately because the join uses the
  * project's current workspace_id; there is no denormalized workspace id to go stale.
  */
-const readableAccess = (humanId: string | SQLWrapper) =>
-  sql`${projects.deletedAt} is null and exists (
+const projectAccessSql = (
+  humanId: string | SQLWrapper,
+  levels: readonly ("read" | "contribute" | "manage")[],
+) => {
+  const levelList = sql.raw(levels.map((level) => `'${level}'`).join(", "));
+  return sql`${projects.deletedAt} is null and exists (
     select 1 from ${workspaces}
     where ${workspaces.id} = ${projects.workspaceId}
       and (
@@ -211,12 +215,19 @@ const readableAccess = (humanId: string | SQLWrapper) =>
                 select 1 from ${projectAccessGrants}
                 where ${projectAccessGrants.projectId} = ${projects.id}
                   and ${projectAccessGrants.humanId} = ${humanId}
-                  and ${projectAccessGrants.level} in ('read', 'contribute', 'manage')
+                  and ${projectAccessGrants.level} in (${levelList})
               )
             )
         )
       )
   )`;
+};
+
+const readableAccess = (humanId: string | SQLWrapper) =>
+  projectAccessSql(humanId, ["read", "contribute", "manage"]);
+
+const actionableAccess = (humanId: string | SQLWrapper) =>
+  projectAccessSql(humanId, ["contribute", "manage"]);
 
 const createForActivity: NotifyActivity = async (tx, input) => {
   const [issue] = await tx
@@ -417,7 +428,7 @@ async function loadDigestSummary(
         inArray(questions.status, [QuestionStatus.enum.open, QuestionStatus.enum.paused]),
         sql`${effectiveStatus} in (${QuestionStatus.enum.open}, ${QuestionStatus.enum.paused})`,
         isNull(issues.deletedAt),
-        readableAccess(humanId),
+        actionableAccess(humanId),
       ),
     )
     .orderBy(desc(questions.createdAt), desc(questions.id))
@@ -770,32 +781,27 @@ export function createNotificationsService(deps: NotificationsDeps): Notificatio
 
     async preferences(actor) {
       const humanId = requireHumanId(actor);
-      return readNotificationPreferences(db, humanId);
+      return db.transaction(
+        async (tx) => {
+          if (!(await callerIsActive(tx, humanId))) {
+            throw new NotificationsError("not_signed_in");
+          }
+          return readNotificationPreferences(tx, humanId);
+        },
+        { accessMode: "read only" },
+      );
     },
 
     async updatePreferences(actor, input) {
       const humanId = requireHumanId(actor);
-      const [row] = await db
-        .insert(humanNotificationPreferences)
-        .values({
-          humanId,
-          ...(input.notifyOnQuestion === undefined
-            ? {}
-            : { notifyOnQuestion: input.notifyOnQuestion }),
-          ...(input.notifyOnHandoff === undefined
-            ? {}
-            : { notifyOnHandoff: input.notifyOnHandoff }),
-          ...(input.dailyDigestEnabled === undefined
-            ? {}
-            : { dailyDigestEnabled: input.dailyDigestEnabled }),
-          ...(input.dailyDigestHourUtc === undefined
-            ? {}
-            : { dailyDigestHourUtc: input.dailyDigestHourUtc }),
-          updatedAt: sql`statement_timestamp()`,
-        })
-        .onConflictDoUpdate({
-          target: humanNotificationPreferences.humanId,
-          set: {
+      return db.transaction(async (tx) => {
+        if (!(await callerIsActive(tx, humanId))) {
+          throw new NotificationsError("not_signed_in");
+        }
+        const [row] = await tx
+          .insert(humanNotificationPreferences)
+          .values({
+            humanId,
             ...(input.notifyOnQuestion === undefined
               ? {}
               : { notifyOnQuestion: input.notifyOnQuestion }),
@@ -809,11 +815,29 @@ export function createNotificationsService(deps: NotificationsDeps): Notificatio
               ? {}
               : { dailyDigestHourUtc: input.dailyDigestHourUtc }),
             updatedAt: sql`statement_timestamp()`,
-          },
-        })
-        .returning();
-      if (row === undefined) throw new Error("failed to persist notification preferences");
-      return toNotificationPreferences(row);
+          })
+          .onConflictDoUpdate({
+            target: humanNotificationPreferences.humanId,
+            set: {
+              ...(input.notifyOnQuestion === undefined
+                ? {}
+                : { notifyOnQuestion: input.notifyOnQuestion }),
+              ...(input.notifyOnHandoff === undefined
+                ? {}
+                : { notifyOnHandoff: input.notifyOnHandoff }),
+              ...(input.dailyDigestEnabled === undefined
+                ? {}
+                : { dailyDigestEnabled: input.dailyDigestEnabled }),
+              ...(input.dailyDigestHourUtc === undefined
+                ? {}
+                : { dailyDigestHourUtc: input.dailyDigestHourUtc }),
+              updatedAt: sql`statement_timestamp()`,
+            },
+          })
+          .returning();
+        if (row === undefined) throw new Error("failed to persist notification preferences");
+        return toNotificationPreferences(row);
+      });
     },
 
     async runDailyDigest(now) {

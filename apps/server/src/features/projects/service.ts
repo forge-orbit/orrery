@@ -2318,6 +2318,7 @@ async function scrubPurgeTargets(
       .set({
         title: "[deleted]",
         body: "",
+        tags: [],
         purgedAt: sql`coalesce(${knowledgeEntries.purgedAt}, statement_timestamp())`,
       })
       .where(inArray(knowledgeEntries.id, knowledgeIdsToScrub));
