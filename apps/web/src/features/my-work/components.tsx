@@ -58,7 +58,7 @@ export function MyWorkSections({ work }: { work: MyWorkResponse }) {
           <Stack gap={3}>
             <QuestionFocusCard question={focusQuestion} />
             {remainingQuestions.length > 0 && (
-              <Card padding={4} elevation="none">
+              <Card padding={4}>
                 <Stack gap={2}>
                   <Text as="p" type="supporting" weight="semibold" color="secondary">
                     More waiting on you
@@ -77,45 +77,32 @@ export function MyWorkSections({ work }: { work: MyWorkResponse }) {
       </Stack>
 
       <Stack gap={3} data-my-work-section="assigned-issues">
-        <Card padding={4} elevation="none">
-          <Stack gap={3}>
-            <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
-              <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-                <Heading level={2} color="inherit">
-                  Assigned to me
-                </Heading>
-                {work.assignedIssues.length > 0 && <Badge label={work.assignedIssues.length} />}
-              </Stack>
-              <Text type="supporting" color="secondary">
-                Cross-workspace
-              </Text>
-            </Stack>
-            <Divider />
-            {work.assignedIssues.length === 0 ? (
-              <EmptyState
-                heading="Nothing assigned to you"
-                description="Open issues assigned to you appear here across all your workspaces."
-                isCompact
-                headingLevel={3}
-              />
-            ) : (
-              <DenseRowList label="Assigned to me" hasDividers>
-                {work.assignedIssues.map((issue) => (
-                  <AssignedIssueRow key={issue.id} issue={issue} />
-                ))}
-              </DenseRowList>
-            )}
-          </Stack>
-        </Card>
+        <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
+          <SectionHeading title="Assigned to me" count={work.assignedIssues.length} />
+          <Text type="supporting" color="secondary">
+            Cross-workspace
+          </Text>
+        </Stack>
+        {work.assignedIssues.length === 0 ? (
+          <EmptyState
+            heading="Nothing assigned to you"
+            description="Open issues assigned to you appear here across all your workspaces."
+            isCompact
+            headingLevel={3}
+          />
+        ) : (
+          <Card padding={4}>
+            <DenseRowList label="Assigned to me" hasDividers>
+              {work.assignedIssues.map((issue) => (
+                <AssignedIssueRow key={issue.id} issue={issue} />
+              ))}
+            </DenseRowList>
+          </Card>
+        )}
       </Stack>
 
       <Stack gap={3} data-my-work-section="active-sessions">
-        <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-          <Heading level={2} color="inherit">
-            My active agent sessions
-          </Heading>
-          {work.activeAgentSessions.length > 0 && <Badge label={work.activeAgentSessions.length} />}
-        </Stack>
+        <SectionHeading title="My active agent sessions" count={work.activeAgentSessions.length} />
         {work.activeAgentSessions.length === 0 ? (
           <EmptyState
             heading="No active agent sessions"
@@ -189,7 +176,7 @@ function QuestionFocusCard({ question }: { question: MyWorkQuestion }) {
 
   return (
     <Stack data-my-work-question-id={question.id}>
-      <Card padding={4} elevation="low">
+      <Card padding={4}>
         <Stack gap={3}>
           <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
             <Stack
@@ -433,7 +420,7 @@ function ActiveSessionCard({ session }: { session: MyWorkActiveSession }) {
 
   return (
     <Stack data-my-work-session-id={session.sessionId}>
-      <Card padding={4} elevation="none">
+      <Card padding={4}>
         <Stack gap={3}>
           <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
             <AgentBadge harness={session.harness} name={session.agentName} size="md" />

@@ -192,7 +192,7 @@ function NewIssuePage() {
   }
 
   const mainCard = (
-    <Card padding={4} elevation="none" data-new-issue-main="">
+    <Card padding={4} data-new-issue-main="">
       <Stack gap={4} width="100%">
         <TextField
           label="Issue title"
@@ -224,13 +224,7 @@ function NewIssuePage() {
   );
 
   const propertiesCard = (
-    <Card
-      padding={4}
-      elevation="none"
-      role="complementary"
-      aria-label="Issue properties"
-      data-new-issue-rail=""
-    >
+    <Card padding={4} role="complementary" aria-label="Issue properties" data-new-issue-rail="">
       <Stack gap={3} width="100%">
         <Heading level={2} accessibilityLevel={3} color="inherit">
           Properties

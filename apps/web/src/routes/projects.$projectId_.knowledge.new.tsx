@@ -1,7 +1,6 @@
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Icon } from "@astryxdesign/core/Icon";
-import { Section } from "@astryxdesign/core/Section";
 import { Stack } from "@astryxdesign/core/Stack";
 import { useToast } from "@astryxdesign/core/Toast";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
@@ -80,7 +79,7 @@ function NewKnowledgePage() {
         }
       />
       {readOnly ? (
-        <Section padding={4} data-direction-panel="">
+        <Stack padding={4} data-direction-panel="">
           <EmptyState
             title="You cannot create knowledge here"
             description="You have read-only access to this project."
@@ -91,7 +90,7 @@ function NewKnowledgePage() {
               </Link>
             }
           />
-        </Section>
+        </Stack>
       ) : (
         <Stack padding={4} data-direction-panel="">
           <Stack gap={3} width="100%">

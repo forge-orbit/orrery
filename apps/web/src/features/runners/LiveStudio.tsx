@@ -529,7 +529,7 @@ export function LiveStudio({
         <PlanStepsList steps={structuredPlanSteps} headingLevel={2} variant="card" />
       )}
 
-      <Card padding={4} elevation="none" data-studio-stream-panel="">
+      <Card padding={4} data-studio-stream-panel="">
         <Stack gap={3}>
           <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
             <Text type="body" size="sm" weight="semibold" color="primary">

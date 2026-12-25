@@ -296,7 +296,7 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
 
   if (runs.length === 0) {
     return (
-      <Stack paddingInline={5} paddingBlock={8} data-runs-section="">
+      <Stack paddingInline={4} paddingBlock={6} data-runs-section="">
         <EmptyState
           title="No runs reported yet"
           description="Agent conversations connected over MCP or local hooks will appear here."
