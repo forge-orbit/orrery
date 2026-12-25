@@ -3910,6 +3910,9 @@
               }
             ]
           },
+          "planSteps": {
+            "$ref": "#/components/schemas/PlanSteps"
+          },
           "stopRequested": {
             "type": "boolean"
           },
@@ -3983,6 +3986,7 @@
           "leaseExpiresAt",
           "progress",
           "progressUpdatedAt",
+          "planSteps",
           "stopRequested",
           "stopRequestedAt",
           "stopReason",
@@ -4001,6 +4005,41 @@
           "completed",
           "released",
           "expired"
+        ]
+      },
+      "PlanSteps": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "$ref": "#/components/schemas/PlanStep"
+        },
+        "maxItems": 50
+      },
+      "PlanStep": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "status": {
+            "$ref": "#/components/schemas/PlanStepStatus"
+          }
+        },
+        "required": [
+          "title",
+          "status"
+        ]
+      },
+      "PlanStepStatus": {
+        "type": "string",
+        "enum": [
+          "done",
+          "now",
+          "next"
         ]
       },
       "WorkSessionOutcome": {
@@ -4355,6 +4394,9 @@
               }
             ]
           },
+          "planSteps": {
+            "$ref": "#/components/schemas/PlanSteps"
+          },
           "stopRequested": {
             "type": "boolean"
           },
@@ -4431,6 +4473,7 @@
           "leaseExpiresAt",
           "progress",
           "progressUpdatedAt",
+          "planSteps",
           "stopRequested",
           "stopRequestedAt",
           "stopReason",
@@ -4943,6 +4986,9 @@
           "progress": {
             "type": "string"
           },
+          "planSteps": {
+            "$ref": "#/components/schemas/PlanSteps"
+          },
           "stopRequestedAt": {
             "allOf": [
               {
@@ -5000,6 +5046,7 @@
           "workspaceName",
           "leaseExpiresAt",
           "progress",
+          "planSteps",
           "stopRequestedAt",
           "stopReason",
           "inputTokens",
@@ -15769,6 +15816,9 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 20000
+                  },
+                  "planSteps": {
+                    "$ref": "#/components/schemas/PlanSteps"
                   },
                   "sessionId": {
                     "type": "string",

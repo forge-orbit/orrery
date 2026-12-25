@@ -2,6 +2,7 @@ import { z } from "zod";
 import { Timestamp } from "./common.ts";
 import { IssuePriority, IssueStatus } from "./projects.ts";
 import { QuestionStatus } from "./questions.ts";
+import { PlanSteps } from "./sessions.ts";
 
 
 
@@ -51,6 +52,7 @@ export const MyWorkActiveSession = z
     workspaceName: z.string(),
     leaseExpiresAt: Timestamp,
     progress: z.string(),
+    planSteps: PlanSteps.nullable(),
     stopRequestedAt: Timestamp.nullable(),
     stopReason: z.string().nullable(),
     inputTokens: z.number().int().nonnegative().nullable(),

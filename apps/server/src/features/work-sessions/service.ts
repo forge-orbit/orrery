@@ -12,6 +12,7 @@ import {
   type ResumeWorkSessionInput,
   type ResumeWorkSessionResult,
   type LogSessionActivityInput,
+  type PlanSteps,
   type SessionActivity,
   type SessionTelemetry,
   type StopOutcome,
@@ -157,6 +158,7 @@ export interface SessionsService {
     summary: string,
     sessionId?: string,
     telemetry?: SessionTelemetry,
+    planSteps?: PlanSteps,
   ): Promise<WorkSession>;
 
   stop(
@@ -217,6 +219,8 @@ const sessionColumns = {
   leaseExpiresAt: workSessions.leaseExpiresAt,
   progress: workSessions.progress,
   progressUpdatedAt: workSessions.progressUpdatedAt,
+  planSteps: workSessions.planSteps,
+  planStepsSeq: workSessions.planStepsSeq,
   stopRequestedAt: workSessions.stopRequestedAt,
   stopRequestedByHumanId: workSessions.stopRequestedByHumanId,
   stopReason: workSessions.stopReason,
@@ -252,6 +256,7 @@ export function toSession(row: SessionView): WorkSession {
     leaseExpiresAt: row.leaseExpiresAt.toISOString(),
     progress: row.progress,
     progressUpdatedAt: iso(row.progressUpdatedAt),
+    planSteps: row.planSteps ?? null,
 
     stopRequested: row.stopRequestedAt !== null,
     stopRequestedAt: iso(row.stopRequestedAt),
@@ -1162,7 +1167,7 @@ export function createSessionsService({
       });
     },
 
-    async progress(actor, issueId, summary, sessionId, telemetry) {
+    async progress(actor, issueId, summary, sessionId, telemetry, planSteps) {
       return withLiveSession(actor, issueId, sessionId, async (tx, session) => {
         const [updated] = await tx
           .update(workSessions)
@@ -1170,6 +1175,7 @@ export function createSessionsService({
             progress: summary,
             progressUpdatedAt: sql`statement_timestamp()`,
             updatedAt: sql`statement_timestamp()`,
+            ...(planSteps === undefined ? {} : { planSteps }),
             ...telemetryUpdate(telemetry),
           })
           .where(

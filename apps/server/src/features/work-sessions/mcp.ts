@@ -1,5 +1,6 @@
 import {
   LabelFilter,
+  PlanSteps,
   ReadyWorkFilter,
   SessionActivityKind,
   type AgentIdentity,
@@ -66,6 +67,7 @@ export function createSessionsMcp(service: SessionsService, authenticate: AgentA
         str(args.summary, "summary"),
         sessionFence(args),
         telemetry(args),
+        args.planSteps === undefined ? undefined : PlanSteps.parse(args.planSteps),
       ),
     }),
     stop_session: async (identity, args) => ({

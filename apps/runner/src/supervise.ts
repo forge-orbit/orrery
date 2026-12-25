@@ -6,6 +6,7 @@ import type {
   SessionDiagnostic,
 } from "@orrery/contract";
 import { AcpStdioClient } from "./acp.ts";
+import { acpStreamUpdate } from "./acp-stream.ts";
 import { adapterForHarness, type AdapterResolver } from "./adapter.ts";
 import { OrreryClient, RunnerRequestError } from "./client.ts";
 import type { SupervisionConfig } from "./config.ts";
@@ -211,30 +212,12 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
       });
     return activeFlush;
   };
-  const STREAM_ONLY_ACP_EVENTS = new Set([
-    "available_commands_update",
-    "agent_thought_chunk",
-    "agent_message_chunk",
-    "tool_call",
-    "tool_call_update",
-    "usage_update",
-  ]);
   const spoolEvent = (method: string, params: unknown): void => {
     if (spool === undefined) return;
-    const fields = recordOf(params);
-    const update = recordOf(fields?.update);
-    const name = recordOf(update)?.sessionUpdate;
-    const raw = typeof name === "string" && name !== "" ? name : method.replace(/^session\//, "");
-    const eventType = (raw || "update").slice(0, 64);
-    // High-frequency ACP token/tool chunks belong in Live Studio, not in the
-    // curated work_session_activities timeline (ADR-0010).
-    const summary = STREAM_ONLY_ACP_EVENTS.has(eventType) ? undefined : `ACP ${eventType}`;
     void spool
       .append({
         kind: "event",
-        eventType,
-        ...(summary === undefined ? {} : { summary }),
-        data: { params },
+        ...acpStreamUpdate(method, params),
       })
       .then((chunk) => {
         controller.lastSeq = Math.max(controller.lastSeq, chunk.seq);

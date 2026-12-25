@@ -124,6 +124,7 @@ import {
 import {
   computeAckedSeq,
   DISPATCH_UNCERTAIN_AFTER_SECONDS,
+  latestPlanSnapshot,
   MAX_STREAM_BATCHES_PER_WINDOW,
   mergeChunks,
   milestonesFor,
@@ -1098,6 +1099,28 @@ function createStreamHelpers(deps: RunnersDeps) {
       });
       if (chunkRows.length > 0) {
         await tx.insert(workSessionStreamChunks).values(chunkRows).onConflictDoNothing();
+      }
+
+      // A structured plan snapshot only advances while the session is live and
+      // only for a strictly newer stream seq; replays and late terminal chunks
+      // leave the stored plan and progress timestamp untouched.
+      const plan = latestPlanSnapshot(input.chunks);
+      if (plan !== undefined) {
+        await tx
+          .update(workSessions)
+          .set({
+            planSteps: plan.planSteps,
+            planStepsSeq: plan.seq,
+            progressUpdatedAt: sql`statement_timestamp()`,
+          })
+          .where(
+            and(
+              eq(workSessions.id, sessionId),
+              eq(workSessions.status, WorkSessionStatus.enum.active),
+              gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+              lt(workSessions.planStepsSeq, plan.seq),
+            ),
+          );
       }
 
       // Curated milestones are coalesced by summary within a DB-time window:

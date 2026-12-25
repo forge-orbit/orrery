@@ -533,6 +533,7 @@ export function createSessionsRest(
           body.summary,
           body.sessionId,
           telemetryOf(body),
+          body.planSteps,
         ),
         200,
       );

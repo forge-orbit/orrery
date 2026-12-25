@@ -41,6 +41,29 @@ export const WorkCompletionOutcome = z
   .meta({ id: "WorkCompletionOutcome" });
 export type WorkCompletionOutcome = z.infer<typeof WorkCompletionOutcome>;
 
+/** Bounds shared by the plan contract, stream normalizer and Postgres CHECK. */
+export const MAX_PLAN_STEPS = 50;
+export const MAX_PLAN_STEP_TITLE_LENGTH = 500;
+
+export const PlanStepStatus = z
+  .enum(["done", "now", "next"])
+  .meta({ id: "PlanStepStatus" });
+export type PlanStepStatus = z.infer<typeof PlanStepStatus>;
+
+export const PlanStep = z
+  .object({
+    title: z.string().trim().min(1).max(MAX_PLAN_STEP_TITLE_LENGTH),
+    status: PlanStepStatus,
+  })
+  .meta({ id: "PlanStep" });
+export type PlanStep = z.infer<typeof PlanStep>;
+
+export const PlanSteps = z
+  .array(PlanStep)
+  .max(MAX_PLAN_STEPS)
+  .meta({ id: "PlanSteps" });
+export type PlanSteps = z.infer<typeof PlanSteps>;
+
 export const WorkSession = z
   .object({
     id: z.string(),
@@ -55,6 +78,7 @@ export const WorkSession = z
     
     progress: z.string(),
     progressUpdatedAt: Timestamp.nullable(),
+    planSteps: PlanSteps.nullable(),
     
     
     
@@ -123,6 +147,7 @@ export type RenewWorkSessionInput = z.infer<typeof RenewWorkSessionInput>;
 export const ReportProgressInput = SessionTelemetry.extend({
   issueId: z.string().trim().min(1).max(200),
   summary: z.string().trim().min(1).max(20_000),
+  planSteps: PlanSteps.optional(),
   sessionId: SessionFence.optional(),
 }).meta({ id: "ReportProgressInput" });
 export type ReportProgressInput = z.infer<typeof ReportProgressInput>;
