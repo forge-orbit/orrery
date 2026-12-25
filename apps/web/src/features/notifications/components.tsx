@@ -117,7 +117,7 @@ export function NotificationRow({
             >
               {notification.summary}
             </Text>
-            <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
+            <Stack gap={1} align="start">
               <Token
                 label={kind.label}
                 color={kind.color}

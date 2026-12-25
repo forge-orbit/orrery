@@ -1221,13 +1221,13 @@ function ProjectAccess({ projectId }: { projectId: string }) {
             <TableBody>
               {grants.map((grant) => (
                 <TableRow key={grant.humanId} data-project-access-for={grant.email}>
-                  <TableCell>
-                    <Text type="body" weight="semibold" color="primary">
+                  <TableCell data-nowrap="">
+                    <Text type="body" weight="semibold" color="primary" data-nowrap="">
                       {grant.email}
                     </Text>
                   </TableCell>
-                  <TableCell>
-                    <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
+                  <TableCell data-nowrap="">
+                    <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="nowrap">
                       <Token
                         label={grant.level}
                         color={
@@ -1262,12 +1262,12 @@ function ProjectAccess({ projectId }: { projectId: string }) {
                       />
                     </Stack>
                   </TableCell>
-                  <TableCell>
-                    <Text type="supporting" color="secondary">
+                  <TableCell data-nowrap="">
+                    <Text type="supporting" color="secondary" data-nowrap="">
                       {grant.grantedBy.email}
                     </Text>
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-nowrap="">
                     <Button
                       type="button"
                       size="sm"
