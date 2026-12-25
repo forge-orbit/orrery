@@ -110,7 +110,7 @@ const createWorkspace = createRoute({
   path: "/api/workspaces",
   summary: "Create a shared workspace",
   description:
-    "Creates a shared workspace and makes the signed-in human its first owner in one transaction.",
+    "Creates a shared workspace and makes the signed-in human its first owner in one transaction. Optionally sets defaultHarness, defaultEffort, and questionDeadlineMinutes; omitted defaults are null, null, and 60 minutes.",
   request: {
     body: { required: true, content: { "application/json": { schema: CreateWorkspaceRequest } } },
   },
@@ -127,21 +127,21 @@ const createWorkspace = createRoute({
 const updateWorkspace = createRoute({
   method: "patch",
   path: "/api/workspaces/{workspaceId}",
-  summary: "Rename a shared workspace",
+  summary: "Update a workspace's name and agent settings",
   description:
-    "Renames a shared workspace. Owners only: members are refused with 403, non-members receive 404, and personal workspaces cannot be renamed. Records a workspace_renamed history event when the name changes.",
+    "Updates a shared or personal workspace's name, defaultHarness, defaultEffort, and questionDeadlineMinutes; at least one field is required. Owners only: non-owner shared members are refused with 403 and non-members receive 404. Personal workspace owners may update or clear defaults, but renaming a personal workspace is refused with 403 personal_workspace_cannot_be_renamed only when name is supplied and differs from the current name. Passing null clears defaultHarness or defaultEffort. Records a workspace_renamed history event when the name changes.",
   request: {
     params: WorkspaceParams,
     body: { required: true, content: { "application/json": { schema: UpdateWorkspaceRequest } } },
   },
   responses: {
     200: {
-      description: "The updated shared workspace",
+      description: "The updated workspace",
       content: { "application/json": { schema: Workspace } },
     },
-    400: problem("The workspace id or name is invalid"),
+    400: problem("The workspace id or settings are invalid, or no update was supplied"),
     401: problem("Not signed in"),
-    403: problem("Only a shared workspace owner can rename it"),
+    403: problem("Only a workspace owner can update it, and personal workspaces cannot be renamed"),
     404: problem("No workspace with this id is accessible to the caller"),
   },
 });

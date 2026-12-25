@@ -1382,6 +1382,23 @@
           },
           "canManageMemberPermissions": {
             "type": "boolean"
+          },
+          "defaultHarness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultEffort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "questionDeadlineMinutes": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 10080
           }
         },
         "required": [
@@ -1392,7 +1409,10 @@
           "canCreateProjects",
           "canInviteMembers",
           "canRemoveMembers",
-          "canManageMemberPermissions"
+          "canManageMemberPermissions",
+          "defaultHarness",
+          "defaultEffort",
+          "questionDeadlineMinutes"
         ]
       },
       "WorkspaceKind": {
@@ -1493,6 +1513,27 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 120
+          },
+          "defaultHarness": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "defaultEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "questionDeadlineMinutes": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 10080
           }
         },
         "required": [
@@ -1506,11 +1547,29 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 120
+          },
+          "defaultHarness": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "defaultEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "questionDeadlineMinutes": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 10080
           }
-        },
-        "required": [
-          "name"
-        ]
+        }
       },
       "WorkspaceInvitation": {
         "type": "object",
@@ -10435,7 +10494,7 @@
       },
       "post": {
         "summary": "Create a shared workspace",
-        "description": "Creates a shared workspace and makes the signed-in human its first owner in one transaction.",
+        "description": "Creates a shared workspace and makes the signed-in human its first owner in one transaction. Optionally sets defaultHarness, defaultEffort, and questionDeadlineMinutes; omitted defaults are null, null, and 60 minutes.",
         "requestBody": {
           "required": true,
           "content": {
@@ -10540,8 +10599,8 @@
         }
       },
       "patch": {
-        "summary": "Rename a shared workspace",
-        "description": "Renames a shared workspace. Owners only: members are refused with 403, non-members receive 404, and personal workspaces cannot be renamed. Records a workspace_renamed history event when the name changes.",
+        "summary": "Update a workspace's name and agent settings",
+        "description": "Updates a shared or personal workspace's name, defaultHarness, defaultEffort, and questionDeadlineMinutes; at least one field is required. Owners only: non-owner shared members are refused with 403 and non-members receive 404. Personal workspace owners may update or clear defaults, but renaming a personal workspace is refused with 403 personal_workspace_cannot_be_renamed only when name is supplied and differs from the current name. Passing null clears defaultHarness or defaultEffort. Records a workspace_renamed history event when the name changes.",
         "parameters": [
           {
             "schema": {
@@ -10566,7 +10625,7 @@
         },
         "responses": {
           "200": {
-            "description": "The updated shared workspace",
+            "description": "The updated workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -10576,7 +10635,7 @@
             }
           },
           "400": {
-            "description": "The workspace id or name is invalid",
+            "description": "The workspace id or settings are invalid, or no update was supplied",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10596,7 +10655,7 @@
             }
           },
           "403": {
-            "description": "Only a shared workspace owner can rename it",
+            "description": "Only a workspace owner can update it, and personal workspaces cannot be renamed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12266,7 +12325,7 @@
     "/api/projects/{projectId}/fallback-policy": {
       "patch": {
         "summary": "Set a project's fallback policy",
-        "description": "Human, Manage only. `require_human` (the default) pauses a question at its one-hour deadline; `fallback_allowed` authorizes returning the agent's proposed fallback and lets work continue. No agent key is accepted: an agent cannot authorize its own fallback. A real change is recorded in the project's activity.",
+        "description": "Human, Manage only. `require_human` (the default) pauses a question at its response deadline; `fallback_allowed` authorizes returning the agent's proposed fallback and lets work continue. No agent key is accepted: an agent cannot authorize its own fallback. A real change is recorded in the project's activity.",
         "parameters": [
           {
             "schema": {
@@ -16664,7 +16723,7 @@
     "/api/questions": {
       "post": {
         "summary": "Ask the team a blocking question",
-        "description": "An agent with a live claim asks a question, proposes a fallback and sets its issue to Needs input. The agent's owner is emailed after the question commits. The agent cannot authorize its own fallback: at the one-hour deadline a require_human question pauses and releases the claim, while a fallback_allowed question resolves to fallback_used, clears Needs input and keeps a checking-in worker's claim.",
+        "description": "An agent with a live claim asks a question, proposes a fallback and sets its issue to Needs input. The agent's owner is emailed after the question commits. The agent cannot authorize its own fallback: at the response deadline a require_human question pauses and releases the claim, while a fallback_allowed question resolves to fallback_used, clears Needs input and keeps a checking-in worker's claim.",
         "requestBody": {
           "required": true,
           "content": {
@@ -16790,7 +16849,7 @@
     "/api/questions/{questionId}/answer": {
       "post": {
         "summary": "Answer a question in the inbox",
-        "description": "A human with Contribute or Manage answers a question. Answering before the one-hour deadline, or after a paused question, resolves it exactly once and clears Needs input. An answer on or after the deadline to a fallback_allowed question is stored as a follow-up: it never reverses the authorized fallback, reopens the issue, or restores Needs input. Agents and sibling runs are refused, as are Readers and unrelated members.",
+        "description": "A human with Contribute or Manage answers a question. Answering before the response deadline, or after a paused question, resolves it exactly once and clears Needs input. An answer on or after the deadline to a fallback_allowed question is stored as a follow-up: it never reverses the authorized fallback, reopens the issue, or restores Needs input. Agents and sibling runs are refused, as are Readers and unrelated members.",
         "parameters": [
           {
             "schema": {

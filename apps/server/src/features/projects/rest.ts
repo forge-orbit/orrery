@@ -191,7 +191,7 @@ const setProjectFallbackPolicy = createRoute({
   path: "/api/projects/{projectId}/fallback-policy",
   summary: "Set a project's fallback policy",
   description:
-    "Human, Manage only. `require_human` (the default) pauses a question at its one-hour deadline; `fallback_allowed` authorizes returning the agent's proposed fallback and lets work continue. No agent key is accepted: an agent cannot authorize its own fallback. A real change is recorded in the project's activity.",
+    "Human, Manage only. `require_human` (the default) pauses a question at its response deadline; `fallback_allowed` authorizes returning the agent's proposed fallback and lets work continue. No agent key is accepted: an agent cannot authorize its own fallback. A real change is recorded in the project's activity.",
   request: {
     params: ProjectParams,
     body: {

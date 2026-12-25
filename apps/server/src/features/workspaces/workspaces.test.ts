@@ -674,6 +674,9 @@ describe("workspaces", () => {
       canInviteMembers: false,
       canRemoveMembers: false,
       canManageMemberPermissions: false,
+      defaultHarness: null,
+      defaultEffort: null,
+      questionDeadlineMinutes: 60,
     });
     const [membership] = await database.db
       .select()
@@ -3391,5 +3394,379 @@ describe("workspaces", () => {
         ),
       );
     expect(renameEvents).toHaveLength(1);
+  });
+
+  it("stores workspace agent defaults and question deadlines, defaulting omitted values (#313)", async () => {
+    const { app, adminCookie } = await readyApp();
+
+    const defaultsRes = await postJson(
+      app,
+      "/api/workspaces",
+      { name: "Defaults Team" },
+      adminCookie,
+    );
+    expect(defaultsRes.status).toBe(201);
+    const defaults = Workspace.parse(await defaultsRes.json());
+    expect(defaults).toMatchObject({
+      name: "Defaults Team",
+      defaultHarness: null,
+      defaultEffort: null,
+      questionDeadlineMinutes: 60,
+    });
+    const [defaultRow] = await database.db
+      .select({
+        defaultHarness: workspaces.defaultHarness,
+        defaultEffort: workspaces.defaultEffort,
+        questionDeadlineMinutes: workspaces.questionDeadlineMinutes,
+      })
+      .from(workspaces)
+      .where(eq(workspaces.id, defaults.id));
+    expect(defaultRow).toEqual({
+      defaultHarness: null,
+      defaultEffort: null,
+      questionDeadlineMinutes: 60,
+    });
+
+    const configuredRes = await postJson(
+      app,
+      "/api/workspaces",
+      {
+        name: "Configured Team",
+        defaultHarness: "  claude-code  ",
+        defaultEffort: " high ",
+        questionDeadlineMinutes: 15,
+      },
+      adminCookie,
+    );
+    expect(configuredRes.status).toBe(201);
+    const configured = Workspace.parse(await configuredRes.json());
+    expect(configured).toMatchObject({
+      name: "Configured Team",
+      defaultHarness: "claude-code",
+      defaultEffort: "high",
+      questionDeadlineMinutes: 15,
+    });
+    const fetched = await getJson(app, `/api/workspaces/${configured.id}`, adminCookie);
+    expect(fetched.status).toBe(200);
+    expect(Workspace.parse(await fetched.json())).toEqual(configured);
+    const listed = (await listing(app, adminCookie)).find((item) => item.id === configured.id);
+    expect(listed).toEqual(configured);
+
+    const explicitNullRes = await postJson(
+      app,
+      "/api/workspaces",
+      { name: "Explicit Null", defaultHarness: null, defaultEffort: null },
+      adminCookie,
+    );
+    expect(explicitNullRes.status).toBe(201);
+    expect(Workspace.parse(await explicitNullRes.json())).toMatchObject({
+      defaultHarness: null,
+      defaultEffort: null,
+      questionDeadlineMinutes: 60,
+    });
+
+    for (const badBody of [
+      { name: "Bad", defaultHarness: "" },
+      { name: "Bad", defaultHarness: "   " },
+      { name: "Bad", defaultHarness: "x".repeat(65) },
+      { name: "Bad", defaultEffort: "" },
+      { name: "Bad", defaultEffort: "x".repeat(65) },
+      { name: "Bad", questionDeadlineMinutes: 4 },
+      { name: "Bad", questionDeadlineMinutes: 10081 },
+      { name: "Bad", questionDeadlineMinutes: 60.5 },
+    ]) {
+      const invalid = await postJson(app, "/api/workspaces", badBody, adminCookie);
+      expect(invalid.status).toBe(400);
+      expect(invalid.headers.get("content-type")).toBe("application/problem+json");
+      expect((await problemBody(invalid)).code).toBe("validation_failed");
+    }
+  });
+
+  it("updates shared and personal workspace defaults while protecting personal names (#313)", async () => {
+    const { app, sent, adminCookie } = await readyApp();
+    const createdRes = await postJson(
+      app,
+      "/api/workspaces",
+      {
+        name: "Settings Team",
+        defaultHarness: "claude-code",
+        defaultEffort: "medium",
+        questionDeadlineMinutes: 30,
+      },
+      adminCookie,
+    );
+    expect(createdRes.status).toBe(201);
+    const shared = Workspace.parse(await createdRes.json());
+
+    const { human: memberHuman, cookie: memberCookie } = await verifiedCookie(
+      app,
+      "settings-member@example.com",
+    );
+    const outsider = await verifiedCookie(app, "settings-outsider@example.com");
+    await invite(app, adminCookie, shared.id, memberHuman.email);
+    const memberToken = await workspaceInviteToken(sent, memberHuman.email, shared.name);
+    const accepted = await postJson(
+      app,
+      "/api/workspace-invitations/acceptance",
+      { token: memberToken },
+      memberCookie,
+    );
+    expect(accepted.status).toBe(200);
+
+    const memberPatch = await patchJson(
+      app,
+      `/api/workspaces/${shared.id}`,
+      { defaultHarness: "codex" },
+      memberCookie,
+    );
+    expect(memberPatch.status).toBe(403);
+    expect(memberPatch.headers.get("content-type")).toBe("application/problem+json");
+    expect(await problemBody(memberPatch)).toMatchObject({
+      status: 403,
+      code: "not_workspace_owner",
+    });
+    const outsiderPatch = await patchJson(
+      app,
+      `/api/workspaces/${shared.id}`,
+      { defaultHarness: "codex" },
+      outsider.cookie,
+    );
+    expect(outsiderPatch.status).toBe(404);
+    expect(await problemBody(outsiderPatch)).toMatchObject({
+      status: 404,
+      code: "workspace_not_found",
+    });
+
+    for (const badBody of [
+      {},
+      { questionDeadlineMinutes: 4 },
+      { questionDeadlineMinutes: 10081 },
+      { questionDeadlineMinutes: 30.5 },
+      { defaultHarness: "" },
+      { defaultHarness: "x".repeat(65) },
+      { defaultEffort: "" },
+      { defaultEffort: "x".repeat(65) },
+    ]) {
+      const invalid = await patchJson(app, `/api/workspaces/${shared.id}`, badBody, adminCookie);
+      expect(invalid.status).toBe(400);
+      expect(invalid.headers.get("content-type")).toBe("application/problem+json");
+      expect((await problemBody(invalid)).code).toBe("validation_failed");
+    }
+
+    const updatedRes = await patchJson(
+      app,
+      `/api/workspaces/${shared.id}`,
+      {
+        defaultHarness: "  codex  ",
+        defaultEffort: " high ",
+        questionDeadlineMinutes: 120,
+      },
+      adminCookie,
+    );
+    expect(updatedRes.status).toBe(200);
+    const updated = Workspace.parse(await updatedRes.json());
+    expect(updated).toMatchObject({
+      id: shared.id,
+      kind: "shared",
+      name: "Settings Team",
+      isOwner: true,
+      defaultHarness: "codex",
+      defaultEffort: "high",
+      questionDeadlineMinutes: 120,
+    });
+
+    const renamedRes = await patchJson(
+      app,
+      `/api/workspaces/${shared.id}`,
+      { name: "  Renamed Settings  " },
+      adminCookie,
+    );
+    expect(renamedRes.status).toBe(200);
+    expect(Workspace.parse(await renamedRes.json())).toMatchObject({
+      name: "Renamed Settings",
+      defaultHarness: "codex",
+      defaultEffort: "high",
+      questionDeadlineMinutes: 120,
+    });
+
+    const clearedRes = await patchJson(
+      app,
+      `/api/workspaces/${shared.id}`,
+      { defaultHarness: null, defaultEffort: null },
+      adminCookie,
+    );
+    expect(clearedRes.status).toBe(200);
+    expect(Workspace.parse(await clearedRes.json())).toMatchObject({
+      name: "Renamed Settings",
+      defaultHarness: null,
+      defaultEffort: null,
+      questionDeadlineMinutes: 120,
+    });
+    const [sharedRow] = await database.db
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.id, shared.id));
+    expect(sharedRow).toMatchObject({
+      name: "Renamed Settings",
+      defaultHarness: null,
+      defaultEffort: null,
+      questionDeadlineMinutes: 120,
+    });
+
+    const personal = (await listing(app, adminCookie)).find(
+      (workspace) => workspace.kind === "personal",
+    );
+    if (personal === undefined) throw new Error("the personal workspace was not found");
+    const personalDefaultsRes = await patchJson(
+      app,
+      `/api/workspaces/${personal.id}`,
+      { defaultHarness: "codex", defaultEffort: "low", questionDeadlineMinutes: 45 },
+      adminCookie,
+    );
+    expect(personalDefaultsRes.status).toBe(200);
+    expect(Workspace.parse(await personalDefaultsRes.json())).toMatchObject({
+      id: personal.id,
+      kind: "personal",
+      name: personal.name,
+      isOwner: true,
+      defaultHarness: "codex",
+      defaultEffort: "low",
+      questionDeadlineMinutes: 45,
+    });
+
+    const sameNameRes = await patchJson(
+      app,
+      `/api/workspaces/${personal.id}`,
+      { name: personal.name, defaultEffort: "medium" },
+      adminCookie,
+    );
+    expect(sameNameRes.status).toBe(200);
+    expect(Workspace.parse(await sameNameRes.json())).toMatchObject({
+      name: personal.name,
+      defaultHarness: "codex",
+      defaultEffort: "medium",
+      questionDeadlineMinutes: 45,
+    });
+
+    const personalRename = await patchJson(
+      app,
+      `/api/workspaces/${personal.id}`,
+      { name: "Renamed Personal", defaultHarness: "should-not-stick" },
+      adminCookie,
+    );
+    expect(personalRename.status).toBe(403);
+    expect(personalRename.headers.get("content-type")).toBe("application/problem+json");
+    expect(await problemBody(personalRename)).toMatchObject({
+      status: 403,
+      code: "personal_workspace_cannot_be_renamed",
+    });
+    const [personalRow] = await database.db
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.id, personal.id));
+    expect(personalRow).toMatchObject({
+      name: personal.name,
+      defaultHarness: "codex",
+      defaultEffort: "medium",
+      questionDeadlineMinutes: 45,
+    });
+
+    const personalCleared = await patchJson(
+      app,
+      `/api/workspaces/${personal.id}`,
+      { defaultHarness: null, defaultEffort: null },
+      adminCookie,
+    );
+    expect(personalCleared.status).toBe(200);
+    expect(Workspace.parse(await personalCleared.json())).toMatchObject({
+      name: personal.name,
+      defaultHarness: null,
+      defaultEffort: null,
+      questionDeadlineMinutes: 45,
+    });
+  });
+
+  it("enforces workspace default and question deadline bounds in Postgres (#313)", async () => {
+    const { app, adminCookie } = await readyApp();
+    const created = await createWorkspace(app, adminCookie, "Constraint Team");
+
+    const attempts: { constraint: string; run: () => Promise<unknown> }[] = [
+      {
+        constraint: "workspaces_default_harness_valid",
+        run: () =>
+          database.db
+            .update(workspaces)
+            .set({ defaultHarness: "" })
+            .where(eq(workspaces.id, created.id)),
+      },
+      {
+        constraint: "workspaces_default_harness_valid",
+        run: () =>
+          database.db
+            .update(workspaces)
+            .set({ defaultHarness: "x".repeat(65) })
+            .where(eq(workspaces.id, created.id)),
+      },
+      {
+        constraint: "workspaces_default_effort_valid",
+        run: () =>
+          database.db
+            .update(workspaces)
+            .set({ defaultEffort: "" })
+            .where(eq(workspaces.id, created.id)),
+      },
+      {
+        constraint: "workspaces_default_effort_valid",
+        run: () =>
+          database.db
+            .update(workspaces)
+            .set({ defaultEffort: "x".repeat(65) })
+            .where(eq(workspaces.id, created.id)),
+      },
+      {
+        constraint: "workspaces_question_deadline_minutes_valid",
+        run: () =>
+          database.db
+            .update(workspaces)
+            .set({ questionDeadlineMinutes: 4 })
+            .where(eq(workspaces.id, created.id)),
+      },
+      {
+        constraint: "workspaces_question_deadline_minutes_valid",
+        run: () =>
+          database.db
+            .update(workspaces)
+            .set({ questionDeadlineMinutes: 10081 })
+            .where(eq(workspaces.id, created.id)),
+      },
+    ];
+    for (const attempt of attempts) {
+      expect(await rejection(attempt.run())).toContain(attempt.constraint);
+    }
+
+    const [boundary] = await database.db
+      .update(workspaces)
+      .set({
+        defaultHarness: "h".repeat(64),
+        defaultEffort: "e".repeat(64),
+        questionDeadlineMinutes: 5,
+      })
+      .where(eq(workspaces.id, created.id))
+      .returning({
+        defaultHarness: workspaces.defaultHarness,
+        defaultEffort: workspaces.defaultEffort,
+        questionDeadlineMinutes: workspaces.questionDeadlineMinutes,
+      });
+    expect(boundary).toEqual({
+      defaultHarness: "h".repeat(64),
+      defaultEffort: "e".repeat(64),
+      questionDeadlineMinutes: 5,
+    });
+    const [upper] = await database.db
+      .update(workspaces)
+      .set({ questionDeadlineMinutes: 10080 })
+      .where(eq(workspaces.id, created.id))
+      .returning({ questionDeadlineMinutes: workspaces.questionDeadlineMinutes });
+    expect(upper?.questionDeadlineMinutes).toBe(10080);
   });
 });

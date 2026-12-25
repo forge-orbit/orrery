@@ -470,6 +470,13 @@
       "when": 1797228871812,
       "tag": "0066_tough_grim_reaper",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1798186970581,
+      "tag": "0067_careful_layla_miller",
+      "breakpoints": true
     }
   ]
 }
