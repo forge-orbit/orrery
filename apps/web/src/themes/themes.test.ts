@@ -1,6 +1,20 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { directionBTheme } from "./direction-b/directionBTheme.ts";
 import { orreryTheme } from "./orrery/orreryTheme.ts";
+
+const webRoot = fileURLToPath(new URL("../..", import.meta.url));
+
+function definedCustomProperties(css: string): Set<string> {
+  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const defs = new Set<string>();
+  for (const match of withoutComments.matchAll(/(--[a-z0-9-]+)\s*:/g)) {
+    const name = match[1];
+    if (name) defs.add(name);
+  }
+  return defs;
+}
 
 type TokenValue = string | readonly [string, string];
 
@@ -84,6 +98,40 @@ describe("Theme parity and contrast", () => {
     const orreryKeys = Object.keys(localTokensOf(orreryTheme)).toSorted();
     const directionBKeys = Object.keys(localTokensOf(directionBTheme)).toSorted();
     expect(directionBKeys).toEqual(orreryKeys);
+  });
+
+  it("defines every spacing, radius, shadow, and orrery token referenced in orrery.css", () => {
+    const appCss = readFileSync(`${webRoot}/src/orrery.css`, "utf8").replace(
+      /\/\*[\s\S]*?\*\//g,
+      "",
+    );
+    const astryxDefs = definedCustomProperties(
+      readFileSync(`${webRoot}/node_modules/@astryxdesign/core/dist/astryx.css`, "utf8"),
+    );
+    const appDefs = definedCustomProperties(appCss);
+    const themeCssFiles = [
+      ["direction-b", `${webRoot}/src/themes/direction-b/direction-b.css`],
+      ["orrery", `${webRoot}/src/themes/orrery/orrery.css`],
+    ] as const;
+
+    const checkedRefs = new Set<string>();
+    for (const match of appCss.matchAll(
+      /var\(\s*(--(?:spacing|radius|shadow|orrery)-[a-z0-9-]+)/g,
+    )) {
+      const name = match[1];
+      if (name) checkedRefs.add(name);
+    }
+    expect(checkedRefs.size).toBeGreaterThan(0);
+
+    for (const [themeName, cssPath] of themeCssFiles) {
+      const available = new Set([
+        ...astryxDefs,
+        ...appDefs,
+        ...definedCustomProperties(readFileSync(cssPath, "utf8")),
+      ]);
+      const missing = [...checkedRefs].filter((name) => !available.has(name)).toSorted();
+      expect(missing, `undefined tokens in orrery.css under ${themeName}`).toEqual([]);
+    }
   });
 
   it("uses valid two-argument light-dark() color pairs inside shadow tokens", () => {

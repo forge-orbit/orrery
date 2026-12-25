@@ -286,7 +286,7 @@ a[data-color="primary"]:hover {
 
 [data-device-endpoint] {
   min-inline-size: 0;
-  padding: var(--spacing-1) var(--spacing-2-5);
+  padding: var(--spacing-1) var(--spacing-3);
   border: 1px solid var(--orrery-border);
   border-radius: var(--radius-full);
   background: var(--orrery-canvas);
