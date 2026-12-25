@@ -4,7 +4,7 @@ import {
   TERMINAL_ISSUE_STATUSES,
   type MyWorkResponse,
 } from "@orrery/contract";
-import { and, desc, eq, gt, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import {
   agents,
@@ -12,6 +12,8 @@ import {
   issues,
   projects,
   questions,
+  runnerDispatches,
+  runners,
   runs,
   workSessions,
   workspaceMemberships,
@@ -194,6 +196,28 @@ export function createMyWorkService(deps: MyWorkDeps): MyWorkService {
             updatedAt: row.updatedAt.toISOString(),
           }));
 
+          const latestDispatch = tx
+            .selectDistinctOn([runnerDispatches.workSessionId], {
+              workSessionId: runnerDispatches.workSessionId,
+              dispatchId: runnerDispatches.id,
+              runnerId: runnerDispatches.runnerId,
+              runnerDisplayName: runners.displayName,
+              dispatchState: runnerDispatches.state,
+              branchName: runnerDispatches.branchName,
+              effort: runnerDispatches.effort,
+              disconnectedAt: runnerDispatches.disconnectedAt,
+            })
+            .from(runnerDispatches)
+            .innerJoin(runners, eq(runners.id, runnerDispatches.runnerId))
+            .where(isNotNull(runnerDispatches.workSessionId))
+            .orderBy(
+              runnerDispatches.workSessionId,
+              sql`case when ${runnerDispatches.state} = 'ended' then 1 else 0 end`,
+              desc(runnerDispatches.createdAt),
+              desc(runnerDispatches.id),
+            )
+            .as("latest_dispatch");
+
           const activeAgentSessions = (
             await tx
               .select({
@@ -212,17 +236,27 @@ export function createMyWorkService(deps: MyWorkDeps): MyWorkService {
                 workspaceId: workSessions.workspaceId,
                 leaseExpiresAt: workSessions.leaseExpiresAt,
                 progress: workSessions.progress,
+                progressUpdatedAt: workSessions.progressUpdatedAt,
+                createdAt: workSessions.createdAt,
                 stopRequestedAt: workSessions.stopRequestedAt,
                 stopReason: workSessions.stopReason,
                 inputTokens: workSessions.inputTokens,
                 outputTokens: workSessions.outputTokens,
                 costUsdMicros: workSessions.costUsdMicros,
+                dispatchId: latestDispatch.dispatchId,
+                runnerId: latestDispatch.runnerId,
+                runnerDisplayName: latestDispatch.runnerDisplayName,
+                dispatchState: latestDispatch.dispatchState,
+                branchName: latestDispatch.branchName,
+                effort: latestDispatch.effort,
+                disconnectedAt: latestDispatch.disconnectedAt,
               })
               .from(workSessions)
               .innerJoin(agents, eq(agents.id, workSessions.agentId))
               .innerJoin(runs, eq(runs.id, workSessions.runId))
               .innerJoin(issues, eq(issues.id, workSessions.issueId))
               .innerJoin(projects, eq(projects.id, issues.projectId))
+              .leftJoin(latestDispatch, eq(latestDispatch.workSessionId, workSessions.id))
               .where(
                 and(
                   inArray(workSessions.workspaceId, workspaceIds),
@@ -252,15 +286,25 @@ export function createMyWorkService(deps: MyWorkDeps): MyWorkService {
             workspaceName: workspaceNames.get(row.workspaceId) ?? "",
             leaseExpiresAt: row.leaseExpiresAt.toISOString(),
             progress: row.progress,
+            progressUpdatedAt: row.progressUpdatedAt?.toISOString() ?? null,
+            createdAt: row.createdAt.toISOString(),
             stopRequestedAt: row.stopRequestedAt?.toISOString() ?? null,
             stopReason: row.stopReason,
             inputTokens: row.inputTokens,
             outputTokens: row.outputTokens,
             costUsdMicros: row.costUsdMicros,
+            runnerId: row.runnerId,
+            runnerDisplayName: row.runnerDisplayName,
+            dispatchId: row.dispatchId,
+            dispatchState: row.dispatchState,
+            branchName: row.branchName,
+            effort: row.effort,
+            disconnectedAt: row.disconnectedAt?.toISOString() ?? null,
           }));
 
           let needsInputQuestions: MyWorkResponse["needsInputQuestions"] = [];
           if (actionable.length > 0) {
+            const answerable = new Set(actionable);
             needsInputQuestions = (
               await tx
                 .select({
@@ -275,6 +319,7 @@ export function createMyWorkService(deps: MyWorkDeps): MyWorkService {
                   agentId: questions.agentId,
                   agentName: agents.name,
                   question: questions.question,
+                  proposedFallback: questions.proposedFallback,
                   status: effectiveQuestionStatus,
                   responseDeadlineAt: questions.responseDeadlineAt,
                   createdAt: questions.createdAt,
@@ -310,9 +355,11 @@ export function createMyWorkService(deps: MyWorkDeps): MyWorkService {
               agentId: row.agentId,
               agentName: row.agentName,
               question: row.question,
+              proposedFallback: row.proposedFallback,
               status: QuestionStatus.parse(row.status),
               responseDeadlineAt: row.responseDeadlineAt.toISOString(),
               createdAt: row.createdAt.toISOString(),
+              canAnswer: answerable.has(row.issueProjectId),
             }));
           }
 

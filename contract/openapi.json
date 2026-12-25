@@ -4528,6 +4528,52 @@
           },
           "projectId": {
             "type": "string"
+          },
+          "runnerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runnerDisplayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dispatchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dispatchState": {
+            "$ref": "#/components/schemas/NullableDispatchState"
+          },
+          "branchName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disconnectedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
           }
         },
         "required": [
@@ -4549,7 +4595,27 @@
           "createdAt",
           "updatedAt",
           "endedAt",
-          "projectId"
+          "projectId",
+          "runnerId",
+          "runnerDisplayName",
+          "dispatchId",
+          "dispatchState",
+          "branchName",
+          "effort",
+          "disconnectedAt"
+        ]
+      },
+      "NullableDispatchState": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "pending",
+          "active",
+          "uncertain",
+          "ended",
+          null
         ]
       },
       "ReadyWorkFilter": {
@@ -5118,6 +5184,22 @@
           "progress": {
             "type": "string"
           },
+          "progressUpdatedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
           "stopRequestedAt": {
             "allOf": [
               {
@@ -5157,6 +5239,52 @@
               "null"
             ],
             "minimum": 0
+          },
+          "runnerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runnerDisplayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dispatchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dispatchState": {
+            "$ref": "#/components/schemas/NullableDispatchState"
+          },
+          "branchName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disconnectedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
           }
         },
         "required": [
@@ -5175,11 +5303,20 @@
           "workspaceName",
           "leaseExpiresAt",
           "progress",
+          "progressUpdatedAt",
+          "createdAt",
           "stopRequestedAt",
           "stopReason",
           "inputTokens",
           "outputTokens",
-          "costUsdMicros"
+          "costUsdMicros",
+          "runnerId",
+          "runnerDisplayName",
+          "dispatchId",
+          "dispatchState",
+          "branchName",
+          "effort",
+          "disconnectedAt"
         ]
       },
       "MyWorkQuestion": {
@@ -5218,6 +5355,9 @@
           "question": {
             "type": "string"
           },
+          "proposedFallback": {
+            "type": "string"
+          },
           "status": {
             "$ref": "#/components/schemas/QuestionStatus"
           },
@@ -5226,6 +5366,9 @@
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "canAnswer": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -5240,9 +5383,11 @@
           "agentId",
           "agentName",
           "question",
+          "proposedFallback",
           "status",
           "responseDeadlineAt",
-          "createdAt"
+          "createdAt",
+          "canAnswer"
         ]
       },
       "TransferPreview": {

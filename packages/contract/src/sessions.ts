@@ -13,6 +13,22 @@ export const WorkSessionStatus = z
   .meta({ id: "WorkSessionStatus" });
 export type WorkSessionStatus = z.infer<typeof WorkSessionStatus>;
 
+/** Database-backed reconciliation state of a Dispatch. */
+export const DispatchState = z
+  .enum(["pending", "active", "uncertain", "ended"])
+  .meta({ id: "DispatchState" });
+export type DispatchState = z.infer<typeof DispatchState>;
+
+/**
+ * Nullable response shape kept under its own component id so the shared
+ * DispatchState enum stays non-null in OpenAPI instead of inheriting
+ * nullability from `.nullable()`.
+ */
+export const NullableDispatchState = DispatchState.nullable().meta({
+  id: "NullableDispatchState",
+});
+export type NullableDispatchState = z.infer<typeof NullableDispatchState>;
+
 
 
 export const WorkSessionOutcome = z
@@ -85,7 +101,16 @@ export type WorkSessionsResponse = z.infer<typeof WorkSessionsResponse>;
 
 
 
-export const ActiveWorkSession = WorkSession.extend({ projectId: z.string() }).meta({
+export const ActiveWorkSession = WorkSession.extend({
+  projectId: z.string(),
+  runnerId: z.string().nullable(),
+  runnerDisplayName: z.string().nullable(),
+  dispatchId: z.string().nullable(),
+  dispatchState: NullableDispatchState,
+  branchName: z.string().nullable(),
+  effort: z.string().nullable(),
+  disconnectedAt: Timestamp.nullable(),
+}).meta({
   id: "ActiveWorkSession",
 });
 export type ActiveWorkSession = z.infer<typeof ActiveWorkSession>;
