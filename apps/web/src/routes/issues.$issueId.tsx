@@ -1,15 +1,13 @@
 import { AlertDialog } from "@astryxdesign/core/AlertDialog";
-import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Heading } from "@astryxdesign/core/Heading";
-import { Icon } from "@astryxdesign/core/Icon";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
+import { Icon } from "@astryxdesign/core/Icon";
 import { Layout, LayoutContent, LayoutHeader, LayoutPanel } from "@astryxdesign/core/Layout";
 import { Link as AstryxLink } from "@astryxdesign/core/Link";
-import { Section } from "@astryxdesign/core/Section";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
@@ -17,46 +15,46 @@ import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
 import {
   type Actor,
+  type AttachmentMetadata,
   type Issue,
   type IssueComment,
   type IssueDetail,
   type IssueLink,
   IssueLinkKind,
-  type ProjectActivity,
   IssueStatus,
+  type ProjectActivity,
 } from "@orrery/contract";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Pencil, RotateCcw, Trash2 } from "lucide-react";
+import { Paperclip, Pencil, RotateCcw, Trash2, Undo2 } from "lucide-react";
 import type { FormEvent, RefObject } from "react";
 import { useRef, useState } from "react";
-import { agentsQuery } from "../features/agents/index.ts";
+import { AgentBadge, agentsQuery } from "../features/agents/index.ts";
 import {
   addBlockedBy,
   addIssueLink,
   type AssigneeCandidate,
-  buildTimeline,
   AssigneeControl,
+  buildTimeline,
   completedSubtaskCount,
   createIssueComment,
   deleteIssue,
+  groupLabelEvents,
+  issueActivityQuery,
   issueBlockedByQuery,
   issueBlockingQuery,
   issueCommentsQuery,
   IssueLabels,
-  issueActivityQuery,
   IssueMentionTextArea,
   IssuePriorityControls,
   issueQuery,
   issuesQuery,
   issueStatusLabels,
-  groupLabelEvents,
+  LabelPill,
+  MentionMarkdown,
   missingProjectAccessHumanIds,
   PRIORITY_LABELS,
   projectAccessHumanIdsQuery,
-  LabelPill,
-  MentionMarkdown,
-  PriorityBadge,
   projectActivityQuery,
   projectLabelsQuery,
   projectQuery,
@@ -65,6 +63,7 @@ import {
   removeBlockedBy,
   removeIssueLink,
   ResourceLoadError,
+  SendBackDialog,
   Subtasks,
   subtasksOf,
   type TimelineEntry,
@@ -76,17 +75,22 @@ import { workspaceRunsQuery } from "../features/runs/index.ts";
 import {
   activeSessionsQuery,
   SessionInspector,
+  sessionsQuery,
   SessionStatus,
 } from "../features/work-sessions/index.ts";
 import { workspaceMembersQuery, workspaceQuery } from "../features/workspaces/index.ts";
 import { ActorAvatar } from "../lib/actor.tsx";
 import { HumanAvatar } from "../lib/avatar.tsx";
+import { FeedbackBanner } from "../lib/FeedbackBanner.tsx";
 import { TextField } from "../lib/fields.tsx";
-import { AgentAvatar } from "../lib/harness.tsx";
+import { PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { quoteReply } from "../lib/markdown-toolbar.ts";
 import { PageHeader } from "../lib/PageHeader.tsx";
-import { formatCompactDateTime, formatFullDateTime, relativeTime } from "../lib/time.ts";
+import { PlanStepsList } from "../lib/PlanStepsList.tsx";
+import { PriorityBadge } from "../lib/PriorityBadge.tsx";
+import { StatusPill } from "../lib/StatusPill.tsx";
+import { clockTime, formatFullDateTime, relativeTime } from "../lib/time.ts";
 
 export const Route = createFileRoute("/issues/$issueId")({
   staticData: { fullHeightLayout: true },
@@ -113,9 +117,11 @@ export const Route = createFileRoute("/issues/$issueId")({
   },
   component: IssuePage,
   errorComponent: ({ error }) => (
-    <Layout contentWidth="78rem" padding={6}>
-      <LayoutContent>
-        <ResourceLoadError resource="issue" error={error} />
+    <Layout padding={0}>
+      <LayoutContent isScrollable>
+        <PageFrame width="detail" paddingBlock={6}>
+          <ResourceLoadError resource="issue" error={error} />
+        </PageFrame>
       </LayoutContent>
     </Layout>
   ),
@@ -130,22 +136,40 @@ const STATUS_OPTIONS: IssueStatus[] = [
   "cancelled",
 ];
 
-const STATUS_COLORS: Record<IssueStatus, "gray" | "blue" | "orange" | "purple" | "green" | "red"> =
-  {
-    backlog: "gray",
-    todo: "blue",
-    in_progress: "orange",
-    review: "purple",
-    done: "green",
-    cancelled: "red",
-  };
-
 const LINK_KIND_LABELS: Record<IssueLinkKind, string> = {
   pr: "PR",
   commit: "Commit",
   doc: "Doc",
   link: "Link",
 };
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = Math.round(bytes / 1024);
+  if (kb < 1024) return `${kb} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function collectAttachments(
+  issueAttachments: readonly AttachmentMetadata[],
+  comments: readonly IssueComment[],
+): AttachmentMetadata[] {
+  const seen = new Set<string>();
+  const collected: AttachmentMetadata[] = [];
+  for (const attachment of issueAttachments) {
+    if (seen.has(attachment.id)) continue;
+    seen.add(attachment.id);
+    collected.push(attachment);
+  }
+  for (const comment of comments) {
+    for (const attachment of comment.attachments) {
+      if (seen.has(attachment.id)) continue;
+      seen.add(attachment.id);
+      collected.push(attachment);
+    }
+  }
+  return collected;
+}
 
 function describeActivity(activity: ProjectActivity): string {
   const detail = activity.detail;
@@ -195,17 +219,21 @@ function ActorLabel({ actor }: { actor: Actor }) {
     <Stack
       as="span"
       direction="horizontal"
-      gap={1}
+      gap={1.5}
       vAlign="center"
       wrap="wrap"
       {...(actor.agentDeleted === true ? { "data-agent-deleted": "true" } : {})}
     >
-      <Text type="body" weight="semibold" color="primary">
+      <Text type="body" size="sm" weight="semibold" color="primary">
         {actor.displayName}
       </Text>
-      {isAgent && <Token label="Agent" color="orange" size="sm" data-actor-agent="" />}
+      {isAgent && (
+        <Stack as="span" data-actor-agent="">
+          <StatusPill status="active_agent" label="agent" size="sm" hasIcon={false} />
+        </Stack>
+      )}
       {isAgent && actor.ownerDisplayName != null && (
-        <Text type="supporting" color="secondary" data-agent-owner="">
+        <Text type="supporting" size="xsm" color="secondary" data-agent-owner="">
           · {actor.ownerDisplayName}
         </Text>
       )}
@@ -229,44 +257,39 @@ function TimelineRow({
   if (entry.kind === "comment") {
     return (
       <Stack as="li" key={entry.id} data-timeline-kind="comment" data-comment-id={entry.comment.id}>
-        <Card variant="muted" padding={3}>
-          <Stack gap={2}>
-            <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" vAlign="center">
-              <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-                <ActorAvatar actor={entry.comment.author} />
-                <ActorLabel actor={entry.comment.author} />
-                <Text type="supporting" color="secondary">
-                  commented
-                </Text>
-              </Stack>
-              <Text type="supporting" color="secondary">
-                <time
-                  dateTime={entry.comment.createdAt}
-                  title={formatFullDateTime(entry.comment.createdAt)}
-                >
-                  {formatCompactDateTime(entry.comment.createdAt)}
-                </time>
-              </Text>
+        <Stack gap={2} paddingBlock={2}>
+          <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" vAlign="center">
+            <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
+              <ActorAvatar actor={entry.comment.author} />
+              <ActorLabel actor={entry.comment.author} />
             </Stack>
-            <Stack data-comment-body="">
-              <MentionMarkdown projectId={projectId} issueRefs={projectIssues}>
-                {entry.comment.body}
-              </MentionMarkdown>
-            </Stack>
-            {canContribute && (
-              <Stack hAlign="start">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  label="Quote reply"
-                  data-quote-comment-id={entry.comment.id}
-                  onClick={() => onQuoteReply(entry.comment)}
-                />
-              </Stack>
-            )}
+            <Text type="supporting" size="2xs" color="secondary">
+              <time
+                dateTime={entry.comment.createdAt}
+                title={formatFullDateTime(entry.comment.createdAt)}
+              >
+                {clockTime(entry.comment.createdAt)}
+              </time>
+            </Text>
           </Stack>
-        </Card>
+          <Stack data-comment-body="">
+            <MentionMarkdown projectId={projectId} issueRefs={projectIssues}>
+              {entry.comment.body}
+            </MentionMarkdown>
+          </Stack>
+          {canContribute && (
+            <Stack hAlign="start">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                label="Quote reply"
+                data-quote-comment-id={entry.comment.id}
+                onClick={() => onQuoteReply(entry.comment)}
+              />
+            </Stack>
+          )}
+        </Stack>
       </Stack>
     );
   }
@@ -280,17 +303,17 @@ function TimelineRow({
         data-label-action={entry.action}
         data-actor-id={entry.actor.humanId ?? entry.actor.agentId ?? ""}
       >
-        <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center">
+        <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center" paddingBlock={1}>
           <ActorAvatar actor={entry.actor} />
           <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center">
             <ActorLabel actor={entry.actor} />
-            <Text type="supporting" color="secondary">
+            <Text type="supporting" size="xsm" color="secondary">
               {entry.action === "added" ? "added" : "removed"}
             </Text>
             {entry.labels.map((label) => (
               <LabelPill key={label.id} label={label} />
             ))}
-            <Text type="supporting" color="secondary">
+            <Text type="supporting" size="xsm" color="secondary">
               <time dateTime={entry.createdAt} title={formatFullDateTime(entry.createdAt)}>
                 {relativeTime(entry.createdAt)}
               </time>
@@ -308,13 +331,13 @@ function TimelineRow({
       data-timeline-kind="activity"
       data-activity-type={entry.activity.type}
     >
-      <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center">
+      <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center" paddingBlock={1}>
         <ActorAvatar actor={entry.activity.actor} />
         <ActorLabel actor={entry.activity.actor} />
-        <Text type="supporting" color="secondary">
+        <Text type="supporting" size="xsm" color="secondary">
           {describeActivity(entry.activity)}
         </Text>
-        <Text type="supporting" color="secondary">
+        <Text type="supporting" size="xsm" color="secondary">
           <time
             dateTime={entry.activity.createdAt}
             title={formatFullDateTime(entry.activity.createdAt)}
@@ -360,6 +383,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const { data: myAgents } = useSuspenseQuery(agentsQuery);
 
   const [isEditing, setIsEditing] = useState(false);
+  const [sendBackOpen, setSendBackOpen] = useState(false);
   const [confirmTrashOpen, setConfirmTrashOpen] = useState(false);
   const [statusError, setStatusError] = useState<string>();
   const [statusSubmitting, setStatusSubmitting] = useState(false);
@@ -372,6 +396,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const isNarrow = useMediaQuery("(max-width: 62rem)");
 
   const timeline = groupLabelEvents(buildTimeline(comments, issueActivity));
+  const attachments = collectAttachments(issue.attachments, comments);
 
   function onQuoteReply(comment: IssueComment) {
     setCommentDraft((current) => quoteReply(comment.body, current));
@@ -385,7 +410,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   }
 
   // Only workspace humans with project access can be assigned; an assignee is
-  // never an Agent.
+  // never an Agent (ADR-0013).
   const candidates: AssigneeCandidate[] = [];
   const seenHumans = new Set<string>();
   for (const actor of [project.createdBy, issue.createdBy, issue.updatedBy]) {
@@ -413,6 +438,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const { data: projectIssues } = useSuspenseQuery(issuesQuery(issue.projectId));
   const { data: projectLabels } = useSuspenseQuery(projectLabelsQuery(issue.projectId));
   const { data: sessions } = useSuspenseQuery(activeSessionsQuery(project.workspaceId));
+  const { data: issueSessions = [] } = useQuery(sessionsQuery(issue.id));
   const { data: runs = [] } = useQuery(workspaceRunsQuery(project.workspaceId));
   const canContribute = project.accessLevel !== "read";
   const subtasks = subtasksOf(projectIssues, issue.id);
@@ -420,6 +446,10 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const activeSession = sessions.find(
     (session) => session.issueId === issue.id && session.status === "active",
   );
+  const latestSession =
+    activeSession ??
+    issueSessions.find((session) => session.status === "active") ??
+    issueSessions[0];
   const activeRun =
     activeSession === undefined
       ? undefined
@@ -474,8 +504,6 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       await deleteIssue(issue.id);
       setConfirmTrashOpen(false);
       toast({ body: `Moved ${issue.identifier} to trash.` });
-      // Leave the issue route before dropping its cached queries: while this page
-      // is mounted, any invalidation or removal makes it refetch the deleted issue.
       await navigate({ to: "/projects/$projectId", params: { projectId: issue.projectId } });
       queryClient.removeQueries({ queryKey: issueQuery(issue.id).queryKey });
       queryClient.removeQueries({ queryKey: issueActivityQuery(issue.id).queryKey });
@@ -510,13 +538,22 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       hasDivider={isNarrow}
       breadcrumbs={[
         <Link
+          key="workspace"
+          to="/workspaces/$workspaceId"
+          params={{ workspaceId: project.workspaceId }}
+          color="secondary"
+          weight="medium"
+        >
+          {workspace.name}
+        </Link>,
+        <Link
           key="project"
           to="/projects/$projectId"
           params={{ projectId: issue.projectId }}
           color="secondary"
           weight="medium"
         >
-          Back to project
+          {project.name}
         </Link>,
         <Link
           key="board"
@@ -527,21 +564,21 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         >
           Board
         </Link>,
+        <Text key="identifier" as="span" type="code" color="secondary">
+          {issue.identifier}
+        </Text>,
       ]}
       title={issue.title}
       nonWrappingActions={!isNarrow}
       subtitle={
         <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-          <Token
-            label={issueStatusLabels[issue.status]}
-            color={STATUS_COLORS[issue.status]}
-            size="sm"
-            data-issue-status={issue.status}
-          />
+          <Stack as="span" data-issue-status={issue.status}>
+            <StatusPill status={issue.status} size="sm" />
+          </Stack>
           <Text as="span" type="code" color="secondary" data-issue-identifier={issue.identifier}>
             {issue.identifier}
           </Text>
-          <PriorityBadge priority={issue.priority} />
+          <PriorityBadge priority={issue.priority} size="sm" />
           {issue.assignee !== null && (
             <Stack as="span" direction="horizontal" gap={1} vAlign="center" data-issue-assignee="">
               <HumanAvatar
@@ -550,21 +587,18 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                 size="xsm"
                 tooltip={false}
               />
-              <Text type="supporting" color="primary" weight="medium">
+              <Text type="supporting" size="xsm" color="primary" weight="medium">
                 {issue.assignee.displayName}
               </Text>
             </Stack>
           )}
           {activeSession !== undefined && activeRun !== undefined && (
             <Stack as="span" direction="horizontal" gap={1} vAlign="center" data-working-agent="">
-              <AgentAvatar name={activeRun.agentName} harness={activeRun.harness} size={14} />
-              <Text type="supporting" color="primary" weight="medium">
-                {activeRun.agentName}
-              </Text>
+              <AgentBadge harness={activeRun.harness} name={activeRun.agentName} size="sm" />
             </Stack>
           )}
-          <Text type="supporting" color="secondary">
-            Created by {issue.createdBy.displayName}
+          <Text type="supporting" size="xsm" color="secondary">
+            {`· Created by ${issue.createdBy.displayName}`}
           </Text>
         </Stack>
       }
@@ -580,6 +614,17 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           />
           {canContribute && (
             <>
+              {issue.status === "review" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  label="Send back"
+                  icon={<Icon icon={Undo2} />}
+                  data-issue-send-back=""
+                  onClick={() => setSendBackOpen(true)}
+                />
+              )}
               {!isEditing && (
                 <Button
                   type="button"
@@ -613,7 +658,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const banners = (
     <>
       {statusError !== undefined && (
-        <Banner
+        <FeedbackBanner
           status="error"
           role="alert"
           title="Could not update status"
@@ -621,7 +666,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         />
       )}
       {trashError !== undefined && (
-        <Banner
+        <FeedbackBanner
           status="error"
           role="alert"
           title="Could not move to trash"
@@ -629,211 +674,139 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         />
       )}
       {warnedCloseTarget !== null && openSubtaskCount > 0 && (
-        <Banner
-          status="warning"
-          role="status"
-          data-open-subtask-warning=""
-          title={`This issue still has ${openSubtaskCount} open ${openSubtaskCount === 1 ? "subtask" : "subtasks"}`}
-          description="Close it anyway?"
-          endContent={
-            <Stack direction="horizontal" gap={1}>
-              <Button
-                type="button"
-                label="Close anyway"
-                variant="secondary"
-                size="sm"
-                isDisabled={statusSubmitting}
-                isLoading={statusSubmitting}
-                onClick={() => void applyStatus(warnedCloseTarget)}
-              />
-              <Button
-                type="button"
-                label="Cancel"
-                variant="ghost"
-                size="sm"
-                isDisabled={statusSubmitting}
-                onClick={() => setWarnedCloseTarget(null)}
-              />
-            </Stack>
-          }
-        />
+        <Stack data-open-subtask-warning="">
+          <FeedbackBanner
+            status="warning"
+            role="status"
+            title={`This issue still has ${openSubtaskCount} open ${openSubtaskCount === 1 ? "subtask" : "subtasks"}`}
+            description="Close it anyway?"
+            endContent={
+              <Stack direction="horizontal" gap={1}>
+                <Button
+                  type="button"
+                  label="Close anyway"
+                  variant="secondary"
+                  size="sm"
+                  isDisabled={statusSubmitting}
+                  isLoading={statusSubmitting}
+                  onClick={() => void applyStatus(warnedCloseTarget)}
+                />
+                <Button
+                  type="button"
+                  label="Cancel"
+                  variant="ghost"
+                  size="sm"
+                  isDisabled={statusSubmitting}
+                  onClick={() => setWarnedCloseTarget(null)}
+                />
+              </Stack>
+            }
+          />
+        </Stack>
       )}
       {canContribute && activeSession !== undefined && (
-        <Banner
-          status="info"
-          data-trash-blocked=""
-          title="An active work session holds this issue"
-          description="End the session before moving this issue to trash."
-        />
+        <Stack data-trash-blocked="">
+          <FeedbackBanner
+            status="info"
+            title="An active work session holds this issue"
+            description="End the session before moving this issue to trash."
+          />
+        </Stack>
       )}
     </>
   );
 
   const mainColumn = (
-    <Stack gap={5}>
-      {isEditing ? (
-        <Section padding={4}>
-          <Stack gap={2} data-issue-editor="">
-            <Heading level={2} color="inherit">
-              Edit issue
-            </Heading>
-            <TitleBodyForm
-              key={issue.updatedAt}
-              idPrefix="edit-issue"
-              titleLabel="Title"
-              bodyLabel="Body"
-              bodyRows={15}
-              submitLabel="Save issue"
-              fallbackError="Could not save the issue."
-              initialTitle={issue.title}
-              initialBody={issue.body}
-              mentionIssues={projectIssues}
-              projectId={issue.projectId}
-              secondaryAction={
-                <Button
-                  type="button"
-                  variant="secondary"
-                  label="Cancel"
-                  onClick={() => setIsEditing(false)}
-                />
-              }
-              onSubmit={async ({ title, body }) => {
-                const updated = await updateIssue(issue.id, { title, body });
-                queryClient.setQueryData<IssueDetail>(issueQuery(issue.id).queryKey, (old) =>
-                  old === undefined ? old : { ...old, ...updated },
-                );
-                await Promise.all([
-                  queryClient.invalidateQueries({
-                    queryKey: issuesQuery(issue.projectId).queryKey,
-                  }),
-                  queryClient.invalidateQueries({
-                    queryKey: projectActivityQuery(issue.projectId).queryKey,
-                  }),
-                  queryClient.invalidateQueries({
-                    queryKey: issueActivityQuery(issue.id).queryKey,
-                  }),
-                ]);
-                setIsEditing(false);
-                toast({ body: "Issue updated." });
-              }}
-            />
-          </Stack>
-        </Section>
-      ) : (
-        <Stack gap={3}>
-          <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
-            <Heading level={2} color="inherit">
-              Description
-            </Heading>
-            {canContribute && issue.body === "" && (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                label="Add description"
-                onClick={() => setIsEditing(true)}
+    <Stack gap={4}>
+      <Card padding={5}>
+        <Stack gap={4}>
+          {isEditing ? (
+            <Stack gap={2} data-issue-editor="">
+              <Heading level={2} color="inherit">
+                Edit issue
+              </Heading>
+              <TitleBodyForm
+                key={issue.updatedAt}
+                idPrefix="edit-issue"
+                titleLabel="Title"
+                bodyLabel="Body"
+                bodyRows={15}
+                submitLabel="Save issue"
+                fallbackError="Could not save the issue."
+                initialTitle={issue.title}
+                initialBody={issue.body}
+                mentionIssues={projectIssues}
+                projectId={issue.projectId}
+                secondaryAction={
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    label="Cancel"
+                    onClick={() => setIsEditing(false)}
+                  />
+                }
+                onSubmit={async ({ title, body }) => {
+                  const updated = await updateIssue(issue.id, { title, body });
+                  queryClient.setQueryData<IssueDetail>(issueQuery(issue.id).queryKey, (old) =>
+                    old === undefined ? old : { ...old, ...updated },
+                  );
+                  await Promise.all([
+                    queryClient.invalidateQueries({
+                      queryKey: issuesQuery(issue.projectId).queryKey,
+                    }),
+                    queryClient.invalidateQueries({
+                      queryKey: projectActivityQuery(issue.projectId).queryKey,
+                    }),
+                    queryClient.invalidateQueries({
+                      queryKey: issueActivityQuery(issue.id).queryKey,
+                    }),
+                  ]);
+                  setIsEditing(false);
+                  toast({ body: "Issue updated." });
+                }}
               />
-            )}
-          </Stack>
-          {issue.body === "" ? (
-            <Text as="p" display="block" type="supporting" color="secondary">
-              No description yet.
-            </Text>
-          ) : (
-            <Stack data-issue-body="">
-              <MentionMarkdown projectId={issue.projectId} issueRefs={projectIssues}>
-                {issue.body}
-              </MentionMarkdown>
             </Stack>
-          )}
-        </Stack>
-      )}
-
-      <Subtasks issue={issue} issues={projectIssues} canContribute={canContribute} />
-
-      <Blockers
-        issueId={issue.id}
-        projectId={issue.projectId}
-        blockedBy={blockedBy}
-        blocking={blocking}
-        candidates={projectIssues}
-        canContribute={canContribute}
-      />
-
-      <Stack gap={4}>
-        <Divider />
-        <Stack gap={3}>
-          <Heading level={2} color="inherit">
-            Links
-          </Heading>
-          {issue.links.length === 0 ? (
-            <Text as="p" display="block" type="supporting" color="secondary">
-              No links attached.
-            </Text>
           ) : (
-            <Stack as="ul" gap={2}>
-              {issue.links.map((link) => (
-                <Stack as="li" key={link.id} data-link-id={link.id}>
-                  <Card variant="muted" padding={2}>
-                    <Stack
-                      direction="horizontal"
-                      gap={2}
-                      wrap="wrap"
-                      justify="between"
-                      vAlign="center"
-                    >
-                      <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center">
-                        <Token
-                          label={LINK_KIND_LABELS[link.kind]}
-                          color="gray"
-                          size="sm"
-                          data-link-kind={link.kind}
-                        />
-                        <AstryxLink href={link.url} target="_blank" rel="noopener noreferrer">
-                          {link.title}
-                        </AstryxLink>
-                      </Stack>
-                      <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center">
-                        <Text type="supporting" color="secondary">
-                          {link.createdBy.displayName}
-                        </Text>
-                        {canContribute && (
-                          <LinkRemoveButton
-                            issueId={issue.id}
-                            projectId={issue.projectId}
-                            link={link}
-                          />
-                        )}
-                      </Stack>
-                    </Stack>
-                  </Card>
-                </Stack>
-              ))}
-            </Stack>
-          )}
-          {canContribute && (
-            <Collapsible
-              defaultIsOpen={false}
-              trigger={
-                <Text type="body" weight="semibold">
-                  Add link
-                </Text>
-              }
-            >
-              <Stack paddingBlockStart={2}>
-                <LinkForm issueId={issue.id} projectId={issue.projectId} />
+            <Stack gap={3}>
+              <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
+                <Heading level={2} color="inherit">
+                  Description
+                </Heading>
+                {canContribute && issue.body === "" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    label="Add description"
+                    onClick={() => setIsEditing(true)}
+                  />
+                )}
               </Stack>
-            </Collapsible>
+              {issue.body === "" ? (
+                <Text as="p" display="block" type="supporting" color="secondary">
+                  No description yet.
+                </Text>
+              ) : (
+                <Stack data-issue-body="">
+                  <MentionMarkdown projectId={issue.projectId} issueRefs={projectIssues}>
+                    {issue.body}
+                  </MentionMarkdown>
+                </Stack>
+              )}
+            </Stack>
           )}
-        </Stack>
-      </Stack>
 
-      <Stack gap={4}>
-        <Divider />
-        <Stack gap={3}>
-          <Heading level={2} color="inherit">
-            Timeline ({timeline.length})
-          </Heading>
+          <Subtasks issue={issue} issues={projectIssues} canContribute={canContribute} />
+        </Stack>
+      </Card>
+
+      <Card padding={5}>
+        <Stack gap={4}>
+          <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
+            <Heading level={2} color="inherit">
+              {`Comments & Timeline · ${timeline.length}`}
+            </Heading>
+          </Stack>
           {timeline.length === 0 ? (
             <Text as="p" display="block" type="supporting" color="secondary">
               No comments or lifecycle events yet.
@@ -852,8 +825,42 @@ function IssuePageContent({ issueId }: { issueId: string }) {
               ))}
             </Stack>
           )}
+
+          {attachments.length > 0 && (
+            <Stack gap={2} data-issue-attachments="">
+              <Divider />
+              <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
+                <Text type="supporting" size="xsm" weight="semibold" color="primary">
+                  {`Attachments · ${attachments.length}`}
+                </Text>
+                {attachments.map((attachment) => (
+                  <Stack
+                    as="span"
+                    key={attachment.id}
+                    direction="horizontal"
+                    gap={1.5}
+                    vAlign="center"
+                    data-attachment-pill=""
+                  >
+                    <Icon icon={Paperclip} size="xsm" color="secondary" aria-hidden="true" />
+                    <AstryxLink
+                      href={attachment.downloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {attachment.filename}
+                    </AstryxLink>
+                    <Text as="span" type="supporting" size="2xs" color="secondary">
+                      {`· ${formatFileSize(attachment.byteSize)}`}
+                    </Text>
+                  </Stack>
+                ))}
+              </Stack>
+            </Stack>
+          )}
+
           {canContribute && (
-            <>
+            <Stack gap={3}>
               <Divider />
               <CommentForm
                 issueId={issue.id}
@@ -864,96 +871,229 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                 inputRef={commentInputRef}
                 focusSignal={commentFocusSignal}
               />
-            </>
+            </Stack>
           )}
         </Stack>
-      </Stack>
+      </Card>
+
+      {(blockedBy.length > 0 || blocking.length > 0 || canContribute) && (
+        <Card padding={5}>
+          <Blockers
+            issueId={issue.id}
+            projectId={issue.projectId}
+            blockedBy={blockedBy}
+            blocking={blocking}
+            candidates={projectIssues}
+            canContribute={canContribute}
+          />
+        </Card>
+      )}
+
+      {(issue.links.length > 0 || canContribute) && (
+        <Card padding={5}>
+          <Stack gap={3}>
+            <Heading level={2} color="inherit">
+              Links
+            </Heading>
+            {issue.links.length === 0 ? (
+              <Text as="p" display="block" type="supporting" color="secondary">
+                No links attached.
+              </Text>
+            ) : (
+              <Stack as="ul" gap={2}>
+                {issue.links.map((link) => (
+                  <Stack as="li" key={link.id} data-link-id={link.id}>
+                    <Stack
+                      direction="horizontal"
+                      gap={2}
+                      wrap="wrap"
+                      justify="between"
+                      vAlign="center"
+                      paddingBlock={1}
+                    >
+                      <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center">
+                        <Token
+                          label={LINK_KIND_LABELS[link.kind]}
+                          color="gray"
+                          size="sm"
+                          data-link-kind={link.kind}
+                        />
+                        <AstryxLink href={link.url} target="_blank" rel="noopener noreferrer">
+                          {link.title}
+                        </AstryxLink>
+                      </Stack>
+                      <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center">
+                        <Text type="supporting" size="xsm" color="secondary">
+                          {link.createdBy.displayName}
+                        </Text>
+                        {canContribute && (
+                          <LinkRemoveButton
+                            issueId={issue.id}
+                            projectId={issue.projectId}
+                            link={link}
+                          />
+                        )}
+                      </Stack>
+                    </Stack>
+                  </Stack>
+                ))}
+              </Stack>
+            )}
+            {canContribute && (
+              <Collapsible
+                defaultIsOpen={false}
+                trigger={
+                  <Text type="body" size="sm" weight="semibold">
+                    Add link
+                  </Text>
+                }
+              >
+                <Stack paddingBlockStart={2}>
+                  <LinkForm issueId={issue.id} projectId={issue.projectId} />
+                </Stack>
+              </Collapsible>
+            )}
+          </Stack>
+        </Card>
+      )}
     </Stack>
   );
 
   const inspectorColumn = (
     <Stack gap={4}>
-      <Stack gap={3} aria-label="Issue properties">
-        <Heading level={2} color="inherit">
-          Properties
-        </Heading>
+      <Card padding={5}>
+        <Stack gap={3} aria-label="Issue properties" data-issue-property-row-stack="">
+          <Heading level={2} color="inherit">
+            Properties
+          </Heading>
 
-        <Divider />
+          <Divider />
 
-        {canContribute ? (
-          <Selector
-            label="Status"
-            id="issue-status-selector"
-            size="sm"
-            width="100%"
-            value={issue.status}
-            isDisabled={statusSubmitting}
-            onChange={(value) => requestStatusChange(IssueStatus.parse(value))}
-            options={STATUS_OPTIONS.map((status) => ({
-              value: status,
-              label: issueStatusLabels[status],
-            }))}
-          />
-        ) : (
-          <Stack gap={0.5} hAlign="start">
-            <Text type="supporting" weight="semibold" color="secondary">
-              Status
-            </Text>
-            <Token
-              label={issueStatusLabels[issue.status]}
-              color={STATUS_COLORS[issue.status]}
+          {canContribute ? (
+            <Selector
+              label="Status"
+              id="issue-status-selector"
               size="sm"
+              width="100%"
+              value={issue.status}
+              isDisabled={statusSubmitting}
+              onChange={(value) => requestStatusChange(IssueStatus.parse(value))}
+              options={STATUS_OPTIONS.map((status) => ({
+                value: status,
+                label: issueStatusLabels[status],
+              }))}
             />
-          </Stack>
-        )}
+          ) : (
+            <Stack direction="horizontal" justify="between" vAlign="center" gap={2} wrap="wrap">
+              <Text type="supporting" size="xsm" weight="semibold" color="secondary">
+                Status
+              </Text>
+              <StatusPill status={issue.status} size="sm" />
+            </Stack>
+          )}
 
-        <AssigneeControl issue={issue} candidates={candidates} canContribute={canContribute} />
+          {canContribute ? (
+            <IssuePriorityControls
+              issue={issue}
+              issues={projectIssues}
+              projectId={issue.projectId}
+              showReorder={false}
+            />
+          ) : (
+            <Stack direction="horizontal" justify="between" vAlign="center" gap={2} wrap="wrap">
+              <Text type="supporting" size="xsm" weight="semibold" color="secondary">
+                Priority
+              </Text>
+              <PriorityBadge priority={issue.priority} size="sm" />
+            </Stack>
+          )}
 
-        {canContribute ? (
-          <IssuePriorityControls
-            issue={issue}
-            issues={projectIssues}
-            projectId={issue.projectId}
-            showReorder={false}
-          />
-        ) : (
-          <Stack gap={0.5} hAlign="start">
-            <Text type="supporting" weight="semibold" color="secondary">
-              Priority
+          <AssigneeControl issue={issue} candidates={candidates} canContribute={canContribute} />
+
+          {activeSession !== undefined && activeRun !== undefined && (
+            <Stack gap={1} data-held-by-agent="">
+              <Text type="supporting" size="xsm" weight="semibold" color="secondary">
+                Held by
+              </Text>
+              <Stack direction="horizontal" gap={1.5} vAlign="center" justify="between" wrap="wrap">
+                <AgentBadge harness={activeRun.harness} name={activeRun.agentName} size="sm" />
+                <StatusPill
+                  status={activeSession.stopRequested ? "needs_input" : "active_agent"}
+                  label={activeSession.stopRequested ? "Stopping" : "Working"}
+                  size="sm"
+                />
+              </Stack>
+            </Stack>
+          )}
+
+          <IssueLabels issue={issue} labels={projectLabels} canContribute={canContribute} />
+
+          <Divider />
+
+          <Stack direction="horizontal" justify="between" vAlign="center" gap={2} wrap="wrap">
+            <Text type="supporting" size="xsm" weight="semibold" color="secondary">
+              Created by
             </Text>
-            <PriorityBadge priority={issue.priority} />
+            <Stack direction="horizontal" gap={1.5} vAlign="center">
+              <ActorAvatar actor={issue.createdBy} />
+              <Text type="supporting" size="xsm" color="primary">
+                {issue.createdBy.displayName}
+              </Text>
+            </Stack>
           </Stack>
-        )}
+        </Stack>
+      </Card>
 
-        <IssueLabels issue={issue} labels={projectLabels} canContribute={canContribute} />
-      </Stack>
+      <Card padding={5}>
+        <Stack gap={3} aria-label="Session">
+          <Heading level={2} color="inherit">
+            {activeSession !== undefined ? "Active session" : "Session"}
+          </Heading>
 
-      <SessionStatus issueId={issue.id} projectId={issue.projectId} canContribute={canContribute} />
+          {latestSession !== undefined && (
+            <PlanStepsList steps={latestSession.planSteps} headingLevel={3} variant="plain" />
+          )}
 
-      <Divider />
+          <SessionStatus
+            issueId={issue.id}
+            projectId={issue.projectId}
+            canContribute={canContribute}
+            renderAgentBadge={({ name, harness }) => (
+              <AgentBadge name={name} harness={harness} size="sm" />
+            )}
+          />
 
-      <DelegateToRunner
-        issueId={issue.id}
-        workspaceId={project.workspaceId}
-        projectId={issue.projectId}
-        agents={myAgents.map((agent) => ({ id: agent.id, name: agent.name }))}
-        assignee={issue.assignee}
-        canDelegate={canContribute}
-      />
+          <DelegateToRunner
+            issueId={issue.id}
+            workspaceId={project.workspaceId}
+            projectId={issue.projectId}
+            agents={myAgents.map((agent) => ({ id: agent.id, name: agent.name }))}
+            assignee={issue.assignee}
+            canDelegate={canContribute}
+          />
 
-      <Divider />
+          <Divider />
 
-      <SessionInspector
-        key={`${issue.id}:${inspector ?? false}:${inspectorSession ?? ""}`}
-        issueId={issue.id}
-        canContribute={canContribute}
-        initialOpen={inspector}
-        initialSessionId={inspectorSession}
-        liveStudioLink={<LiveStudioLink issueId={issue.id} />}
-      />
+          <SessionInspector
+            key={`${issue.id}:${inspector ?? false}:${inspectorSession ?? ""}`}
+            issueId={issue.id}
+            canContribute={canContribute}
+            initialOpen={inspector}
+            initialSessionId={inspectorSession}
+            renderAgentBadge={({ name, harness }) => (
+              <AgentBadge name={name} harness={harness} size="sm" />
+            )}
+            liveStudioLink={
+              <Stack data-live-studio-cta="">
+                <LiveStudioLink issueId={issue.id} />
+              </Stack>
+            }
+          />
+        </Stack>
+      </Card>
 
       {canContribute && (
-        <Stack gap={4}>
+        <Stack gap={3}>
           <Divider />
           <Stack hAlign="start">
             <Button
@@ -975,12 +1115,19 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   return (
     <>
       <Layout
-        contentWidth="78rem"
-        padding={6}
-        header={!isNarrow && <LayoutHeader hasDivider>{pageHeader}</LayoutHeader>}
+        padding={0}
+        header={
+          !isNarrow && (
+            <LayoutHeader hasDivider>
+              <PageFrame width="detail" paddingBlock={4}>
+                {pageHeader}
+              </PageFrame>
+            </LayoutHeader>
+          )
+        }
         content={
           <LayoutContent isScrollable>
-            <Stack gap={5}>
+            <PageFrame width="detail" gap={5} paddingBlock={5}>
               {isNarrow && pageHeader}
               {banners}
               {mainColumn}
@@ -990,13 +1137,14 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                   {inspectorColumn}
                 </>
               )}
-            </Stack>
+            </PageFrame>
           </LayoutContent>
         }
         end={
           !isNarrow && (
             <LayoutPanel
-              width={320}
+              width={340}
+              padding={4}
               hasDivider
               isScrollable
               role="complementary"
@@ -1009,16 +1157,24 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       />
 
       {canContribute && (
-        <AlertDialog
-          isOpen={confirmTrashOpen}
-          onOpenChange={setConfirmTrashOpen}
-          title={`Move ${issue.identifier} to Trash?`}
-          description="Soft-deleted issues stay recoverable from project Trash for 30 days."
-          actionLabel="Move to Trash"
-          actionVariant="destructive"
-          isActionLoading={trashing}
-          onAction={() => void onDelete()}
-        />
+        <>
+          <SendBackDialog
+            isOpen={sendBackOpen}
+            onOpenChange={setSendBackOpen}
+            issue={issue}
+            agentName={activeRun?.agentName}
+          />
+          <AlertDialog
+            isOpen={confirmTrashOpen}
+            onOpenChange={setConfirmTrashOpen}
+            title={`Move ${issue.identifier} to Trash?`}
+            description="Soft-deleted issues stay recoverable from project Trash for 30 days."
+            actionLabel="Move to Trash"
+            actionVariant="destructive"
+            isActionLoading={trashing}
+            onAction={() => void onDelete()}
+          />
+        </>
       )}
     </>
   );
@@ -1095,147 +1251,141 @@ function Blockers({
   );
 
   return (
-    <Stack gap={4}>
-      <Divider />
-      <Stack gap={3}>
-        <Heading level={2} color="inherit">
-          Dependencies
-        </Heading>
-        {blockedBy.length === 0 && blocking.length === 0 ? (
-          <Text as="p" display="block" type="supporting" color="secondary">
-            No dependencies linked.
-          </Text>
-        ) : (
-          <Stack gap={3}>
-            {blockedBy.length > 0 && (
-              <Stack gap={1.5}>
-                <Heading level={3} color="inherit">
-                  Blocked by
-                </Heading>
-                <Stack as="ul" gap={2}>
-                  {blockedBy.map((blocker) => (
+    <Stack gap={3}>
+      <Heading level={2} color="inherit">
+        Dependencies
+      </Heading>
+      {blockedBy.length === 0 && blocking.length === 0 ? (
+        <Text as="p" display="block" type="supporting" color="secondary">
+          No dependencies linked.
+        </Text>
+      ) : (
+        <Stack gap={3}>
+          {blockedBy.length > 0 && (
+            <Stack gap={1.5}>
+              <Heading level={3} color="inherit">
+                Blocked by
+              </Heading>
+              <Stack as="ul" gap={2}>
+                {blockedBy.map((blocker) => (
+                  <Stack
+                    as="li"
+                    key={blocker.id}
+                    data-blocker-id={blocker.id}
+                    data-blocker-status={blocker.status}
+                  >
                     <Stack
-                      as="li"
-                      key={blocker.id}
-                      data-blocker-id={blocker.id}
-                      data-blocker-status={blocker.status}
+                      direction="horizontal"
+                      gap={2}
+                      wrap="wrap"
+                      justify="between"
+                      vAlign="center"
+                      paddingBlock={1}
                     >
-                      <Card variant="muted" padding={2}>
-                        <Stack
-                          direction="horizontal"
-                          gap={2}
-                          wrap="wrap"
-                          justify="between"
-                          vAlign="center"
-                        >
-                          <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center">
-                            <Text as="span" type="code" color="secondary">
-                              {blocker.identifier}
-                            </Text>
-                            <Link to="/issues/$issueId" params={{ issueId: blocker.id }}>
-                              {blocker.title}
-                            </Link>
-                            <Token
-                              label={issueStatusLabels[blocker.status]}
-                              color={STATUS_COLORS[blocker.status]}
-                              size="sm"
-                            />
-                            {blocker.status !== "done" && blocker.status !== "cancelled" && (
-                              <Token label="Blocking" color="red" size="sm" />
-                            )}
-                          </Stack>
-                          {canContribute && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() => setConfirmRemove(blocker)}
-                              isDisabled={submitting}
-                              label="Remove"
-                              variant="destructive"
-                            />
-                          )}
-                        </Stack>
-                      </Card>
+                      <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center">
+                        <Text as="span" type="code" color="secondary">
+                          {blocker.identifier}
+                        </Text>
+                        <Link to="/issues/$issueId" params={{ issueId: blocker.id }}>
+                          {blocker.title}
+                        </Link>
+                        <StatusPill status={blocker.status} size="sm" />
+                        {blocker.status !== "done" && blocker.status !== "cancelled" && (
+                          <Token label="Blocking" color="red" size="sm" />
+                        )}
+                      </Stack>
+                      {canContribute && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => setConfirmRemove(blocker)}
+                          isDisabled={submitting}
+                          label="Remove"
+                          variant="destructive"
+                        />
+                      )}
                     </Stack>
-                  ))}
-                </Stack>
+                  </Stack>
+                ))}
               </Stack>
-            )}
-            {blocking.length > 0 && (
-              <Stack gap={1.5}>
-                <Heading level={3} color="inherit">
-                  Blocking
-                </Heading>
-                <Stack as="ul" gap={2}>
-                  {blocking.map((dependant) => (
-                    <Stack as="li" key={dependant.id} data-dependant-id={dependant.id}>
-                      <Card variant="muted" padding={2}>
-                        <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center">
-                          <Text as="span" type="code" color="secondary">
-                            {dependant.identifier}
-                          </Text>
-                          <Link
-                            to="/issues/$issueId"
-                            params={{ issueId: dependant.id }}
-                            color="primary"
-                            weight="medium"
-                          >
-                            {dependant.title}
-                          </Link>
-                          <Token
-                            label={issueStatusLabels[dependant.status]}
-                            color={STATUS_COLORS[dependant.status]}
-                            size="sm"
-                          />
-                        </Stack>
-                      </Card>
-                    </Stack>
-                  ))}
-                </Stack>
-              </Stack>
-            )}
-          </Stack>
-        )}
-        {canContribute && (
-          <Collapsible
-            defaultIsOpen={false}
-            trigger={
-              <Text type="body" weight="semibold">
-                Add blocker
-              </Text>
-            }
-          >
-            <Stack paddingBlockStart={2}>
-              <form onSubmit={(event) => void onAdd(event)}>
-                <Stack gap={2} hAlign="start">
-                  <Selector
-                    label="Add a blocker"
-                    id="issue-blocker"
-                    value={selected}
-                    onChange={setSelected}
-                    options={[
-                      { value: "", label: "Choose an issue…" },
-                      ...options.map((option) => ({
-                        value: option.id,
-                        label: `${option.identifier} ${option.title}`,
-                      })),
-                    ]}
-                  />
-                  {error !== undefined && <Banner status="error" role="alert" title={error} />}
-                  <Button
-                    type="submit"
-                    size="sm"
-                    isDisabled={submitting || selected === ""}
-                    isLoading={submitting}
-                    label="Add blocker"
-                    variant="primary"
-                  />
-                </Stack>
-              </form>
             </Stack>
-          </Collapsible>
-        )}
-      </Stack>
+          )}
+          {blocking.length > 0 && (
+            <Stack gap={1.5}>
+              <Heading level={3} color="inherit">
+                Blocking
+              </Heading>
+              <Stack as="ul" gap={2}>
+                {blocking.map((dependant) => (
+                  <Stack as="li" key={dependant.id} data-dependant-id={dependant.id}>
+                    <Stack
+                      direction="horizontal"
+                      gap={1.5}
+                      wrap="wrap"
+                      vAlign="center"
+                      paddingBlock={1}
+                    >
+                      <Text as="span" type="code" color="secondary">
+                        {dependant.identifier}
+                      </Text>
+                      <Link
+                        to="/issues/$issueId"
+                        params={{ issueId: dependant.id }}
+                        color="primary"
+                        weight="medium"
+                      >
+                        {dependant.title}
+                      </Link>
+                      <StatusPill status={dependant.status} size="sm" />
+                    </Stack>
+                  </Stack>
+                ))}
+              </Stack>
+            </Stack>
+          )}
+        </Stack>
+      )}
+      {canContribute && (
+        <Collapsible
+          defaultIsOpen={false}
+          trigger={
+            <Text type="body" size="sm" weight="semibold">
+              Add blocker
+            </Text>
+          }
+        >
+          <Stack paddingBlockStart={2}>
+            <form onSubmit={(event) => void onAdd(event)}>
+              <Stack gap={2} hAlign="start">
+                <Selector
+                  label="Add a blocker"
+                  id="issue-blocker"
+                  value={selected}
+                  onChange={setSelected}
+                  options={[
+                    { value: "", label: "Choose an issue…" },
+                    ...options.map((option) => ({
+                      value: option.id,
+                      label: `${option.identifier} ${option.title}`,
+                    })),
+                  ]}
+                />
+                {error !== undefined && (
+                  <FeedbackBanner status="error" role="alert" title={error} />
+                )}
+                <Button
+                  type="submit"
+                  size="sm"
+                  isDisabled={submitting || selected === ""}
+                  isLoading={submitting}
+                  label="Add blocker"
+                  variant="primary"
+                />
+              </Stack>
+            </form>
+          </Stack>
+        </Collapsible>
+      )}
 
       <AlertDialog
         isOpen={confirmRemove !== undefined}
@@ -1312,14 +1462,14 @@ function CommentForm({
           placeholder="Write a comment… Type # to reference an issue"
           value={body}
           onChange={onBodyChange}
-          rows={7}
+          rows={5}
           required
           issues={issues}
           projectId={projectId}
           inputRef={inputRef}
           focusSignal={focusSignal}
         />
-        {error !== undefined && <Banner status="error" role="alert" title={error} />}
+        {error !== undefined && <FeedbackBanner status="error" role="alert" title={error} />}
         <Stack direction="horizontal" align="center">
           <Button
             type="submit"
@@ -1401,7 +1551,7 @@ function LinkForm({ issueId, projectId }: { issueId: string; projectId: string }
             { value: "link", label: "Link" },
           ]}
         />
-        {error !== undefined && <Banner status="error" role="alert" title={error} />}
+        {error !== undefined && <FeedbackBanner status="error" role="alert" title={error} />}
         <Button
           type="submit"
           size="sm"
@@ -1462,7 +1612,7 @@ function LinkRemoveButton({
         label="Remove"
         variant="ghost"
       />
-      {error !== undefined && <Banner status="error" role="alert" title={error} />}
+      {error !== undefined && <FeedbackBanner status="error" role="alert" title={error} />}
       <AlertDialog
         isOpen={confirmOpen}
         onOpenChange={setConfirmOpen}
