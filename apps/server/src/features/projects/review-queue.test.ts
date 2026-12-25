@@ -9,7 +9,7 @@ import {
   ReviewQueueResponse,
   type IssueStatus,
 } from "@orrery/contract";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createTrace } from "vitest-spock";
@@ -797,6 +797,51 @@ describe("workspace Review queue", () => {
     }
   });
 
+  it("answers 404 for a foreign-workspace issue even when the caller can read it", async () => {
+    const ownerA = await insertHuman("owner-a");
+    const ownerB = await insertHuman("owner-b");
+    const caller = await insertHuman("caller");
+    const workspaceA = await insertWorkspace(ownerA, "Workspace A");
+    await addMember(workspaceA.id, caller.id);
+    const projectA = await insertProject(workspaceA.id, ownerA, "Project A");
+    await grant(projectA.id, caller.id, ProjectAccessLevel.enum.contribute, ownerA);
+    const validIssue = await insertIssue(projectA, ownerA, {
+      title: "Valid workspace A review",
+      status: "review",
+    });
+
+    const workspaceB = await insertWorkspace(ownerB, "Workspace B");
+    await addMember(workspaceB.id, caller.id);
+    const projectB = await insertProject(workspaceB.id, ownerB, "Project B");
+    await grant(projectB.id, caller.id, ProjectAccessLevel.enum.read, ownerB);
+    const foreignReadableIssue = await insertIssue(projectB, ownerB, {
+      title: "Readable workspace B review",
+      status: "review",
+    });
+
+    const res = await requestJson(`/api/workspaces/${workspaceA.id}/review-queue/accept`, {
+      method: "POST",
+      cookie: caller.cookie,
+      body: { issueIds: [validIssue.id, foreignReadableIssue.id] },
+    });
+    await expectProblem(res, 404, "issue_not_found");
+
+    const rows = await database.db
+      .select({ id: issues.id, status: issues.status, closedAt: issues.closedAt })
+      .from(issues)
+      .where(inArray(issues.id, [validIssue.id, foreignReadableIssue.id]));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row).toMatchObject({ status: "review", closedAt: null });
+    }
+    expect(
+      await database.db
+        .select()
+        .from(projectActivity)
+        .where(eq(projectActivity.type, "issue_closed")),
+    ).toHaveLength(0);
+  });
+
   it("serializes concurrent accept batches with canonical lock ordering", async () => {
     const owner = await insertHuman("owner");
     const actor = await insertHuman("actor");
@@ -953,6 +998,27 @@ describe("atomic send-back", () => {
       .from(notifications)
       .where(eq(notifications.issueId, ownIssue.id));
     expect(ownNotes.some((note) => note.humanId === actor.id)).toBe(false);
+
+    // When the assignee is also @mentioned, the duplicate notification insert
+    // on the same comment activity is a no-op rather than a constraint error.
+    const mentionedAssigneeIssue = await insertIssue(project, owner, {
+      title: "Mentioned assignee handoff",
+      status: "review",
+      assignee,
+    });
+    const mentionedRes = await requestJson(`/api/issues/${mentionedAssigneeIssue.id}/send-back`, {
+      method: "POST",
+      cookie: actor.cookie,
+      body: { body: `@${assignee.handle} please revise this too.` },
+    });
+    expect(mentionedRes.status).toBe(200);
+    const mentionedNotes = await database.db
+      .select()
+      .from(notifications)
+      .where(eq(notifications.issueId, mentionedAssigneeIssue.id));
+    const assigneeNotes = mentionedNotes.filter((note) => note.humanId === assignee.id);
+    expect(assigneeNotes).toHaveLength(1);
+    expect(assigneeNotes[0]?.kind).toBe("issue_mentioned");
   });
 
   it("rejects invalid send-backs without partial writes", async () => {

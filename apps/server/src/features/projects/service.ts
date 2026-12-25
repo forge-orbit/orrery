@@ -2333,8 +2333,13 @@ export function createProjectsService({
         const validated: Awaited<ReturnType<typeof requireIssue>>[] = [];
         for (const issueId of ids) {
           if (!lockedIds.has(issueId)) throw new ProjectsError("issue_not_found");
-          const issue = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
+          // Resolve Read access first so a foreign-workspace id is always
+          // non-enumerating 404, even when the caller can read it there.
+          const issue = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.read);
           if (issue.workspaceId !== workspaceId) throw new ProjectsError("issue_not_found");
+          if (!projectAccessAtLeast(issue.accessLevel, ProjectAccessLevel.enum.contribute)) {
+            throw new ProjectsError("insufficient_project_access");
+          }
           if (issue.status !== IssueStatus.enum.review) {
             throw new ProjectsError("issue_not_in_review");
           }
