@@ -85,7 +85,7 @@ import { ApiProblemError } from "../lib/api.ts";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { FeedbackBanner } from "../lib/FeedbackBanner.tsx";
 import { TextAreaField, TextField } from "../lib/fields.tsx";
-import { OverlayDialog, PageFrame } from "../lib/index.ts";
+import { OverlayDialog, OverlayDialogActions, PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 import { StatusPill } from "../lib/StatusPill.tsx";
@@ -425,58 +425,19 @@ function WorkspacePage() {
         </Stack>
       )}
 
-      <Drawer
+      <CreateProjectDialog
+        key={`project-${workspace.id}`}
+        workspace={workspace}
         isOpen={createProjectOpen}
         onOpenChange={setCreateProjectOpen}
-        purpose="form"
-        label="New project"
-        width="26rem"
-      >
-        <Layout
-          height="auto"
-          header={
-            <DrawerHeader
-              title="New project"
-              subtitle={workspace.name}
-              onOpenChange={setCreateProjectOpen}
-              hasDivider
-            />
-          }
-        >
-          <LayoutContent>
-            {createProjectOpen && (
-              <CreateProjectForm
-                workspaceId={workspace.id}
-                onCreated={() => setCreateProjectOpen(false)}
-              />
-            )}
-          </LayoutContent>
-        </Layout>
-      </Drawer>
-
+      />
       {mayInvite(workspace) && (
-        <Drawer
+        <InviteMemberDialog
+          key={`invite-${workspace.id}`}
+          workspace={workspace}
           isOpen={inviteOpen}
           onOpenChange={setInviteOpen}
-          purpose="form"
-          label={`Invite someone to ${workspace.name}`}
-          width="28rem"
-        >
-          <Layout
-            height="auto"
-            header={
-              <DrawerHeader
-                title={`Invite to ${workspace.name}`}
-                onOpenChange={setInviteOpen}
-                hasDivider
-              />
-            }
-          >
-            <LayoutContent>
-              <InviteMemberForm workspaceId={workspace.id} workspace={workspace} />
-            </LayoutContent>
-          </Layout>
-        </Drawer>
+        />
       )}
     </PageFrame>
   );
@@ -888,13 +849,14 @@ function Projects({
   );
 }
 
-function CreateProjectForm({
-  workspaceId,
-  onCreated,
-}: {
-  workspaceId: string;
-  onCreated: () => void;
-}) {
+interface WorkspaceDialogProps {
+  workspace: Workspace;
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+function CreateProjectDialog({ workspace, isOpen, onOpenChange }: WorkspaceDialogProps) {
+  const workspaceId = workspace.id;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const toast = useToast();
@@ -914,7 +876,7 @@ function CreateProjectForm({
       await queryClient.invalidateQueries({ queryKey: projectsQuery(workspaceId).queryKey });
       setName("");
       setDescription("");
-      onCreated();
+      onOpenChange(false);
       toast({ body: `Created project "${project.name}".` });
       await navigate({ to: "/projects/$projectId", params: { projectId: project.id } });
     } catch (cause) {
@@ -925,44 +887,60 @@ function CreateProjectForm({
   }
 
   return (
-    <form onSubmit={(event) => void onSubmit(event)}>
-      <FormLayout>
-        <TextField
-          label="Project name"
-          id="project-name"
-          htmlName="name"
-          value={name}
-          onChange={setName}
-          required
-          maxLength={120}
-          placeholder="e.g. Web Platform"
-          width="100%"
+    <OverlayDialog
+      isOpen={isOpen}
+      onOpenChange={(open) => {
+        if (!open) {
+          setName("");
+          setDescription("");
+          setError(undefined);
+        }
+        onOpenChange(open);
+      }}
+      purpose="form"
+      title="New project"
+      subtitle={workspace.name}
+      isDirty={name.trim() !== "" || description.trim() !== ""}
+      footer={
+        <OverlayDialogActions
+          confirmLabel="Create project"
+          confirmType="submit"
+          confirmForm="create-project-form"
+          isConfirmLoading={submitting}
+          isConfirmDisabled={submitting}
         />
-        <TextAreaField
-          label="Project description"
-          id="project-description"
-          htmlName="description"
-          value={description}
-          onChange={setDescription}
-          isOptional
-          rows={3}
-          maxLength={350}
-          htmlMaxLength={350}
-          placeholder="What is this project about?"
-          width="100%"
-        />
-        {error !== undefined && <Banner status="error" role="alert" title={error} />}
-        <Stack direction="horizontal" hAlign="start">
-          <Button
-            type="submit"
-            isDisabled={submitting}
-            isLoading={submitting}
-            label="Create project"
-            variant="primary"
+      }
+    >
+      <form id="create-project-form" onSubmit={(event) => void onSubmit(event)}>
+        <FormLayout>
+          <TextField
+            label="Project name"
+            id="project-name"
+            htmlName="name"
+            value={name}
+            onChange={setName}
+            required
+            maxLength={120}
+            placeholder="e.g. Web Platform"
+            width="100%"
           />
-        </Stack>
-      </FormLayout>
-    </form>
+          <TextAreaField
+            label="Project description"
+            id="project-description"
+            htmlName="description"
+            value={description}
+            onChange={setDescription}
+            isOptional
+            rows={3}
+            maxLength={350}
+            htmlMaxLength={350}
+            placeholder="What is this project about?"
+            width="100%"
+          />
+          {error !== undefined && <Banner status="error" role="alert" title={error} />}
+        </FormLayout>
+      </form>
+    </OverlayDialog>
   );
 }
 
@@ -1390,13 +1368,8 @@ function WorkspaceInvitations({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-function InviteMemberForm({
-  workspaceId,
-  workspace,
-}: {
-  workspaceId: string;
-  workspace: Workspace;
-}) {
+function InviteMemberDialog({ workspace, isOpen, onOpenChange }: WorkspaceDialogProps) {
+  const workspaceId = workspace.id;
   const queryClient = useQueryClient();
   const toast = useToast();
   const { data: projects } = useSuspenseQuery(projectsQuery(workspaceId));
@@ -1461,88 +1434,107 @@ function InviteMemberForm({
   }
 
   return (
-    <form onSubmit={(event) => void onSubmit(event)}>
-      <Stack gap={3} hAlign="start">
-        <TextField
-          label="Email"
-          id="invite-email"
-          htmlName="email"
-          type="email"
-          value={email}
-          onChange={(next) => {
-            setEmail(next);
-            setSuggestionSearch(next.trim());
-          }}
-          required
-          autoComplete="off"
-          placeholder="teammate@example.com"
-          width="100%"
+    <OverlayDialog
+      isOpen={isOpen}
+      onOpenChange={(open) => {
+        if (!open) {
+          setEmail("");
+          setSuggestionSearch("");
+          setOffered({});
+          setInvited(undefined);
+          setError(undefined);
+        }
+        onOpenChange(open);
+      }}
+      purpose="form"
+      title={`Invite to ${workspace.name}`}
+      isDirty={email.trim() !== "" || Object.keys(offered).length > 0}
+      footer={
+        <OverlayDialogActions
+          confirmLabel="Send invitation"
+          confirmType="submit"
+          confirmForm="invite-member-form"
+          isConfirmLoading={submitting}
+          isConfirmDisabled={submitting}
         />
-        {searchingKnownHumans && suggestions.length > 0 && (
-          <List header="Known people" density="compact" aria-label="Known people suggestions">
-            {suggestions.map((suggestion) => (
-              <ListItem
-                key={suggestion.humanId}
-                itemKey={suggestion.humanId}
-                label={suggestion.displayName ?? suggestion.email}
-                description={suggestion.email}
-                startContent={
-                  <HumanAvatar
-                    name={suggestion.displayName ?? suggestion.email}
-                    avatarUrl={suggestion.avatarUrl}
-                    size="xsm"
-                  />
-                }
-                onClick={() => {
-                  setEmail(suggestion.email);
-                  setSuggestionSearch("");
-                }}
-                data-human-suggestion={suggestion.email}
-              />
-            ))}
-          </List>
-        )}
-        {selectable.length > 0 && (
-          <fieldset>
-            <legend>Project access (optional)</legend>
-            <Stack gap={2}>
-              {selectable.map((project) => (
-                <Stack key={project.id} gap={1}>
-                  <CheckboxInput
-                    label={project.name}
-                    value={project.id in offered}
-                    onChange={(checked) => toggleProject(project.id, checked)}
-                  />
-                  <Selector
-                    label="Level"
-                    id={`invite-level-${project.id}`}
-                    value={offered[project.id] ?? "read"}
-                    onChange={(value) => setLevel(project.id, ProjectAccessLevel.parse(value))}
-                    isDisabled={!(project.id in offered)}
-                    options={[
-                      { value: "read", label: "Read" },
-                      { value: "contribute", label: "Contribute" },
-                      { value: "manage", label: "Manage" },
-                    ]}
-                  />
-                </Stack>
+      }
+    >
+      <form id="invite-member-form" onSubmit={(event) => void onSubmit(event)}>
+        <Stack gap={3} hAlign="start">
+          <TextField
+            label="Email"
+            id="invite-email"
+            htmlName="email"
+            type="email"
+            value={email}
+            onChange={(next) => {
+              setEmail(next);
+              setSuggestionSearch(next.trim());
+            }}
+            required
+            autoComplete="off"
+            placeholder="teammate@example.com"
+            width="100%"
+          />
+          {searchingKnownHumans && suggestions.length > 0 && (
+            <List header="Known people" density="compact" aria-label="Known people suggestions">
+              {suggestions.map((suggestion) => (
+                <ListItem
+                  key={suggestion.humanId}
+                  itemKey={suggestion.humanId}
+                  label={suggestion.displayName ?? suggestion.email}
+                  description={suggestion.email}
+                  startContent={
+                    <HumanAvatar
+                      name={suggestion.displayName ?? suggestion.email}
+                      avatarUrl={suggestion.avatarUrl}
+                      size="xsm"
+                    />
+                  }
+                  onClick={() => {
+                    setEmail(suggestion.email);
+                    setSuggestionSearch("");
+                  }}
+                  data-human-suggestion={suggestion.email}
+                />
               ))}
-            </Stack>
-          </fieldset>
-        )}
-        {error !== undefined && <Banner status="error" role="alert" title={error} />}
-        {invited !== undefined && (
-          <Banner status="success" role="status" title={`Invitation sent to ${invited}.`} />
-        )}
-        <Button
-          type="submit"
-          isDisabled={submitting}
-          isLoading={submitting}
-          label="Send invitation"
-          variant="primary"
-        />
-      </Stack>
-    </form>
+            </List>
+          )}
+          {selectable.length > 0 && (
+            <fieldset>
+              <legend>Project access (optional)</legend>
+              <Stack gap={2}>
+                {selectable.map((project) => (
+                  <Stack key={project.id} gap={1}>
+                    <CheckboxInput
+                      label={project.name}
+                      value={project.id in offered}
+                      onChange={(checked) => toggleProject(project.id, checked)}
+                    />
+                    <Selector
+                      label="Level"
+                      id={`invite-level-${project.id}`}
+                      value={offered[project.id] ?? "read"}
+                      onChange={(value) => setLevel(project.id, ProjectAccessLevel.parse(value))}
+                      isDisabled={!(project.id in offered)}
+                      options={[
+                        { value: "read", label: "Read" },
+                        { value: "contribute", label: "Contribute" },
+                        { value: "manage", label: "Manage" },
+                      ]}
+                    />
+                  </Stack>
+                ))}
+              </Stack>
+            </fieldset>
+          )}
+          {error !== undefined && <Banner status="error" role="alert" title={error} />}
+          {invited !== undefined && (
+            <Banner status="success" role="status" title={`Invitation sent to ${invited}.`} />
+          )}
+        </Stack>
+      </form>
+    </OverlayDialog>
   );
 }
 

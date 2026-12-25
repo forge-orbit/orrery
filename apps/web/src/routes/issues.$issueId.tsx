@@ -119,7 +119,7 @@ export const Route = createFileRoute("/issues/$issueId")({
   errorComponent: ({ error }) => (
     <Layout padding={0}>
       <LayoutContent isScrollable>
-        <PageFrame width="detail">
+        <PageFrame width="wide" paddingBlock={5}>
           <ResourceLoadError resource="issue" error={error} />
         </PageFrame>
       </LayoutContent>
@@ -569,7 +569,6 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         </Text>,
       ]}
       title={issue.title}
-      nonWrappingActions={!isNarrow}
       subtitle={
         <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
           <Stack as="span" data-issue-status={issue.status}>
@@ -1121,14 +1120,16 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         header={
           !isNarrow && (
             <LayoutHeader hasDivider>
-              <PageFrame width="detail">{pageHeader}</PageFrame>
+              <PageFrame width="wide" paddingBlock={5}>
+                {pageHeader}
+              </PageFrame>
             </LayoutHeader>
           )
         }
         content={
           <LayoutContent isScrollable>
-            <PageFrame width="detail">
-              {isNarrow && pageHeader}
+            <PageFrame width="wide">
+              {isNarrow && <Stack paddingBlockStart={5}>{pageHeader}</Stack>}
               {banners}
               {mainColumn}
               {isNarrow && (

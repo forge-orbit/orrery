@@ -3,9 +3,9 @@ import type { ElementType, ReactNode } from "react";
 
 /**
  * Width constraints for Direction B page layouts:
- * - `reading`: 760px (`47.5rem`) inner content column for prose, forms, settings, and history.
- * - `detail`: 960px (`60rem`) inner content column for issue detail, inbox, and project views.
- * - `wide`: full sheet width minus responsive horizontal gutter for boards and dense tables.
+ * - `reading`: 760px (`47.5rem`) inner content column for personal navigation and account settings.
+ * - `detail`: 960px (`60rem`) inner content column for project, workspace, and admin views.
+ * - `wide`: full sheet width minus responsive horizontal gutter for boards, issue detail, and dense tables.
  */
 export type PageFrameWidth = "reading" | "detail" | "wide";
 

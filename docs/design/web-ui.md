@@ -28,7 +28,7 @@ setting and updates when it changes. The browser saves an explicit choice on tha
 ## Page layouts
 
 - **Setup, sign-in, invitations, password recovery, and device enrollment** share the split
-  Direction B account layout: a sticky dark ink cover panel with the teal-accented orbit diagram
+  Direction B account layout: a sticky dark ink cover panel with the brand-orange orbit diagram
   and a warm stone / near-black right surface framing the centered card. Forms use a single column
   and show errors beside the action. Setup requires the server's `BOOTSTRAP_SECRET` and the first
   administrator's credentials; email configuration happens after sign-in. Registration (`/register`)
@@ -64,7 +64,7 @@ setting and updates when it changes. The browser saves an explicit choice on tha
   (`Shared` / `Personal`), and role token (`Owner` / `Member` for shared workspaces), omitting
   workspace description text because the backend schema does not store one. Installation
   administration remains separated below for system administrators. Creation and invitation
-  forms on Home open in centered dialogs (`OverlayDialog`).
+  forms on Home and in workspaces open in centered dialogs (`OverlayDialog`).
 - **Command palette (`Cmd+K` / `Ctrl+K`)** opens inside `OverlayDialog` with debounced
   access-filtered workspace search (`GET /api/workspaces/{workspaceId}/search`, zero client
   fan-out), instant quick actions and workspace/project jump targets when the query is empty,
@@ -94,7 +94,7 @@ setting and updates when it changes. The browser saves an explicit choice on tha
   An open question links directly to the Inbox. Horizontal scroll stays strictly contained inside
   `[data-board]` on narrow screens.
 - **Issue detail** places the description and subtasks card, dependencies/links, and comments &
-  timeline card in the main column (`PageFrame width="detail"`) and the Properties & Active session
+  timeline card in the main column (`PageFrame width="wide"`) and the Properties & Active session
   inspector cards in the right rail on desktop. On tablet and narrow screens the inspector stacks
   below the issue content so the description is immediately visible and destructive actions stay at
   the bottom of the page. Assignee is human-only (`ADR-0013`) and rendered distinctly from the
@@ -122,13 +122,14 @@ setting and updates when it changes. The browser saves an explicit choice on tha
   Metadata** card (Agent, Model, Effort, Runner, Worktree branch, Lease) and stream-derived context.
   Unbacked controls (pause/resume, token/cost/duration telemetry, session `filesChanged`, and runner
   `version`/`spoolPath`) are omitted.
-- **New issue** (`/projects/$projectId/issues/new`) uses `PageFrame width="reading"` with top-right
+- **New issue** (`/projects/$projectId/issues/new`) uses `PageFrame width="detail"` with top-right
   `Cancel` and `Create issue` actions and a 2-column card grid (Title and Markdown/attachments
   Description on the left; human-only Assignee, Status, Priority, Labels, Parent issue, and `Create
-  more` in **Properties** on the right, stacking on tablet and mobile). Unbacked delegate-on-create
-  and batch subtask checklists are omitted.
+  more` in **Properties** on the right, stacking when the form is narrower than 42rem). Unbacked
+  delegate-on-create and batch subtask checklists are omitted.
 - **Review queue** (`/workspaces/$workspaceId/review`, with `/review` redirecting to the active
-  workspace) groups non-trashed issues in `review` into two cards: **Waiting on you · N** (teal
+  workspace) uses `PageFrame width="reading"` and groups non-trashed issues in `review` into two cards:
+  **Waiting on you · N** (teal
   `--orrery-agent` heading) and **Everyone else · N · oldest first** (muted heading). Selection is
   manual multi-select for the header **Accept selected (k)** all-or-nothing bulk accept action (no
   `"Accept all passing"` or `"CI passed"` badges). Each row includes a selection checkbox, issue
@@ -151,7 +152,7 @@ setting and updates when it changes. The browser saves an explicit choice on tha
   and open dialogs, menus, or listboxes. Pressing `?` (or clicking the sidebar footer's keyboard
   icon button) opens the centered **Keyboard shortcuts** `OverlayDialog` documenting `Cmd/Ctrl+K`,
   `?`, `Escape`, and command palette navigation.
-- **Knowledge, history, and SMTP settings** use the same reading width, heading hierarchy, and
+- **Knowledge, history, and SMTP settings** use the same detail width, heading hierarchy, and
   form controls as project pages. Keep each history page's scope in the heading and retain its
   back link. Group SMTP configuration, test delivery, and verification by purpose.
 

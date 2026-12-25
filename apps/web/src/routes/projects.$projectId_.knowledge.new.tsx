@@ -43,7 +43,7 @@ function NewKnowledgePage() {
   const readOnly = project.accessLevel === "read";
 
   return (
-    <PageFrame width="reading">
+    <PageFrame width="detail">
       <PageHeader
         breadcrumbs={[
           <Link
@@ -69,14 +69,6 @@ function NewKnowledgePage() {
         ]}
         title="New knowledge entry"
         subtitle="Agents automatically search these entries before starting work."
-        actions={
-          <Button
-            variant="secondary"
-            size="sm"
-            label="Cancel"
-            href={`/projects/${projectId}?tab=knowledge`}
-          />
-        }
       />
       {readOnly ? (
         <Stack padding={4} data-direction-panel="">
