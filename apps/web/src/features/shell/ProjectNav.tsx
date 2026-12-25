@@ -51,7 +51,7 @@ export function ProjectNav({
             gap={1.5}
             width="100%"
             paddingBlock={1}
-            paddingInline={2}
+            paddingInline={0}
             data-project-nav-trigger=""
             data-active={isProjectActive ? "true" : "false"}
           >

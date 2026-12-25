@@ -406,21 +406,20 @@ function SidebarHeader() {
 
   if (session?.signedIn !== true) {
     return (
-      <Stack paddingInline={renderMode === "drawer" ? 0 : 2}>
+      <Stack paddingInline={0}>
         <BrandHome />
       </Stack>
     );
   }
 
   return (
-    <Stack gap={2} paddingInline={renderMode === "drawer" ? 0 : 2} width="100%">
+    <Stack gap={2} paddingInline={0} width="100%">
       <WorkspaceSwitcher workspaces={workspaces} activeWorkspace={activeWorkspace} />
     </Stack>
   );
 }
 
 function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
-  const renderMode = useSideNavRenderMode();
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const { data: session } = useQuery(sessionQuery);
   const signedIn = session?.signedIn === true;
@@ -469,7 +468,7 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <Stack gap={3} data-sidebar-scopes="">
       {signedIn && (
-        <Stack paddingInline={renderMode === "drawer" ? 0 : 2}>
+        <Stack paddingInline={0}>
           <SearchPalette
             workspaces={workspaces}
             activeWorkspace={activeWorkspace}
@@ -545,7 +544,7 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
           <Divider />
 
           <Stack gap={1} data-sidebar-agents-section="">
-            <Stack direction="horizontal" align="center" justify="between" paddingInline={3}>
+            <Stack direction="horizontal" align="center" justify="between" paddingInline={2}>
               <Text as="span" type="supporting" weight="semibold" color="secondary">
                 {workspaceSessions.length > 0
                   ? `AGENTS · ${workspaceSessions.length} ACTIVE`
@@ -626,7 +625,7 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
           </Stack>
 
           <Stack gap={1} data-sidebar-projects-section="">
-            <Stack direction="horizontal" align="center" justify="between" paddingInline={3}>
+            <Stack direction="horizontal" align="center" justify="between" paddingInline={2}>
               <Text as="span" type="supporting" weight="semibold" color="secondary">
                 PROJECTS
               </Text>
@@ -636,6 +635,7 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
                 search={{ tab: "projects" }}
                 color="inherit"
                 aria-label="Manage projects"
+                data-sidebar-projects-add=""
                 {...clickProp}
               >
                 <Icon icon={Plus} size="xsm" color="secondary" aria-hidden="true" />
@@ -685,7 +685,7 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
         <>
           <Divider />
           <Stack gap={1} data-sidebar-admin-section="">
-            <Stack paddingInline={3}>
+            <Stack paddingInline={2}>
               <Text as="span" type="supporting" weight="semibold" color="secondary">
                 ADMIN
               </Text>

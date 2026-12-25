@@ -251,6 +251,16 @@ dialog[data-app-sidebar] nav > * {
   background: var(--orrery-attention-fill);
 }
 
+[data-sidebar-projects-add] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+[data-project-nav] > div > button {
+  padding-inline: var(--spacing-2);
+}
+
 [data-project-nav-trigger] {
   border-radius: var(--orrery-radius);
   cursor: pointer;
