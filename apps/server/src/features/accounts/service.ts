@@ -4,6 +4,7 @@ import { avatarUrlFor, WorkspaceKind } from "@orrery/contract";
 import type {
   ChangePasswordRequest,
   LoginRequest,
+  RevokeOtherSessionsResponse,
   SetupAdminRequest,
   SetupAdminResponse,
   SetupStatus,
@@ -13,6 +14,7 @@ import { and, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DbTransaction } from "../../platform/db.ts";
 import { uniqueConstraintName } from "../../platform/errors.ts";
+import { lockRows } from "../../platform/locks.ts";
 import { tokenHash } from "../../platform/tokens.ts";
 import { browserSessions, humans, instanceSetup, workspaces } from "../../db/schema.ts";
 
@@ -75,6 +77,7 @@ export type AccountsErrorKind =
   | "setup_complete"
   | "invalid_credentials"
   | "invalid_current_password"
+  | "not_signed_in"
   | "handle_taken";
 
 const messages = {
@@ -84,6 +87,7 @@ const messages = {
   setup_complete: "Initial setup is already complete.",
   invalid_credentials: "Invalid email or password.",
   invalid_current_password: "Current password is incorrect.",
+  not_signed_in: "Not signed in.",
   handle_taken: "That handle is already in use.",
 } as const satisfies Record<AccountsErrorKind, string>;
 
@@ -128,6 +132,26 @@ export async function setAccountPasswordHash(
 
 export async function invalidateAccountSessions(runner: AccountRunner, humanId: string) {
   await runner.delete(browserSessions).where(eq(browserSessions.humanId, humanId));
+}
+
+/**
+ * Delete every browser session belonging to `humanId` except the one identified
+ * by `currentTokenHash`, returning how many rows were deleted. Shared by
+ * password changes and the standalone "sign out other sessions" action so both
+ * use the same exact condition and preserve the caller's session.
+ */
+async function deleteOtherBrowserSessions(
+  runner: DbTransaction,
+  humanId: string,
+  currentTokenHash: string,
+): Promise<number> {
+  const deleted = await runner
+    .delete(browserSessions)
+    .where(
+      and(eq(browserSessions.humanId, humanId), ne(browserSessions.tokenHash, currentTokenHash)),
+    )
+    .returning({ id: browserSessions.id });
+  return deleted.length;
 }
 
 /** Mirrors the Postgres handle derivation for callers that supply only an email. */
@@ -197,6 +221,10 @@ export interface AccountsService {
     currentSessionToken: string,
     input: ChangePasswordRequest,
   ): Promise<void>;
+  revokeOtherSessions(
+    humanId: string,
+    currentSessionToken: string,
+  ): Promise<RevokeOtherSessionsResponse>;
   sessionPolicy(): SessionPolicy;
 
   markEmailVerified(humanId: string, tx: DbTransaction): Promise<void>;
@@ -471,11 +499,46 @@ export function createAccountsService({
           throw new AccountsError("invalid_current_password");
         }
 
-        await tx
-          .delete(browserSessions)
+        await deleteOtherBrowserSessions(tx, humanId, currentHash);
+      });
+    },
+
+    async revokeOtherSessions(humanId: string, currentSessionToken: string) {
+      const currentHash = tokenHash(currentSessionToken);
+      return await db.transaction(async (tx) => {
+        // Confirm under a row lock that the account is still active and the
+        // presented session is still live, so a concurrent deactivation or
+        // logout cannot leave a revoked session list for an inactive account.
+        const [human] = await lockRows(
+          tx,
+          tx
+            .select({ id: humans.id })
+            .from(humans)
+            .where(and(eq(humans.id, humanId), isNull(humans.deactivatedAt)))
+            .limit(1),
+          humans,
+        );
+        if (human === undefined) {
+          throw new AccountsError("not_signed_in");
+        }
+
+        const [session] = await tx
+          .select({ id: browserSessions.id })
+          .from(browserSessions)
           .where(
-            and(eq(browserSessions.humanId, humanId), ne(browserSessions.tokenHash, currentHash)),
-          );
+            and(
+              eq(browserSessions.tokenHash, currentHash),
+              eq(browserSessions.humanId, humanId),
+              gt(browserSessions.expiresAt, sql`now()`),
+            ),
+          )
+          .limit(1);
+        if (session === undefined) {
+          throw new AccountsError("not_signed_in");
+        }
+
+        const revokedCount = await deleteOtherBrowserSessions(tx, humanId, currentHash);
+        return { revokedCount };
       });
     },
 

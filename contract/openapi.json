@@ -276,6 +276,18 @@
           "newPassword"
         ]
       },
+      "RevokeOtherSessionsResponse": {
+        "type": "object",
+        "properties": {
+          "revokedCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "revokedCount"
+        ]
+      },
       "AvatarUploadRequest": {
         "type": "object",
         "properties": {
@@ -8348,6 +8360,34 @@
           },
           "401": {
             "description": "No valid session or current password is incorrect",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/sessions/revoke-others": {
+      "post": {
+        "summary": "Sign out all other browser sessions",
+        "description": "Revokes every browser session belonging to the signed-in human except the one making the request. Requires a live human browser session; unauthenticated callers and agent API keys are refused. Answers with the number of revoked sessions, or 0 when only the current session exists.",
+        "responses": {
+          "200": {
+            "description": "Other browser sessions revoked; the current session stays active",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeOtherSessionsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
             "content": {
               "application/problem+json": {
                 "schema": {
