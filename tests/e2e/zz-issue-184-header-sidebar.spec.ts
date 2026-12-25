@@ -189,12 +189,12 @@ test("keeps the new issue form full width with Triage stacked below on a phone",
   if (titleBox === null) throw new Error("the new issue title did not lay out");
   expect(titleBox.width).toBeGreaterThan(250);
 
-  const formBox = await page.locator("[data-new-issue-form]").boundingBox();
-  const triage = page.getByRole("heading", { name: "Triage" });
-  const triageBox = await triage.boundingBox();
-  if (formBox === null || triageBox === null)
+  const formBox = await page.locator("[data-new-issue-main]").boundingBox();
+  const properties = page.getByRole("heading", { name: "Properties" });
+  const propertiesBox = await properties.boundingBox();
+  if (formBox === null || propertiesBox === null)
     throw new Error("the stacked new issue layout did not lay out");
-  expect(triageBox.y).toBeGreaterThan(formBox.y + formBox.height);
+  expect(propertiesBox.y).toBeGreaterThan(formBox.y + formBox.height);
 
   for (const cookie of await page.context().cookies()) await recordSecret(cookie.value);
 });

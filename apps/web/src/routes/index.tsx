@@ -77,7 +77,7 @@ function Home() {
     <PageFrame width="detail">
       <PageHeader
         title="Workspaces"
-        subtitle="Switch active workspace or create a new shared team space."
+        subtitle={`Signed in as ${session.email}. Switch active workspace or create a new shared team space.`}
         actions={
           <Button
             type="button"

@@ -1070,6 +1070,8 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             agents={myAgents.map((agent) => ({ id: agent.id, name: agent.name }))}
             assignee={issue.assignee}
             canDelegate={canContribute}
+            workspaceDefaultHarness={workspace.defaultHarness}
+            workspaceDefaultEffort={workspace.defaultEffort}
           />
 
           <Divider />
@@ -1462,7 +1464,7 @@ function CommentForm({
           placeholder="Write a comment… Type # to reference an issue"
           value={body}
           onChange={onBodyChange}
-          rows={5}
+          rows={7}
           required
           issues={issues}
           projectId={projectId}

@@ -352,11 +352,13 @@ export function SearchPalette({
     activeWorkspace !== null &&
     (isDebouncing || searchQuery.isPending || searchQuery.isFetching);
 
-  const items: SearchPaletteItem[] = !isSearchMode
-    ? buildEmptySearchItems({ workspaces, activeWorkspace, projects, counts })
-    : activeWorkspace !== null && searchQuery.data !== undefined && !isDebouncing
-      ? buildSearchResultItems(searchQuery.data, activeWorkspace.id)
-      : [];
+  const items: SearchPaletteItem[] = !isOpen
+    ? []
+    : !isSearchMode
+      ? buildEmptySearchItems({ workspaces, activeWorkspace, projects, counts })
+      : activeWorkspace !== null && searchQuery.data !== undefined && !isDebouncing
+        ? buildSearchResultItems(searchQuery.data, activeWorkspace.id)
+        : [];
 
   const safeActiveIndex =
     items.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), items.length - 1);
@@ -418,11 +420,14 @@ export function SearchPalette({
         onOpenChange={handleOpenChange}
         purpose="info"
         title="Search"
-        subtitle={
-          activeWorkspace !== null
-            ? `Searching in ${activeWorkspace.name}`
-            : "Jump to pages or workspaces"
-        }
+        {...(isOpen
+          ? {
+              subtitle:
+                activeWorkspace !== null
+                  ? `Searching in ${activeWorkspace.name}`
+                  : "Jump to pages or workspaces",
+            }
+          : {})}
         width="38rem"
         maxHeight="75dvh"
         contentLabel="Workspace search results"

@@ -189,13 +189,13 @@ test("emails the agent owner, refuses agent answerers and lets a human answer", 
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByText(`Signed in as ${ADMIN_EMAIL}.`)).toBeVisible();
     await page.goto(`/board/${projectId}`);
-    await expect(page.getByRole("heading", { level: 1, name: "Board", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: /Board/ })).toBeVisible();
     const lane = page.locator('[data-board-column="In progress"]');
     const issueCard = lane.locator(`[data-board-issue-id="${issueId}"]`);
     await expect(issueCard).toContainText("Needs input");
     const filter = page.getByRole("button", { name: /Needs input/ });
     await filter.click();
-    await expect(filter).toHaveAttribute("aria-pressed", "true");
+    await expect(filter).toHaveAttribute("aria-current", "true");
     const inspect = issueCard.getByRole("button", { name: "Inspect session" });
     await inspect.click();
     const sessionPreview = page.getByRole("dialog", { name: "Session preview" });

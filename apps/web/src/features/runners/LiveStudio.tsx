@@ -273,8 +273,9 @@ export function LiveStudio({
   });
   const sessionStatus =
     session?.stopRequested && session.status === "active" ? "stopping" : session?.status;
-  const harnessLabel = harnessDisplayName(runner, dispatch?.harness ?? run?.harness);
-  const agentName = run?.agentName ?? "Agent";
+  const rawHarness = dispatch?.harness ?? run?.harness;
+  const harnessLabel = harnessDisplayName(runner, rawHarness);
+  const agentName = run?.agentName ?? harnessLabel ?? "Agent";
   const pageTitle = run?.agentName ? `Live session · ${run.agentName}` : "Live Session Studio";
 
   const breadcrumbs = [
@@ -354,7 +355,22 @@ export function LiveStudio({
 
   const headerSubtitle = (
     <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center" data-studio-options="">
-      <AgentBadge harness={harnessLabel} name={agentName} size="sm" />
+      <Stack
+        as="span"
+        direction="horizontal"
+        gap={1.5}
+        vAlign="center"
+        {...(rawHarness !== undefined && rawHarness !== null
+          ? { "data-harness-logo": rawHarness }
+          : {})}
+      >
+        <AgentBadge harness={rawHarness ?? harnessLabel} name={agentName} size="sm" />
+      </Stack>
+      {harnessLabel !== undefined && harnessLabel !== agentName && (
+        <Text as="span" type="supporting" size="xsm" color="secondary">
+          {harnessLabel}
+        </Text>
+      )}
       <Text as="span" type="supporting" size="xsm" color="secondary">
         {dispatch?.model ?? run?.model ?? "model unknown"}
       </Text>
@@ -474,6 +490,7 @@ export function LiveStudio({
           status="warning"
           title="This dispatch needs human resolution"
           description="The Runner lost its session. Resolve it before this issue can be dispatched again."
+          collapsible={false}
           data-uncertain-dispatch=""
         >
           {canResolveUncertain && (

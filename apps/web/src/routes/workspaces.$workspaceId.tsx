@@ -666,7 +666,7 @@ function WorkspaceTrash({ workspaceId }: { workspaceId: string }) {
                       >
                         {formatFullDateTime(project.deletedAt)}
                       </time>{" "}
-                      · Auto-purges in {daysRemaining} {daysRemaining === 1 ? "day" : "days"}
+                      · {daysRemaining} {daysRemaining === 1 ? "day" : "days"} remaining
                     </Text>
                   </Stack>
                   <Stack
@@ -1656,7 +1656,10 @@ function WorkspaceSettings({ workspace }: { workspace: Workspace }) {
         queryClient.invalidateQueries({ queryKey: workspaceQuery(workspace.id).queryKey }),
         queryClient.invalidateQueries({ queryKey: workspaceHistoryQuery(workspace.id).queryKey }),
       ]);
-      const message = "Workspace settings saved.";
+      const renamed = updated.name !== workspace.name;
+      const message = renamed
+        ? `Workspace renamed to "${updated.name}".`
+        : "Workspace settings saved.";
       setStatusMessage(message);
       toast({ body: message });
       inputRef.current?.focus();

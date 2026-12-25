@@ -137,6 +137,26 @@ function harnessIcon(harnessId: string) {
 const effortLabel = (level: string): string =>
   level === "" ? level : `${level.charAt(0).toUpperCase()}${level.slice(1)}`;
 
+/** Match a workspace default harness id against the live runner catalog. */
+function matchWorkspaceHarness(
+  catalog: readonly HarnessCatalogEntry[],
+  defaultHarness: string | null | undefined,
+): HarnessCatalogEntry | undefined {
+  const normalized = defaultHarness?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return catalog.find((entry) => entry.id.toLowerCase() === normalized);
+}
+
+/** Match a workspace default effort against a model's discovered supported efforts. */
+function matchWorkspaceEffort(
+  supportedEfforts: readonly string[],
+  defaultEffort: string | null | undefined,
+): string {
+  const normalized = defaultEffort?.trim().toLowerCase();
+  if (!normalized) return "";
+  return supportedEfforts.find((effort) => effort.toLowerCase() === normalized) ?? "";
+}
+
 /** Manual, owner-only issue dispatch from the issue detail page. */
 export function DelegateToRunner({
   issueId,
@@ -145,6 +165,8 @@ export function DelegateToRunner({
   agents,
   assignee,
   canDelegate = true,
+  workspaceDefaultHarness = null,
+  workspaceDefaultEffort = null,
 }: {
   issueId: string;
   workspaceId: string;
@@ -154,6 +176,10 @@ export function DelegateToRunner({
   assignee: IssueAssignee;
   /** Readers see Recent dispatches but never the owner-only delegation form. */
   canDelegate?: boolean;
+  /** Optional workspace-level default harness (#313) used when no per-project choice is remembered. */
+  workspaceDefaultHarness?: string | null;
+  /** Optional workspace-level default effort (#313) used when no per-project choice is remembered. */
+  workspaceDefaultEffort?: string | null;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -212,9 +238,12 @@ export function DelegateToRunner({
   const matchedMemoryHarness = memoryApplies
     ? harnessCatalog.find((entry) => entry.id === memory.harness)
     : undefined;
+  const matchedWorkspaceHarness = matchWorkspaceHarness(harnessCatalog, workspaceDefaultHarness);
   const rawHarnessId =
     harnessOverride ??
-    (memoryApplies ? (matchedMemoryHarness?.id ?? harnessCatalog[0]?.id ?? "") : "");
+    (memoryApplies
+      ? (matchedMemoryHarness?.id ?? matchedWorkspaceHarness?.id ?? harnessCatalog[0]?.id ?? "")
+      : "");
   const selectedHarness = harnessCatalog.find((entry) => entry.id === rawHarnessId);
   // Validate manual harnessOverride against the live catalog so a background
   // refetch that drops the chosen Harness never submits a vanished id.
@@ -283,7 +312,11 @@ export function DelegateToRunner({
     supportedEfforts.includes(memory.effort)
       ? memory.effort
       : "";
-  const rawEffort = effortOverride ?? rememberedEffort;
+  const fallbackWorkspaceEffort =
+    effortOverride === undefined && rememberedEffort === ""
+      ? matchWorkspaceEffort(supportedEfforts, workspaceDefaultEffort)
+      : "";
+  const rawEffort = effortOverride ?? (rememberedEffort || fallbackWorkspaceEffort);
   const effectiveEffort = supportedEfforts.includes(rawEffort) ? rawEffort : "";
   const agentId =
     agentOverride ??
@@ -362,11 +395,17 @@ export function DelegateToRunner({
     clearProbe();
     setRunnerOverride(id);
     const runner = owned.find((item) => item.id === id);
-    const next = runner?.harnessCatalog?.harnesses[0];
+    const harnesses = runner?.harnessCatalog?.harnesses ?? [];
+    const next = matchWorkspaceHarness(harnesses, workspaceDefaultHarness) ?? harnesses[0];
     const nextModel = defaultModelId(next);
+    const nextModelEntry = next?.models.find((entry) => entry.id === nextModel);
+    const nextEffort = matchWorkspaceEffort(
+      nextModelEntry?.supportedEfforts ?? [],
+      workspaceDefaultEffort,
+    );
     setHarnessOverride(next?.id ?? "");
     setModelOverride(nextModel);
-    setEffortOverride("");
+    setEffortOverride(nextEffort);
     probeIfUnknown(runner, next, nextModel);
   }
 
@@ -376,8 +415,13 @@ export function DelegateToRunner({
     setHarnessOverride(id);
     const entry = harnessCatalog.find((item) => item.id === id);
     const nextModel = defaultModelId(entry);
+    const nextModelEntry = entry?.models.find((item) => item.id === nextModel);
+    const nextEffort = matchWorkspaceEffort(
+      nextModelEntry?.supportedEfforts ?? [],
+      workspaceDefaultEffort,
+    );
     setModelOverride(nextModel);
-    setEffortOverride("");
+    setEffortOverride(nextEffort);
     probeIfUnknown(selectedRunner, entry, nextModel);
   }
 
@@ -385,8 +429,12 @@ export function DelegateToRunner({
     const next = value ?? "";
     clearProbe();
     setModelOverride(next);
-    // Never carry the previous model's effort onto this one.
-    setEffortOverride("");
+    // Never carry the previous model's effort onto this one; fall back to
+    // the workspace default only when this model supports it.
+    const nextModelEntry = selectedHarness?.models.find((item) => item.id === next);
+    setEffortOverride(
+      matchWorkspaceEffort(nextModelEntry?.supportedEfforts ?? [], workspaceDefaultEffort),
+    );
     probeIfUnknown(selectedRunner, selectedHarness, next);
   }
 

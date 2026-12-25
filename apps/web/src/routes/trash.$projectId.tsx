@@ -162,16 +162,34 @@ function ProjectTrashPage() {
     }
   }
 
+  const emptyScopeCount =
+    filter === "issues"
+      ? trashed.length
+      : filter === "knowledge"
+        ? trashedKnowledge.length
+        : totalCount;
+  const emptyButtonLabel =
+    filter === "issues"
+      ? "Empty trashed issues"
+      : filter === "knowledge"
+        ? "Empty trashed knowledge"
+        : "Empty project trash";
+
   async function onEmptyTrash() {
     if (emptying || busyId !== undefined) return;
     setEmptying(true);
     setError(undefined);
     try {
-      const result = await emptyProjectTrash(projectId, { scope: "all" });
+      const result = await emptyProjectTrash(projectId, { scope: filter });
       setConfirmEmptyOpen(false);
       await refreshAll();
       toast({
-        body: `Emptied project trash (${result.purgedIssues} ${result.purgedIssues === 1 ? "issue" : "issues"}, ${result.purgedKnowledge} knowledge ${result.purgedKnowledge === 1 ? "entry" : "entries"} purged).`,
+        body:
+          filter === "issues"
+            ? `Permanently deleted ${result.purgedIssues} trashed ${result.purgedIssues === 1 ? "issue" : "issues"}.`
+            : filter === "knowledge"
+              ? `Permanently deleted ${result.purgedKnowledge} trashed knowledge ${result.purgedKnowledge === 1 ? "entry" : "entries"}.`
+              : `Emptied project trash (${result.purgedIssues} ${result.purgedIssues === 1 ? "issue" : "issues"}, ${result.purgedKnowledge} knowledge ${result.purgedKnowledge === 1 ? "entry" : "entries"} purged).`,
       });
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : "Could not empty project trash.";
@@ -228,12 +246,12 @@ function ProjectTrashPage() {
                   onClick={() => setFilter("knowledge")}
                 />
               </Stack>
-              {totalCount > 0 && (
+              {emptyScopeCount > 0 && (
                 <Button
                   type="button"
                   size="sm"
                   variant="destructive"
-                  label="Empty project trash"
+                  label={emptyButtonLabel}
                   icon={<Icon icon={Trash2} />}
                   isDisabled={busyId !== undefined || emptying}
                   data-empty-project-trash=""
@@ -543,8 +561,14 @@ function ProjectTrashPage() {
         onOpenChange={(open) => {
           if (!open && !emptying) setConfirmEmptyOpen(false);
         }}
-        title="Empty project trash?"
-        subtitle={`Permanently deletes ${trashed.length} ${trashed.length === 1 ? "issue" : "issues"} and ${trashedKnowledge.length} knowledge ${trashedKnowledge.length === 1 ? "entry" : "entries"}.`}
+        title={`${emptyButtonLabel}?`}
+        subtitle={
+          filter === "issues"
+            ? `Permanently deletes ${trashed.length} trashed ${trashed.length === 1 ? "issue" : "issues"}.`
+            : filter === "knowledge"
+              ? `Permanently deletes ${trashedKnowledge.length} trashed knowledge ${trashedKnowledge.length === 1 ? "entry" : "entries"}.`
+              : `Permanently deletes ${trashed.length} ${trashed.length === 1 ? "issue" : "issues"} and ${trashedKnowledge.length} knowledge ${trashedKnowledge.length === 1 ? "entry" : "entries"}.`
+        }
         purpose={emptying ? "required" : "form"}
         footer={
           <Stack direction="horizontal" justify="end" gap={2} wrap="wrap">
@@ -558,7 +582,7 @@ function ProjectTrashPage() {
             <Button
               type="button"
               variant="destructive"
-              label="Empty project trash"
+              label={emptyButtonLabel}
               isLoading={emptying}
               isDisabled={emptying}
               onClick={() => void onEmptyTrash()}
@@ -567,8 +591,11 @@ function ProjectTrashPage() {
         }
       >
         <Text as="p" color="secondary">
-          Every trashed issue and knowledge entry in {project.name} will be permanently scrubbed,
-          releasing stored attachments. This cannot be undone.
+          {filter === "issues"
+            ? `Every trashed issue in ${project.name} will be permanently scrubbed, releasing stored attachments. Trashed knowledge entries will remain in Trash. This cannot be undone.`
+            : filter === "knowledge"
+              ? `Every trashed knowledge entry in ${project.name} will be permanently scrubbed, releasing stored attachments. Trashed issues will remain in Trash. This cannot be undone.`
+              : `Every trashed issue and knowledge entry in ${project.name} will be permanently scrubbed, releasing stored attachments. This cannot be undone.`}
         </Text>
       </OverlayDialog>
     </PageFrame>

@@ -31,6 +31,7 @@ import { AgentAvatar, HarnessBadge } from "../../lib/harness.tsx";
 import { Link } from "../../lib/Link.tsx";
 import { PlanStepsList } from "../../lib/PlanStepsList.tsx";
 import { StatusPill, type StatusPillKind } from "../../lib/StatusPill.tsx";
+import { TelemetryFacts } from "../../lib/telemetry.tsx";
 import { formatDateTime, formatFullDateTime } from "../../lib/time.ts";
 import { isPendingQuestion, issueQuestionsQuery, QuestionDetails } from "../inbox/index.ts";
 import { workspaceRunsQuery } from "../runs/index.ts";
@@ -384,6 +385,11 @@ export function SessionInspectorDetails({
             <MetadataListItem label="Session">
               <ShortId value={selected.id} label="session ID" />
             </MetadataListItem>
+            <TelemetryFacts
+              inputTokens={selected.inputTokens}
+              outputTokens={selected.outputTokens}
+              costUsdMicros={selected.costUsdMicros}
+            />
           </MetadataList>
           {!compact && (
             <>

@@ -77,6 +77,7 @@ export function DiagnosticBanners({ entries }: { entries: readonly DiagnosticEnt
               status={view.status}
               {...(view.status === "error" ? { role: "alert" } : {})}
               title={view.title}
+              collapsible={false}
               description={
                 countdown === undefined
                   ? view.detail

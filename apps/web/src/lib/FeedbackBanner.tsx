@@ -32,10 +32,12 @@ export interface FeedbackBannerProps {
   container?: "card" | "section";
   /** Optional live-region role (use `"alert"` only for urgent messages). */
   role?: "alert" | "status";
-  /** Controls expand/collapse behavior when `children` are provided. */
+  /** Controls expand/collapse behavior when `children` are provided. Defaults to `false` (always visible). */
   collapsible?: BannerProps["collapsible"];
   /** Optional secondary detail content rendered below the status header. */
   children?: ReactNode;
+  /** Optional data-* attributes forwarded to the banner container. */
+  [dataAttr: `data-${string}`]: string | undefined;
 }
 
 /**
@@ -57,9 +59,11 @@ export function FeedbackBanner({
   role,
   collapsible,
   children,
+  ...rest
 }: FeedbackBannerProps) {
+  const effectiveCollapsible = collapsible ?? (children === undefined ? undefined : false);
   return (
-    <Stack data-feedback-banner={status} data-feedback-container={container} gap={0}>
+    <Stack {...rest} data-feedback-banner={status} data-feedback-container={container} gap={0}>
       <Banner
         status={status}
         title={title}
@@ -71,7 +75,7 @@ export function FeedbackBanner({
         {...(onDismiss === undefined ? {} : { onDismiss })}
         {...(dismissLabel === undefined ? {} : { dismissLabel })}
         {...(role === undefined ? {} : { role })}
-        {...(collapsible === undefined ? {} : { collapsible })}
+        {...(effectiveCollapsible === undefined ? {} : { collapsible: effectiveCollapsible })}
       >
         {children}
       </Banner>

@@ -94,7 +94,7 @@ function AccountPage() {
             Account
           </Text>,
         ]}
-        title="Account settings"
+        title={session.displayName ?? "Account settings"}
         subtitle="Personal profile, password, appearance, and notification preferences."
         statusToken={
           <Token

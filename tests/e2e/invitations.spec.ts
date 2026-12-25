@@ -242,7 +242,9 @@ test("another person cannot access the new personal workspace", async ({ page })
   await expect(page.getByRole("heading", { name: "Your workspaces" })).toBeVisible();
   await expect(page.getByRole("listitem")).toHaveCount(1);
 
-  const shown = await page.locator("main li[data-workspace-id]").getAttribute("data-workspace-id");
+  const shown = await page
+    .locator('[role="main"] li[data-workspace-id]')
+    .getAttribute("data-workspace-id");
   expect(shown).toBe(newcomerWorkspaceId);
   expect(shown).not.toBe(browserPersonWorkspaceId);
   const content = await page.content();

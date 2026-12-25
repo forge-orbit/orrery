@@ -746,7 +746,11 @@ test("the board and agents panel show assignment, live session state and the sid
     await page.goto(`/board/${projectId}`);
     const card = page.locator(`[data-board-issue-id="${issueId}"]`);
     await expect(card).toHaveAttribute("data-assignee-type", "human");
-    await expect(card.locator("[data-session-state]")).toHaveText("active");
+    await expect(card.locator("[data-session-state]")).toHaveAttribute(
+      "data-session-state",
+      "active",
+    );
+    await expect(card.locator("[data-session-state]")).toHaveText("Working");
     await expect(card).toContainText(agentName);
     await expect(card).toContainText(ADMIN_EMAIL);
 

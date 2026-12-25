@@ -115,7 +115,7 @@ test("workspace owner moves a project to Trash and restores its data", async ({ 
       "restored the project from Trash",
     );
 
-    await page.getByRole("link", { name: "Back to workspace" }).click();
+    await page.locator("[data-page-header]").getByRole("link").first().click();
     await page.getByRole("link", { name: "Access history" }).click();
     await expect(page.getByText(/moved the project to Trash/).first()).toBeVisible();
     await expect(page.getByText(/restored the project from Trash/).first()).toBeVisible();

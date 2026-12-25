@@ -101,7 +101,9 @@ test("shared workspace owner can rename from Settings (?tab=settings) while pers
     page.getByRole("region", { name: "Notifications" }).getByText(expectedNotice),
   ).toBeVisible();
   await expect(page.getByRole("heading", { level: 1, name: updatedName })).toBeVisible();
-  await expect(page.locator("[data-app-sidebar]").getByText(updatedName)).toBeVisible();
+  await expect(
+    page.locator("[data-app-sidebar] [data-workspace-switcher-trigger]").getByText(updatedName),
+  ).toBeVisible();
   await expect(nameInput).toBeFocused();
   await expect(saveButton).toBeDisabled();
 });

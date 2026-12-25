@@ -598,7 +598,7 @@ function BoardPage() {
                 setAssigneeFilter(value === "unassigned" || value === "human" ? value : "all")
               }
               options={[
-                { value: "all", label: "Assignee" },
+                { value: "all", label: "Any assignee" },
                 { value: "unassigned", label: "Unassigned" },
                 { value: "human", label: "Human" },
               ]}

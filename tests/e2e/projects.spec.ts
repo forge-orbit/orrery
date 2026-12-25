@@ -209,7 +209,7 @@ test("runs the complete cycle in the browser", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Browser issue" })).toBeVisible();
   await expect(page.locator("[data-issue-status]")).toHaveAttribute("data-issue-status", "todo");
 
-  await page.getByRole("button", { name: "Edit" }).first().click();
+  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
   await expect(page.locator("[data-issue-editor]")).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Edit issue" })).toHaveCount(0);
   await expect(page.locator("#edit-issue-body")).toHaveAttribute("rows", "15");
@@ -234,21 +234,21 @@ test("runs the complete cycle in the browser", async ({ page }) => {
   await expect(page.locator("[data-issue-status]")).toHaveAttribute("data-issue-status", "todo");
   await expect(page.getByRole("button", { name: "Close issue" })).toBeVisible();
 
-  await page.getByRole("link", { name: "Back to project" }).click();
+  await page.locator("[data-page-header]").getByRole("link", { name: "Browser Project" }).click();
   await page.getByRole("tab", { name: /Knowledge/ }).click();
   await page.locator("[data-new-knowledge]").first().click();
   await expect(page).toHaveURL(/\/projects\/[^/]+\/knowledge\/new$/);
-  await expect(page.getByRole("heading", { name: "New knowledge document" })).toBeVisible();
-  await expect(page.getByRole("dialog", { name: "New knowledge document" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "New knowledge entry" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "New knowledge entry" })).toHaveCount(0);
   await expect(page.locator("#new-knowledge-body")).toHaveAttribute("rows", "15");
-  await page.getByLabel("Knowledge title").fill("Browser knowledge");
-  await page.getByLabel("Markdown").fill("# Notes\n\nCreated in the browser.");
-  await page.getByRole("button", { name: "Create knowledge" }).click();
+  await page.getByLabel("Title").fill("Browser knowledge");
+  await page.getByLabel("Markdown content").fill("# Notes\n\nCreated in the browser.");
+  await page.getByRole("button", { name: "Publish entry" }).click();
   await expect(page.getByRole("heading", { name: "Browser knowledge" })).toBeVisible();
   await expect(page.locator("[data-knowledge-body]")).toContainText("Notes");
   await expect(page.locator("[data-knowledge-body]")).toContainText("Created in the browser.");
 
-  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page.locator("[data-knowledge-editor]")).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Edit knowledge" })).toHaveCount(0);
   await expect(page.locator("#edit-knowledge-body")).toHaveAttribute("rows", "15");
@@ -260,7 +260,7 @@ test("runs the complete cycle in the browser", async ({ page }) => {
   await expect(page.locator("[data-knowledge-body]")).toContainText("Edited");
   await expect(page.locator("[data-knowledge-body]")).toContainText("Still Markdown.");
 
-  await page.getByRole("link", { name: "Back to project" }).click();
+  await page.locator("[data-page-header]").getByRole("link", { name: "Browser Project" }).click();
   await page.getByRole("tab", { name: "Activity" }).click();
   for (const type of [
     "issue_created",

@@ -363,9 +363,11 @@ function AssignedIssueRow({ issue }: { issue: MyWorkAssignedIssue }) {
       <DenseRow
         isInteractive
         leading={
-          <Text as="span" type="code" size="xsm" color="secondary">
-            {issue.identifier}
-          </Text>
+          <Link to="/issues/$issueId" params={{ issueId: issue.id }} color="secondary">
+            <Text as="span" type="code" size="xsm" color="secondary">
+              {issue.identifier}
+            </Text>
+          </Link>
         }
         title={
           <Link
@@ -421,7 +423,8 @@ function ActiveSessionCard({ session }: { session: MyWorkActiveSession }) {
 
   const metaParts = [
     `${session.workspaceName} · ${session.projectName}`,
-    session.model,
+    session.harness === null ? null : `Harness ${session.harness}`,
+    session.model === null ? null : `Model ${session.model}`,
     runnerLabel,
     session.effort === null ? null : `Effort ${session.effort}`,
     session.dispatchState === null ? null : `Dispatch ${session.dispatchState}`,
