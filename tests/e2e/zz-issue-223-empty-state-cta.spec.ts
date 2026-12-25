@@ -228,9 +228,11 @@ test("list sections show one CTA when empty and the header action when populated
   await expect(page.getByRole("heading", { name: "No issues yet" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "New issue" })).toHaveCount(1);
 
-  // Board: populated boards keep the header action; empty boards use the centered CTA.
+  // Board: populated boards keep the single header action (column footers are separate); empty boards use the centered CTA.
   await page.goto(`/board/${projectId}`);
-  await expect(page.getByRole("button", { name: "New issue" })).toHaveCount(1);
+  await expect(
+    page.locator("[data-page-header]").getByRole("button", { name: "New issue" }),
+  ).toHaveCount(1);
 
   const emptyBoardProjectId = await createProject(
     workspaceId,

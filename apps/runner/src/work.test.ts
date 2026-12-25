@@ -178,6 +178,7 @@ vi.mock("./client.ts", () => {
           leaseExpiresAt: new Date(Date.now() + 300_000).toISOString(),
           progress: "",
           progressUpdatedAt: null,
+          planSteps: null,
           stopRequested: false,
           stopRequestedAt: null,
           stopReason: null,

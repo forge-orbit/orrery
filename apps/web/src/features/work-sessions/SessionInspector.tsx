@@ -1,5 +1,4 @@
 import { Badge } from "@astryxdesign/core/Badge";
-import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
@@ -27,13 +26,33 @@ import { ActivityDetailBlockV1, type SessionActivityDetail } from "@orrery/contr
 import { useQuery } from "@tanstack/react-query";
 import { Copy } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
+import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { AgentAvatar, HarnessBadge } from "../../lib/harness.tsx";
 import { Link } from "../../lib/Link.tsx";
+import { PlanStepsList } from "../../lib/PlanStepsList.tsx";
+import { StatusPill, type StatusPillKind } from "../../lib/StatusPill.tsx";
 import { TelemetryFacts } from "../../lib/telemetry.tsx";
 import { formatDateTime, formatFullDateTime } from "../../lib/time.ts";
 import { isPendingQuestion, issueQuestionsQuery, QuestionDetails } from "../inbox/index.ts";
 import { workspaceRunsQuery } from "../runs/index.ts";
 import { sessionActivitiesQuery, sessionsQuery } from "./queries.ts";
+
+function sessionStatusPill(displayStatus: string): { status: StatusPillKind; label: string } {
+  switch (displayStatus) {
+    case "active":
+      return { status: "active_agent", label: "Working" };
+    case "stopping":
+      return { status: "needs_input", label: "Stopping" };
+    case "completed":
+      return { status: "done", label: "Completed" };
+    case "released":
+      return { status: "cancelled", label: "Released" };
+    case "expired":
+      return { status: "backlog", label: "Expired" };
+    default:
+      return { status: "backlog", label: displayStatus };
+  }
+}
 
 type BlockType = ActivityDetailBlockV1["type"];
 type BlockRenderer = (block: ActivityDetailBlockV1) => ReactNode;
@@ -193,6 +212,7 @@ export function SessionInspector({
   initialSessionId,
   compact = false,
   liveStudioLink,
+  renderAgentBadge,
 }: {
   issueId: string;
   canContribute: boolean;
@@ -201,6 +221,7 @@ export function SessionInspector({
   /** Summary-only rendering for narrow surfaces such as the Board drawer. */
   compact?: boolean | undefined;
   liveStudioLink?: ReactNode | undefined;
+  renderAgentBadge?: (agent: { name: string; harness?: string | null | undefined }) => ReactNode;
 }) {
   const panelId = useId();
   const [open, setOpen] = useState(initialOpen);
@@ -228,6 +249,7 @@ export function SessionInspector({
           initialSessionId={initialSessionId}
           compact={compact}
           liveStudioLink={liveStudioLink}
+          {...(renderAgentBadge === undefined ? {} : { renderAgentBadge })}
         />
       </section>
     </Stack>
@@ -241,6 +263,7 @@ export function SessionInspectorDetails({
   initialSessionId,
   compact = false,
   liveStudioLink,
+  renderAgentBadge,
 }: {
   issueId: string;
   canContribute: boolean;
@@ -248,6 +271,7 @@ export function SessionInspectorDetails({
   initialSessionId?: string | undefined;
   compact?: boolean | undefined;
   liveStudioLink?: ReactNode | undefined;
+  renderAgentBadge?: (agent: { name: string; harness?: string | null | undefined }) => ReactNode;
 }) {
   const [pickedId, setPickedId] = useState<string | null>(initialSessionId ?? null);
 
@@ -287,7 +311,7 @@ export function SessionInspectorDetails({
         </Text>
       )}
       {sessions.isError && (
-        <Banner status="error" role="alert" title="Could not load work sessions." />
+        <FeedbackBanner status="error" role="alert" title="Could not load work sessions." />
       )}
       {sessions.isSuccess && selected === undefined && (
         <Stack gap={2}>
@@ -311,25 +335,23 @@ export function SessionInspectorDetails({
             }))}
           />
           <Stack direction="horizontal" gap={1.5} vAlign="center" justify="between" wrap="wrap">
-            <Stack direction="horizontal" gap={1.5} vAlign="center">
-              <AgentAvatar name={run?.agentName ?? "Agent"} harness={run?.harness} size={16} />
-              <Text type="body" weight="semibold" color="primary">
-                {run?.agentName ?? "Agent work session"}
-              </Text>
-            </Stack>
+            {renderAgentBadge !== undefined ? (
+              renderAgentBadge({
+                name: run?.agentName ?? "Agent work session",
+                harness: run?.harness,
+              })
+            ) : (
+              <Stack direction="horizontal" gap={1.5} vAlign="center">
+                <AgentAvatar name={run?.agentName ?? "Agent"} harness={run?.harness} size={16} />
+                <Text type="body" weight="semibold" color="primary">
+                  {run?.agentName ?? "Agent work session"}
+                </Text>
+              </Stack>
+            )}
             {displayStatus !== undefined && (
-              <Token
-                label={displayStatus}
-                color={
-                  displayStatus === "active"
-                    ? "green"
-                    : displayStatus === "stopping"
-                      ? "orange"
-                      : "gray"
-                }
-                size="sm"
-                data-inspector-session-status={displayStatus}
-              />
+              <Stack as="span" data-inspector-session-status={displayStatus}>
+                <StatusPill {...sessionStatusPill(displayStatus)} size="sm" />
+              </Stack>
             )}
           </Stack>
           {liveStudioLink}
@@ -338,6 +360,7 @@ export function SessionInspectorDetails({
               {selected.progress}
             </Text>
           )}
+          <PlanStepsList steps={selected.planSteps} headingLevel={3} variant="plain" />
           {pendingQuestion !== undefined && (
             <Section variant="muted" padding={3} data-pending="true">
               <Stack gap={2}>
@@ -380,7 +403,11 @@ export function SessionInspectorDetails({
                 </Text>
               )}
               {activities.isError && (
-                <Banner status="error" role="alert" title="Could not load session activity." />
+                <FeedbackBanner
+                  status="error"
+                  role="alert"
+                  title="Could not load session activity."
+                />
               )}
               {activities.isSuccess && activityList.length === 0 ? (
                 <Text as="p" display="block" type="supporting" color="secondary">

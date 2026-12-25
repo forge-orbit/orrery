@@ -78,3 +78,10 @@ export const LogoutResponse = z
   })
   .meta({ id: "LogoutResponse" });
 export type LogoutResponse = z.infer<typeof LogoutResponse>;
+
+export const RevokeOtherSessionsResponse = z
+  .object({
+    revokedCount: z.int().nonnegative(),
+  })
+  .meta({ id: "RevokeOtherSessionsResponse" });
+export type RevokeOtherSessionsResponse = z.infer<typeof RevokeOtherSessionsResponse>;

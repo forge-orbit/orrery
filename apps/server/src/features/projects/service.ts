@@ -11,12 +11,15 @@ import {
   type Actor,
   type AgentIdentity,
   type AddBlockedByRequest,
+  type AcceptReviewQueueRequest,
+  type AcceptReviewQueueResponse,
   type CreateIssueCommentRequest,
   type CreateIssueLinkRequest,
   type CreateIssueRequest,
   type CreateKnowledgeEntryRequest,
   type CreateProjectLabelRequest,
   type CreateProjectRequest,
+  type EmptyProjectTrashRequest,
   type Issue,
   type IssueAssignee,
   type MentionCandidatesResponse,
@@ -34,6 +37,10 @@ import {
   type ProjectActivity,
   type ProjectActivityType,
   type ProjectLabel,
+  type PurgeResult,
+  type ReviewQueueItem,
+  type ReviewQueueResponse,
+  type SendBackIssueRequest,
   type TrashedProject,
   type SetIssueFallbackPolicyRequest,
   type SetProjectAccessRequest,
@@ -43,11 +50,25 @@ import {
   type UpdateProjectLabelRequest,
   type UpdateProjectRequest,
 } from "@orrery/contract";
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  arrayContains,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DbTransaction } from "../../platform/db.ts";
 import { uniqueConstraintName } from "../../platform/errors.ts";
+import { lockRows, sortedLockIds } from "../../platform/locks.ts";
 import {
   agentApiKeyProjects,
   agentApiKeys,
@@ -122,9 +143,11 @@ export type ProjectsErrorKind =
   | "issue_purged"
   | "knowledge_entry_purged"
   | "agents_cannot_delete_projects"
+  | "agents_cannot_use_review_queue"
   | "workspace_owner_required"
   | "project_active_work_exists"
-  | "project_purged";
+  | "project_purged"
+  | "issue_not_in_review";
 
 const messages = {
   not_signed_in: "Not signed in.",
@@ -163,10 +186,12 @@ const messages = {
     "This knowledge entry's trash window has ended and it can no longer be restored.",
   agents_cannot_delete_projects:
     "Agents cannot delete or restore projects; only a workspace owner can.",
+  agents_cannot_use_review_queue: "Only a human may use the Review queue.",
   workspace_owner_required: "Only a workspace owner can manage project Trash.",
   project_active_work_exists:
     "This project has active work or a dispatch; stop it before deleting the project.",
   project_purged: "This project's trash window has ended and it can no longer be restored.",
+  issue_not_in_review: "Only an issue in review can be accepted or sent back.",
 } as const satisfies Record<ProjectsErrorKind, string>;
 
 const ACCESS_RANK: Record<ProjectAccessLevel, number> = {
@@ -340,6 +365,22 @@ function requireProjectHuman(actorArg: WorkActor | null): Extract<WorkActor, { k
   const actor = requireActor(actorArg);
   if (actor.kind === "agent") throw new ProjectsError("agents_cannot_delete_projects");
   return actor;
+}
+
+function requireReviewHuman(actorArg: WorkActor | null): Extract<WorkActor, { kind: "human" }> {
+  const actor = requireActor(actorArg);
+  if (actor.kind === "agent") throw new ProjectsError("agents_cannot_use_review_queue");
+  return actor;
+}
+
+function emptyReviewQueue(): ReviewQueueResponse {
+  return {
+    waitingOnYou: [],
+    everyoneElse: [],
+    waitingOnYouCount: 0,
+    everyoneElseCount: 0,
+    totalCount: 0,
+  };
 }
 
 function humanIdOf(actor: WorkActor): string | null {
@@ -580,6 +621,7 @@ const knowledgeColumns = {
   projectId: knowledgeEntries.projectId,
   title: knowledgeEntries.title,
   body: knowledgeEntries.body,
+  tags: knowledgeEntries.tags,
   createdAt: knowledgeEntries.createdAt,
   updatedAt: knowledgeEntries.updatedAt,
   deletedAt: knowledgeEntries.deletedAt,
@@ -650,6 +692,67 @@ type ProjectRow = {
   accessLevel: ProjectAccessLevel;
   fallbackPolicy: FallbackPolicy;
 };
+
+export interface ProjectSummaryCounts {
+  openCount: number;
+  inReviewCount: number;
+  activeAgentCount: number;
+}
+
+const zeroProjectSummaryCounts: ProjectSummaryCounts = {
+  openCount: 0,
+  inReviewCount: 0,
+  activeAgentCount: 0,
+};
+
+export async function loadProjectSummaryCounts(
+  db: PostgresJsDatabase | DbTransaction,
+  projectIds: readonly string[],
+): Promise<Map<string, ProjectSummaryCounts>> {
+  const counts = new Map<string, ProjectSummaryCounts>();
+  const ids = [...new Set(projectIds)];
+  if (ids.length === 0) return counts;
+  for (const id of ids) counts.set(id, { ...zeroProjectSummaryCounts });
+
+  const issueRows = await db
+    .select({
+      projectId: issues.projectId,
+      openCount: sql<number>`(count(*) filter (where ${issues.status} not in ('done', 'cancelled')))::int`,
+      inReviewCount: sql<number>`(count(*) filter (where ${issues.status} = 'review'))::int`,
+    })
+    .from(issues)
+    .where(and(inArray(issues.projectId, ids), isNull(issues.deletedAt)))
+    .groupBy(issues.projectId);
+  for (const row of issueRows) {
+    const entry = counts.get(row.projectId);
+    if (entry === undefined) continue;
+    entry.openCount = row.openCount;
+    entry.inReviewCount = row.inReviewCount;
+  }
+
+  const sessionRows = await db
+    .select({
+      projectId: issues.projectId,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(workSessions)
+    .innerJoin(issues, eq(issues.id, workSessions.issueId))
+    .where(
+      and(
+        inArray(issues.projectId, ids),
+        isNull(issues.deletedAt),
+        eq(workSessions.status, "active"),
+        gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+      ),
+    )
+    .groupBy(issues.projectId);
+  for (const row of sessionRows) {
+    const entry = counts.get(row.projectId);
+    if (entry !== undefined) entry.activeAgentCount = row.count;
+  }
+
+  return counts;
+}
 
 type ProjectGrantRow = {
   humanId: string;
@@ -757,6 +860,7 @@ type KnowledgeRow = {
   projectId: string;
   title: string;
   body: string;
+  tags: string[];
   createdAt: Date;
   updatedAt: Date;
   deletedAt: Date | null;
@@ -800,7 +904,7 @@ type ActivityRow = {
   actorAgentOwnerEmail?: string | null;
 };
 
-function toProject(row: ProjectRow): Project {
+function toProject(row: ProjectRow, counts: ProjectSummaryCounts): Project {
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -820,6 +924,9 @@ function toProject(row: ProjectRow): Project {
     workspaceKind: row.workspaceKind,
     accessLevel: row.accessLevel,
     fallbackPolicy: row.fallbackPolicy,
+    openCount: counts.openCount,
+    inReviewCount: counts.inReviewCount,
+    activeAgentCount: counts.activeAgentCount,
   };
 }
 
@@ -1020,6 +1127,7 @@ function toKnowledge(row: KnowledgeRow): KnowledgeEntry {
     projectId: row.projectId,
     title: row.title,
     body: row.body,
+    tags: row.tags,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     createdBy: actorFromRow(
@@ -1368,12 +1476,15 @@ async function lockSubtaskWrite(
   parentIssueId: string,
 ) {
   await lockProjectForMutation(tx, projectId);
-  await tx
-    .select({ id: issues.id })
-    .from(issues)
-    .where(inArray(issues.id, [issueId, parentIssueId].toSorted()))
-    .orderBy(issues.id)
-    .for("update");
+  await lockRows(
+    tx,
+    tx
+      .select({ id: issues.id })
+      .from(issues)
+      .where(inArray(issues.id, sortedLockIds([issueId, parentIssueId]))),
+    issues,
+    { strength: "update" },
+  );
 }
 
 async function validateParent(
@@ -1416,40 +1527,52 @@ async function validateAssignee(
     .limit(1);
   if (workspace === undefined) throw new ProjectsError("assignee_not_found");
 
-  const [human] = await tx
-    .select({ id: humans.id, email: humans.email, avatarObjectId: humans.avatarObjectId })
-    .from(humans)
-    .where(and(eq(humans.id, assigneeHumanId), isNull(humans.deactivatedAt)))
-    .limit(1)
-    .for("key share");
+  const [human] = await lockRows(
+    tx,
+    tx
+      .select({ id: humans.id, email: humans.email, avatarObjectId: humans.avatarObjectId })
+      .from(humans)
+      .where(and(eq(humans.id, assigneeHumanId), isNull(humans.deactivatedAt)))
+      .limit(1),
+    humans,
+    { strength: "key share" },
+  );
   if (human === undefined) throw new ProjectsError("assignee_not_found");
 
   if (workspace.personalOwnerHumanId !== human.id) {
-    const [membership] = await tx
-      .select({ id: workspaceMemberships.id, isOwner: workspaceMemberships.isOwner })
-      .from(workspaceMemberships)
-      .where(
-        and(
-          eq(workspaceMemberships.workspaceId, workspaceId),
-          eq(workspaceMemberships.humanId, human.id),
-          isNull(workspaceMemberships.suspendedAt),
-        ),
-      )
-      .limit(1)
-      .for("key share");
-    if (membership === undefined) throw new ProjectsError("assignee_not_found");
-    if (workspace.kind === WorkspaceKind.enum.shared && !membership.isOwner) {
-      const [grant] = await tx
-        .select({ id: projectAccessGrants.id })
-        .from(projectAccessGrants)
+    const [membership] = await lockRows(
+      tx,
+      tx
+        .select({ id: workspaceMemberships.id, isOwner: workspaceMemberships.isOwner })
+        .from(workspaceMemberships)
         .where(
           and(
-            eq(projectAccessGrants.projectId, projectId),
-            eq(projectAccessGrants.humanId, human.id),
+            eq(workspaceMemberships.workspaceId, workspaceId),
+            eq(workspaceMemberships.humanId, human.id),
+            isNull(workspaceMemberships.suspendedAt),
           ),
         )
-        .limit(1)
-        .for("key share");
+        .limit(1),
+      workspaceMemberships,
+      { strength: "key share" },
+    );
+    if (membership === undefined) throw new ProjectsError("assignee_not_found");
+    if (workspace.kind === WorkspaceKind.enum.shared && !membership.isOwner) {
+      const [grant] = await lockRows(
+        tx,
+        tx
+          .select({ id: projectAccessGrants.id })
+          .from(projectAccessGrants)
+          .where(
+            and(
+              eq(projectAccessGrants.projectId, projectId),
+              eq(projectAccessGrants.humanId, human.id),
+            ),
+          )
+          .limit(1),
+        projectAccessGrants,
+        { strength: "key share" },
+      );
       if (grant === undefined) throw new ProjectsError("assignee_not_found");
     }
   }
@@ -1563,7 +1686,7 @@ async function insertActivityRow(
   input: RecordActivityInput,
   onActivity: EnqueueWebhookActivity,
   notifyActivity: NotifyActivity,
-) {
+): Promise<string> {
   const activityId = randomUUID();
   await tx.insert(projectActivity).values({
     id: activityId,
@@ -1594,6 +1717,7 @@ async function insertActivityRow(
       mentionHandles: input.mentionHandles,
     });
   }
+  return activityId;
 }
 
 type AccessEventInput = {
@@ -1770,15 +1894,21 @@ async function lockWorkspaceOwnershipWrites(tx: DbTransaction) {
 }
 
 async function lockProjectForMutation(tx: DbTransaction, projectId: string) {
-  await tx
-    .select({ id: projects.id })
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .for("update");
+  await lockRows(
+    tx,
+    tx.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)),
+    projects,
+    { strength: "update" },
+  );
 }
 
 async function lockIssueForMutation(tx: DbTransaction, issueId: string) {
-  await tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)).for("update");
+  await lockRows(
+    tx,
+    tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)),
+    issues,
+    { strength: "update" },
+  );
 }
 
 const grantColumns = {
@@ -1841,25 +1971,38 @@ async function freezeDueQuestions(
   evaluateQuestionDeadline: ProjectsDeps["evaluateQuestionDeadline"],
 ): Promise<void> {
   if (evaluateQuestionDeadline === undefined || issueIds.length === 0) return;
-  const ids = [...new Set(issueIds)].toSorted();
-  await tx
-    .select({ id: issues.id })
-    .from(issues)
-    .where(inArray(issues.id, ids))
-    .orderBy(issues.id)
-    .for("update");
+  const ids = sortedLockIds(issueIds);
+  await lockRows(
+    tx,
+    tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, ids)),
+    issues,
+    { strength: "update" },
+  );
   for (const id of ids) await evaluateQuestionDeadline(tx, id);
 }
 
 export interface ProjectsService {
   listProjects(actor: WorkActor | null, workspaceId: string): Promise<Project[]>;
+  listReviewQueue(actor: WorkActor | null, workspaceId: string): Promise<ReviewQueueResponse>;
+  acceptReviewQueue(
+    actor: WorkActor | null,
+    workspaceId: string,
+    input: AcceptReviewQueueRequest,
+  ): Promise<AcceptReviewQueueResponse>;
+  sendBackIssue(
+    actor: WorkActor | null,
+    issueId: string,
+    input: SendBackIssueRequest,
+  ): Promise<Issue>;
   getProject(actor: WorkActor | null, projectId: string): Promise<Project>;
   deleteProject(actor: WorkActor | null, projectId: string): Promise<void>;
   restoreProject(actor: WorkActor | null, projectId: string): Promise<Project>;
+  purgeProject(actor: WorkActor | null, projectId: string): Promise<PurgeResult>;
   listWorkspaceProjectTrash(
     actor: WorkActor | null,
     workspaceId: string,
   ): Promise<TrashedProject[]>;
+  emptyWorkspaceProjectTrash(actor: WorkActor | null, workspaceId: string): Promise<PurgeResult>;
   createProject(
     account: SessionAccount | null,
     workspaceId: string,
@@ -1927,7 +2070,13 @@ export interface ProjectsService {
 
   deleteIssue(actor: WorkActor | null, issueId: string): Promise<void>;
   restoreIssue(actor: WorkActor | null, issueId: string): Promise<Issue>;
+  purgeIssue(actor: WorkActor | null, issueId: string): Promise<PurgeResult>;
   listTrash(actor: WorkActor | null, projectId: string): Promise<Issue[]>;
+  emptyProjectTrash(
+    actor: WorkActor | null,
+    projectId: string,
+    input?: EmptyProjectTrashRequest,
+  ): Promise<PurgeResult>;
   purgeExpiredTrash(): Promise<number>;
   createIssue(
     actor: WorkActor | null,
@@ -1977,10 +2126,15 @@ export interface ProjectsService {
   removeIssueLink(actor: WorkActor | null, issueId: string, linkId: string): Promise<void>;
   listActivity(actor: WorkActor | null, projectId: string): Promise<ProjectActivity[]>;
   listIssueActivity(actor: WorkActor | null, issueId: string): Promise<ProjectActivity[]>;
-  listKnowledge(actor: WorkActor | null, projectId: string): Promise<KnowledgeEntry[]>;
+  listKnowledge(
+    actor: WorkActor | null,
+    projectId: string,
+    filter?: { q?: string | undefined; tags?: readonly string[] | undefined },
+  ): Promise<KnowledgeEntry[]>;
   listKnowledgeTrash(actor: WorkActor | null, projectId: string): Promise<KnowledgeEntry[]>;
   deleteKnowledge(actor: WorkActor | null, entryId: string): Promise<void>;
   restoreKnowledge(actor: WorkActor | null, entryId: string): Promise<KnowledgeEntry>;
+  purgeKnowledge(actor: WorkActor | null, entryId: string): Promise<PurgeResult>;
   /** Resource-project lookup used to fence Dispatch tokens on knowledge routes. */
   knowledgeProjectId(entryId: string): Promise<string | null>;
   getKnowledge(actor: WorkActor | null, entryId: string): Promise<KnowledgeEntry>;
@@ -1998,6 +2152,271 @@ export interface ProjectsService {
     actor: WorkActor | null,
     projectId: string,
   ): Promise<MentionCandidatesResponse>;
+}
+
+type PurgeProjectRow = {
+  id: string;
+  deletedAt: Date | null;
+  deletedByHumanId: string | null;
+  purgedAt: Date | null;
+};
+
+type PurgeIssueRow = {
+  id: string;
+  projectId: string;
+  deletedAt: Date | null;
+  purgedAt: Date | null;
+};
+
+type PurgeKnowledgeRow = {
+  id: string;
+  projectId: string;
+  deletedAt: Date | null;
+  purgedAt: Date | null;
+};
+
+type PurgeTargets = {
+  projects: readonly PurgeProjectRow[];
+  issues: readonly PurgeIssueRow[];
+  knowledge: readonly PurgeKnowledgeRow[];
+};
+
+/**
+ * Shared scrubbing pass for manual Trash purge and the 30-day sweep.
+ * Callers have already locked the selected rows in canonical order
+ * (projects -> issues -> knowledge_entries) with `lockRows`; this helper
+ * locks work_sessions, attachments and stored_objects in the remaining
+ * canonical order and applies the exact same scrubbing to both paths.
+ */
+async function scrubPurgeTargets(
+  tx: DbTransaction,
+  targets: PurgeTargets,
+  attachmentSeams: AttachmentSeams | undefined,
+): Promise<PurgeResult> {
+  const projectIds = targets.projects.map((row) => row.id);
+  const projectIdSet = new Set(projectIds);
+  for (const project of targets.projects) {
+    const state = effectiveTrashState(project.deletedAt !== null, project.purgedAt !== null);
+    if (state !== "trashed") {
+      throw new ProjectsError(state === "purged" ? "project_purged" : "project_not_found");
+    }
+    trashMachine.assertTransition(state, "purged");
+  }
+  for (const issue of targets.issues) {
+    if (projectIdSet.has(issue.projectId)) continue;
+    const state = effectiveTrashState(issue.deletedAt !== null, issue.purgedAt !== null);
+    if (state !== "trashed") {
+      throw new ProjectsError(state === "purged" ? "issue_purged" : "issue_not_found");
+    }
+    trashMachine.assertTransition(state, "purged");
+  }
+  for (const entry of targets.knowledge) {
+    if (projectIdSet.has(entry.projectId)) continue;
+    const state = effectiveTrashState(entry.deletedAt !== null, entry.purgedAt !== null);
+    if (state !== "trashed") {
+      throw new ProjectsError(
+        state === "purged" ? "knowledge_entry_purged" : "knowledge_entry_not_found",
+      );
+    }
+    trashMachine.assertTransition(state, "purged");
+  }
+
+  if (projectIds.length > 0) {
+    await tx
+      .update(issues)
+      .set({
+        deletedAt: sql`coalesce(${issues.deletedAt}, ${projects.deletedAt})`,
+        deletedByHumanId: sql`coalesce(${issues.deletedByHumanId}, ${projects.deletedByHumanId})`,
+      })
+      .from(projects)
+      .where(
+        and(
+          eq(issues.projectId, projects.id),
+          inArray(projects.id, projectIds),
+          isNull(issues.deletedAt),
+        ),
+      );
+    await tx
+      .update(knowledgeEntries)
+      .set({
+        deletedAt: sql`coalesce(${knowledgeEntries.deletedAt}, ${projects.deletedAt})`,
+        deletedByHumanId: sql`coalesce(${knowledgeEntries.deletedByHumanId}, ${projects.deletedByHumanId})`,
+      })
+      .from(projects)
+      .where(
+        and(
+          eq(knowledgeEntries.projectId, projects.id),
+          inArray(projects.id, projectIds),
+          isNull(knowledgeEntries.deletedAt),
+        ),
+      );
+  }
+
+  const issueIdsToScrub = targets.issues.map((row) => row.id);
+  const knowledgeIdsToScrub = targets.knowledge.map((row) => row.id);
+  // Collect every holder across the whole batch before locking any
+  // attachment row: a per-issue purge could lock B from issue 1 then A
+  // from issue 2 (A < B) and AB-BA deadlock against a save. One batch call
+  // locks all candidates in a single ascending id order.
+  const attachmentHolders: {
+    holderType: "issue" | "comment" | "knowledge";
+    holderId: string;
+  }[] = [];
+  if (issueIdsToScrub.length > 0) {
+    // Comments are hard-deleted, so collect their holder ids before the
+    // rows vanish. References from both the issue and its comments have to
+    // be dropped before the zero-reference check.
+    const comments = await tx
+      .select({ id: issueComments.id })
+      .from(issueComments)
+      .where(inArray(issueComments.issueId, issueIdsToScrub));
+    await tx.delete(issueComments).where(inArray(issueComments.issueId, issueIdsToScrub));
+    attachmentHolders.push(
+      ...issueIdsToScrub.map((issueId) => ({
+        holderType: "issue" as const,
+        holderId: issueId,
+      })),
+      ...comments.map((comment) => ({
+        holderType: "comment" as const,
+        holderId: comment.id,
+      })),
+    );
+    await tx.delete(issueLinks).where(inArray(issueLinks.issueId, issueIdsToScrub));
+    await tx.delete(issueLabels).where(inArray(issueLabels.issueId, issueIdsToScrub));
+    await tx
+      .delete(issueDependencies)
+      .where(
+        or(
+          inArray(issueDependencies.issueId, issueIdsToScrub),
+          inArray(issueDependencies.blockedByIssueId, issueIdsToScrub),
+        ),
+      );
+    await tx.delete(questions).where(inArray(questions.issueId, issueIdsToScrub));
+    await tx
+      .update(issues)
+      .set({
+        title: "[deleted]",
+        body: "",
+        needsInput: false,
+        parentIssueId: null,
+        assigneeHumanId: null,
+        purgedAt: sql`coalesce(${issues.purgedAt}, statement_timestamp())`,
+      })
+      .where(inArray(issues.id, issueIdsToScrub));
+  }
+  if (knowledgeIdsToScrub.length > 0) {
+    // Knowledge entries keep their attachment references while in Trash so a
+    // restore stays whole; the references drop here, at purge.
+    attachmentHolders.push(
+      ...knowledgeIdsToScrub.map((entryId) => ({
+        holderType: "knowledge" as const,
+        holderId: entryId,
+      })),
+    );
+    await tx
+      .update(knowledgeEntries)
+      .set({
+        title: "[deleted]",
+        body: "",
+        tags: [],
+        purgedAt: sql`coalesce(${knowledgeEntries.purgedAt}, statement_timestamp())`,
+      })
+      .where(inArray(knowledgeEntries.id, knowledgeIdsToScrub));
+  }
+  let releasedStreamObjectIds: string[] = [];
+  if (projectIds.length > 0) {
+    const projectSessions = await lockRows(
+      tx,
+      tx
+        .select({ id: workSessions.id, streamObjectId: workSessions.streamObjectId })
+        .from(workSessions)
+        .innerJoin(issues, eq(issues.id, workSessions.issueId))
+        .where(and(inArray(issues.projectId, projectIds), isNotNull(workSessions.streamObjectId))),
+      workSessions,
+      { strength: "update" },
+    );
+    const sessionIds = projectSessions.map((session) => session.id);
+    const streamObjectIds = [
+      ...new Set(projectSessions.flatMap((session) => session.streamObjectId ?? [])),
+    ];
+    if (sessionIds.length > 0) {
+      await tx
+        .update(workSessions)
+        .set({ streamObjectId: null, updatedAt: sql`statement_timestamp()` })
+        .where(inArray(workSessions.id, sessionIds));
+    }
+    if (streamObjectIds.length > 0) {
+      const stillReferenced = await tx
+        .selectDistinct({ id: workSessions.streamObjectId })
+        .from(workSessions)
+        .where(inArray(workSessions.streamObjectId, streamObjectIds));
+      const retainedIds = new Set(
+        stillReferenced.flatMap((row) => (row.id === null ? [] : [row.id])),
+      );
+      releasedStreamObjectIds = streamObjectIds.filter((id) => !retainedIds.has(id));
+    }
+  }
+
+  // Sessions are locked and detached before the attachment seam takes its
+  // one ascending-id lock pass. Only after both families are complete do
+  // we lock and mark their released stored_objects together.
+  const releasedAttachmentObjectIds =
+    attachmentSeams === undefined
+      ? []
+      : await attachmentSeams.purgeForTrash(tx, attachmentHolders, projectIds);
+  const releasedObjectIds = [
+    ...new Set([...releasedStreamObjectIds, ...releasedAttachmentObjectIds]),
+  ].toSorted();
+  if (releasedObjectIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: storedObjects.id })
+        .from(storedObjects)
+        .where(inArray(storedObjects.id, releasedObjectIds)),
+      storedObjects,
+      { strength: "update" },
+    );
+    await tx
+      .update(storedObjects)
+      .set({ status: "deleted", deletedAt: sql`statement_timestamp()` })
+      .where(and(inArray(storedObjects.id, releasedObjectIds), eq(storedObjects.status, "active")));
+  }
+
+  if (projectIds.length > 0) {
+    await tx.delete(projectAccessGrants).where(inArray(projectAccessGrants.projectId, projectIds));
+    await tx
+      .delete(workspaceInvitationGrants)
+      .where(inArray(workspaceInvitationGrants.projectId, projectIds));
+    await tx.delete(agentApiKeyProjects).where(inArray(agentApiKeyProjects.projectId, projectIds));
+    await tx.delete(projectLabels).where(inArray(projectLabels.projectId, projectIds));
+    await tx
+      .delete(projectTransferAuthorizations)
+      .where(inArray(projectTransferAuthorizations.projectId, projectIds));
+    await tx.delete(webhookProjects).where(inArray(webhookProjects.projectId, projectIds));
+    await tx.delete(runners).where(inArray(runners.projectId, projectIds));
+    await tx.delete(notifications).where(inArray(notifications.projectId, projectIds));
+    await tx
+      .update(projects)
+      .set({
+        name: "[deleted]",
+        description: "",
+        purgedAt: sql`statement_timestamp()`,
+      })
+      .where(inArray(projects.id, projectIds));
+  }
+
+  if (issueIdsToScrub.length > 0) {
+    await tx
+      .update(issues)
+      .set({ parentIssueId: null })
+      .where(inArray(issues.parentIssueId, issueIdsToScrub));
+  }
+  return {
+    purgedProjects: projectIds.length,
+    purgedIssues: targets.issues.filter((row) => row.purgedAt === null).length,
+    purgedKnowledge: targets.knowledge.filter((row) => row.purgedAt === null).length,
+  };
 }
 
 export function createProjectsService({
@@ -2085,6 +2504,7 @@ export function createProjectsService({
     actor: WorkActor,
     projectId: string,
     scope: "active" | "trash" = "active",
+    filter: { q?: string | undefined; tags?: readonly string[] | undefined } = {},
   ): Promise<KnowledgeEntry[]> {
     return db.transaction(
       async (tx) => {
@@ -2094,6 +2514,9 @@ export function createProjectsService({
           actor,
           scope === "trash" ? ProjectAccessLevel.enum.manage : ProjectAccessLevel.enum.read,
         );
+        const searchQuery = scope === "active" ? filter.q?.trim() : undefined;
+        const hasSearch = searchQuery !== undefined && searchQuery.length > 0;
+        const requestedTags = scope === "active" ? [...new Set(filter.tags ?? [])] : [];
         const rows = await tx
           .select(knowledgeColumns)
           .from(knowledgeEntries)
@@ -2115,9 +2538,30 @@ export function createProjectsService({
                   isNull(knowledgeEntries.purgedAt),
                   gt(knowledgeEntries.deletedAt, THIRTY_DAYS_AGO),
                 )
-              : and(eq(knowledgeEntries.projectId, projectId), isNull(knowledgeEntries.deletedAt)),
+              : and(
+                  eq(knowledgeEntries.projectId, projectId),
+                  isNull(knowledgeEntries.deletedAt),
+                  ...(hasSearch
+                    ? [
+                        sql`${knowledgeEntries.searchVector} @@ websearch_to_tsquery('english', ${searchQuery})`,
+                      ]
+                    : []),
+                  ...(requestedTags.length === 0
+                    ? []
+                    : [arrayContains(knowledgeEntries.tags, requestedTags)]),
+                ),
           )
-          .orderBy(knowledgeEntries.createdAt, knowledgeEntries.id);
+          .orderBy(
+            ...(hasSearch
+              ? [
+                  desc(
+                    sql`ts_rank(${knowledgeEntries.searchVector}, websearch_to_tsquery('english', ${searchQuery}))`,
+                  ),
+                  asc(knowledgeEntries.createdAt),
+                  asc(knowledgeEntries.id),
+                ]
+              : [asc(knowledgeEntries.createdAt), asc(knowledgeEntries.id)]),
+          );
         const grouped =
           attachmentSeams === undefined || rows.length === 0
             ? null
@@ -2135,6 +2579,283 @@ export function createProjectsService({
     );
   }
   return {
+    async listReviewQueue(actorArg, workspaceId) {
+      const actor = requireReviewHuman(actorArg);
+      const humanId = actor.account.humanId;
+      return db.transaction(
+        async (tx) => {
+          await readWorkspaceFacts(tx, workspaceId, humanId);
+          const projectRows = await tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(and(eq(projects.workspaceId, workspaceId), isNull(projects.deletedAt)));
+          const projectIds = projectRows.map((row) => row.id);
+          if (projectIds.length === 0) return emptyReviewQueue();
+          const ceiling = await projectAccessCeilingInTransaction(
+            tx,
+            workspaceId,
+            humanId,
+            projectIds,
+          );
+          const readable = projectIds.filter((projectId) => {
+            const level = ceiling.get(projectId) ?? null;
+            return level !== null && projectAccessAtLeast(level, ProjectAccessLevel.enum.read);
+          });
+          if (readable.length === 0) return emptyReviewQueue();
+
+          const rows = await tx
+            .select({
+              id: issues.id,
+              number: issues.number,
+              title: issues.title,
+              projectId: projects.id,
+              projectKey: projects.key,
+              projectName: projects.name,
+              priority: issues.priority,
+              needsInput: issues.needsInput,
+              updatedAt: issues.updatedAt,
+              assigneeHumanId: issues.assigneeHumanId,
+              assigneeHumanEmail: assigneeHuman.email,
+              assigneeHumanAvatarObjectId: assigneeHuman.avatarObjectId,
+              assigneeHumanDeactivatedAt: assigneeHuman.deactivatedAt,
+            })
+            .from(issues)
+            .innerJoin(projects, eq(projects.id, issues.projectId))
+            .leftJoin(assigneeHuman, eq(assigneeHuman.id, issues.assigneeHumanId))
+            .where(
+              and(
+                inArray(issues.projectId, readable),
+                eq(projects.workspaceId, workspaceId),
+                isNull(projects.deletedAt),
+                isNull(issues.deletedAt),
+                eq(issues.status, IssueStatus.enum.review),
+              ),
+            )
+            .orderBy(asc(issues.updatedAt), asc(issues.id));
+          const issueIds = rows.map((row) => row.id);
+          const labels = await loadLabelsForIssues(tx, issueIds);
+          const handoffActors = new Map<string, Actor>();
+          if (issueIds.length > 0) {
+            const activityRows = await tx
+              .select(activityColumns)
+              .from(projectActivity)
+              .leftJoin(activityActor, eq(activityActor.id, projectActivity.actorHumanId))
+              .leftJoin(activityAgentActor, eq(activityAgentActor.id, projectActivity.actorAgentId))
+              .leftJoin(
+                activityAgentActorOwner,
+                eq(activityAgentActorOwner.id, activityAgentActor.humanId),
+              )
+              .where(
+                and(
+                  inArray(projectActivity.issueId, issueIds),
+                  eq(projectActivity.type, "issue_review_handoff"),
+                ),
+              )
+              .orderBy(desc(projectActivity.createdAt), desc(projectActivity.id));
+            for (const row of activityRows) {
+              if (row.issueId === null || handoffActors.has(row.issueId)) continue;
+              handoffActors.set(
+                row.issueId,
+                actorFromRow(
+                  row.actorHumanId,
+                  row.actorEmail,
+                  row.actorAgentId,
+                  row.actorAgentName,
+                  row.actorDeactivatedAt,
+                  row.actorAvatarObjectId,
+                  null,
+                  row.actorAgentOwnerEmail ?? null,
+                  row.actorAgentDeletedAt ?? null,
+                ),
+              );
+            }
+          }
+
+          const waitingOnYou: ReviewQueueItem[] = [];
+          const everyoneElse: ReviewQueueItem[] = [];
+          for (const row of rows) {
+            const item: ReviewQueueItem = {
+              id: row.id,
+              identifier: `${row.projectKey}-${row.number}`,
+              title: row.title,
+              projectId: row.projectId,
+              projectKey: row.projectKey,
+              projectName: row.projectName,
+              priority: IssuePriority.parse(row.priority),
+              labels: labels.get(row.id) ?? [],
+              assignee: assigneeFromRow(row),
+              needsInput: row.needsInput,
+              updatedAt: row.updatedAt.toISOString(),
+              actor: handoffActors.get(row.id) ?? null,
+            };
+            if (row.assigneeHumanId === humanId) waitingOnYou.push(item);
+            else everyoneElse.push(item);
+          }
+          return {
+            waitingOnYou,
+            everyoneElse,
+            waitingOnYouCount: waitingOnYou.length,
+            everyoneElseCount: everyoneElse.length,
+            totalCount: waitingOnYou.length + everyoneElse.length,
+          };
+        },
+        { accessMode: "read only" },
+      );
+    },
+
+    async acceptReviewQueue(actorArg, workspaceId, input) {
+      const actor = requireReviewHuman(actorArg);
+      const humanId = actor.account.humanId;
+      const ids = sortedLockIds(input.issueIds);
+      return db.transaction(async (tx) => {
+        const locked = await lockRows(
+          tx,
+          tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, ids)),
+          issues,
+          { strength: "update" },
+        );
+        const lockedIds = new Set(locked.map((row) => row.id));
+        const validated: Awaited<ReturnType<typeof requireIssue>>[] = [];
+        for (const issueId of ids) {
+          if (!lockedIds.has(issueId)) throw new ProjectsError("issue_not_found");
+          // Resolve Read access first so a foreign-workspace id is always
+          // non-enumerating 404, even when the caller can read it there.
+          const issue = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.read);
+          if (issue.workspaceId !== workspaceId) throw new ProjectsError("issue_not_found");
+          if (!projectAccessAtLeast(issue.accessLevel, ProjectAccessLevel.enum.contribute)) {
+            throw new ProjectsError("insufficient_project_access");
+          }
+          if (issue.status !== IssueStatus.enum.review) {
+            throw new ProjectsError("issue_not_in_review");
+          }
+          if (issue.needsInput) throw new ProjectsError("issue_needs_input");
+          validated.push(issue);
+        }
+        if (validated.length === 0) return { acceptedIds: [], acceptedCount: 0 };
+        const acceptedIds = validated.map((issue) => issue.id);
+        const closeAction = closedAtAction(IssueStatus.enum.done, false);
+        if (closeAction !== "set_now") throw new Error("done must set closed_at");
+        await tx
+          .update(issues)
+          .set({
+            status: IssueStatus.enum.done,
+            closedAt: sql`statement_timestamp()`,
+            updatedByHumanId: humanId,
+            updatedByAgentId: null,
+            updatedAt: sql`statement_timestamp()`,
+          })
+          .where(inArray(issues.id, acceptedIds));
+        for (const issue of validated) {
+          await recordActivity(tx, {
+            projectId: issue.projectId,
+            type: "issue_closed",
+            actor,
+            issueId: issue.id,
+            summary: issue.title,
+            detail: {
+              kind: "issue_closed",
+              from: IssueStatus.enum.review,
+              to: IssueStatus.enum.done,
+            },
+          });
+        }
+        return { acceptedIds, acceptedCount: acceptedIds.length };
+      });
+    },
+
+    async sendBackIssue(actorArg, issueId, input) {
+      const actor = requireReviewHuman(actorArg);
+      const humanId = actor.account.humanId;
+      return db.transaction(async (tx) => {
+        await lockIssueForMutation(tx, issueId);
+        const issue = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
+        if (issue.status !== IssueStatus.enum.review) {
+          throw new ProjectsError("issue_not_in_review");
+        }
+        const body = input.body;
+        const commentId = randomUUID();
+        const [created] = await tx
+          .insert(issueComments)
+          .values({
+            id: commentId,
+            issueId,
+            body,
+            createdByHumanId: humanId,
+            createdByAgentId: null,
+            createdAt: sql`statement_timestamp()`,
+          })
+          .returning({
+            id: issueComments.id,
+            issueId: issueComments.issueId,
+            body: issueComments.body,
+            createdAt: issueComments.createdAt,
+          });
+        if (created === undefined) throw new Error("the comment was not created");
+        const closeAction = closedAtAction(
+          IssueStatus.enum.todo,
+          isTerminalIssueStatus(issue.status),
+        );
+        const closedAt =
+          closeAction === "set_now"
+            ? sql`statement_timestamp()`
+            : closeAction === "keep"
+              ? issue.closedAt
+              : null;
+        await tx
+          .update(issues)
+          .set({
+            status: IssueStatus.enum.todo,
+            closedAt,
+            updatedByHumanId: humanId,
+            updatedByAgentId: null,
+            updatedAt: sql`statement_timestamp()`,
+          })
+          .where(eq(issues.id, issueId));
+        await recordActivity(tx, {
+          projectId: issue.projectId,
+          type: "issue_commented",
+          actor,
+          issueId,
+          summary: issue.title,
+          mentionHandles: extractMentionHandles(body),
+        });
+        const editActivityId = await recordActivity(tx, {
+          projectId: issue.projectId,
+          type: "issue_edited",
+          actor,
+          issueId,
+          summary: issue.title,
+          detail: {
+            kind: "issue_edited",
+            changes: [{ kind: "status", from: IssueStatus.enum.review, to: IssueStatus.enum.todo }],
+          },
+        });
+        if (issue.assigneeHumanId !== null && issue.assigneeHumanId !== humanId) {
+          await notifyActivity(tx, {
+            activityId: editActivityId,
+            projectId: issue.projectId,
+            issueId,
+            kind: "handoff",
+            summary: "Work sent back for changes",
+            actorHumanId: humanId,
+            actorAgentId: null,
+          });
+        }
+        await syncBody(tx, {
+          holderType: "comment",
+          holderId: commentId,
+          projectId: issue.projectId,
+          body,
+        });
+        const updated = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
+        return toIssue(
+          updated,
+          await loadIssueLabels(tx, issueId),
+          await loadBlockedByIds(tx, issueId),
+        );
+      });
+    },
+
     async listProjects(actorArg, workspaceId) {
       const actor = requireActor(actorArg);
 
@@ -2184,11 +2905,18 @@ export function createProjectsService({
             )
             .orderBy(projects.createdAt, projects.id);
 
-          return rows.flatMap((row) => {
+          const visible = rows.flatMap((row) => {
             const facts = { ...row, projectId: row.id, workspaceId: row.workspaceId };
             const accessLevel = actorAccessLevel(facts, actor);
-            return accessLevel === null ? [] : [toProject({ ...row, accessLevel })];
+            return accessLevel === null ? [] : [{ ...row, accessLevel }];
           });
+          const counts = await loadProjectSummaryCounts(
+            tx,
+            visible.map((row) => row.id),
+          );
+          return visible.map((row) =>
+            toProject(row, counts.get(row.id) ?? zeroProjectSummaryCounts),
+          );
         },
         { accessMode: "read only" },
       );
@@ -2197,8 +2925,11 @@ export function createProjectsService({
     async getProject(actorArg, projectId) {
       const actor = requireActor(actorArg);
       return db.transaction(
-        async (tx) =>
-          toProject(await requireProject(tx, projectId, actor, ProjectAccessLevel.enum.read)),
+        async (tx) => {
+          const project = await requireProject(tx, projectId, actor, ProjectAccessLevel.enum.read);
+          const counts = await loadProjectSummaryCounts(tx, [projectId]);
+          return toProject(project, counts.get(projectId) ?? zeroProjectSummaryCounts);
+        },
         { accessMode: "read only" },
       );
     },
@@ -2206,21 +2937,25 @@ export function createProjectsService({
     async deleteProject(actorArg, projectId) {
       const actor = requireProjectHuman(actorArg);
       await db.transaction(async (tx) => {
-        // Lock workspace ownership writes BEFORE project_transfer_authorizations
-        // and projects, matching transfers.accept to prevent AB-BA deadlocks.
+        // Lock workspace ownership writes first, then the project before its
+        // transfer authorizations to match the global projects ->
+        // project_transfer_authorizations order used by purgeExpiredTrash.
         await lockWorkspaceOwnershipWrites(tx);
-        await tx
-          .select({ id: projectTransferAuthorizations.id })
-          .from(projectTransferAuthorizations)
-          .where(
-            and(
-              eq(projectTransferAuthorizations.projectId, projectId),
-              eq(projectTransferAuthorizations.status, "pending"),
-            ),
-          )
-          .orderBy(projectTransferAuthorizations.id)
-          .for("update");
         await lockProjectForMutation(tx, projectId);
+        await lockRows(
+          tx,
+          tx
+            .select({ id: projectTransferAuthorizations.id })
+            .from(projectTransferAuthorizations)
+            .where(
+              and(
+                eq(projectTransferAuthorizations.projectId, projectId),
+                eq(projectTransferAuthorizations.status, "pending"),
+              ),
+            ),
+          projectTransferAuthorizations,
+          { strength: "update" },
+        );
         const [project] = await tx
           .select({
             id: projects.id,
@@ -2362,6 +3097,143 @@ export function createProjectsService({
         });
         return toProject(
           await requireProject(tx, projectId, actor, ProjectAccessLevel.enum.manage),
+          (await loadProjectSummaryCounts(tx, [projectId])).get(projectId) ??
+            zeroProjectSummaryCounts,
+        );
+      });
+    },
+
+    async purgeProject(actorArg, projectId) {
+      const actor = requireProjectHuman(actorArg);
+      return db.transaction(async (tx) => {
+        await lockWorkspaceOwnershipWrites(tx);
+        const [project] = await lockRows(
+          tx,
+          tx
+            .select({
+              id: projects.id,
+              workspaceId: projects.workspaceId,
+              deletedAt: projects.deletedAt,
+              deletedByHumanId: projects.deletedByHumanId,
+              purgedAt: projects.purgedAt,
+            })
+            .from(projects)
+            .where(eq(projects.id, projectId))
+            .limit(1),
+          projects,
+          { strength: "update" },
+        );
+        if (project === undefined) throw new ProjectsError("project_not_found");
+        const workspace = await readProjectWorkspaceFacts(
+          tx,
+          project.workspaceId,
+          actor.account.humanId,
+        );
+        if (!workspace.isOwner) throw new ProjectsError("workspace_owner_required");
+        if (project.purgedAt !== null) throw new ProjectsError("project_purged");
+        if (project.deletedAt === null) throw new ProjectsError("project_not_found");
+        trashMachine.assertTransition(
+          effectiveTrashState(project.deletedAt !== null, project.purgedAt !== null),
+          "purged",
+        );
+        const projectIssues = await lockRows(
+          tx,
+          tx
+            .select({
+              id: issues.id,
+              projectId: issues.projectId,
+              deletedAt: issues.deletedAt,
+              purgedAt: issues.purgedAt,
+            })
+            .from(issues)
+            .where(eq(issues.projectId, projectId)),
+          issues,
+          { strength: "update" },
+        );
+        const projectKnowledge = await lockRows(
+          tx,
+          tx
+            .select({
+              id: knowledgeEntries.id,
+              projectId: knowledgeEntries.projectId,
+              deletedAt: knowledgeEntries.deletedAt,
+              purgedAt: knowledgeEntries.purgedAt,
+            })
+            .from(knowledgeEntries)
+            .where(eq(knowledgeEntries.projectId, projectId)),
+          knowledgeEntries,
+          { strength: "update" },
+        );
+        return scrubPurgeTargets(
+          tx,
+          { projects: [project], issues: projectIssues, knowledge: projectKnowledge },
+          attachmentSeams,
+        );
+      });
+    },
+
+    async emptyWorkspaceProjectTrash(actorArg, workspaceId) {
+      const actor = requireProjectHuman(actorArg);
+      return db.transaction(async (tx) => {
+        await lockWorkspaceOwnershipWrites(tx);
+        const workspace = await readWorkspaceFacts(tx, workspaceId, actor.account.humanId);
+        if (!workspace.isOwner) throw new ProjectsError("workspace_owner_required");
+        const trashedProjects = await lockRows(
+          tx,
+          tx
+            .select({
+              id: projects.id,
+              deletedAt: projects.deletedAt,
+              deletedByHumanId: projects.deletedByHumanId,
+              purgedAt: projects.purgedAt,
+            })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.workspaceId, workspaceId),
+                isNotNull(projects.deletedAt),
+                isNull(projects.purgedAt),
+              ),
+            ),
+          projects,
+          { strength: "update" },
+        );
+        const projectIds = trashedProjects.map((row) => row.id);
+        if (projectIds.length === 0) {
+          return { purgedProjects: 0, purgedIssues: 0, purgedKnowledge: 0 };
+        }
+        const projectIssues = await lockRows(
+          tx,
+          tx
+            .select({
+              id: issues.id,
+              projectId: issues.projectId,
+              deletedAt: issues.deletedAt,
+              purgedAt: issues.purgedAt,
+            })
+            .from(issues)
+            .where(inArray(issues.projectId, projectIds)),
+          issues,
+          { strength: "update" },
+        );
+        const projectKnowledge = await lockRows(
+          tx,
+          tx
+            .select({
+              id: knowledgeEntries.id,
+              projectId: knowledgeEntries.projectId,
+              deletedAt: knowledgeEntries.deletedAt,
+              purgedAt: knowledgeEntries.purgedAt,
+            })
+            .from(knowledgeEntries)
+            .where(inArray(knowledgeEntries.projectId, projectIds)),
+          knowledgeEntries,
+          { strength: "update" },
+        );
+        return scrubPurgeTargets(
+          tx,
+          { projects: trashedProjects, issues: projectIssues, knowledge: projectKnowledge },
+          attachmentSeams,
         );
       });
     },
@@ -2391,12 +3263,19 @@ export function createProjectsService({
               ),
             )
             .orderBy(projects.deletedAt, projects.id);
+          const counts = await loadProjectSummaryCounts(
+            tx,
+            rows.map((row) => row.id),
+          );
           return rows.map((row) => {
             if (row.deletedAt === null || row.deletedByHumanId === null) {
               throw new Error("project trash row violated its deletion constraints");
             }
             return Object.assign(
-              toProject({ ...row, accessLevel: ProjectAccessLevel.enum.manage }),
+              toProject(
+                { ...row, accessLevel: ProjectAccessLevel.enum.manage },
+                counts.get(row.id) ?? zeroProjectSummaryCounts,
+              ),
               {
                 deletedAt: row.deletedAt.toISOString(),
                 deletedByHumanId: row.deletedByHumanId,
@@ -2503,6 +3382,7 @@ export function createProjectsService({
           workspaceKind: workspace.kind,
           accessLevel: ProjectAccessLevel.enum.manage,
           fallbackPolicy: FallbackPolicy.enum.require_human,
+          ...zeroProjectSummaryCounts,
         };
       });
     },
@@ -2525,7 +3405,10 @@ export function createProjectsService({
         const nextDescription = input.description ?? current.description;
         const nameChanged = input.name !== current.name;
         const descriptionChanged = nextDescription !== current.description;
-        if (!nameChanged && !descriptionChanged) return toProject(current);
+        if (!nameChanged && !descriptionChanged) {
+          const counts = await loadProjectSummaryCounts(tx, [projectId]);
+          return toProject(current, counts.get(projectId) ?? zeroProjectSummaryCounts);
+        }
         const [updated] = await tx
           .update(projects)
           .set({ name: input.name, description: nextDescription })
@@ -2544,7 +3427,11 @@ export function createProjectsService({
             summary: updated.name,
           });
         }
-        return toProject({ ...current, name: updated.name, description: updated.description });
+        return toProject(
+          { ...current, name: updated.name, description: updated.description },
+          (await loadProjectSummaryCounts(tx, [projectId])).get(projectId) ??
+            zeroProjectSummaryCounts,
+        );
       });
     },
 
@@ -2578,7 +3465,10 @@ export function createProjectsService({
           due.map((row) => row.issueId),
           evaluateQuestionDeadline,
         );
-        if (current.fallbackPolicy === input.fallbackPolicy) return toProject(current);
+        const counts = await loadProjectSummaryCounts(tx, [projectId]);
+        if (current.fallbackPolicy === input.fallbackPolicy) {
+          return toProject(current, counts.get(projectId) ?? zeroProjectSummaryCounts);
+        }
         const [updated] = await tx
           .update(projects)
           .set({ fallbackPolicy: input.fallbackPolicy })
@@ -2609,7 +3499,10 @@ export function createProjectsService({
           actor: workActor,
           summary: `Fallback policy changed to ${updated.fallbackPolicy}`,
         });
-        return toProject({ ...current, fallbackPolicy: updated.fallbackPolicy });
+        return toProject(
+          { ...current, fallbackPolicy: updated.fallbackPolicy },
+          counts.get(projectId) ?? zeroProjectSummaryCounts,
+        );
       });
     },
 
@@ -3015,12 +3908,12 @@ export function createProjectsService({
       if (actor.kind !== "human") throw new ProjectsError("agents_cannot_delete_issues");
       return db.transaction(async (tx) => {
         await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
-        await tx
-          .select({ id: issues.id })
-          .from(issues)
-          .where(eq(issues.id, issueId))
-          .limit(1)
-          .for("update");
+        await lockRows(
+          tx,
+          tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)).limit(1),
+          issues,
+          { strength: "update" },
+        );
 
         if (await issueSessionGate(tx, issueId)) {
           throw new ProjectsError("issue_active_session_exists");
@@ -3054,12 +3947,12 @@ export function createProjectsService({
       if (actor.kind !== "human") throw new ProjectsError("insufficient_project_access");
       return db.transaction(async (tx) => {
         await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.manage, true);
-        await tx
-          .select({ id: issues.id })
-          .from(issues)
-          .where(eq(issues.id, issueId))
-          .limit(1)
-          .for("update");
+        await lockRows(
+          tx,
+          tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)).limit(1),
+          issues,
+          { strength: "update" },
+        );
         const current = await requireIssue(
           tx,
           issueId,
@@ -3114,275 +4007,187 @@ export function createProjectsService({
       return readIssues(actor, projectId, "trash");
     },
 
+    async purgeIssue(actorArg, issueId) {
+      const actor = requireActor(actorArg);
+
+      if (actor.kind !== "human") throw new ProjectsError("insufficient_project_access");
+      return db.transaction(async (tx) => {
+        await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.manage, true);
+        await lockRows(
+          tx,
+          tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)).limit(1),
+          issues,
+          { strength: "update" },
+        );
+        const current = await requireIssue(
+          tx,
+          issueId,
+          actor,
+          ProjectAccessLevel.enum.manage,
+          true,
+        );
+        if (current.purgedAt !== null) throw new ProjectsError("issue_purged");
+        if (current.deletedAt === null) throw new ProjectsError("issue_not_found");
+        trashMachine.assertTransition(
+          effectiveTrashState(current.deletedAt !== null, current.purgedAt !== null),
+          "purged",
+        );
+        return scrubPurgeTargets(
+          tx,
+          {
+            projects: [],
+            issues: [
+              {
+                id: current.id,
+                projectId: current.projectId,
+                deletedAt: current.deletedAt,
+                purgedAt: current.purgedAt,
+              },
+            ],
+            knowledge: [],
+          },
+          attachmentSeams,
+        );
+      });
+    },
+
+    async emptyProjectTrash(actorArg, projectId, input) {
+      const actor = requireActor(actorArg);
+
+      if (actor.kind !== "human") throw new ProjectsError("insufficient_project_access");
+      const scope = input?.scope ?? "all";
+      return db.transaction(async (tx) => {
+        await lockProjectForMutation(tx, projectId);
+        await requireProject(tx, projectId, actor, ProjectAccessLevel.enum.manage);
+        const lockedIssues =
+          scope === "knowledge"
+            ? []
+            : await lockRows(
+                tx,
+                tx
+                  .select({
+                    id: issues.id,
+                    projectId: issues.projectId,
+                    deletedAt: issues.deletedAt,
+                    purgedAt: issues.purgedAt,
+                  })
+                  .from(issues)
+                  .where(
+                    and(
+                      eq(issues.projectId, projectId),
+                      isNotNull(issues.deletedAt),
+                      isNull(issues.purgedAt),
+                    ),
+                  ),
+                issues,
+                { strength: "update" },
+              );
+        const lockedKnowledge =
+          scope === "issues"
+            ? []
+            : await lockRows(
+                tx,
+                tx
+                  .select({
+                    id: knowledgeEntries.id,
+                    projectId: knowledgeEntries.projectId,
+                    deletedAt: knowledgeEntries.deletedAt,
+                    purgedAt: knowledgeEntries.purgedAt,
+                  })
+                  .from(knowledgeEntries)
+                  .where(
+                    and(
+                      eq(knowledgeEntries.projectId, projectId),
+                      isNotNull(knowledgeEntries.deletedAt),
+                      isNull(knowledgeEntries.purgedAt),
+                    ),
+                  ),
+                knowledgeEntries,
+                { strength: "update" },
+              );
+        return scrubPurgeTargets(
+          tx,
+          { projects: [], issues: lockedIssues, knowledge: lockedKnowledge },
+          attachmentSeams,
+        );
+      });
+    },
+
     async purgeExpiredTrash() {
       return db.transaction(async (tx) => {
-        const expiredProjects = await tx
-          .select({
-            id: projects.id,
-            deletedAt: projects.deletedAt,
-            deletedByHumanId: projects.deletedByHumanId,
-          })
-          .from(projects)
-          .where(
-            and(
-              isNotNull(projects.deletedAt),
-              isNull(projects.purgedAt),
-              sql`${projects.deletedAt} <= ${THIRTY_DAYS_AGO}`,
+        const expiredProjects = await lockRows(
+          tx,
+          tx
+            .select({
+              id: projects.id,
+              deletedAt: projects.deletedAt,
+              deletedByHumanId: projects.deletedByHumanId,
+              purgedAt: projects.purgedAt,
+            })
+            .from(projects)
+            .where(
+              and(
+                isNotNull(projects.deletedAt),
+                isNull(projects.purgedAt),
+                sql`${projects.deletedAt} <= ${THIRTY_DAYS_AGO}`,
+              ),
             ),
-          )
-          .orderBy(projects.id)
-          .for("update", { skipLocked: true });
+          projects,
+          { strength: "update", skipLocked: true },
+        );
         const expiredProjectIds = expiredProjects.map((row) => row.id);
         const expiredIssueClause = and(
           isNotNull(issues.deletedAt),
           isNull(issues.purgedAt),
           sql`${issues.deletedAt} <= ${THIRTY_DAYS_AGO}`,
         );
-        const lockedIssues = await tx
-          .select({ id: issues.id, projectId: issues.projectId, purgedAt: issues.purgedAt })
-          .from(issues)
-          .where(
-            expiredProjectIds.length > 0
-              ? or(inArray(issues.projectId, expiredProjectIds), expiredIssueClause)
-              : expiredIssueClause,
-          )
-          .orderBy(issues.id)
-          .for("update", { skipLocked: true });
+        const lockedIssues = await lockRows(
+          tx,
+          tx
+            .select({
+              id: issues.id,
+              projectId: issues.projectId,
+              deletedAt: issues.deletedAt,
+              purgedAt: issues.purgedAt,
+            })
+            .from(issues)
+            .where(
+              expiredProjectIds.length > 0
+                ? or(inArray(issues.projectId, expiredProjectIds), expiredIssueClause)
+                : expiredIssueClause,
+            ),
+          issues,
+          { strength: "update", skipLocked: true },
+        );
         const expiredKnowledgeClause = and(
           isNotNull(knowledgeEntries.deletedAt),
           isNull(knowledgeEntries.purgedAt),
           sql`${knowledgeEntries.deletedAt} <= ${THIRTY_DAYS_AGO}`,
         );
-        const lockedKnowledge = await tx
-          .select({
-            id: knowledgeEntries.id,
-            projectId: knowledgeEntries.projectId,
-            purgedAt: knowledgeEntries.purgedAt,
-          })
-          .from(knowledgeEntries)
-          .where(
-            expiredProjectIds.length > 0
-              ? or(inArray(knowledgeEntries.projectId, expiredProjectIds), expiredKnowledgeClause)
-              : expiredKnowledgeClause,
-          )
-          .orderBy(knowledgeEntries.id)
-          .for("update", { skipLocked: true });
-
-        if (expiredProjectIds.length > 0) {
-          await tx
-            .update(issues)
-            .set({
-              deletedAt: sql`coalesce(${issues.deletedAt}, ${projects.deletedAt})`,
-              deletedByHumanId: sql`coalesce(${issues.deletedByHumanId}, ${projects.deletedByHumanId})`,
+        const lockedKnowledge = await lockRows(
+          tx,
+          tx
+            .select({
+              id: knowledgeEntries.id,
+              projectId: knowledgeEntries.projectId,
+              deletedAt: knowledgeEntries.deletedAt,
+              purgedAt: knowledgeEntries.purgedAt,
             })
-            .from(projects)
+            .from(knowledgeEntries)
             .where(
-              and(
-                eq(issues.projectId, projects.id),
-                inArray(projects.id, expiredProjectIds),
-                isNull(issues.deletedAt),
-              ),
-            );
-          await tx
-            .update(knowledgeEntries)
-            .set({
-              deletedAt: sql`coalesce(${knowledgeEntries.deletedAt}, ${projects.deletedAt})`,
-              deletedByHumanId: sql`coalesce(${knowledgeEntries.deletedByHumanId}, ${projects.deletedByHumanId})`,
-            })
-            .from(projects)
-            .where(
-              and(
-                eq(knowledgeEntries.projectId, projects.id),
-                inArray(projects.id, expiredProjectIds),
-                isNull(knowledgeEntries.deletedAt),
-              ),
-            );
-        }
-
-        const expiredProjectIdSet = new Set(expiredProjectIds);
-        const projectIssueRows = lockedIssues.filter((row) =>
-          expiredProjectIdSet.has(row.projectId),
+              expiredProjectIds.length > 0
+                ? or(inArray(knowledgeEntries.projectId, expiredProjectIds), expiredKnowledgeClause)
+                : expiredKnowledgeClause,
+            ),
+          knowledgeEntries,
+          { strength: "update", skipLocked: true },
         );
-        const expired = lockedIssues.filter((row) => !expiredProjectIdSet.has(row.projectId));
-        const projectKnowledgeRows = lockedKnowledge.filter((row) =>
-          expiredProjectIdSet.has(row.projectId),
+        const counts = await scrubPurgeTargets(
+          tx,
+          { projects: expiredProjects, issues: lockedIssues, knowledge: lockedKnowledge },
+          attachmentSeams,
         );
-        const expiredKnowledge = lockedKnowledge.filter(
-          (row) => !expiredProjectIdSet.has(row.projectId),
-        );
-        const issueIdsToScrub = lockedIssues.map((row) => row.id);
-        const knowledgeIdsToScrub = lockedKnowledge.map((row) => row.id);
-        // Collect every holder across the whole batch before locking any
-        // attachment row: a per-issue purge could lock B from issue 1 then A
-        // from issue 2 (A < B) and AB-BA deadlock against a save. One batch call
-        // locks all candidates in a single ascending id order.
-        const attachmentHolders: {
-          holderType: "issue" | "comment" | "knowledge";
-          holderId: string;
-        }[] = [];
-        if (issueIdsToScrub.length > 0) {
-          // Comments are hard-deleted, so collect their holder ids before the
-          // rows vanish. References from both the issue and its comments have to
-          // be dropped before the zero-reference check.
-          const comments = await tx
-            .select({ id: issueComments.id })
-            .from(issueComments)
-            .where(inArray(issueComments.issueId, issueIdsToScrub));
-          await tx.delete(issueComments).where(inArray(issueComments.issueId, issueIdsToScrub));
-          attachmentHolders.push(
-            ...issueIdsToScrub.map((issueId) => ({
-              holderType: "issue" as const,
-              holderId: issueId,
-            })),
-            ...comments.map((comment) => ({
-              holderType: "comment" as const,
-              holderId: comment.id,
-            })),
-          );
-          await tx.delete(issueLinks).where(inArray(issueLinks.issueId, issueIdsToScrub));
-          await tx.delete(issueLabels).where(inArray(issueLabels.issueId, issueIdsToScrub));
-          await tx
-            .delete(issueDependencies)
-            .where(
-              or(
-                inArray(issueDependencies.issueId, issueIdsToScrub),
-                inArray(issueDependencies.blockedByIssueId, issueIdsToScrub),
-              ),
-            );
-          await tx.delete(questions).where(inArray(questions.issueId, issueIdsToScrub));
-          await tx
-            .update(issues)
-            .set({
-              title: "[deleted]",
-              body: "",
-              needsInput: false,
-              parentIssueId: null,
-              assigneeHumanId: null,
-              purgedAt: sql`coalesce(${issues.purgedAt}, statement_timestamp())`,
-            })
-            .where(inArray(issues.id, issueIdsToScrub));
-        }
-        if (knowledgeIdsToScrub.length > 0) {
-          // Knowledge entries keep their attachment references while in Trash so a
-          // restore stays whole; the references drop here, at purge.
-          attachmentHolders.push(
-            ...knowledgeIdsToScrub.map((entryId) => ({
-              holderType: "knowledge" as const,
-              holderId: entryId,
-            })),
-          );
-          await tx
-            .update(knowledgeEntries)
-            .set({
-              title: "[deleted]",
-              body: "",
-              purgedAt: sql`coalesce(${knowledgeEntries.purgedAt}, statement_timestamp())`,
-            })
-            .where(inArray(knowledgeEntries.id, knowledgeIdsToScrub));
-        }
-        let releasedStreamObjectIds: string[] = [];
-        if (expiredProjectIds.length > 0) {
-          const projectSessions = await tx
-            .select({ id: workSessions.id, streamObjectId: workSessions.streamObjectId })
-            .from(workSessions)
-            .innerJoin(issues, eq(issues.id, workSessions.issueId))
-            .where(
-              and(
-                inArray(issues.projectId, expiredProjectIds),
-                isNotNull(workSessions.streamObjectId),
-              ),
-            )
-            .orderBy(workSessions.id)
-            .for("update", { of: workSessions });
-          const sessionIds = projectSessions.map((session) => session.id);
-          const streamObjectIds = [
-            ...new Set(projectSessions.flatMap((session) => session.streamObjectId ?? [])),
-          ];
-          if (sessionIds.length > 0) {
-            await tx
-              .update(workSessions)
-              .set({ streamObjectId: null, updatedAt: sql`statement_timestamp()` })
-              .where(inArray(workSessions.id, sessionIds));
-          }
-          if (streamObjectIds.length > 0) {
-            const stillReferenced = await tx
-              .selectDistinct({ id: workSessions.streamObjectId })
-              .from(workSessions)
-              .where(inArray(workSessions.streamObjectId, streamObjectIds));
-            const retainedIds = new Set(
-              stillReferenced.flatMap((row) => (row.id === null ? [] : [row.id])),
-            );
-            releasedStreamObjectIds = streamObjectIds.filter((id) => !retainedIds.has(id));
-          }
-        }
-
-        // Sessions are locked and detached before the attachment seam takes its
-        // one ascending-id lock pass. Only after both families are complete do
-        // we lock and mark their released stored_objects together.
-        const releasedAttachmentObjectIds =
-          attachmentSeams === undefined
-            ? []
-            : await attachmentSeams.purgeForTrash(tx, attachmentHolders, expiredProjectIds);
-        const releasedObjectIds = [
-          ...new Set([...releasedStreamObjectIds, ...releasedAttachmentObjectIds]),
-        ].toSorted();
-        if (releasedObjectIds.length > 0) {
-          await tx
-            .select({ id: storedObjects.id })
-            .from(storedObjects)
-            .where(inArray(storedObjects.id, releasedObjectIds))
-            .orderBy(storedObjects.id)
-            .for("update");
-          await tx
-            .update(storedObjects)
-            .set({ status: "deleted", deletedAt: sql`statement_timestamp()` })
-            .where(
-              and(inArray(storedObjects.id, releasedObjectIds), eq(storedObjects.status, "active")),
-            );
-        }
-
-        if (expiredProjectIds.length > 0) {
-          await tx
-            .delete(projectAccessGrants)
-            .where(inArray(projectAccessGrants.projectId, expiredProjectIds));
-          await tx
-            .delete(workspaceInvitationGrants)
-            .where(inArray(workspaceInvitationGrants.projectId, expiredProjectIds));
-          await tx
-            .delete(agentApiKeyProjects)
-            .where(inArray(agentApiKeyProjects.projectId, expiredProjectIds));
-          await tx.delete(projectLabels).where(inArray(projectLabels.projectId, expiredProjectIds));
-          await tx
-            .delete(projectTransferAuthorizations)
-            .where(inArray(projectTransferAuthorizations.projectId, expiredProjectIds));
-          await tx
-            .delete(webhookProjects)
-            .where(inArray(webhookProjects.projectId, expiredProjectIds));
-          await tx.delete(runners).where(inArray(runners.projectId, expiredProjectIds));
-          await tx.delete(notifications).where(inArray(notifications.projectId, expiredProjectIds));
-          await tx
-            .update(projects)
-            .set({
-              name: "[deleted]",
-              description: "",
-              purgedAt: sql`statement_timestamp()`,
-            })
-            .where(inArray(projects.id, expiredProjectIds));
-        }
-
-        if (issueIdsToScrub.length > 0) {
-          await tx
-            .update(issues)
-            .set({ parentIssueId: null })
-            .where(inArray(issues.parentIssueId, issueIdsToScrub));
-        }
-        return (
-          expiredProjects.length +
-          projectIssueRows.filter((row) => row.purgedAt === null).length +
-          expired.length +
-          projectKnowledgeRows.filter((row) => row.purgedAt === null).length +
-          expiredKnowledge.length
-        );
+        return counts.purgedProjects + counts.purgedIssues + counts.purgedKnowledge;
       });
     },
 
@@ -3515,27 +4320,47 @@ export function createProjectsService({
     async createIssue(actorArg, projectId, input) {
       const actor = requireActor(actorArg);
       return db.transaction(async (tx) => {
-        // transfers.accept holds this row FOR UPDATE until it commits the new
-        // workspace, key and access grants. Lock first so the access check and
-        // every value derived from project cannot use a pre-transfer snapshot.
-        await lockProjectForMutation(tx, projectId);
-        const project = await requireProject(
+        // Authorize and lock assignee guards before the parent project row so
+        // the global order stays humans/memberships/grants -> projects -> issues.
+        let project = await requireProject(
           tx,
           projectId,
           actor,
           ProjectAccessLevel.enum.contribute,
         );
+        let resolvedAssignee =
+          input.assigneeHumanId === undefined || input.assigneeHumanId === null
+            ? null
+            : await validateAssignee(tx, project.workspaceId, projectId, input.assigneeHumanId);
+        // transfers.accept holds this row FOR UPDATE until it commits the new
+        // workspace, key and access grants. Lock first so every value derived
+        // from project cannot use a pre-transfer snapshot.
+        await lockProjectForMutation(tx, projectId);
+        const lockedProject = await requireProject(
+          tx,
+          projectId,
+          actor,
+          ProjectAccessLevel.enum.contribute,
+        );
+        if (
+          input.assigneeHumanId !== undefined &&
+          input.assigneeHumanId !== null &&
+          lockedProject.workspaceId !== project.workspaceId
+        ) {
+          resolvedAssignee = await validateAssignee(
+            tx,
+            lockedProject.workspaceId,
+            projectId,
+            input.assigneeHumanId,
+          );
+        }
+        project = lockedProject;
         const [counter] = await tx
           .update(projects)
           .set({ nextIssueNumber: sql`${projects.nextIssueNumber} + 1` })
           .where(eq(projects.id, projectId))
           .returning({ number: sql<number>`${projects.nextIssueNumber} - 1` });
         if (counter === undefined) throw new ProjectsError("project_not_found");
-
-        const resolvedAssignee =
-          input.assigneeHumanId === undefined || input.assigneeHumanId === null
-            ? null
-            : await validateAssignee(tx, project.workspaceId, projectId, input.assigneeHumanId);
         const requestedLabelIds = new Set(input.labelIds ?? []);
         const labels = await requireProjectLabels(tx, projectId, requestedLabelIds);
 
@@ -3665,11 +4490,12 @@ export function createProjectsService({
           await requireParent(tx, requestedParent, target.projectId, issueId, actor);
           await lockSubtaskWrite(tx, target.projectId, issueId, requestedParent);
         } else {
-          await tx
-            .select({ id: issues.id })
-            .from(issues)
-            .where(eq(issues.id, issueId))
-            .for("update");
+          await lockRows(
+            tx,
+            tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)),
+            issues,
+            { strength: "update" },
+          );
         }
         const current = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
         let parentChanged = false;
@@ -3906,18 +4732,22 @@ export function createProjectsService({
         // Lock projects before issues, matching transfers.accept's order, then
         // re-check access: a transfer may have committed between the reads
         // above and the locks, revoking the actor's source-workspace grant.
-        await tx
-          .select({ id: projects.id })
-          .from(projects)
-          .where(eq(projects.id, current.projectId))
-          .for("update");
+        await lockRows(
+          tx,
+          tx.select({ id: projects.id }).from(projects).where(eq(projects.id, current.projectId)),
+          projects,
+          { strength: "update" },
+        );
 
-        await tx
-          .select({ id: issues.id })
-          .from(issues)
-          .where(inArray(issues.id, [issueId, blockedByIssueId].toSorted()))
-          .orderBy(issues.id)
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(inArray(issues.id, sortedLockIds([issueId, blockedByIssueId]))),
+          issues,
+          { strength: "update" },
+        );
 
         current = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
         blocker = await requireIssue(tx, blockedByIssueId, actor, ProjectAccessLevel.enum.read);
@@ -4291,8 +5121,8 @@ export function createProjectsService({
       );
     },
 
-    async listKnowledge(actorArg, projectId) {
-      return readKnowledge(requireActor(actorArg), projectId);
+    async listKnowledge(actorArg, projectId, filter) {
+      return readKnowledge(requireActor(actorArg), projectId, "active", filter);
     },
 
     async listKnowledgeTrash(actorArg, projectId) {
@@ -4331,6 +5161,7 @@ export function createProjectsService({
         await lockProjectForMutation(tx, projectId);
         await requireProject(tx, projectId, actor, ProjectAccessLevel.enum.contribute);
         const id = randomUUID();
+        const tags = input.tags ?? [];
         const [created] = await tx
           .insert(knowledgeEntries)
           .values({
@@ -4338,6 +5169,7 @@ export function createProjectsService({
             projectId,
             title: input.title,
             body: input.body ?? "",
+            tags,
             createdByHumanId: humanIdOf(actor),
             createdByAgentId: agentIdOf(actor),
             updatedByHumanId: humanIdOf(actor),
@@ -4350,6 +5182,7 @@ export function createProjectsService({
             projectId: knowledgeEntries.projectId,
             title: knowledgeEntries.title,
             body: knowledgeEntries.body,
+            tags: knowledgeEntries.tags,
             createdAt: knowledgeEntries.createdAt,
             updatedAt: knowledgeEntries.updatedAt,
           });
@@ -4373,6 +5206,7 @@ export function createProjectsService({
           projectId: created.projectId,
           title: created.title,
           body: created.body,
+          tags: created.tags,
           createdAt: created.createdAt.toISOString(),
           updatedAt: created.updatedAt.toISOString(),
           createdBy: author,
@@ -4393,11 +5227,15 @@ export function createProjectsService({
         // Lock the parent project before the entry and its authorization read,
         // matching transfers.accept's projects -> child lock order.
         if (target !== undefined) await lockProjectForMutation(tx, target.projectId);
-        await tx
-          .select({ id: knowledgeEntries.id })
-          .from(knowledgeEntries)
-          .where(eq(knowledgeEntries.id, entryId))
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: knowledgeEntries.id })
+            .from(knowledgeEntries)
+            .where(eq(knowledgeEntries.id, entryId)),
+          knowledgeEntries,
+          { strength: "update" },
+        );
         const current = await requireKnowledge(
           tx,
           entryId,
@@ -4406,7 +5244,11 @@ export function createProjectsService({
         );
         const title = input.title ?? current.title;
         const body = input.body ?? current.body;
-        if (title === current.title && body === current.body) {
+        const tags = input.tags ?? current.tags;
+        const tagsUnchanged =
+          tags.length === current.tags.length &&
+          tags.every((tag, index) => tag === current.tags[index]);
+        if (title === current.title && body === current.body && tagsUnchanged) {
           const unchanged = toKnowledge(current);
           unchanged.attachments = await metadataFor(tx, "knowledge", entryId);
           return unchanged;
@@ -4416,6 +5258,7 @@ export function createProjectsService({
           .set({
             title,
             body,
+            tags,
             updatedByHumanId: humanIdOf(actor),
             updatedByAgentId: agentIdOf(actor),
             updatedAt: sql`statement_timestamp()`,
@@ -4441,6 +5284,7 @@ export function createProjectsService({
           projectId: current.projectId,
           title,
           body,
+          tags,
           createdAt: current.createdAt.toISOString(),
           updatedAt: updated.updatedAt.toISOString(),
           createdBy: actorFromRow(
@@ -4474,11 +5318,15 @@ export function createProjectsService({
         // Lock the parent project before the entry, matching updateKnowledge and
         // transfers.accept's projects -> child lock order.
         await lockProjectForMutation(tx, target.projectId);
-        await tx
-          .select({ id: knowledgeEntries.id })
-          .from(knowledgeEntries)
-          .where(eq(knowledgeEntries.id, entryId))
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: knowledgeEntries.id })
+            .from(knowledgeEntries)
+            .where(eq(knowledgeEntries.id, entryId)),
+          knowledgeEntries,
+          { strength: "update" },
+        );
         const current = await requireKnowledge(
           tx,
           entryId,
@@ -4521,11 +5369,15 @@ export function createProjectsService({
           .limit(1);
         if (target === undefined) throw new ProjectsError("knowledge_entry_not_found");
         await lockProjectForMutation(tx, target.projectId);
-        await tx
-          .select({ id: knowledgeEntries.id })
-          .from(knowledgeEntries)
-          .where(eq(knowledgeEntries.id, entryId))
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: knowledgeEntries.id })
+            .from(knowledgeEntries)
+            .where(eq(knowledgeEntries.id, entryId)),
+          knowledgeEntries,
+          { strength: "update" },
+        );
         const current = await requireKnowledge(
           tx,
           entryId,
@@ -4572,6 +5424,59 @@ export function createProjectsService({
           ...toKnowledge(restored),
           attachments: await metadataFor(tx, "knowledge", entryId),
         };
+      });
+    },
+
+    async purgeKnowledge(actorArg, entryId) {
+      const actor = requireActor(actorArg);
+
+      if (actor.kind !== "human") throw new ProjectsError("insufficient_project_access");
+      return db.transaction(async (tx) => {
+        const [target] = await tx
+          .select({ projectId: knowledgeEntries.projectId })
+          .from(knowledgeEntries)
+          .where(eq(knowledgeEntries.id, entryId))
+          .limit(1);
+        if (target === undefined) throw new ProjectsError("knowledge_entry_not_found");
+        await lockProjectForMutation(tx, target.projectId);
+        await lockRows(
+          tx,
+          tx
+            .select({ id: knowledgeEntries.id })
+            .from(knowledgeEntries)
+            .where(eq(knowledgeEntries.id, entryId)),
+          knowledgeEntries,
+          { strength: "update" },
+        );
+        const current = await requireKnowledge(
+          tx,
+          entryId,
+          actor,
+          ProjectAccessLevel.enum.manage,
+          true,
+        );
+        if (current.purgedAt !== null) throw new ProjectsError("knowledge_entry_purged");
+        if (current.deletedAt === null) throw new ProjectsError("knowledge_entry_not_found");
+        trashMachine.assertTransition(
+          effectiveTrashState(current.deletedAt !== null, current.purgedAt !== null),
+          "purged",
+        );
+        return scrubPurgeTargets(
+          tx,
+          {
+            projects: [],
+            issues: [],
+            knowledge: [
+              {
+                id: current.id,
+                projectId: current.projectId,
+                deletedAt: current.deletedAt,
+                purgedAt: current.purgedAt,
+              },
+            ],
+          },
+          attachmentSeams,
+        );
       });
     },
 
@@ -4678,11 +5583,15 @@ export function createProjectsService({
         // Lock the parent project before the label and its authorization read,
         // matching transfers.accept's projects -> child lock order.
         if (target !== undefined) await lockProjectForMutation(tx, target.projectId);
-        await tx
-          .select({ id: projectLabels.id })
-          .from(projectLabels)
-          .where(eq(projectLabels.id, labelId))
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: projectLabels.id })
+            .from(projectLabels)
+            .where(eq(projectLabels.id, labelId)),
+          projectLabels,
+          { strength: "update" },
+        );
         const current = await requireLabel(tx, labelId, actor, ProjectAccessLevel.enum.contribute);
         const name = input.name ?? current.name;
         const color = input.color ?? current.color;

@@ -12,12 +12,18 @@ export {
   deleteProject,
   deleteProjectLabel,
   detachIssueLabel,
+  emptyProjectTrash,
+  emptyWorkspaceProjectTrash,
+  purgeIssue,
+  purgeKnowledgeEntry,
+  purgeProject,
   removeBlockedBy,
   removeIssueLink,
   removeProjectAccess,
   restoreIssue,
   restoreKnowledgeEntry,
   restoreProject,
+  sendBackIssue,
   setProjectAccess,
   setProjectFallbackPolicy,
   updateIssue,
@@ -46,6 +52,7 @@ export {
 } from "./issue-filter.ts";
 export { IssueFilterBar } from "./IssueFilterBar.tsx";
 export { IssueLabels } from "./IssueLabels.tsx";
+export { KnowledgeTagsInput, parseKnowledgeTagTokens } from "./KnowledgeTagsInput.tsx";
 export { IssueMentionTextArea } from "./IssueMentionTextArea.tsx";
 export { IssuePriorityControls, PRIORITY_LABELS, PriorityBadge } from "./IssuePriority.tsx";
 export { LabelPill } from "./LabelPill.tsx";
@@ -53,6 +60,11 @@ export { MentionMarkdown } from "./MentionMarkdown.tsx";
 export { ResourceLoadError } from "./LoadError.tsx";
 export { ProjectLabels } from "./ProjectLabels.tsx";
 export { completedSubtaskCount, Subtasks, subtasksOf } from "./Subtasks.tsx";
+export {
+  SendBackDialog,
+  sendBackDialogSubtitle,
+  type SendBackDialogProps,
+} from "./SendBackDialog.tsx";
 export { TitleBodyForm } from "./TitleBodyForm.tsx";
 export { buildTimeline, groupLabelEvents, type TimelineEntry } from "./timeline.ts";
 export {
@@ -66,6 +78,7 @@ export {
   knowledgeEntriesQuery,
   knowledgeEntryQuery,
   knowledgeTrashQuery,
+  type KnowledgeFilter,
   projectAccessCandidatesQuery,
   projectAccessHumanIdsQuery,
   projectAccessQuery,

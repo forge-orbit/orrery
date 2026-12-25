@@ -1,9 +1,16 @@
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import type { MyWorkResponse } from "@orrery/contract";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { sessionQuery } from "../features/accounts/index.ts";
-import { MyWorkErrorState, MyWorkSections, myWorkQuery } from "../features/my-work/index.ts";
+import {
+  MyWorkErrorState,
+  MyWorkSections,
+  myWorkQuery,
+  NewIssueDialogButton,
+} from "../features/my-work/index.ts";
+import { LoadingRows, PageFrame } from "../lib/index.ts";
 import { PageHeader } from "../lib/PageHeader.tsx";
 
 export const Route = createFileRoute("/my-work")({
@@ -19,14 +26,44 @@ export const Route = createFileRoute("/my-work")({
   errorComponent: ({ error }) => <MyWorkErrorState error={error} />,
 });
 
+function summarizeMyWork({
+  needsInputQuestions,
+  activeAgentSessions,
+  assignedIssues,
+}: MyWorkResponse): string {
+  const waitingCount =
+    needsInputQuestions.length + assignedIssues.filter((issue) => issue.status === "review").length;
+  const activeCount = activeAgentSessions.length;
+
+  if (waitingCount === 0 && activeCount === 0) {
+    return "All clear. Nothing needs you right now.";
+  }
+
+  const parts: string[] = [];
+  if (waitingCount > 0) {
+    parts.push(`${waitingCount} ${waitingCount === 1 ? "thing needs" : "things need"} you.`);
+  }
+  if (activeCount > 0) {
+    parts.push(`${activeCount} ${activeCount === 1 ? "agent is" : "agents are"} active.`);
+  }
+  return parts.join(" ");
+}
+
 function MyWorkLoadingState() {
   return (
-    <Stack gap={5} data-my-work-loading="">
-      <PageHeader title="My work" />
-      <Text as="p" display="block" type="supporting" role="status">
-        Loading your work…
-      </Text>
-    </Stack>
+    <PageFrame width="reading">
+      <Stack gap={5} data-my-work-loading="">
+        <PageHeader
+          title="My work"
+          subtitle={
+            <Text as="span" type="supporting" role="status">
+              Loading your work…
+            </Text>
+          }
+        />
+        <LoadingRows label="Loading your work" hasLeading />
+      </Stack>
+    </PageFrame>
   );
 }
 
@@ -40,12 +77,16 @@ function MyWorkPage() {
   }
 
   return (
-    <Stack gap={5} data-my-work-page="">
-      <PageHeader
-        title="My work"
-        subtitle="Your assignments, live agent sessions, and questions across all your workspaces."
-      />
-      <MyWorkSections work={work.data} />
-    </Stack>
+    <PageFrame width="reading">
+      <Stack gap={5} data-my-work-page="">
+        <PageHeader
+          title="My work"
+          subtitle={summarizeMyWork(work.data)}
+          actions={<NewIssueDialogButton />}
+          hasDivider={false}
+        />
+        <MyWorkSections work={work.data} />
+      </Stack>
+    </PageFrame>
   );
 }

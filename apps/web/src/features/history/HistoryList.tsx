@@ -1,19 +1,9 @@
+import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
-import { Section } from "@astryxdesign/core/Section";
-import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { Stack } from "@astryxdesign/core/Stack";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from "@astryxdesign/core/Table";
 import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import type { HistoryEvent } from "@orrery/contract";
-import { useState } from "react";
 import { HumanAvatar } from "../../lib/avatar.tsx";
 import { formatFullDateTime, relativeTime } from "../../lib/time.ts";
 
@@ -129,116 +119,85 @@ export function HistoryList({
   events: HistoryEvent[];
   emptyMessage?: string;
 }) {
-  const [kindFilter, setKindFilter] = useState("all");
-  const kinds: string[] = Array.from(new Set(events.map((event) => event.kind)));
-  const activeFilter = kindFilter !== "all" && !kinds.includes(kindFilter) ? "all" : kindFilter;
-  const visible =
-    activeFilter === "all" ? events : events.filter((event) => event.kind === activeFilter);
-  const showScope = visible.some((event) => event.scope.name !== null);
-
   if (events.length === 0) {
     return (
-      <Stack paddingInline={5} paddingBlock={8}>
-        <EmptyState title={emptyMessage} headingLevel={2} />
+      <Stack padding={4} data-direction-panel="">
+        <EmptyState title={emptyMessage} headingLevel={2} isCompact />
       </Stack>
     );
   }
 
   return (
-    <Section padding={3}>
-      <Stack gap={3}>
-        {kinds.length > 1 && (
-          <Stack direction="horizontal" hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-            <Text type="supporting" color="secondary">
-              Showing {visible.length} of {events.length} events
-            </Text>
-            <SegmentedControl
-              size="sm"
-              label="Filter history category"
-              value={activeFilter}
-              onChange={setKindFilter}
-            >
-              <SegmentedControlItem value="all" label={`All (${events.length})`} />
-              {kinds.map((kind) => (
-                <SegmentedControlItem key={kind} value={kind} label={kindMeta(kind).label} />
-              ))}
-            </SegmentedControl>
-          </Stack>
-        )}
-
-        <Table aria-label="History events">
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>Event</TableHeaderCell>
-              <TableHeaderCell>Category</TableHeaderCell>
-              {showScope && <TableHeaderCell>Scope</TableHeaderCell>}
-              <TableHeaderCell>When</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {visible.map((event) => {
-              const description = describe(event);
-              const showSummary =
-                event.summary !== null &&
-                event.type !== "installation_bootstrap" &&
-                !description.includes(event.summary);
-              const meta = kindMeta(event.kind);
-
-              return (
-                <TableRow
-                  key={event.id}
-                  data-event-kind={event.kind}
-                  data-event-type={event.type}
-                  data-event-id={event.id}
-                >
-                  <TableCell>
-                    <Stack direction="horizontal" gap={1.5} vAlign="start">
-                      <HumanAvatar
-                        name={event.actor.displayName}
-                        avatarUrl={event.actor.avatarUrl}
-                        size="sm"
-                      />
-                      <Stack gap={0.5}>
-                        <Text type="body" color="primary" data-event-description={description}>
-                          {description}
-                        </Text>
-                        {showSummary && (
-                          <Text type="supporting" color="secondary">
-                            “{event.summary}”
-                          </Text>
-                        )}
-                      </Stack>
-                    </Stack>
-                  </TableCell>
-                  <TableCell>
-                    <Token label={meta.label} color={meta.color} size="sm" />
-                  </TableCell>
-                  {showScope && (
-                    <TableCell>
-                      {event.scope.name !== null ? (
-                        <Text type="supporting" color="secondary">
-                          {event.scope.name}
-                        </Text>
-                      ) : (
-                        <Text type="supporting" color="secondary">
-                          —
-                        </Text>
-                      )}
-                    </TableCell>
-                  )}
-                  <TableCell>
-                    <Text type="supporting" color="secondary">
-                      <time dateTime={event.createdAt} title={formatFullDateTime(event.createdAt)}>
-                        {relativeTime(event.createdAt)}
-                      </time>
-                    </Text>
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
+    <Stack data-direction-panel="">
+      <Stack padding={3}>
+        <Text type="label" color="primary">
+          Events · {events.length} total
+        </Text>
       </Stack>
-    </Section>
+      <Divider />
+      <Stack role="list" aria-label="History events" data-row-list="">
+        {events.map((event) => {
+          const description = describe(event);
+          const showSummary =
+            event.summary !== null &&
+            event.type !== "installation_bootstrap" &&
+            !description.includes(event.summary);
+          const meta = kindMeta(event.kind);
+
+          return (
+            <Stack
+              key={event.id}
+              role="listitem"
+              direction="horizontal"
+              align="start"
+              justify="between"
+              gap={3}
+              padding={3}
+              data-row-item=""
+              data-wrap-mobile="true"
+              data-event-kind={event.kind}
+              data-event-type={event.type}
+              data-event-id={event.id}
+            >
+              <Stack direction="horizontal" gap={2} align="start" data-row-body="">
+                <HumanAvatar
+                  name={event.actor.displayName}
+                  avatarUrl={event.actor.avatarUrl}
+                  size="sm"
+                />
+                <Stack gap={0.5} data-row-body="">
+                  <Stack direction="horizontal" gap={1.5} align="center" wrap="wrap">
+                    <Token label={meta.label} color={meta.color} size="sm" />
+                    <Text
+                      type="body"
+                      size="sm"
+                      color="primary"
+                      data-event-description={description}
+                    >
+                      {description}
+                    </Text>
+                  </Stack>
+                  {showSummary && (
+                    <Text type="supporting" size="xsm" color="secondary">
+                      “{event.summary}”
+                    </Text>
+                  )}
+                </Stack>
+              </Stack>
+              <Stack direction="horizontal" gap={2} align="center" wrap="wrap" data-row-actions="">
+                {event.scope.name !== null && (
+                  <Token label={event.scope.name} color="gray" size="sm" />
+                )}
+                <Text type="supporting" size="xsm" color="secondary">
+                  <time dateTime={event.createdAt} title={formatFullDateTime(event.createdAt)}>
+                    {relativeTime(event.createdAt)}
+                  </time>
+                </Text>
+              </Stack>
+            </Stack>
+          );
+        })}
+      </Stack>
+    </Stack>
   );
 }

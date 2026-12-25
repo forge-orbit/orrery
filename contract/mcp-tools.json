@@ -68,6 +68,21 @@
             },
             "fallbackPolicy": {
               "$ref": "#/$defs/FallbackPolicy"
+            },
+            "openCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "inReviewCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "activeAgentCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "required": [
@@ -80,7 +95,10 @@
             "createdBy",
             "workspaceKind",
             "accessLevel",
-            "fallbackPolicy"
+            "fallbackPolicy",
+            "openCount",
+            "inReviewCount",
+            "activeAgentCount"
           ],
           "additionalProperties": false
         },
@@ -269,6 +287,21 @@
             },
             "fallbackPolicy": {
               "$ref": "#/$defs/FallbackPolicy"
+            },
+            "openCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "inReviewCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "activeAgentCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "required": [
@@ -281,7 +314,10 @@
             "createdBy",
             "workspaceKind",
             "accessLevel",
-            "fallbackPolicy"
+            "fallbackPolicy",
+            "openCount",
+            "inReviewCount",
+            "activeAgentCount"
           ],
           "additionalProperties": false
         },
@@ -5506,7 +5542,7 @@
   },
   {
     "name": "list_knowledge",
-    "description": "List the knowledge entries in an in-scope project.",
+    "description": "List the knowledge entries in an in-scope project. Optional `q` ranks entries by Postgres full-text relevance across title and body (blank or whitespace-only queries are ignored); optional `tag` (or `tags`) filters keep only entries carrying every requested normalized free-form tag. Trashed entries are always excluded.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -5515,12 +5551,35 @@
           "type": "string",
           "minLength": 1,
           "description": "The project id"
+        },
+        "q": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "tags": {
+          "$ref": "#/$defs/KnowledgeTagFilter"
+        },
+        "tag": {
+          "$ref": "#/$defs/KnowledgeTagFilter"
         }
       },
       "required": [
         "projectId"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "$defs": {
+        "KnowledgeTagFilter": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+        }
+      }
     },
     "outputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -5556,6 +5615,9 @@
             "body": {
               "type": "string"
             },
+            "tags": {
+              "$ref": "#/$defs/KnowledgeTags"
+            },
             "createdAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -5580,6 +5642,7 @@
             "projectId",
             "title",
             "body",
+            "tags",
             "createdAt",
             "updatedAt",
             "createdBy",
@@ -5587,6 +5650,17 @@
             "attachments"
           ],
           "additionalProperties": false
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         },
         "Timestamp": {
           "type": "string",
@@ -5760,6 +5834,9 @@
             "body": {
               "type": "string"
             },
+            "tags": {
+              "$ref": "#/$defs/KnowledgeTags"
+            },
             "createdAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -5784,6 +5861,7 @@
             "projectId",
             "title",
             "body",
+            "tags",
             "createdAt",
             "updatedAt",
             "createdBy",
@@ -5791,6 +5869,17 @@
             "attachments"
           ],
           "additionalProperties": false
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         },
         "Timestamp": {
           "type": "string",
@@ -5920,7 +6009,7 @@
   },
   {
     "name": "create_knowledge",
-    "description": "Create a knowledge entry in an in-scope project. Requires Contribute access.",
+    "description": "Create a knowledge entry in an in-scope project, optionally with normalized lowercase slug free-form tags (at most 10, distinct). Requires Contribute access.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -5932,6 +6021,9 @@
         },
         "body": {
           "$ref": "#/$defs/KnowledgeBody"
+        },
+        "tags": {
+          "$ref": "#/$defs/KnowledgeTags"
         },
         "projectId": {
           "type": "string",
@@ -5948,6 +6040,17 @@
         "KnowledgeBody": {
           "type": "string",
           "maxLength": 100000
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         }
       }
     },
@@ -5979,6 +6082,9 @@
             "body": {
               "type": "string"
             },
+            "tags": {
+              "$ref": "#/$defs/KnowledgeTags"
+            },
             "createdAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -6003,6 +6109,7 @@
             "projectId",
             "title",
             "body",
+            "tags",
             "createdAt",
             "updatedAt",
             "createdBy",
@@ -6010,6 +6117,17 @@
             "attachments"
           ],
           "additionalProperties": false
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         },
         "Timestamp": {
           "type": "string",
@@ -6139,7 +6257,7 @@
   },
   {
     "name": "update_knowledge",
-    "description": "Edit a knowledge entry in an in-scope project. Requires Contribute access.",
+    "description": "Edit a knowledge entry's title, body, or normalized lowercase slug tags in an in-scope project; omitted fields stay unchanged. Requires Contribute access.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -6151,6 +6269,9 @@
         },
         "body": {
           "$ref": "#/$defs/KnowledgeBody"
+        },
+        "tags": {
+          "$ref": "#/$defs/KnowledgeTags"
         },
         "entryId": {
           "type": "string",
@@ -6166,6 +6287,17 @@
         "KnowledgeBody": {
           "type": "string",
           "maxLength": 100000
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         }
       }
     },
@@ -6197,6 +6329,9 @@
             "body": {
               "type": "string"
             },
+            "tags": {
+              "$ref": "#/$defs/KnowledgeTags"
+            },
             "createdAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -6221,6 +6356,7 @@
             "projectId",
             "title",
             "body",
+            "tags",
             "createdAt",
             "updatedAt",
             "createdBy",
@@ -6228,6 +6364,17 @@
             "attachments"
           ],
           "additionalProperties": false
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         },
         "Timestamp": {
           "type": "string",
@@ -6720,6 +6867,16 @@
                 }
               ]
             },
+            "planSteps": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSteps"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "stopRequested": {
               "type": "boolean"
             },
@@ -6802,6 +6959,7 @@
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
+            "planSteps",
             "stopRequested",
             "stopRequestedAt",
             "stopReason",
@@ -6827,6 +6985,39 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "PlanSteps": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          }
+        },
+        "PlanStep": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "status": {
+              "$ref": "#/$defs/PlanStepStatus"
+            }
+          },
+          "required": [
+            "title",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "PlanStepStatus": {
+          "type": "string",
+          "enum": [
+            "done",
+            "now",
+            "next"
+          ]
         }
       }
     }
@@ -6927,6 +7118,16 @@
                 }
               ]
             },
+            "planSteps": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSteps"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "stopRequested": {
               "type": "boolean"
             },
@@ -7009,6 +7210,7 @@
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
+            "planSteps",
             "stopRequested",
             "stopRequestedAt",
             "stopReason",
@@ -7034,13 +7236,46 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "PlanSteps": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          }
+        },
+        "PlanStep": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "status": {
+              "$ref": "#/$defs/PlanStepStatus"
+            }
+          },
+          "required": [
+            "title",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "PlanStepStatus": {
+          "type": "string",
+          "enum": [
+            "done",
+            "now",
+            "next"
+          ]
         }
       }
     }
   },
   {
     "name": "report_progress",
-    "description": "Record progress on the live session this agent holds for an issue. Progress is stored independently of the lease, so an interruption never erases it. Requires a live session; pass sessionId to refuse a delayed report from an expired session instead of writing to a newer one. Optionally report cumulative inputTokens, outputTokens and costUsdMicros: each provided value overwrites the session's total, an omitted one is preserved, and unreported ones stay null. The returned session carries stopRequested, stopRequestedAt and stopReason: check them on every report and stop promptly if a human has asked you to stop.",
+    "description": "Record progress on the live session this agent holds for an issue. Progress is stored independently of the lease, so an interruption never erases it. Requires a live session; pass sessionId to refuse a delayed report from an expired session instead of writing to a newer one. Optionally pass planSteps (up to 50 { title, status: 'done' | 'now' | 'next' } items) as the full current plan snapshot; once reported over MCP, runner ACP stream plan chunks will not overwrite it. Optionally report cumulative inputTokens, outputTokens and costUsdMicros: each provided value overwrites the session's total, an omitted one is preserved, and unreported ones stay null. The returned session carries stopRequested, stopRequestedAt and stopReason: check them on every report and stop promptly if a human has asked you to stop.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$ref": "#/$defs/ReportProgressInput",
@@ -7073,6 +7308,9 @@
               "minLength": 1,
               "maxLength": 20000
             },
+            "planSteps": {
+              "$ref": "#/$defs/PlanSteps"
+            },
             "sessionId": {
               "type": "string",
               "minLength": 1,
@@ -7084,6 +7322,39 @@
             "summary"
           ],
           "additionalProperties": false
+        },
+        "PlanSteps": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          }
+        },
+        "PlanStep": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "status": {
+              "$ref": "#/$defs/PlanStepStatus"
+            }
+          },
+          "required": [
+            "title",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "PlanStepStatus": {
+          "type": "string",
+          "enum": [
+            "done",
+            "now",
+            "next"
+          ]
         }
       }
     },
@@ -7140,6 +7411,16 @@
                 }
               ]
             },
+            "planSteps": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSteps"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "stopRequested": {
               "type": "boolean"
             },
@@ -7222,6 +7503,7 @@
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
+            "planSteps",
             "stopRequested",
             "stopRequestedAt",
             "stopReason",
@@ -7247,6 +7529,39 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "PlanSteps": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          }
+        },
+        "PlanStep": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "status": {
+              "$ref": "#/$defs/PlanStepStatus"
+            }
+          },
+          "required": [
+            "title",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "PlanStepStatus": {
+          "type": "string",
+          "enum": [
+            "done",
+            "now",
+            "next"
+          ]
         }
       }
     }
@@ -7373,6 +7688,16 @@
                 }
               ]
             },
+            "planSteps": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSteps"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "stopRequested": {
               "type": "boolean"
             },
@@ -7455,6 +7780,7 @@
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
+            "planSteps",
             "stopRequested",
             "stopRequestedAt",
             "stopReason",
@@ -7480,6 +7806,39 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "PlanSteps": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          }
+        },
+        "PlanStep": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "status": {
+              "$ref": "#/$defs/PlanStepStatus"
+            }
+          },
+          "required": [
+            "title",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "PlanStepStatus": {
+          "type": "string",
+          "enum": [
+            "done",
+            "now",
+            "next"
+          ]
         }
       }
     }
@@ -7560,6 +7919,16 @@
                 }
               ]
             },
+            "planSteps": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSteps"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "stopRequested": {
               "type": "boolean"
             },
@@ -7642,6 +8011,7 @@
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
+            "planSteps",
             "stopRequested",
             "stopRequestedAt",
             "stopReason",
@@ -7667,6 +8037,39 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "PlanSteps": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          }
+        },
+        "PlanStep": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "status": {
+              "$ref": "#/$defs/PlanStepStatus"
+            }
+          },
+          "required": [
+            "title",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "PlanStepStatus": {
+          "type": "string",
+          "enum": [
+            "done",
+            "now",
+            "next"
+          ]
         }
       }
     }
@@ -7793,6 +8196,16 @@
                 }
               ]
             },
+            "planSteps": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSteps"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "stopRequested": {
               "type": "boolean"
             },
@@ -7875,6 +8288,7 @@
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
+            "planSteps",
             "stopRequested",
             "stopRequestedAt",
             "stopReason",
@@ -7900,6 +8314,39 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "PlanSteps": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          }
+        },
+        "PlanStep": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "status": {
+              "$ref": "#/$defs/PlanStepStatus"
+            }
+          },
+          "required": [
+            "title",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "PlanStepStatus": {
+          "type": "string",
+          "enum": [
+            "done",
+            "now",
+            "next"
+          ]
         }
       }
     }
@@ -7986,6 +8433,16 @@
                 }
               ]
             },
+            "planSteps": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSteps"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "stopRequested": {
               "type": "boolean"
             },
@@ -8068,6 +8525,7 @@
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
+            "planSteps",
             "stopRequested",
             "stopRequestedAt",
             "stopReason",
@@ -8093,6 +8551,39 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "PlanSteps": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          }
+        },
+        "PlanStep": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "status": {
+              "$ref": "#/$defs/PlanStepStatus"
+            }
+          },
+          "required": [
+            "title",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "PlanStepStatus": {
+          "type": "string",
+          "enum": [
+            "done",
+            "now",
+            "next"
+          ]
         }
       }
     }
@@ -8561,6 +9052,16 @@
                 }
               ]
             },
+            "planSteps": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSteps"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "stopRequested": {
               "type": "boolean"
             },
@@ -8643,6 +9144,7 @@
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
+            "planSteps",
             "stopRequested",
             "stopRequestedAt",
             "stopReason",
@@ -8668,6 +9170,39 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "PlanSteps": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          }
+        },
+        "PlanStep": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "status": {
+              "$ref": "#/$defs/PlanStepStatus"
+            }
+          },
+          "required": [
+            "title",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "PlanStepStatus": {
+          "type": "string",
+          "enum": [
+            "done",
+            "now",
+            "next"
+          ]
         }
       }
     }
@@ -9466,7 +10001,7 @@
   },
   {
     "name": "ask_for_input",
-    "description": "Ask the team a blocking question about an issue this agent currently holds. Include a concrete proposed fallback; the agent cannot authorize it. The question opens for one hour in database time, keeps the claim while the agent checks in, sets the issue to Needs input and emails the agent's owner. A human with Contribute or Manage answers through the inbox. Only a human may set the project fallback policy or an issue override; the agent cannot authorize its own fallback. At the deadline a require_human question pauses, releasing the claim and keeping Needs input; a fallback_allowed question resolves to fallback_used, clears Needs input and lets the worker continue without releasing its claim.",
+    "description": "Ask the team a blocking question about an issue this agent currently holds. Include a concrete proposed fallback; the agent cannot authorize it. The question opens for the workspace's configured question deadline in database time, keeps the claim while the agent checks in, sets the issue to Needs input and emails the agent's owner. A human with Contribute or Manage answers through the inbox. Only a human may set the project fallback policy or an issue override; the agent cannot authorize its own fallback. At the deadline a require_human question pauses, releasing the claim and keeping Needs input; a fallback_allowed question resolves to fallback_used, clears Needs input and lets the worker continue without releasing its claim.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$ref": "#/$defs/AskForInputInput",
@@ -9682,7 +10217,7 @@
   },
   {
     "name": "list_issue_questions",
-    "description": "List every question asked about an in-scope issue and its resolution, newest first. A pending question past its one-hour deadline is reported in database time as paused (require_human) or fallback_used (fallback_allowed). A fallback_used question carries authorizedFallback, the proposed fallback the harness may act on; before authorization, on pause or on answer, authorizedFallback is null. Needs no claim; answering remains a human-only REST operation, and a late human answer is a follow-up that never reverses the fallback.",
+    "description": "List every question asked about an in-scope issue and its resolution, newest first. A pending question past its response deadline is reported in database time as paused (require_human) or fallback_used (fallback_allowed). A fallback_used question carries authorizedFallback, the proposed fallback the harness may act on; before authorization, on pause or on answer, authorizedFallback is null. Needs no claim; answering remains a human-only REST operation, and a late human answer is a follow-up that never reverses the fallback.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$ref": "#/$defs/IssueQuestionParams",

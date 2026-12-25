@@ -14,6 +14,7 @@ export type SettingsDepsWithAccounts = SettingsDeps & { sessionReader: SessionRe
 
 export interface SettingsFeature extends Feature {
   deliver: (mail: OutgoingMail) => Promise<void>;
+  smtpConfigured(): Promise<boolean>;
 }
 
 export function createSettingsFeature(deps: SettingsDepsWithAccounts): SettingsFeature {
@@ -22,5 +23,6 @@ export function createSettingsFeature(deps: SettingsDepsWithAccounts): SettingsF
     name: "settings",
     rest: createSettingsRest(service, deps.sessionReader),
     deliver: (mail) => service.deliver(mail),
+    smtpConfigured: () => service.smtpConfigured(),
   };
 }

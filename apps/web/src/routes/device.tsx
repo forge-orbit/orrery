@@ -26,14 +26,15 @@ import { ApiProblemError } from "../lib/api.ts";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { TextField } from "../lib/fields.tsx";
 import { Link } from "../lib/Link.tsx";
+import { StatusPill } from "../lib/StatusPill.tsx";
 import { formatDateTime, formatFullDateTime } from "../lib/time.ts";
 
 export const Route = createFileRoute("/device")({
   staticData: {
     accessPage: true,
-    accessCoverHeading: "Connect a local Runner host.",
+    accessCoverHeading: "Connect your CLI or local agent runner.",
     accessCoverBody:
-      "Dispatch issues into isolated git worktrees behind NAT, with short-lived single-issue tokens and one-click revocation.",
+      "Approve the one-time 8-character code displayed in your terminal when running 'orrery-runner login'.",
   },
   validateSearch: (search: Record<string, unknown>) => ({
     code: typeof search.code === "string" ? search.code.trim().toUpperCase() : "",
@@ -112,11 +113,8 @@ function DeviceCodeEntryForm({
   return (
     <Stack as="main" gap={5} data-device-page="">
       <Stack gap={1.5}>
-        <Stack direction="horizontal" gap={1.5} vAlign="center">
-          <Icon icon={Terminal} size="sm" color="accent" />
-          <Text as="span" type="supporting" weight="semibold" color="secondary">
-            Runner host enrollment
-          </Text>
+        <Stack direction="horizontal" align="center" gap={1.5} wrap="wrap">
+          <StatusPill status="backlog" label="CLI & Runner Auth" size="sm" hasIcon={false} />
         </Stack>
         <Heading level={1} color="inherit">
           Approve Runner host
@@ -340,6 +338,14 @@ function ValidDeviceApproval({ code }: { code: string }) {
   return (
     <Stack as="main" gap={5} data-device-page="">
       <Stack gap={2}>
+        <Stack direction="horizontal" align="center" gap={1.5} wrap="wrap">
+          <StatusPill
+            status="active_agent"
+            label="Code prefilled from CLI"
+            size="sm"
+            hasIcon={false}
+          />
+        </Stack>
         <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap" data-device-handoff="">
           <Stack direction="horizontal" gap={1.5} vAlign="center" data-device-endpoint="">
             <Icon icon={Terminal} size="xsm" color="accent" />
@@ -483,18 +489,20 @@ function ValidDeviceApproval({ code }: { code: string }) {
       )}
 
       <Stack gap={3} align="center">
-        <Button
-          type="button"
-          label="Approve this Runner host"
-          icon={<Icon icon="check" />}
-          variant="primary"
-          size="lg"
-          width="100%"
-          isLoading={approve.isPending}
-          isDisabled={expiry.expired}
-          data-device-approve=""
-          onClick={() => approve.mutate()}
-        />
+        <Stack width="100%" data-device-approve-cta="">
+          <Button
+            type="button"
+            label="Approve this Runner host"
+            icon={<Icon icon="check" />}
+            variant="primary"
+            size="lg"
+            width="100%"
+            isLoading={approve.isPending}
+            isDisabled={expiry.expired}
+            data-device-approve=""
+            onClick={() => approve.mutate()}
+          />
+        </Stack>
         <Link to="/" color="secondary" weight="medium" isStandalone>
           Cancel and return to workspaces
         </Link>

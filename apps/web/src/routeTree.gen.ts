@@ -18,6 +18,7 @@ import { Route as MyWorkRouteImport } from './routes/my-work'
 import { Route as NotificationsRouteImport } from './routes/notifications'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
+import { Route as ReviewRouteImport } from './routes/review'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as SigninRouteImport } from './routes/signin'
 import { Route as WorkspaceInvitationRouteImport } from './routes/workspace-invitation'
@@ -32,6 +33,7 @@ import { Route as WorkspacesWorkspaceIdRouteImport } from './routes/workspaces.$
 import { Route as HistoryProjectProjectIdRouteImport } from './routes/history.project.$projectId'
 import { Route as HistoryWorkspaceWorkspaceIdRouteImport } from './routes/history.workspace.$workspaceId'
 import { Route as LiveRunnerIdDispatchIdRouteImport } from './routes/live.$runnerId.$dispatchId'
+import { Route as WorkspacesWorkspaceIdReviewRouteImport } from './routes/workspaces.$workspaceId_.review'
 import { Route as ProjectsProjectIdIssuesNewRouteImport } from './routes/projects.$projectId_.issues.new'
 import { Route as ProjectsProjectIdKnowledgeNewRouteImport } from './routes/projects.$projectId_.knowledge.new'
 
@@ -78,6 +80,11 @@ const RegisterRoute = RegisterRouteImport.update({
 const ResetPasswordRoute = ResetPasswordRouteImport.update({
   id: '/reset-password',
   path: '/reset-password',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReviewRoute = ReviewRouteImport.update({
+  id: '/review',
+  path: '/review',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SetupRoute = SetupRouteImport.update({
@@ -151,6 +158,12 @@ const LiveRunnerIdDispatchIdRoute = LiveRunnerIdDispatchIdRouteImport.update({
   path: '/live/$runnerId/$dispatchId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const WorkspacesWorkspaceIdReviewRoute =
+  WorkspacesWorkspaceIdReviewRouteImport.update({
+    id: '/workspaces/$workspaceId_/review',
+    path: '/workspaces/$workspaceId/review',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ProjectsProjectIdIssuesNewRoute =
   ProjectsProjectIdIssuesNewRouteImport.update({
     id: '/projects/$projectId_/issues/new',
@@ -174,6 +187,7 @@ export interface FileRoutesByFullPath {
   '/notifications': typeof NotificationsRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
+  '/review': typeof ReviewRoute
   '/setup': typeof SetupRoute
   '/signin': typeof SigninRoute
   '/workspace-invitation': typeof WorkspaceInvitationRoute
@@ -188,6 +202,7 @@ export interface FileRoutesByFullPath {
   '/history/project/$projectId': typeof HistoryProjectProjectIdRoute
   '/history/workspace/$workspaceId': typeof HistoryWorkspaceWorkspaceIdRoute
   '/live/$runnerId/$dispatchId': typeof LiveRunnerIdDispatchIdRoute
+  '/workspaces/$workspaceId/review': typeof WorkspacesWorkspaceIdReviewRoute
   '/projects/$projectId/issues/new': typeof ProjectsProjectIdIssuesNewRoute
   '/projects/$projectId/knowledge/new': typeof ProjectsProjectIdKnowledgeNewRoute
 }
@@ -201,6 +216,7 @@ export interface FileRoutesByTo {
   '/notifications': typeof NotificationsRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
+  '/review': typeof ReviewRoute
   '/setup': typeof SetupRoute
   '/signin': typeof SigninRoute
   '/workspace-invitation': typeof WorkspaceInvitationRoute
@@ -215,6 +231,7 @@ export interface FileRoutesByTo {
   '/history/project/$projectId': typeof HistoryProjectProjectIdRoute
   '/history/workspace/$workspaceId': typeof HistoryWorkspaceWorkspaceIdRoute
   '/live/$runnerId/$dispatchId': typeof LiveRunnerIdDispatchIdRoute
+  '/workspaces/$workspaceId/review': typeof WorkspacesWorkspaceIdReviewRoute
   '/projects/$projectId/issues/new': typeof ProjectsProjectIdIssuesNewRoute
   '/projects/$projectId/knowledge/new': typeof ProjectsProjectIdKnowledgeNewRoute
 }
@@ -229,6 +246,7 @@ export interface FileRoutesById {
   '/notifications': typeof NotificationsRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
+  '/review': typeof ReviewRoute
   '/setup': typeof SetupRoute
   '/signin': typeof SigninRoute
   '/workspace-invitation': typeof WorkspaceInvitationRoute
@@ -243,6 +261,7 @@ export interface FileRoutesById {
   '/history/project/$projectId': typeof HistoryProjectProjectIdRoute
   '/history/workspace/$workspaceId': typeof HistoryWorkspaceWorkspaceIdRoute
   '/live/$runnerId/$dispatchId': typeof LiveRunnerIdDispatchIdRoute
+  '/workspaces/$workspaceId_/review': typeof WorkspacesWorkspaceIdReviewRoute
   '/projects/$projectId_/issues/new': typeof ProjectsProjectIdIssuesNewRoute
   '/projects/$projectId_/knowledge/new': typeof ProjectsProjectIdKnowledgeNewRoute
 }
@@ -258,6 +277,7 @@ export interface FileRouteTypes {
     | '/notifications'
     | '/register'
     | '/reset-password'
+    | '/review'
     | '/setup'
     | '/signin'
     | '/workspace-invitation'
@@ -272,6 +292,7 @@ export interface FileRouteTypes {
     | '/history/project/$projectId'
     | '/history/workspace/$workspaceId'
     | '/live/$runnerId/$dispatchId'
+    | '/workspaces/$workspaceId/review'
     | '/projects/$projectId/issues/new'
     | '/projects/$projectId/knowledge/new'
   fileRoutesByTo: FileRoutesByTo
@@ -285,6 +306,7 @@ export interface FileRouteTypes {
     | '/notifications'
     | '/register'
     | '/reset-password'
+    | '/review'
     | '/setup'
     | '/signin'
     | '/workspace-invitation'
@@ -299,6 +321,7 @@ export interface FileRouteTypes {
     | '/history/project/$projectId'
     | '/history/workspace/$workspaceId'
     | '/live/$runnerId/$dispatchId'
+    | '/workspaces/$workspaceId/review'
     | '/projects/$projectId/issues/new'
     | '/projects/$projectId/knowledge/new'
   id:
@@ -312,6 +335,7 @@ export interface FileRouteTypes {
     | '/notifications'
     | '/register'
     | '/reset-password'
+    | '/review'
     | '/setup'
     | '/signin'
     | '/workspace-invitation'
@@ -326,6 +350,7 @@ export interface FileRouteTypes {
     | '/history/project/$projectId'
     | '/history/workspace/$workspaceId'
     | '/live/$runnerId/$dispatchId'
+    | '/workspaces/$workspaceId_/review'
     | '/projects/$projectId_/issues/new'
     | '/projects/$projectId_/knowledge/new'
   fileRoutesById: FileRoutesById
@@ -340,6 +365,7 @@ export interface RootRouteChildren {
   NotificationsRoute: typeof NotificationsRoute
   RegisterRoute: typeof RegisterRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
+  ReviewRoute: typeof ReviewRoute
   SetupRoute: typeof SetupRoute
   SigninRoute: typeof SigninRoute
   WorkspaceInvitationRoute: typeof WorkspaceInvitationRoute
@@ -354,6 +380,7 @@ export interface RootRouteChildren {
   HistoryProjectProjectIdRoute: typeof HistoryProjectProjectIdRoute
   HistoryWorkspaceWorkspaceIdRoute: typeof HistoryWorkspaceWorkspaceIdRoute
   LiveRunnerIdDispatchIdRoute: typeof LiveRunnerIdDispatchIdRoute
+  WorkspacesWorkspaceIdReviewRoute: typeof WorkspacesWorkspaceIdReviewRoute
   ProjectsProjectIdIssuesNewRoute: typeof ProjectsProjectIdIssuesNewRoute
   ProjectsProjectIdKnowledgeNewRoute: typeof ProjectsProjectIdKnowledgeNewRoute
 }
@@ -421,6 +448,13 @@ declare module '@tanstack/react-router' {
       path: '/reset-password'
       fullPath: '/reset-password'
       preLoaderRoute: typeof ResetPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/review': {
+      id: '/review'
+      path: '/review'
+      fullPath: '/review'
+      preLoaderRoute: typeof ReviewRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/setup': {
@@ -521,6 +555,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LiveRunnerIdDispatchIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/workspaces/$workspaceId_/review': {
+      id: '/workspaces/$workspaceId_/review'
+      path: '/workspaces/$workspaceId/review'
+      fullPath: '/workspaces/$workspaceId/review'
+      preLoaderRoute: typeof WorkspacesWorkspaceIdReviewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/projects/$projectId_/issues/new': {
       id: '/projects/$projectId_/issues/new'
       path: '/projects/$projectId/issues/new'
@@ -548,6 +589,7 @@ const rootRouteChildren: RootRouteChildren = {
   NotificationsRoute: NotificationsRoute,
   RegisterRoute: RegisterRoute,
   ResetPasswordRoute: ResetPasswordRoute,
+  ReviewRoute: ReviewRoute,
   SetupRoute: SetupRoute,
   SigninRoute: SigninRoute,
   WorkspaceInvitationRoute: WorkspaceInvitationRoute,
@@ -562,6 +604,7 @@ const rootRouteChildren: RootRouteChildren = {
   HistoryProjectProjectIdRoute: HistoryProjectProjectIdRoute,
   HistoryWorkspaceWorkspaceIdRoute: HistoryWorkspaceWorkspaceIdRoute,
   LiveRunnerIdDispatchIdRoute: LiveRunnerIdDispatchIdRoute,
+  WorkspacesWorkspaceIdReviewRoute: WorkspacesWorkspaceIdReviewRoute,
   ProjectsProjectIdIssuesNewRoute: ProjectsProjectIdIssuesNewRoute,
   ProjectsProjectIdKnowledgeNewRoute: ProjectsProjectIdKnowledgeNewRoute,
 }

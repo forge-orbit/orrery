@@ -1,12 +1,19 @@
 import type { OpenAPIHono } from "@hono/zod-openapi";
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { CallToolResult } from "@modelcontextprotocol/server";
+import type { ToolContract } from "@orrery/contract";
+
+export type ToolHandler = (args: unknown) => Promise<CallToolResult>;
+
+export interface ToolRegistrar {
+  registerTool(tool: ToolContract, handler: ToolHandler): void;
+}
 
 export interface Feature {
   name: string;
 
   rest?: OpenAPIHono;
 
-  registerTools?: (server: McpServer, request: Request) => void;
+  registerTools?: (tools: ToolRegistrar, request: Request) => void;
 
   startBackgroundTasks?: () => void;
 

@@ -172,14 +172,31 @@ export const projectActivityQuery = (projectId: string) =>
       ),
   });
 
-export const knowledgeEntriesQuery = (projectId: string) =>
-  queryOptions({
-    queryKey: ["projects", projectId, "knowledge"],
-    queryFn: () =>
-      getJson(`/api/projects/${encodeURIComponent(projectId)}/knowledge`, (value) =>
-        KnowledgeEntriesResponse.parse(value),
-      ),
+export type KnowledgeFilter = {
+  q?: string | undefined;
+  tags?: readonly string[] | undefined;
+};
+
+export function knowledgeEntriesQuery(projectId: string, filter?: KnowledgeFilter) {
+  const q = filter?.q?.trim() ?? "";
+  const tags = [...(filter?.tags ?? [])].filter((tag) => tag.length > 0).toSorted();
+  const hasFilter = q.length > 0 || tags.length > 0;
+  const params = new URLSearchParams();
+  if (q.length > 0) params.set("q", q);
+  for (const tag of tags) params.append("tag", tag);
+  const queryString = params.toString();
+  const url =
+    queryString.length > 0
+      ? `/api/projects/${encodeURIComponent(projectId)}/knowledge?${queryString}`
+      : `/api/projects/${encodeURIComponent(projectId)}/knowledge`;
+
+  return queryOptions({
+    queryKey: hasFilter
+      ? (["projects", projectId, "knowledge", { q, tags }] as const)
+      : (["projects", projectId, "knowledge"] as const),
+    queryFn: () => getJson(url, (value) => KnowledgeEntriesResponse.parse(value)),
   });
+}
 
 export const knowledgeEntryQuery = (entryId: string) =>
   queryOptions({

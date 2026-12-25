@@ -1,16 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import { Problem } from "@orrery/contract";
+import { AgentKeyValidity, Problem, RevokeOtherSessionsResponse } from "@orrery/contract";
 import type { Hono } from "hono";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { browserSessions, humans, instanceSetup, workspaces } from "../../db/schema.ts";
+import {
+  agentApiKeys,
+  agents,
+  browserSessions,
+  humans,
+  instanceSetup,
+  workspaces,
+} from "../../db/schema.ts";
 import { createDb, type Database } from "../../platform/db.ts";
 import { rootCause } from "../../platform/errors.ts";
 import { createApp } from "../../platform/http.ts";
 import type { Logger } from "../../platform/log.ts";
 import { createLogger } from "../../platform/log.ts";
 import { migrate } from "../../platform/migrate.ts";
+import { tokenHash } from "../../platform/tokens.ts";
 import { AccountsError, createAccountsService } from "./service.ts";
 import { createAccountsFeature } from "./index.ts";
 
@@ -33,6 +41,9 @@ const sessionCookie = (res: Response) =>
   res.headers.getSetCookie().find((c) => c.startsWith("orrery_session="));
 
 const problemBody = async (res: Response) => Problem.parse(await res.json());
+
+const revokeOthers = (app: Hono, headers: Record<string, string> = {}) =>
+  app.request("/api/account/sessions/revoke-others", { method: "POST", headers });
 
 async function rejectionMessage(promise: Promise<unknown>): Promise<string> {
   const error = await promise.then(
@@ -65,6 +76,10 @@ describe("accounts", () => {
       await tx.execute(sql`delete from workspace_events`);
       await tx.execute(sql`delete from workspace_invitations`);
       await tx.execute(sql`delete from workspace_memberships`);
+      await tx.execute(sql`delete from agent_key_events`);
+      await tx.execute(sql`delete from agent_api_key_projects`);
+      await tx.execute(sql`delete from agent_api_keys`);
+      await tx.execute(sql`delete from agents`);
       await tx.execute(sql`delete from workspaces`);
       await tx.execute(sql`delete from invitations`);
       await tx.execute(sql`delete from browser_sessions`);
@@ -116,6 +131,40 @@ describe("accounts", () => {
   async function bootstrapAdmin(app: Hono) {
     const res = await postJson(app, "/api/setup/admin", setupBody);
     expect(res.status).toBe(201);
+  }
+
+  async function seedOtherHumanWithSession(email: string, token: string) {
+    const [human] = await database.db
+      .insert(humans)
+      .values({ id: randomUUID(), email, passwordHash: "scrypt$anything" })
+      .returning();
+    await database.db.insert(browserSessions).values({
+      id: randomUUID(),
+      humanId: human?.id ?? "",
+      tokenHash: tokenHash(token),
+      expiresAt: sql`now() + interval '1 hour'`,
+    });
+    return human;
+  }
+
+  async function seedAgentKey(humanId: string, secret: string) {
+    const [workspace] = await database.db
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(eq(workspaces.personalOwnerHumanId, humanId))
+      .limit(1);
+    const [agent] = await database.db
+      .insert(agents)
+      .values({ id: randomUUID(), humanId, name: "revoker-bot" })
+      .returning();
+    await database.db.insert(agentApiKeys).values({
+      id: randomUUID(),
+      agentId: agent?.id ?? "",
+      workspaceId: workspace?.id ?? "",
+      createdByHumanId: humanId,
+      validity: AgentKeyValidity.enum["90"],
+      tokenHash: tokenHash(secret),
+    });
   }
 
   describe("initial setup", () => {
@@ -791,6 +840,181 @@ describe("accounts", () => {
 
       const after = await app.request("/api/auth/session", { headers: { cookie } });
       expect(after.status).toBe(401);
+    });
+  });
+
+  describe("revoking other browser sessions", () => {
+    it("revokes every other session, keeps the caller's session, and is idempotent", async () => {
+      const app = makeApp(SECRET);
+      await bootstrapAdmin(app);
+      const admin = await seededAdmin();
+      const first = await postJson(app, "/api/auth/login", { email: EMAIL, password: PASSWORD });
+      const second = await postJson(app, "/api/auth/login", { email: EMAIL, password: PASSWORD });
+      const third = await postJson(app, "/api/auth/login", { email: EMAIL, password: PASSWORD });
+      const currentCookie = sessionCookie(first)?.split(";")[0] ?? "";
+      const secondCookie = sessionCookie(second)?.split(";")[0] ?? "";
+      const thirdCookie = sessionCookie(third)?.split(";")[0] ?? "";
+      const currentToken = currentCookie.split("=")[1] ?? "";
+
+      // Expired rows for the same human are still cleaned up, but only live
+      // sessions are counted in revokedCount.
+      await database.db.insert(browserSessions).values({
+        id: randomUUID(),
+        humanId: admin.id,
+        tokenHash: tokenHash("expired-session-token"),
+        expiresAt: sql`now() - interval '1 hour'`,
+      });
+
+      const res = await revokeOthers(app, { cookie: currentCookie });
+      expect(res.status).toBe(200);
+      expect(RevokeOtherSessionsResponse.parse(await res.json())).toEqual({ revokedCount: 2 });
+
+      const stillActive = await app.request("/api/auth/session", {
+        headers: { cookie: currentCookie },
+      });
+      expect(stillActive.status).toBe(200);
+      for (const cookie of [secondCookie, thirdCookie]) {
+        const revoked = await app.request("/api/auth/session", { headers: { cookie } });
+        expect(revoked.status).toBe(401);
+      }
+
+      const remaining = await database.db
+        .select()
+        .from(browserSessions)
+        .where(eq(browserSessions.humanId, admin.id));
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0]?.tokenHash).toBe(tokenHash(currentToken));
+
+      const again = await revokeOthers(app, { cookie: currentCookie });
+      expect(again.status).toBe(200);
+      expect(RevokeOtherSessionsResponse.parse(await again.json())).toEqual({ revokedCount: 0 });
+      const stillActiveAfterAgain = await app.request("/api/auth/session", {
+        headers: { cookie: currentCookie },
+      });
+      expect(stillActiveAfterAgain.status).toBe(200);
+    });
+
+    it("returns zero when the caller has only the current session", async () => {
+      const app = makeApp(SECRET);
+      await bootstrapAdmin(app);
+      const login = await postJson(app, "/api/auth/login", { email: EMAIL, password: PASSWORD });
+      const cookie = sessionCookie(login)?.split(";")[0] ?? "";
+
+      const res = await revokeOthers(app, { cookie });
+      expect(res.status).toBe(200);
+      expect(RevokeOtherSessionsResponse.parse(await res.json())).toEqual({ revokedCount: 0 });
+
+      const session = await app.request("/api/auth/session", { headers: { cookie } });
+      expect(session.status).toBe(200);
+    });
+
+    it("never affects another human's browser sessions", async () => {
+      const app = makeApp(SECRET);
+      await bootstrapAdmin(app);
+      const admin = await seededAdmin();
+      const other = await seedOtherHumanWithSession("other@example.com", "other-human-token");
+
+      const current = await postJson(app, "/api/auth/login", { email: EMAIL, password: PASSWORD });
+      const otherSession = await postJson(app, "/api/auth/login", {
+        email: EMAIL,
+        password: PASSWORD,
+      });
+      const currentCookie = sessionCookie(current)?.split(";")[0] ?? "";
+      const otherAdminCookie = sessionCookie(otherSession)?.split(";")[0] ?? "";
+
+      const res = await revokeOthers(app, { cookie: currentCookie });
+      expect(res.status).toBe(200);
+      expect(RevokeOtherSessionsResponse.parse(await res.json())).toEqual({ revokedCount: 1 });
+
+      expect(
+        (await app.request("/api/auth/session", { headers: { cookie: otherAdminCookie } })).status,
+      ).toBe(401);
+
+      const otherCookie = "orrery_session=other-human-token";
+      const otherStillActive = await app.request("/api/auth/session", {
+        headers: { cookie: otherCookie },
+      });
+      expect(otherStillActive.status).toBe(200);
+      expect(await otherStillActive.json()).toMatchObject({
+        humanId: other?.id,
+        email: "other@example.com",
+      });
+      const otherRows = await database.db
+        .select()
+        .from(browserSessions)
+        .where(eq(browserSessions.humanId, other?.id ?? ""));
+      expect(otherRows).toHaveLength(1);
+      expect(admin.id).not.toBe(other?.id);
+    });
+
+    it("refuses unauthenticated callers and agent API keys with Problem Details", async () => {
+      const app = makeApp(SECRET);
+      await bootstrapAdmin(app);
+      const admin = await seededAdmin();
+      const login = await postJson(app, "/api/auth/login", { email: EMAIL, password: PASSWORD });
+      const cookie = sessionCookie(login)?.split(";")[0] ?? "";
+      const sessionsBefore = await database.db.select().from(browserSessions);
+
+      for (const headers of [{}, { cookie: "orrery_session=not-a-real-token" }]) {
+        const res = await revokeOthers(app, headers);
+        expect(res.status).toBe(401);
+        expect(res.headers.get("content-type")).toBe("application/problem+json");
+        expect(await problemBody(res)).toMatchObject({
+          status: 401,
+          code: "not_signed_in",
+          title: "Not signed in.",
+        });
+      }
+
+      const agentSecret = "orr_ak_agent_key_must_not_revoke_sessions";
+      await seedAgentKey(admin.id, agentSecret);
+      const byAgent = await revokeOthers(app, { authorization: `Bearer ${agentSecret}` });
+      expect(byAgent.status).toBe(401);
+      expect(byAgent.headers.get("content-type")).toBe("application/problem+json");
+      expect(await problemBody(byAgent)).toMatchObject({
+        status: 401,
+        code: "not_signed_in",
+        title: "Not signed in.",
+      });
+
+      expect(await database.db.select().from(browserSessions)).toHaveLength(sessionsBefore.length);
+      const stillActive = await app.request("/api/auth/session", { headers: { cookie } });
+      expect(stillActive.status).toBe(200);
+    });
+
+    it("refuses a stale session token or deactivated account without deleting sessions", async () => {
+      const app = makeApp(SECRET);
+      await bootstrapAdmin(app);
+      const current = await postJson(app, "/api/auth/login", { email: EMAIL, password: PASSWORD });
+      const other = await postJson(app, "/api/auth/login", { email: EMAIL, password: PASSWORD });
+      const currentCookie = sessionCookie(current)?.split(";")[0] ?? "";
+      const currentToken = currentCookie.split("=")[1] ?? "";
+      const service = createAccountsService({
+        db: database.db,
+        setupSecret: SECRET,
+        publicUrl: PUBLIC_URL,
+      });
+      const admin = await seededAdmin();
+
+      await service.logout(currentToken);
+      await expect(service.revokeOtherSessions(admin.id, currentToken)).rejects.toMatchObject({
+        name: "AccountsError",
+        kind: "not_signed_in",
+      });
+      expect(await database.db.select().from(browserSessions)).toHaveLength(1);
+
+      await database.db
+        .update(humans)
+        .set({ deactivatedAt: sql`now()` })
+        .where(eq(humans.id, admin.id));
+      const otherCookie = sessionCookie(other)?.split(";")[0] ?? "";
+      const otherToken = otherCookie.split("=")[1] ?? "";
+      await expect(service.revokeOtherSessions(admin.id, otherToken)).rejects.toMatchObject({
+        name: "AccountsError",
+        kind: "not_signed_in",
+      });
+      expect(await database.db.select().from(browserSessions)).toHaveLength(1);
+      expect(await revokeOthers(app, { cookie: otherCookie })).toMatchObject({ status: 401 });
     });
   });
 

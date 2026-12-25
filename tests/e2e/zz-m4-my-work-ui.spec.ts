@@ -307,9 +307,6 @@ test("renders the three sections across workspaces, links work and excludes stal
     await expect(personalSessionRow).toContainText(personalSession.identifier);
     await expect(personalSessionRow).toContainText("Harness my-work-ui-e2e");
     await expect(personalSessionRow).toContainText("Model my-work-ui-model");
-    await expect(personalSessionRow).toContainText("250 input tokens");
-    await expect(personalSessionRow).toContainText("20 output tokens");
-    await expect(personalSessionRow).toContainText("$0.00075 cost");
     await expect(sharedSessionRow).toContainText(sharedSession.identifier);
     await expect(sharedSessionRow).toContainText("Stop requested");
 

@@ -1,4 +1,3 @@
-import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
@@ -8,8 +7,13 @@ import { Heading } from "@astryxdesign/core/Heading";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
-import type { RunChild, Runner, StreamChunk, RunnerHost } from "@orrery/contract";
+import type { RunChild, Runner, RunnerHost, StreamChunk } from "@orrery/contract";
 import { useQuery } from "@tanstack/react-query";
+import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
+import { StatusPill } from "../../lib/StatusPill.tsx";
+import { formatDateTime, relativeTime } from "../../lib/time.ts";
+import { AgentBadge } from "../agents/index.ts";
+import { studioNowQuery } from "./queries.ts";
 import {
   categorizeChunk,
   chunkDetail,
@@ -24,8 +28,6 @@ import {
   type DiagnosticEntry,
   type PlanItem,
 } from "./stream.ts";
-import { studioNowQuery } from "./queries.ts";
-import { formatDateTime, relativeTime } from "../../lib/time.ts";
 
 /** Ticks only while a lease countdown is actually shown. */
 export function LeaseCountdown({
@@ -38,12 +40,14 @@ export function LeaseCountdown({
   const { data: now } = useQuery({ ...studioNowQuery(), enabled });
   if (!enabled || now === undefined) return null;
   return (
-    <Token
-      label={`Lease ${formatCountdown(leaseSeconds(leaseExpiresAt, now))}`}
-      size="sm"
-      color="orange"
-      data-studio-lease=""
-    />
+    <Stack as="span" data-studio-lease="">
+      <StatusPill
+        status="active_agent"
+        label={`${formatCountdown(leaseSeconds(leaseExpiresAt, now))} remaining`}
+        size="sm"
+        hasIcon={false}
+      />
+    </Stack>
   );
 }
 
@@ -64,26 +68,29 @@ export function DiagnosticBanners({ entries }: { entries: readonly DiagnosticEnt
         const countdownLabel =
           diagnostic.kind === "provider_overload" ? "retrying in" : "resets in";
         return (
-          <Banner
+          <Stack
             key={`${seq}:${diagnostic.kind}`}
-            status={view.status}
-            {...(view.status === "error" ? { role: "alert" } : {})}
-            title={view.title}
-            description={
-              countdown === undefined
-                ? view.detail
-                : `${view.detail} · ${countdownLabel} ${countdown}`
-            }
-            collapsible={false}
             data-diagnostic-kind={diagnostic.kind}
             data-diagnostic-seq={String(seq)}
           >
-            {view.hint !== undefined && (
-              <Text type="supporting" color="secondary">
-                {view.hint}
-              </Text>
-            )}
-          </Banner>
+            <FeedbackBanner
+              status={view.status}
+              {...(view.status === "error" ? { role: "alert" } : {})}
+              title={view.title}
+              collapsible={false}
+              description={
+                countdown === undefined
+                  ? view.detail
+                  : `${view.detail} · ${countdownLabel} ${countdown}`
+              }
+            >
+              {view.hint !== undefined && (
+                <Text type="supporting" size="xsm" color="secondary">
+                  {view.hint}
+                </Text>
+              )}
+            </FeedbackBanner>
+          </Stack>
         );
       })}
     </Stack>
@@ -148,7 +155,7 @@ export function StreamCard({
   const trigger = (
     <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
       <Token label={badge.label} size="sm" color={badge.color} />
-      <Text type="body" weight="semibold">
+      <Text type="body" size="sm" weight="semibold">
         {cardLabel(chunk)}
       </Text>
     </Stack>
@@ -157,6 +164,7 @@ export function StreamCard({
   return (
     <Card
       padding={3}
+      elevation="none"
       variant={highlighted ? "orange" : "default"}
       data-stream-card=""
       data-stream-seq={String(chunk.seq)}
@@ -189,7 +197,7 @@ export function StreamCard({
               maxHeight={320}
             />
           ) : (
-            <Text type="body" color={category === "thought" ? "secondary" : "primary"}>
+            <Text type="body" size="sm" color={category === "thought" ? "secondary" : "primary"}>
               {detail}
             </Text>
           )}
@@ -199,9 +207,116 @@ export function StreamCard({
   );
 }
 
-/** Pinned right-hand rail: plan, changed files, child workers and host health. */
+/**
+ * Right-rail Session Metadata card (Screen 23).
+ * Omits unbacked fields: token/cost/duration telemetry, session `filesChanged`,
+ * and runner `version`/`spoolPath`.
+ */
+export function SessionMetadataCard({
+  agentName,
+  harness,
+  model,
+  effort,
+  host,
+  runner,
+  branchName,
+  dirtyWorktree,
+  leaseExpiresAt,
+  sessionStatus,
+}: {
+  agentName: string;
+  harness: string | null | undefined;
+  model: string | null;
+  effort: string | null;
+  host: RunnerHost | undefined;
+  runner: Runner | undefined;
+  branchName: string | null;
+  dirtyWorktree: boolean;
+  leaseExpiresAt: string | null;
+  sessionStatus: string | undefined;
+}) {
+  const presence = runner?.presence ?? (host === undefined ? "offline" : "online");
+  return (
+    <Card padding={4} elevation="none" data-studio-meta-card="">
+      <Stack gap={3}>
+        <Heading level={2} accessibilityLevel={3} color="inherit">
+          Session Metadata
+        </Heading>
+        <Stack gap={0} data-studio-meta-list="">
+          <MetadataRow label="Agent">
+            <AgentBadge harness={harness} name={agentName} size="sm" />
+          </MetadataRow>
+          {model !== null && (
+            <MetadataRow label="Model">
+              <Text as="span" type="code" size="xsm" color="primary">
+                {model}
+              </Text>
+            </MetadataRow>
+          )}
+          {effort !== null && (
+            <MetadataRow label="Effort">
+              <StatusPill status="backlog" label={effort} size="sm" hasIcon={false} />
+            </MetadataRow>
+          )}
+          <MetadataRow label="Runner">
+            <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
+              <Text as="span" type="body" size="sm" weight="medium" color="primary">
+                {host?.displayName ?? "Runner host"}
+              </Text>
+              <Token
+                label={presence}
+                size="sm"
+                color={presence === "busy" ? "orange" : presence === "offline" ? "gray" : "green"}
+                data-host-health-presence=""
+              />
+            </Stack>
+          </MetadataRow>
+          <MetadataRow label="Worktree">
+            <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
+              <Text as="span" type="code" size="xsm" color="primary">
+                {branchName ?? "—"}
+              </Text>
+              {dirtyWorktree && <Token label="dirty" size="sm" color="orange" />}
+            </Stack>
+          </MetadataRow>
+          {leaseExpiresAt !== null ? (
+            <MetadataRow label="Lease">
+              <LeaseCountdown leaseExpiresAt={leaseExpiresAt} enabled />
+            </MetadataRow>
+          ) : sessionStatus !== undefined ? (
+            <MetadataRow label="Status">
+              <StatusPill status="backlog" label={sessionStatus} size="sm" hasIcon={false} />
+            </MetadataRow>
+          ) : null}
+        </Stack>
+      </Stack>
+    </Card>
+  );
+}
+
+function MetadataRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <Stack
+      direction="horizontal"
+      justify="between"
+      align="center"
+      gap={2}
+      paddingBlock={2}
+      wrap="wrap"
+      data-studio-meta-row=""
+    >
+      <Text as="span" type="supporting" size="xsm" color="secondary">
+        {label}
+      </Text>
+      {children}
+    </Stack>
+  );
+}
+
+/** Right-hand contextual rail: dispatch prompt, streamed plan, stream-derived edited files, child workers, and host health. */
 export function ContextRail({
   plan,
+  hasStructuredPlan = false,
   files,
   childWorkers,
   host,
@@ -211,6 +326,7 @@ export function ContextRail({
   onSelectFile,
 }: {
   plan: readonly PlanItem[];
+  hasStructuredPlan?: boolean;
   files: readonly ChangedFile[];
   childWorkers: readonly RunChild[];
   host: RunnerHost | undefined;
@@ -221,184 +337,182 @@ export function ContextRail({
 }) {
   const done = plan.filter((item) => item.done).length;
   const firstPending = plan.findIndex((item) => !item.done);
-  const presence = runner?.presence ?? (host === undefined ? "offline" : "online");
   const dispatchPrompt = prompt?.trim() ?? "";
   const promptIsLong = dispatchPrompt.length > 280;
+  const showStreamPlan = plan.length > 0 || !hasStructuredPlan;
   return (
-    <Stack gap={4} data-context-rail="">
-      {dispatchPrompt !== "" && (
-        <>
-          <Stack gap={2} data-dispatch-prompt="">
-            <Heading level={3} color="inherit">
-              Dispatch prompt
-            </Heading>
-            {promptIsLong ? (
-              <Collapsible
-                trigger={
-                  <Text type="body" weight="semibold">
-                    Show the full prompt
-                  </Text>
-                }
-                defaultIsOpen={false}
-              >
-                <Stack paddingBlockStart={1}>
-                  <Text type="body" color="secondary">
-                    {dispatchPrompt}
-                  </Text>
+    <Card padding={4} elevation="none" data-context-rail="">
+      <Stack gap={4}>
+        {dispatchPrompt !== "" && (
+          <>
+            <Stack gap={2} data-dispatch-prompt="">
+              <Heading level={3} color="inherit">
+                Dispatch prompt
+              </Heading>
+              {promptIsLong ? (
+                <Collapsible
+                  trigger={
+                    <Text type="body" size="sm" weight="semibold">
+                      Show the full prompt
+                    </Text>
+                  }
+                  defaultIsOpen={false}
+                >
+                  <Stack paddingBlockStart={1}>
+                    <Text type="body" size="sm" color="secondary">
+                      {dispatchPrompt}
+                    </Text>
+                  </Stack>
+                </Collapsible>
+              ) : (
+                <Text type="body" size="sm" color="secondary">
+                  {dispatchPrompt}
+                </Text>
+              )}
+            </Stack>
+            <Divider />
+          </>
+        )}
+        {showStreamPlan && (
+          <>
+            <Stack gap={2}>
+              <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
+                <Heading level={3} color="inherit">
+                  Agent Plan
+                </Heading>
+                <Token
+                  label={`${done}/${plan.length}`}
+                  size="sm"
+                  color={done === plan.length && plan.length > 0 ? "green" : "orange"}
+                />
+              </Stack>
+              {plan.length === 0 ? (
+                <Text type="supporting" size="xsm" color="secondary">
+                  No plan chunks streamed yet.
+                </Text>
+              ) : (
+                <Stack as="ul" gap={1} data-plan-checklist="">
+                  {plan.map((item, index) => {
+                    const status = item.done
+                      ? "done"
+                      : index === firstPending
+                        ? "in progress"
+                        : "pending";
+                    return (
+                      <Stack
+                        as="li"
+                        key={item.label}
+                        direction="horizontal"
+                        gap={1.5}
+                        vAlign="center"
+                        wrap="wrap"
+                        data-plan-done={String(item.done)}
+                        data-plan-status={status}
+                      >
+                        <Text type="body" size="sm" color="inherit">
+                          {item.done ? "✓" : "○"} {item.label}
+                        </Text>
+                        <Token
+                          label={status}
+                          size="sm"
+                          color={item.done ? "green" : status === "in progress" ? "orange" : "gray"}
+                        />
+                      </Stack>
+                    );
+                  })}
                 </Stack>
-              </Collapsible>
-            ) : (
-              <Text type="body" color="secondary">
-                {dispatchPrompt}
-              </Text>
-            )}
-          </Stack>
-          <Divider />
-        </>
-      )}
-      <Stack gap={2}>
-        <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
+              )}
+            </Stack>
+
+            <Divider />
+          </>
+        )}
+
+        <Stack gap={2}>
           <Heading level={3} color="inherit">
-            Agent Plan
+            Worktree Changed Files
           </Heading>
-          <Token
-            label={`${done}/${plan.length}`}
-            size="sm"
-            color={done === plan.length && plan.length > 0 ? "green" : "orange"}
-          />
+          {files.length === 0 ? (
+            <Text type="supporting" size="xsm" color="secondary">
+              No file edits streamed yet.
+            </Text>
+          ) : (
+            <Stack as="ul" gap={0.5}>
+              {files.map((file) => (
+                <Stack as="li" key={file.path} data-changed-file={file.path}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    label={file.path}
+                    isDisabled={selectedFile === file.path}
+                    data-file-jump={file.path}
+                    onClick={() => onSelectFile(file.path)}
+                  />
+                </Stack>
+              ))}
+            </Stack>
+          )}
         </Stack>
-        {plan.length === 0 ? (
-          <Text type="supporting" color="secondary">
-            No plan chunks streamed yet.
-          </Text>
-        ) : (
-          <Stack as="ul" gap={0.5} data-plan-checklist="">
-            {plan.map((item, index) => {
-              const status = item.done
-                ? "done"
-                : index === firstPending
-                  ? "in progress"
-                  : "pending";
-              return (
+
+        <Divider />
+
+        <Stack gap={2}>
+          <Heading level={3} color="inherit">
+            Child Workers
+          </Heading>
+          {childWorkers.length === 0 ? (
+            <Text type="supporting" size="xsm" color="secondary">
+              No child workers started.
+            </Text>
+          ) : (
+            <Stack as="ul" gap={0.5}>
+              {childWorkers.map((child) => (
                 <Stack
                   as="li"
-                  key={item.label}
+                  key={child.id}
                   direction="horizontal"
                   gap={1.5}
                   vAlign="center"
                   wrap="wrap"
-                  data-plan-done={String(item.done)}
-                  data-plan-status={status}
+                  data-child-worker={child.id}
                 >
-                  <Text type="body" color="inherit">
-                    {item.done ? "✓" : "○"} {item.label}
+                  <Text type="supporting" size="xsm" color="secondary">
+                    {child.agentType ?? child.agentId ?? child.childRunId ?? "Child"}
                   </Text>
                   <Token
-                    label={status}
+                    label={child.status}
                     size="sm"
-                    color={item.done ? "green" : status === "in progress" ? "orange" : "gray"}
+                    color={child.status === "active" ? "green" : "gray"}
                   />
                 </Stack>
-              );
-            })}
-          </Stack>
-        )}
-      </Stack>
+              ))}
+            </Stack>
+          )}
+        </Stack>
 
-      <Divider />
+        <Divider />
 
-      <Stack gap={2}>
-        <Heading level={3} color="inherit">
-          Worktree Changed Files
-        </Heading>
-        {files.length === 0 ? (
-          <Text type="supporting" color="secondary">
-            No file edits streamed yet.
-          </Text>
-        ) : (
-          <Stack as="ul" gap={0.5}>
-            {files.map((file) => (
-              <Stack as="li" key={file.path} data-changed-file={file.path}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  label={file.path}
-                  isDisabled={selectedFile === file.path}
-                  data-file-jump={file.path}
-                  onClick={() => onSelectFile(file.path)}
-                />
-              </Stack>
-            ))}
-          </Stack>
-        )}
-      </Stack>
-
-      <Divider />
-
-      <Stack gap={2}>
-        <Heading level={3} color="inherit">
-          Child Workers
-        </Heading>
-        {childWorkers.length === 0 ? (
-          <Text type="supporting" color="secondary">
-            No child workers started.
-          </Text>
-        ) : (
-          <Stack as="ul" gap={0.5}>
-            {childWorkers.map((child) => (
-              <Stack
-                as="li"
-                key={child.id}
-                direction="horizontal"
-                gap={1.5}
-                vAlign="center"
-                wrap="wrap"
-                data-child-worker={child.id}
-              >
-                <Text type="supporting" color="secondary">
-                  {child.agentType ?? child.agentId ?? child.childRunId ?? "Child"}
-                </Text>
-                <Token
-                  label={child.status}
-                  size="sm"
-                  color={child.status === "active" ? "green" : "gray"}
-                />
-              </Stack>
-            ))}
-          </Stack>
-        )}
-      </Stack>
-
-      <Divider />
-
-      <Stack gap={2}>
-        <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
+        <Stack gap={1.5}>
           <Heading level={3} color="inherit">
             Host Health
           </Heading>
-          <Token
-            label={presence}
-            size="sm"
-            color={presence === "busy" ? "orange" : presence === "offline" ? "gray" : "green"}
-            data-host-health-presence=""
-          />
-        </Stack>
-        <Text type="supporting" color="secondary">
-          {host?.displayName ?? "Runner host"} · {host?.platform ?? "unknown platform"}
-        </Text>
-        <Text type="supporting" color="secondary">
-          Last seen{" "}
-          {host?.lastSeenAt === undefined || host.lastSeenAt === null
-            ? "unknown"
-            : relativeTime(host.lastSeenAt)}
-        </Text>
-        {runner?.lastSeenAt !== undefined && (
-          <Text type="supporting" color="secondary">
-            Runner heartbeat {formatDateTime(runner.lastSeenAt)}
+          <Text type="supporting" size="xsm" color="secondary">
+            {host?.displayName ?? "Runner host"} · {host?.platform ?? "unknown platform"}
           </Text>
-        )}
+          <Text type="supporting" size="xsm" color="secondary">
+            Last seen{" "}
+            {host?.lastSeenAt === undefined || host.lastSeenAt === null
+              ? "unknown"
+              : relativeTime(host.lastSeenAt)}
+          </Text>
+          {runner?.lastSeenAt !== undefined && (
+            <Text type="supporting" size="xsm" color="secondary">
+              Runner heartbeat {formatDateTime(runner.lastSeenAt)}
+            </Text>
+          )}
+        </Stack>
       </Stack>
-    </Stack>
+    </Card>
   );
 }

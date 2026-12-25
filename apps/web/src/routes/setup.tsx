@@ -10,9 +10,15 @@ import type { FormEvent } from "react";
 import { useState } from "react";
 import { createFirstAdministrator, setupStatusQuery } from "../features/accounts/index.ts";
 import { TextField } from "../lib/fields.tsx";
+import { StatusPill } from "../lib/StatusPill.tsx";
 
 export const Route = createFileRoute("/setup")({
-  staticData: { accessPage: true },
+  staticData: {
+    accessPage: true,
+    accessCoverHeading: "Set up your Orrery installation.",
+    accessCoverBody:
+      "Create the first administrator account. You can invite teammates and connect local runners right after.",
+  },
   beforeLoad: async ({ context }) => {
     const status = await context.queryClient.fetchQuery({ ...setupStatusQuery, staleTime: 0 });
     if (status.setupComplete) throw redirect({ to: "/signin", replace: true });
@@ -50,6 +56,9 @@ function SetupPage() {
   return (
     <Stack as="main" gap={5}>
       <Stack gap={1.5}>
+        <Stack direction="horizontal" align="center" gap={1.5}>
+          <StatusPill status="active_agent" label="First-run setup" size="sm" hasIcon={false} />
+        </Stack>
         <Heading level={1} color="inherit">
           Set up Orrery
         </Heading>
@@ -102,6 +111,7 @@ function SetupPage() {
             size="lg"
             width="100%"
             label="Create administrator"
+            isDisabled={submitting}
             isLoading={submitting}
           />
         </FormLayout>

@@ -1,0 +1,21 @@
+# Staging overlay for Orrery (pulls ghcr.io/forge-orbit/orrery:staging published from the `staging` branch).
+# Usage:
+#   cp .env.example .env.staging   # set distinct POSTGRES_PASSWORD, PUBLIC_URL, ORRERY_ENCRYPTION_KEY, etc.
+#   docker compose -f compose.yaml -f compose.staging.yaml --env-file .env.staging pull
+#   docker compose -f compose.yaml -f compose.staging.yaml --env-file .env.staging up -d --no-build
+#
+# Uses its own Compose project name so containers, networks, and volumes stay isolated from production.
+name: orrery-staging
+
+services:
+  orrery:
+    image: ghcr.io/forge-orbit/orrery:${ORRERY_VERSION:-staging}
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8081}
+      LOG_LEVEL: ${LOG_LEVEL:-debug}
+    ports: !override
+      - "${ORRERY_PORT:-8081}:8080"
+
+  postgres:
+    ports: !override
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"

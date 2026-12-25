@@ -1,15 +1,3 @@
-<!-- intent-skills:start -->
-## Skill Loading
-
-Use the repository’s installed Intent. If it is unavailable, report the missing dependency instead of downloading a replacement.
-Before editing files for a substantial task:
-- Run `pnpm exec intent list` from the workspace root to see available local skills.
-- If a listed skill matches the task, run `pnpm exec intent load <package>#<skill>` before changing files.
-- Use the loaded `SKILL.md` guidance while making the change.
-- Monorepos: when working across packages, run the skill check from the workspace root and prefer the local skill for the package being changed.
-- Multiple matches: prefer the most specific local skill for the package or concern you are changing; load additional skills only when the task spans multiple packages or concerns.
-<!-- intent-skills:end -->
-
 # Orrery: notes for agents and contributors
 
 Self-hosted project management for teams of humans and AI agents. Plans and decisions live in GitHub
@@ -25,7 +13,7 @@ Run from the repo root. Node 26 (`.node-version`) and pnpm 12 (`packageManager`)
 | `pnpm install` | Install everything, and the git hooks (lefthook). Never use npm, yarn or bun to install. |
 | `docker compose up -d postgres` | Start Postgres for development (needs `.env`, see `.env.example`). |
 | `pnpm dev` | Server on :8080 (reloads on change) and web on :5173. |
-| `pnpm check` | Format check, Spock spec check, lint (type-aware), typecheck. Must pass before a commit. |
+| `pnpm check` | Statechart freshness (`node scripts/render-statecharts.mjs --check`), Spock spec check, format check, lint (type-aware), typecheck. Must pass before a commit. |
 | `pnpm fix` | Format and apply lint fixes (including Spock specs). |
 | `pnpm spock` | Run all Spock formal models in `spec/`. |
 | `pnpm spock:fmt` | Format all `.spock` files in `spec/`. |
@@ -65,6 +53,7 @@ Code is organized by feature. One feature lives in one folder, on the server and
 | `apps/server/src/features/<name>/` | One feature: `service.ts` (the only file that decides anything), `rest.ts` and `mcp.ts` (thin: validate, call the service, map the result), `*.test.ts`, and `index.ts`, its public interface. |
 | `apps/server/src/features/index.ts` | The feature registry. Add every new feature here. |
 | `apps/server/src/platform/` | Shared infrastructure: config, logging, database, migrations, HTTP app, MCP endpoint, OpenAPI. Knows nothing about features. |
+| `apps/runner/` | The local ACP agent runner CLI (`orrery-runner`): device-code enrollment, repo bindings, dispatch execution in isolated git worktrees with short-lived tokens, structured event streaming, and supervision. |
 | `apps/web/src/routes/` | Pages, one file per route (TanStack Router, file-based). |
 | `apps/web/src/features/<name>/` | Queries and components a feature's pages share, with an `index.ts`. |
 | `apps/web/src/lib/` | Shared, feature-agnostic web code. It imports no feature. |

@@ -11,6 +11,7 @@ import {
 import { eq, inArray, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createTrace } from "vitest-spock";
 import {
   agentApiKeyProjects,
   agentApiKeys,
@@ -56,7 +57,7 @@ import {
   workspaceOwnershipGuards,
   workspaces,
 } from "../../db/schema.ts";
-import { createDb, type Database } from "../../platform/db.ts";
+import { createDb, type Database, type DbTransaction } from "../../platform/db.ts";
 import { createApp } from "../../platform/http.ts";
 import { createLogger, type Logger } from "../../platform/log.ts";
 import { migrate } from "../../platform/migrate.ts";
@@ -234,6 +235,121 @@ async function seedStoredObject(keySuffix: string): Promise<string> {
     sha256: sha256(`${id}-${keySuffix}`),
   });
   return id;
+}
+
+async function holdRows(lock: (tx: DbTransaction) => Promise<unknown>) {
+  let acquired!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    acquired = resolve;
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const holding = database.db.transaction(async (tx) => {
+    await lock(tx);
+    acquired();
+    await released;
+  });
+  await ready;
+  return { release: () => release(), holding };
+}
+
+async function waitForLockedPid(queryPattern: string): Promise<number> {
+  await expect
+    .poll(
+      async () => {
+        const rows = await database.sql<{ pid: number }[]>`
+          select pid
+          from pg_stat_activity
+          where wait_event_type = 'Lock'
+            and query ilike ${queryPattern}
+            and pid <> pg_backend_pid()
+          order by pid
+          limit 1
+        `;
+        return rows[0]?.pid ?? null;
+      },
+      { timeout: 10_000, interval: 25 },
+    )
+    .not.toBeNull();
+  const rows = await database.sql<{ pid: number }[]>`
+    select pid
+    from pg_stat_activity
+    where wait_event_type = 'Lock'
+      and query ilike ${queryPattern}
+      and pid <> pg_backend_pid()
+    order by pid
+    limit 1
+  `;
+  const pid = rows[0]?.pid;
+  if (pid === undefined) throw new Error(`no locked backend matched ${queryPattern}`);
+  return pid;
+}
+
+const DELETE_LOCK_KEYS = [
+  "LMembership",
+  "LWebhook",
+  "LProject",
+  "LTransferAuth",
+  "LIssue",
+  "LExternalIssue",
+  "LKnowledge",
+  "LSession",
+  "LAttachment",
+] as const;
+
+type DeleteLockKey = (typeof DELETE_LOCK_KEYS)[number];
+type DeleteActor = "ADelete";
+
+async function observeDeleteLocks(
+  pid: number,
+  waitingRelation: string | undefined,
+): Promise<Set<DeleteLockKey>> {
+  const rows = await database.sql<{ relname: string }[]>`
+    select distinct c.relname
+    from pg_locks l
+    join pg_class c on c.oid = l.relation
+    join pg_namespace n on n.oid = c.relnamespace
+    where l.pid = ${pid}
+      and l.granted
+      and l.locktype = 'relation'
+      and l.mode <> 'AccessShareLock'
+      and n.nspname = 'public'
+  `;
+  const relations = new Set(
+    rows.map((row) => row.relname).filter((relname) => relname !== waitingRelation),
+  );
+  const held = new Set<DeleteLockKey>();
+  if (relations.has("workspace_memberships")) held.add("LMembership");
+  if (relations.has("webhooks")) held.add("LWebhook");
+  if (relations.has("projects")) held.add("LProject");
+  if (relations.has("project_transfer_authorizations")) held.add("LTransferAuth");
+  if (relations.has("issues")) {
+    held.add("LIssue");
+    held.add("LExternalIssue");
+  }
+  if (relations.has("knowledge_entries")) held.add("LKnowledge");
+  if (relations.has("work_sessions")) held.add("LSession");
+  if (relations.has("attachments")) held.add("LAttachment");
+  return held;
+}
+
+function deleteTraceState(
+  held: ReadonlySet<DeleteLockKey>,
+  dPc: "DIdle" | "DAfterProject" | "DAfterIssue" | "DAfterSession" | "DAfterAttachment" | "DDone",
+) {
+  const ownerFor = (lock: DeleteLockKey): "None" | { Some: DeleteActor } =>
+    held.has(lock) ? { Some: "ADelete" } : "None";
+  return {
+    owner: DELETE_LOCK_KEYS.map((lock) => [lock, ownerFor(lock)] as const),
+    d_pc: dPc,
+    c_pc: "CIdle",
+    w_pc: "WIdle",
+    pp_pc: "PPIdle",
+    pk_pc: "PKIdle",
+    e_pc: "EIdle",
+  };
 }
 
 beforeAll(async () => {
@@ -1507,5 +1623,200 @@ describe("DELETE /api/workspaces/{workspaceId} (#187)", () => {
     expect(delRes.status).toBe(204);
     // Rename either committed first (200) or ran after deletion (404), never 500 or deadlock
     expect([200, 404]).toContain(renRes.status);
+  });
+
+  it("conforms to workspace deletion lock-order trace observed from pg_locks (spock trace)", async () => {
+    const owner = await bootstrapAdmin();
+    const ws = Workspace.parse(
+      await (await postJson("/api/workspaces", { name: "Trace Delete WS" }, owner.cookie)).json(),
+    );
+    const dest = Workspace.parse(
+      await (await postJson("/api/workspaces", { name: "Trace Delete Dest" }, owner.cookie)).json(),
+    );
+    const projectRes = await postJson(
+      `/api/workspaces/${ws.id}/projects`,
+      { name: "Trace delete project" },
+      owner.cookie,
+    );
+    expect(projectRes.status).toBe(201);
+    const projectId = idOf(await projectRes.json(), "project");
+    const destProjectRes = await postJson(
+      `/api/workspaces/${dest.id}/projects`,
+      { name: "Trace destination project" },
+      owner.cookie,
+    );
+    expect(destProjectRes.status).toBe(201);
+    const destProjectId = idOf(await destProjectRes.json(), "destination project");
+    const workspaceIssueRes = await postJson(
+      `/api/projects/${projectId}/issues`,
+      { title: "Workspace trace issue" },
+      owner.cookie,
+    );
+    expect(workspaceIssueRes.status).toBe(201);
+    const workspaceIssueId = idOf(await workspaceIssueRes.json(), "workspace issue");
+    const externalIssueRes = await postJson(
+      `/api/projects/${destProjectId}/issues`,
+      { title: "External transferred trace issue" },
+      owner.cookie,
+    );
+    expect(externalIssueRes.status).toBe(201);
+    const externalIssueId = idOf(await externalIssueRes.json(), "external issue");
+    const knowledgeRes = await postJson(
+      `/api/projects/${projectId}/knowledge`,
+      { title: "Trace knowledge", body: "trace knowledge body" },
+      owner.cookie,
+    );
+    expect(knowledgeRes.status).toBe(201);
+
+    const agentId = randomUUID();
+    await database.db.insert(agents).values({
+      id: agentId,
+      humanId: owner.human.id,
+      name: "Trace delete agent",
+    });
+    const runId = randomUUID();
+    await database.db.insert(runs).values({
+      id: runId,
+      agentId,
+      workspaceId: ws.id,
+      status: "ended",
+      endedAt: new Date(),
+    });
+    await database.db.insert(workSessions).values([
+      {
+        id: randomUUID(),
+        agentId,
+        runId,
+        workspaceId: ws.id,
+        issueId: workspaceIssueId,
+        status: "expired",
+        leaseExpiresAt: new Date(Date.now() - 60_000),
+        endedAt: new Date(),
+      },
+      {
+        id: randomUUID(),
+        agentId,
+        runId,
+        workspaceId: ws.id,
+        issueId: externalIssueId,
+        status: "expired",
+        leaseExpiresAt: new Date(Date.now() - 60_000),
+        endedAt: new Date(),
+      },
+    ]);
+
+    const objectId = randomUUID();
+    await database.db.insert(storedObjects).values({
+      id: objectId,
+      key: `test/${objectId}/trace.bin`,
+      status: "active",
+      contentType: "text/plain",
+      byteSize: 10,
+      sha256: sha256("trace-attachment"),
+    });
+    await database.db.insert(attachments).values({
+      id: randomUUID(),
+      projectId,
+      objectId,
+      filename: "trace.txt",
+      contentType: "text/plain",
+      byteSize: 10,
+      uploadedByHumanId: owner.human.id,
+      unreferencedAt: null,
+    });
+    await database.db.insert(webhooks).values({
+      id: randomUUID(),
+      workspaceId: ws.id,
+      url: "https://example.test/trace-delete",
+      secretEncrypted: "test-secret",
+      allProjects: true,
+      allEvents: true,
+      events: [],
+      createdByHumanId: owner.human.id,
+      updatedByHumanId: owner.human.id,
+    });
+    await database.db.insert(projectTransferAuthorizations).values({
+      id: randomUUID(),
+      projectId,
+      sourceWorkspaceId: ws.id,
+      destinationWorkspaceId: dest.id,
+      authorizedByHumanId: owner.human.id,
+      tokenHash: tokenHash(randomUUID()),
+      status: "pending",
+      expiresAt: sql`statement_timestamp() + interval '1 hour'`,
+    });
+
+    const issueBarrier = await holdRows((tx) =>
+      tx.select({ id: issues.id }).from(issues).for("update"),
+    );
+    const sessionBarrier = await holdRows((tx) =>
+      tx.select({ id: workSessions.id }).from(workSessions).for("update"),
+    );
+    const attachmentBarrier = await holdRows((tx) =>
+      tx.select({ id: attachments.id }).from(attachments).for("update"),
+    );
+    const storedBarrier = await holdRows((tx) =>
+      tx.select({ id: storedObjects.id }).from(storedObjects).for("update"),
+    );
+
+    const trace = createTrace(deleteTraceState(new Set(), "DIdle"));
+    let deleting: Promise<Response> | undefined;
+    try {
+      const pendingDelete = Promise.resolve(deletePath(`/api/workspaces/${ws.id}`, owner.cookie));
+      deleting = pendingDelete;
+
+      const issuePid = await waitForLockedPid("%issues%for update%");
+      trace.step(
+        "delete_step_1",
+        deleteTraceState(await observeDeleteLocks(issuePid, "issues"), "DAfterProject"),
+      );
+      issueBarrier.release();
+      await issueBarrier.holding;
+
+      const sessionPid = await waitForLockedPid("%work_sessions%for update%");
+      trace.step(
+        "delete_step_2",
+        deleteTraceState(await observeDeleteLocks(sessionPid, "work_sessions"), "DAfterIssue"),
+      );
+      sessionBarrier.release();
+      await sessionBarrier.holding;
+
+      const attachmentPid = await waitForLockedPid("%attachments%for update%");
+      trace.step(
+        "delete_step_3",
+        deleteTraceState(await observeDeleteLocks(attachmentPid, "attachments"), "DAfterSession"),
+      );
+      attachmentBarrier.release();
+      await attachmentBarrier.holding;
+
+      const storedPid = await waitForLockedPid("%stored_objects%for update%");
+      trace.step(
+        "delete_step_4",
+        deleteTraceState(await observeDeleteLocks(storedPid, undefined), "DAfterAttachment"),
+      );
+      storedBarrier.release();
+      await storedBarrier.holding;
+
+      const deleted = await pendingDelete;
+      expect(deleted.status).toBe(204);
+      trace.step("delete_finish", deleteTraceState(new Set(), "DDone"));
+
+      await expect(trace).toConformTo("spec/workspace_deletion.spock", {
+        model: "safe_lock_order",
+        requireAllFields: true,
+      });
+    } finally {
+      issueBarrier.release();
+      sessionBarrier.release();
+      attachmentBarrier.release();
+      storedBarrier.release();
+      await Promise.allSettled([
+        issueBarrier.holding,
+        sessionBarrier.holding,
+        attachmentBarrier.holding,
+        storedBarrier.holding,
+        deleting,
+      ]);
+    }
   });
 });

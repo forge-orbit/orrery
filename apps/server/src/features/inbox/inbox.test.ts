@@ -7,6 +7,7 @@ import {
   agentApiKeyProjects,
   agentApiKeys,
   agents,
+  humanNotificationPreferences,
   humans,
   issues,
   projectAccessGrants,
@@ -347,6 +348,99 @@ describe("questions against real Postgres", () => {
     expect((await database.db.select().from(questionRows))[0]?.status).toBe("open");
     const listed = (await inbox.list(await humanActor(f))).find((row) => row.id === question.id);
     expect(listed?.canAnswer).toBe(true);
+  });
+
+  it("suppresses the question email when notifyOnQuestion is off and keeps the question in the inbox", async () => {
+    const f = await bootstrap();
+    await database.db
+      .insert(humanNotificationPreferences)
+      .values({ humanId: f.humanId, notifyOnQuestion: false });
+    const issue = await newIssue(f);
+    const runId = await newRun(f);
+    await claim(f, issue.id, runId);
+    const question = await ask(f, issue.id, runId);
+
+    expect(delivered).toHaveLength(0);
+    expect(await isNeedsInput(issue.id)).toBe(true);
+    const listed = (await inbox.list(await humanActor(f))).find((row) => row.id === question.id);
+    expect(listed?.id).toBe(question.id);
+
+    await database.db
+      .update(humanNotificationPreferences)
+      .set({ notifyOnQuestion: true })
+      .where(eq(humanNotificationPreferences.humanId, f.humanId));
+    const secondIssue = await newIssue(f, "Second issue");
+    const secondRun = await newRun(f);
+    await claim(f, secondIssue.id, secondRun);
+    await ask(f, secondIssue.id, secondRun);
+
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]?.to).toBe(f.email);
+  });
+
+  it("uses the workspace question deadline for new questions and leaves open questions unchanged (#313)", async () => {
+    const f = await bootstrap();
+    const issue = await newIssue(f);
+    const runId = await newRun(f);
+    await claim(f, issue.id, runId);
+    await database.db
+      .update(workspaces)
+      .set({ questionDeadlineMinutes: 90 })
+      .where(eq(workspaces.id, f.workspaceId));
+
+    const deadlineSeconds = async (questionId: string) => {
+      const [row] = await database.db
+        .select({
+          seconds: sql<number>`extract(epoch from (${questionRows.responseDeadlineAt} - ${questionRows.createdAt}))::double precision`,
+        })
+        .from(questionRows)
+        .where(eq(questionRows.id, questionId));
+      return row?.seconds ?? -1;
+    };
+
+    const first = await ask(f, issue.id, runId);
+    const firstSeconds = await deadlineSeconds(first.id);
+    expect(firstSeconds).toBeGreaterThan(90 * 60 - 1);
+    expect(firstSeconds).toBeLessThan(90 * 60 + 1);
+
+    const [before] = await database.db
+      .select({ responseDeadlineAt: questionRows.responseDeadlineAt })
+      .from(questionRows)
+      .where(eq(questionRows.id, first.id));
+    await database.db
+      .update(workspaces)
+      .set({ questionDeadlineMinutes: 15 })
+      .where(eq(workspaces.id, f.workspaceId));
+    const [after] = await database.db
+      .select({ responseDeadlineAt: questionRows.responseDeadlineAt })
+      .from(questionRows)
+      .where(eq(questionRows.id, first.id));
+    expect(after?.responseDeadlineAt.getTime()).toBe(before?.responseDeadlineAt.getTime());
+    const listedOpen = (await inbox.list(await humanActor(f))).find((row) => row.id === first.id);
+    expect(listedOpen?.responseDeadlineAt).toBe(first.responseDeadlineAt);
+
+    await inbox.answer(await humanActor(f), first.id, "use v1");
+    const second = await ask(f, issue.id, runId);
+    const secondSeconds = await deadlineSeconds(second.id);
+    expect(secondSeconds).toBeGreaterThan(15 * 60 - 1);
+    expect(secondSeconds).toBeLessThan(15 * 60 + 1);
+
+    await setDeadline(second.id, "statement_timestamp() - interval '1 second'");
+    expect(
+      errorKindOf(await refused(sessions.renew({ kind: "agent", identity: f.identity }, issue.id))),
+    ).toBe("session_required");
+    const [activity] = await database.db
+      .select({ summary: projectActivity.summary })
+      .from(projectActivity)
+      .where(
+        and(
+          eq(projectActivity.issueId, issue.id),
+          eq(projectActivity.type, "issue_question_paused"),
+        ),
+      )
+      .limit(1);
+    expect(activity?.summary).toContain("paused at the response deadline");
+    expect(activity?.summary).not.toContain("one-hour");
   });
 
   it("resolves exactly once when two humans answer concurrently", async () => {

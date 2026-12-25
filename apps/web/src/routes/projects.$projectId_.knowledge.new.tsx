@@ -11,13 +11,15 @@ import { useState } from "react";
 import {
   createKnowledgeEntry,
   issuesQuery,
-  knowledgeEntryQuery,
   knowledgeEntriesQuery,
+  knowledgeEntryQuery,
+  KnowledgeTagsInput,
   projectActivityQuery,
   projectQuery,
   ResourceLoadError,
   TitleBodyForm,
 } from "../features/projects/index.ts";
+import { PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 
@@ -37,59 +39,86 @@ function NewKnowledgePage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const toast = useToast();
+  const [tags, setTags] = useState<string[]>([]);
   const [createMore, setCreateMore] = useState(false);
   const readOnly = project.accessLevel === "read";
 
   return (
-    <Stack gap={5} maxWidth="56rem" width="100%">
+    <PageFrame width="reading">
       <PageHeader
         breadcrumbs={[
           <Link
             key="project"
             to="/projects/$projectId"
             params={{ projectId }}
+            search={{ tab: "knowledge" }}
             color="secondary"
             weight="medium"
           >
-            Back to project
+            {project.name}
+          </Link>,
+          <Link
+            key="knowledge"
+            to="/projects/$projectId"
+            params={{ projectId }}
+            search={{ tab: "knowledge" }}
+            color="secondary"
+            weight="medium"
+          >
+            Knowledge
           </Link>,
         ]}
-        title="New knowledge document"
-        badge="Knowledge"
+        title="New knowledge entry"
+        subtitle="Agents automatically search these entries before starting work."
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            label="Cancel"
+            href={`/projects/${projectId}?tab=knowledge`}
+          />
+        }
       />
       {readOnly ? (
-        <Section padding={4}>
+        <Section padding={4} data-direction-panel="">
           <EmptyState
             title="You cannot create knowledge here"
             description="You have read-only access to this project."
             headingLevel={2}
             actions={
-              <Link to="/projects/$projectId" params={{ projectId }}>
-                Back to project
+              <Link to="/projects/$projectId" params={{ projectId }} search={{ tab: "knowledge" }}>
+                Back to knowledge
               </Link>
             }
           />
         </Section>
       ) : (
-        <Section padding={4}>
+        <Stack padding={4} data-direction-panel="">
           <Stack gap={3} width="100%">
             <TitleBodyForm
               idPrefix="new-knowledge"
-              titleLabel="Knowledge title"
-              bodyLabel="Markdown"
+              titleLabel="Title"
+              bodyLabel="Markdown content"
               bodyRows={15}
-              submitLabel="Create knowledge"
+              submitLabel="Publish entry"
               submitIcon={<Icon icon={Plus} />}
               fallbackError="Could not create the entry."
               resetOnSuccess
               mentionIssues={projectIssues}
               projectId={projectId}
+              extraFields={
+                <KnowledgeTagsInput id="new-knowledge-tags" tags={tags} onChange={setTags} />
+              }
               createMore={{ value: createMore, onChange: setCreateMore }}
               secondaryAction={
-                <Button variant="secondary" label="Cancel" href={`/projects/${projectId}`} />
+                <Button
+                  variant="secondary"
+                  label="Cancel"
+                  href={`/projects/${projectId}?tab=knowledge`}
+                />
               }
               onSubmit={async ({ title, body }) => {
-                const entry = await createKnowledgeEntry(projectId, { title, body });
+                const entry = await createKnowledgeEntry(projectId, { title, body, tags });
                 queryClient.setQueryData(knowledgeEntryQuery(entry.id).queryKey, entry);
                 await Promise.all([
                   queryClient.invalidateQueries({
@@ -99,14 +128,15 @@ function NewKnowledgePage() {
                     queryKey: projectActivityQuery(projectId).queryKey,
                   }),
                 ]);
+                setTags([]);
                 if (createMore) {
                   toast({
-                    body: "Knowledge document created.",
+                    body: "Knowledge entry published.",
                     endContent: (
                       <Button
                         size="sm"
                         variant="ghost"
-                        label="View knowledge"
+                        label="View entry"
                         onClick={() =>
                           void navigate({
                             to: "/knowledge/$entryId",
@@ -122,8 +152,8 @@ function NewKnowledgePage() {
               }}
             />
           </Stack>
-        </Section>
+        </Stack>
       )}
-    </Stack>
+    </PageFrame>
   );
 }

@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { McpServer } from "@modelcontextprotocol/server";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
   ActivityDetailBlockV1,
@@ -27,6 +26,9 @@ import {
   projectAccessGrants,
   projectActivity,
   projects,
+  runnerDispatches,
+  runnerHosts,
+  runners,
   runs as runRows,
   workSessionActivities,
   workSessions,
@@ -35,6 +37,7 @@ import {
 } from "../../db/schema.ts";
 import { createDb, type Database } from "../../platform/db.ts";
 import { rootCause } from "../../platform/errors.ts";
+import type { ToolHandler, ToolRegistrar } from "../../platform/feature.ts";
 import { createApp } from "../../platform/http.ts";
 import { createLogger, type Logger } from "../../platform/log.ts";
 import { migrate } from "../../platform/migrate.ts";
@@ -186,6 +189,11 @@ afterAll(async () => {
 
 afterEach(async () => {
   await database.db.transaction(async (tx) => {
+    await tx.execute(sql`delete from dispatch_tokens`);
+    await tx.execute(sql`delete from runner_commands`);
+    await tx.execute(sql`delete from runner_dispatches`);
+    await tx.execute(sql`delete from runners`);
+    await tx.execute(sql`delete from runner_hosts`);
     await tx.execute(sql`delete from work_session_activities`);
     await tx.execute(sql`delete from work_sessions`);
     await tx.execute(sql`delete from agent_key_events`);
@@ -295,6 +303,61 @@ async function newRun(identity: AgentIdentity): Promise<string> {
     .returning({ id: runRows.id });
   if (run === undefined) throw new Error("the run was not created");
   return run.id;
+}
+
+async function attachRunnerDispatch(input: {
+  humanId: string;
+  workspaceId: string;
+  projectId: string;
+  issueId: string;
+  agentId: string;
+  runId: string;
+  sessionId: string;
+  displayName?: string;
+  state?: "active" | "uncertain" | "ended";
+  branchName?: string | null;
+  effort?: string | null;
+  disconnectedAt?: Date | null;
+  createdAt?: Date;
+}) {
+  const hostId = randomUUID();
+  await database.db.insert(runnerHosts).values({
+    id: hostId,
+    humanId: input.humanId,
+    displayName: input.displayName ?? "dev-laptop",
+    platform: "linux-x64",
+    credentialHash: tokenHash(randomUUID()),
+  });
+  const runnerId = randomUUID();
+  await database.db.insert(runners).values({
+    id: runnerId,
+    hostId,
+    workspaceId: input.workspaceId,
+    projectId: input.projectId,
+    agentId: input.agentId,
+    displayName: input.displayName ?? "dev-laptop",
+    repoFingerprint: tokenHash(randomUUID()),
+  });
+  const dispatchId = randomUUID();
+  await database.db.insert(runnerDispatches).values({
+    id: dispatchId,
+    runnerId,
+    workspaceId: input.workspaceId,
+    projectId: input.projectId,
+    issueId: input.issueId,
+    requestedByHumanId: input.humanId,
+    agentId: input.agentId,
+    dispatchAttemptId: randomUUID(),
+    state: input.state ?? "active",
+    branchName: input.branchName ?? null,
+    effort: input.effort ?? null,
+    runId: input.runId,
+    workSessionId: input.sessionId,
+    acceptedAt: new Date(),
+    disconnectedAt: input.disconnectedAt ?? null,
+    ...(input.createdAt === undefined ? {} : { createdAt: input.createdAt }),
+  });
+  return { hostId, runnerId, dispatchId };
 }
 
 function humanActor(f: Fixture) {
@@ -1126,21 +1189,14 @@ describe("work sessions against real Postgres", () => {
     expect(await restIds("")).toEqual(all);
 
     // MCP ready_work takes the same optional labels filter.
-    type ToolResult = { structuredContent?: unknown; isError?: boolean };
-    const handlers = new Map<string, (args: Record<string, unknown>) => Promise<ToolResult>>();
-    const registrar = {
-      registerTool(
-        name: string,
-        _config: unknown,
-        handler: (args: Record<string, unknown>) => Promise<ToolResult>,
-      ) {
-        handlers.set(name, handler);
+    const handlers = new Map<string, ToolHandler>();
+    const tools: ToolRegistrar = {
+      registerTool(tool, handler) {
+        handlers.set(tool.name, handler);
       },
     };
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- MCP SDK seam
-    const toolServer = registrar as unknown as McpServer;
     sessionsFeatureForApp.registerTools?.(
-      toolServer,
+      tools,
       new Request(`${PUBLIC_URL}/mcp`, {
         headers: { authorization: `Bearer ${f.secret}` },
       }),
@@ -2026,18 +2082,261 @@ describe("human stop requests on active work sessions (#82)", () => {
       { issueId: issue.id, runId },
     );
 
-    expect(await sessionsService.activeSessions(humanActor(f), f.workspaceId)).toEqual([
-      expect.objectContaining({ id: claim.id, projectId: f.projectId, status: "active" }),
+    const listed = await sessionsService.activeSessions(humanActor(f), f.workspaceId);
+    expect(listed).toEqual([
+      expect.objectContaining({
+        id: claim.id,
+        projectId: f.projectId,
+        status: "active",
+        createdAt: claim.createdAt,
+        progressUpdatedAt: null,
+        runnerId: null,
+        runnerDisplayName: null,
+        dispatchId: null,
+        dispatchState: null,
+        branchName: null,
+        effort: null,
+        disconnectedAt: null,
+      }),
     ]);
 
     const res = await getJson(`/api/workspaces/${f.workspaceId}/work-sessions/active`, f.cookie);
     expect(res.status).toBe(200);
     expect(ActiveWorkSessionsResponse.parse(await res.json())).toEqual([
-      expect.objectContaining({ id: claim.id, projectId: f.projectId }),
+      expect.objectContaining({
+        id: claim.id,
+        projectId: f.projectId,
+        runnerId: null,
+        runnerDisplayName: null,
+        dispatchId: null,
+        dispatchState: null,
+        branchName: null,
+        effort: null,
+        disconnectedAt: null,
+      }),
     ]);
 
     await setLease(issue.id, "statement_timestamp() - interval '1 second'");
     expect(await sessionsService.activeSessions(humanActor(f), f.workspaceId)).toEqual([]);
+  });
+
+  it("enriches runner-dispatched active sessions once and keeps direct MCP sessions null", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const directIssue = await humanIssue(f, "Direct MCP issue");
+    const directRunId = await newRun(identity);
+    const direct = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: directIssue.id, runId: directRunId },
+    );
+
+    const dispatchedIssue = await humanIssue(f, "Runner dispatched issue");
+    const dispatchedRunId = await newRun(identity);
+    const dispatched = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: dispatchedIssue.id, runId: dispatchedRunId },
+    );
+    await attachRunnerDispatch({
+      humanId: f.humanId,
+      workspaceId: f.workspaceId,
+      projectId: f.projectId,
+      issueId: dispatchedIssue.id,
+      agentId: f.agentId,
+      runId: dispatchedRunId,
+      sessionId: dispatched.id,
+      state: "ended",
+      displayName: "old-laptop",
+      branchName: "orrery/old",
+      effort: "low",
+      createdAt: new Date(Date.now() - 60_000),
+    });
+    const disconnectedAt = new Date("2026-02-03T04:05:06.000Z");
+    const latest = await attachRunnerDispatch({
+      humanId: f.humanId,
+      workspaceId: f.workspaceId,
+      projectId: f.projectId,
+      issueId: dispatchedIssue.id,
+      agentId: f.agentId,
+      runId: dispatchedRunId,
+      sessionId: dispatched.id,
+      state: "uncertain",
+      displayName: "dev-laptop",
+      branchName: "orrery/track",
+      effort: "high",
+      disconnectedAt,
+    });
+
+    const listed = await sessionsService.activeSessions(humanActor(f), f.workspaceId);
+    expect(listed).toHaveLength(2);
+    expect(listed.filter((session) => session.id === dispatched.id)).toHaveLength(1);
+    const directListed = listed.find((session) => session.id === direct.id)!;
+    expect(directListed).toMatchObject({
+      createdAt: direct.createdAt,
+      progressUpdatedAt: null,
+      runnerId: null,
+      runnerDisplayName: null,
+      dispatchId: null,
+      dispatchState: null,
+      branchName: null,
+      effort: null,
+      disconnectedAt: null,
+    });
+    const dispatchedListed = listed.find((session) => session.id === dispatched.id)!;
+    expect(dispatchedListed).toMatchObject({
+      createdAt: dispatched.createdAt,
+      progressUpdatedAt: null,
+      runnerId: latest.runnerId,
+      runnerDisplayName: "dev-laptop",
+      dispatchId: latest.dispatchId,
+      dispatchState: "uncertain",
+      branchName: "orrery/track",
+      effort: "high",
+      disconnectedAt: disconnectedAt.toISOString(),
+    });
+
+    const res = await getJson(`/api/workspaces/${f.workspaceId}/work-sessions/active`, f.cookie);
+    expect(res.status).toBe(200);
+    const body = ActiveWorkSessionsResponse.parse(await res.json());
+    expect(body).toHaveLength(2);
+    expect(body.find((session) => session.id === direct.id)).toMatchObject({
+      runnerId: null,
+      dispatchId: null,
+      dispatchState: null,
+      branchName: null,
+      effort: null,
+      disconnectedAt: null,
+    });
+    expect(body.find((session) => session.id === dispatched.id)).toMatchObject({
+      runnerId: latest.runnerId,
+      runnerDisplayName: "dev-laptop",
+      dispatchId: latest.dispatchId,
+      dispatchState: "uncertain",
+      branchName: "orrery/track",
+      effort: "high",
+      disconnectedAt: disconnectedAt.toISOString(),
+    });
+  });
+
+  it("excludes active sessions in trashed projects and after a project grant is revoked", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Scoped active issue");
+    const runId = await newRun(identity);
+    await sessionsService.claim({ kind: "agent", identity }, { issueId: issue.id, runId });
+
+    const readerId = randomUUID();
+    const readerEmail = `active-reader-${readerId}@example.com`;
+    await database.db.insert(humans).values({
+      id: readerId,
+      email: readerEmail,
+      passwordHash: "unused",
+      emailVerifiedAt: new Date(),
+    });
+    const sharedId = randomUUID();
+    let sharedProjectId = "";
+    await database.db.transaction(async (tx) => {
+      await tx.insert(workspaces).values({
+        id: sharedId,
+        kind: "shared",
+        name: "Shared active workspace",
+        createdAt: new Date(),
+      });
+      await tx.insert(workspaceMemberships).values({
+        id: randomUUID(),
+        workspaceId: sharedId,
+        humanId: f.humanId,
+        isOwner: true,
+      });
+      await tx.insert(workspaceMemberships).values({
+        id: randomUUID(),
+        workspaceId: sharedId,
+        humanId: readerId,
+      });
+      const [project] = await tx
+        .insert(projects)
+        .values({
+          id: randomUUID(),
+          workspaceId: sharedId,
+          name: "Shared active project",
+          key: `A${randomUUID().replaceAll("-", "").slice(0, 9).toUpperCase()}`,
+          createdByHumanId: f.humanId,
+        })
+        .returning({ id: projects.id });
+      if (project === undefined) throw new Error("no shared active project");
+      sharedProjectId = project.id;
+      await tx.insert(projectAccessGrants).values({
+        id: randomUUID(),
+        projectId: project.id,
+        humanId: readerId,
+        level: "read",
+        grantedByHumanId: f.humanId,
+      });
+    });
+    const sharedIssue = await projectsService.createIssue(humanActor(f), sharedProjectId, {
+      title: "Shared active session issue",
+    });
+    const [sharedRun] = await database.db
+      .insert(runRows)
+      .values({
+        id: randomUUID(),
+        agentId: f.agentId,
+        workspaceId: sharedId,
+        status: "active",
+      })
+      .returning({ id: runRows.id });
+    const [sharedSession] = await database.db
+      .insert(workSessions)
+      .values({
+        id: randomUUID(),
+        agentId: f.agentId,
+        runId: sharedRun!.id,
+        workspaceId: sharedId,
+        issueId: sharedIssue.id,
+        status: "active",
+        leaseExpiresAt: new Date(Date.now() + 5 * 60_000),
+        progress: "working",
+      })
+      .returning({ id: workSessions.id });
+    const reader = {
+      kind: "human" as const,
+      account: {
+        humanId: readerId,
+        email: readerEmail,
+        isSystemAdministrator: false,
+        emailVerifiedAt: new Date(),
+      },
+    };
+    expect(await sessionsService.activeSessions(reader, sharedId)).toEqual([
+      expect.objectContaining({ id: sharedSession!.id, projectId: sharedProjectId }),
+    ]);
+
+    await database.db
+      .delete(projectAccessGrants)
+      .where(
+        and(
+          eq(projectAccessGrants.projectId, sharedProjectId),
+          eq(projectAccessGrants.humanId, readerId),
+        ),
+      );
+    expect(await sessionsService.activeSessions(reader, sharedId)).toEqual([]);
+
+    await database.db.insert(projectAccessGrants).values({
+      id: randomUUID(),
+      projectId: sharedProjectId,
+      humanId: readerId,
+      level: "read",
+      grantedByHumanId: f.humanId,
+    });
+    expect(await sessionsService.activeSessions(reader, sharedId)).toHaveLength(1);
+    await database.db
+      .update(projects)
+      .set({ deletedAt: new Date(), deletedByHumanId: f.humanId })
+      .where(eq(projects.id, sharedProjectId));
+    expect(await sessionsService.activeSessions(reader, sharedId)).toEqual([]);
+    expect(await sessionsService.activeSessions(humanActor(f), sharedId)).toEqual([]);
+    const trashed = await getJson(`/api/workspaces/${sharedId}/work-sessions/active`, f.cookie);
+    expect(trashed.status).toBe(200);
+    expect(ActiveWorkSessionsResponse.parse(await trashed.json())).toEqual([]);
   });
 });
 
@@ -2814,6 +3113,92 @@ describe("cumulative session telemetry and v1 activity blocks (#96)", () => {
     expect(custom.detail).toEqual({ tool: "edit", nested: { n: 1 } });
     const timeline = await sessionsService.listActivities(actor, issue.id, session.id);
     expect(timeline.map((entry) => entry.detail)).toEqual([custom.detail, withBlock.detail]);
+  });
+
+  it("accepts optional planSteps on progress and exposes null until a plan is reported", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Plan progress issue");
+    const runId = await newRun(identity);
+    const actor = { kind: "agent" as const, identity };
+
+    const claimed = await sessionsService.claim(actor, { issueId: issue.id, runId });
+    expect(claimed.planSteps).toBeNull();
+
+    const rest = await postJson(
+      `/api/issues/${issue.id}/work-sessions/progress`,
+      {
+        summary: "Plan from REST",
+        planSteps: [
+          { title: "  Read the issue  ", status: "done" },
+          { title: "Implement it", status: "now" },
+          { title: "Verify it", status: "next" },
+        ],
+      },
+      undefined,
+      f.secret,
+    );
+    expect(rest.status).toBe(200);
+    const planned = WorkSession.parse(await rest.json());
+    expect(planned.planSteps).toEqual([
+      { title: "Read the issue", status: "done" },
+      { title: "Implement it", status: "now" },
+      { title: "Verify it", status: "next" },
+    ]);
+
+    const summaryOnly = await postJson(
+      `/api/issues/${issue.id}/work-sessions/progress`,
+      { summary: "Summary without a plan" },
+      undefined,
+      f.secret,
+    );
+    expect(summaryOnly.status).toBe(200);
+    expect(WorkSession.parse(await summaryOnly.json()).planSteps).toEqual(planned.planSteps);
+
+    const current = await getJson(`/api/issues/${issue.id}/work-sessions`, undefined, f.secret);
+    expect(current.status).toBe(200);
+    expect(WorkSession.parse(await current.json()).planSteps).toEqual(planned.planSteps);
+
+    for (const invalid of [
+      { summary: "Bad status", planSteps: [{ title: "Step", status: "pending" }] },
+      {
+        summary: "Too many",
+        planSteps: Array.from({ length: 51 }, (_, index) => ({
+          title: `Step ${index}`,
+          status: "next",
+        })),
+      },
+      { summary: "Blank title", planSteps: [{ title: "   ", status: "next" }] },
+    ]) {
+      const rejected = await postJson(
+        `/api/issues/${issue.id}/work-sessions/progress`,
+        invalid,
+        undefined,
+        f.secret,
+      );
+      await expectProblem(rejected, 400, "validation_failed");
+    }
+
+    const handlers = new Map<string, ToolHandler>();
+    const tools: ToolRegistrar = {
+      registerTool(tool, handler) {
+        handlers.set(tool.name, handler);
+      },
+    };
+    sessionsFeatureForApp.registerTools?.(
+      tools,
+      new Request(`${PUBLIC_URL}/mcp`, { headers: { authorization: `Bearer ${f.secret}` } }),
+    );
+    const reportProgress = handlers.get("report_progress");
+    if (reportProgress === undefined) throw new Error("report_progress was not registered");
+    const mcpResult = await reportProgress({
+      issueId: issue.id,
+      summary: "Plan from MCP",
+      planSteps: [{ title: "MCP step", status: "now" }],
+    });
+    expect(mcpResult.isError).not.toBe(true);
+    const mcpSession = WorkSession.parse(field(mcpResult.structuredContent, "session"));
+    expect(mcpSession.planSteps).toEqual([{ title: "MCP step", status: "now" }]);
   });
 
   it("accepts telemetry on REST check-ins and validates v1 blocks on the activity route", async () => {

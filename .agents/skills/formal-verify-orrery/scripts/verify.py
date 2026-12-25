@@ -54,6 +54,82 @@ def slice_between(text: str, start_marker: str, end_marker: str | None = None) -
     return sub
 
 
+
+
+def _lock_call_span(
+    source: str,
+    table: str,
+    strength: str | None = None,
+    *,
+    skip_locked: bool = False,
+    ordered_by_id: bool = False,
+) -> tuple[int, int] | None:
+    """Find a lockRows call for table/strength in source and return its span."""
+    for match in re.finditer(r"\blockRows\(", source):
+        depth = 0
+        end = -1
+        for idx in range(match.end() - 1, len(source)):
+            ch = source[idx]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    end = idx + 1
+                    break
+        if end < 0:
+            continue
+        call = source[match.start():end]
+        if not re.search(rf",\s*{re.escape(table)}\s*,\s*\{{", call):
+            continue
+        if strength is not None and f'strength: "{strength}"' not in call:
+            continue
+        if skip_locked and "skipLocked: true" not in call:
+            continue
+        if ordered_by_id and "orderById: false" in call:
+            continue
+        return (match.start(), end)
+    return None
+
+
+def has_lock(
+    source: str,
+    table: str,
+    strength: str | None = None,
+    *,
+    skip_locked: bool = False,
+    ordered_by_id: bool = False,
+) -> bool:
+    return (
+        _lock_call_span(
+            source,
+            table,
+            strength,
+            skip_locked=skip_locked,
+            ordered_by_id=ordered_by_id,
+        )
+        is not None
+    )
+
+
+def lock_index(
+    source: str,
+    table: str,
+    strength: str | None = None,
+    *,
+    skip_locked: bool = False,
+    ordered_by_id: bool = False,
+) -> int:
+    span = _lock_call_span(
+        source,
+        table,
+        strength,
+        skip_locked=skip_locked,
+        ordered_by_id=ordered_by_id,
+    )
+    return -1 if span is None else span[0]
+
+
 def extract_code_facts() -> dict[str, Any]:
     """Read real Orrery source files to determine which guards are currently active."""
     ws_src = read_text("apps/server/src/features/workspaces/service.ts")
@@ -133,11 +209,20 @@ def extract_code_facts() -> dict[str, Any]:
     # M4: Project updateIssue & updateKnowledge acquire FOR UPDATE before requireIssue / requireKnowledge
     update_issue_fn = slice_between(proj_src, "async updateIssue(", "async listComments(")
     update_knowledge_fn = slice_between(proj_src, "async updateKnowledge(", "  };")
-    m4_issue_for_update = bool(
-        re.search(r'\.for\("update"\)[\s\S]*await requireIssue\(', update_issue_fn)
+    m4_issue_for_update = (
+        has_lock(update_issue_fn, "issues", "update")
+        and update_issue_fn.find(
+            "await requireIssue(", lock_index(update_issue_fn, "issues", "update")
+        )
+        >= 0
     )
-    m4_knowledge_for_update = bool(
-        re.search(r'\.for\("update"\)[\s\S]*await requireKnowledge\(', update_knowledge_fn)
+    m4_knowledge_for_update = (
+        has_lock(update_knowledge_fn, "knowledgeEntries", "update")
+        and update_knowledge_fn.find(
+            "await requireKnowledge(",
+            lock_index(update_knowledge_fn, "knowledgeEntries", "update"),
+        )
+        >= 0
     )
 
     # M5: sendTestEmail inserts before sendMail and retires older tokens only after sendMail succeeds
@@ -982,10 +1067,11 @@ def extract_code_facts() -> dict[str, Any]:
         and "one_active_work_session_per_issue" in work_sessions_table
     )
     m17_issue_lock = (
-        '.for("update", { of: issues })' in lock_issue_fn
+        has_lock(lock_issue_fn, "issues", "update")
+        and has_lock(lock_issue_fn, "projects", "no key update")
         and "lockIssue(tx" in claim_fn
         and "lockIssue(tx" in live_fn
-        and '.for("update")' in update_issue_fn
+        and has_lock(update_issue_fn, "issues", "update")
     )
     m17_lazy_expiry = (
         "lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`)" in expire_fn
@@ -1174,19 +1260,24 @@ def extract_code_facts() -> dict[str, Any]:
         "eq(workSessions.status, WorkSessionStatus.enum.active)",
     )
     m18_membership_lock = (
-        '.for("key share")' in lock_access_fn
+        has_lock(lock_access_fn, "humans", "key share")
+        and has_lock(lock_access_fn, "agents", "key share")
+        and has_lock(lock_access_fn, "workspaceMemberships", "key share")
+        and lock_index(lock_access_fn, "humans", "key share")
+        < lock_index(lock_access_fn, "agents", "key share")
+        < lock_index(lock_access_fn, "workspaceMemberships", "key share")
         and 'throw new SessionsError("insufficient_access")' in lock_access_fn
         and ordered(claim_fn, "lockAgentWorkspaceAccess(tx, identity)", "lockIssue(tx")
         and ordered(live_fn, "lockAgentWorkspaceAccess(tx, identity)", "lockIssue(tx")
     )
     m18_issue_lock_order = (
-        ordered(
+        has_lock(release_fn, "issues", "update", ordered_by_id=True)
+        and ordered(
             release_fn,
             ".select({ id: workSessions.id, issueId: workSessions.issueId })",
-            '.for("update")',
+            "lockRows(",
             ".update(workSessions)",
         )
-        and ".orderBy(issues.id)" in release_fn
         and "status: WorkSessionStatus.enum.released" in release_fn
     )
     m18_no_nested_tx = "db.transaction(" not in release_fn
@@ -1269,7 +1360,7 @@ def extract_code_facts() -> dict[str, Any]:
         "lte(questions.responseDeadlineAt, sql`statement_timestamp()`)" in q_eval_fn
         and m20_answer_evaluates_deadline
         and "statement_timestamp()" in q_answer_fn
-        and "interval '1 hour'" in q_ask_fn
+        and "make_interval(mins => ${questionDeadlineMinutes})" in q_ask_fn
     )
     m20_exact_once = (
         "questions.status} in ('open', 'paused')" in q_answer_fn
@@ -1332,8 +1423,9 @@ def extract_code_facts() -> dict[str, Any]:
     q_list_fn = slice_between(q_src, "async list(actorArg)", "async issueHistory(actorArg")
     q_history_fn = slice_between(q_src, "async issueHistory(actorArg", "    questionDeadline,")
     m20_lock_order = (
-        '.for("update")' in sess_deadline_fn
-        and sess_deadline_fn.index('.for("update")') < sess_deadline_fn.index("checkDeadline(tx, issueId)")
+        has_lock(sess_deadline_fn, "issues", "update")
+        and lock_index(sess_deadline_fn, "issues", "update")
+        < sess_deadline_fn.index("checkDeadline(tx, issueId)")
     )
     m20_non_enumeration = "if (effective === null) throw new InboxError(missing)" in q_require_fn
     m20_scoped_list = (
@@ -1606,7 +1698,9 @@ def extract_code_facts() -> dict[str, Any]:
         and deact_revoke_grants_at < deact_release_claims_at
     )
     m22_claim_account_lock = (
-        ".for(\"key share\")" in lock_agent_fn
+        has_lock(lock_agent_fn, "humans", "key share")
+        and has_lock(lock_agent_fn, "agents", "key share")
+        and has_lock(lock_agent_fn, "workspaceMemberships", "key share")
         and "humans.deactivatedAt" in lock_agent_fn
     )
     m22_key_issuance_guard = "humanDeactivatedAt !== null" in can_use_fn
@@ -2046,12 +2140,14 @@ def extract_code_facts() -> dict[str, Any]:
         'throw new SessionsError("human_sign_in_required")' in request_stop_fn
         and 'throw new SessionsError("agents_cannot_request_stop")' in request_stop_fn
     )
-    m26_lock_order = ordered(
-        stop_access_fn,
-        "isNull(humans.deactivatedAt)",
-        '.for("key share")',
-        "isNull(workspaceMemberships.suspendedAt)",
-        "lockIssue(tx, issueId)",
+    m26_lock_order = (
+        has_lock(stop_access_fn, "humans", "key share")
+        and has_lock(stop_access_fn, "workspaceMemberships", "key share")
+        and "isNull(humans.deactivatedAt)" in stop_access_fn
+        and "isNull(workspaceMemberships.suspendedAt)" in stop_access_fn
+        and lock_index(stop_access_fn, "humans", "key share")
+        < lock_index(stop_access_fn, "workspaceMemberships", "key share")
+        < stop_access_fn.index("lockIssue(tx, issueId)")
     )
     m26_non_enum = (
         'if (caller === undefined) throw new SessionsError("issue_not_found")' in stop_access_fn
@@ -2081,7 +2177,8 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m27_project_lock = (
         ".from(projects)" in add_dep_fn
-        and '.for("update")' in add_dep_fn.split(".from(projects)", 1)[1]
+        and has_lock(add_dep_fn, "projects", "update", ordered_by_id=True)
+        and has_lock(add_dep_fn, "issues", "update", ordered_by_id=True)
     )
     # Global lock order (shared with transfers M21/M24): projects FOR UPDATE must not come
     # after an issues FOR UPDATE lock in the same transaction, or concurrent transfer + addBlockedBy can AB-BA deadlock.
@@ -2152,14 +2249,17 @@ def extract_code_facts() -> dict[str, Any]:
     # The assignee locks precede the caller's issue lock (M22), and the account lock
     # precedes the membership lock, inside validateAssignee itself.
     m29_lock_order = (
-        ordered(
-            validate_assignee_fn,
-            ".from(humans)",
-            '.for("key share")',
-            ".from(workspaceMemberships)",
-            '.for("key share")',
-        )
-        and update_issue_fn.find("validateAssignee(") < update_issue_fn.find('.for("update")')
+        has_lock(validate_assignee_fn, "humans", "key share")
+        and has_lock(validate_assignee_fn, "workspaceMemberships", "key share")
+        and has_lock(validate_assignee_fn, "projectAccessGrants", "key share")
+        and ".from(humans)" in validate_assignee_fn
+        and ".from(workspaceMemberships)" in validate_assignee_fn
+        and lock_index(validate_assignee_fn, "humans", "key share")
+        < lock_index(validate_assignee_fn, "workspaceMemberships", "key share")
+        < lock_index(validate_assignee_fn, "projectAccessGrants", "key share")
+        and has_lock(update_issue_fn, "issues", "update")
+        and update_issue_fn.find("validateAssignee(")
+        < lock_index(update_issue_fn, "issues", "update")
     )
     m29_strict_claim = (
         "assertClaimAssignee(issue.assigneeHumanId, identity.humanId)" in claim_fn
@@ -2347,7 +2447,15 @@ def extract_code_facts() -> dict[str, Any]:
     delete_issue_fn = slice_between(proj_src, "async deleteIssue(actorArg, issueId)", "async restoreIssue(")
     restore_issue_fn = slice_between(proj_src, "async restoreIssue(actorArg, issueId)", "async listTrash(")
     list_trash_fn = slice_between(proj_src, "async listTrash(actorArg, projectId)", "async purgeExpiredTrash(")
-    purge_trash_fn = slice_between(proj_src, "async purgeExpiredTrash()", "async createIssue(")
+    scrub_purge_targets_fn = slice_between(
+        proj_src, "async function scrubPurgeTargets(", "export function createProjectsService({"
+    )
+    purge_trash_body = slice_between(proj_src, "async purgeExpiredTrash()", "async createIssue(")
+    purge_trash_fn = (
+        purge_trash_body + "\n" + scrub_purge_targets_fn
+        if "scrubPurgeTargets(" in purge_trash_body
+        else purge_trash_body
+    )
     m32_human_only_delete = (
         'actor.kind !== "human"' in delete_issue_fn
         and "agents_cannot_delete_issues" in delete_issue_fn
@@ -2355,13 +2463,13 @@ def extract_code_facts() -> dict[str, Any]:
         and 'actor.kind !== "human"' in list_trash_fn
     )
     m32_active_session_guard = (
-        '.for("update")' in delete_issue_fn
+        has_lock(delete_issue_fn, "issues", "update")
         and "issueSessionGate(tx, issueId)" in delete_issue_fn
         and "issue_active_session_exists" in delete_issue_fn
     )
     m32_manage_restore_db_window = (
         "ProjectAccessLevel.enum.manage" in restore_issue_fn
-        and '.for("update")' in restore_issue_fn
+        and has_lock(restore_issue_fn, "issues", "update")
         and "current.purgedAt !== null || expired !== undefined" in restore_issue_fn
         and "issue_purged" in restore_issue_fn
         and "THIRTY_DAYS_AGO" in restore_issue_fn
@@ -2459,16 +2567,21 @@ def extract_code_facts() -> dict[str, Any]:
     m47_project_row_lock = (
         "lockProjectForMutation(tx, projectId)" in delete_project_fn
         and "lockProjectForMutation(tx, projectId)" in restore_project_fn
-        and '.for("update")' in lock_project_fn
+        and has_lock(lock_project_fn, "projects", "update", ordered_by_id=True)
     )
     m47_transfer_lock_order = (
         transfer_lock_end > 0
         and ordered(
             delete_project_fn,
             "await lockWorkspaceOwnershipWrites(tx)",
-            ".from(projectTransferAuthorizations)",
-            '.for("update")',
             "lockProjectForMutation(tx, projectId)",
+            ".from(projectTransferAuthorizations)",
+        )
+        and has_lock(
+            delete_project_fn,
+            "projectTransferAuthorizations",
+            "update",
+            ordered_by_id=True,
         )
     )
     m47_live_session_guard = (
@@ -2572,8 +2685,13 @@ def extract_code_facts() -> dict[str, Any]:
 
     # M48 (#252): automatic project purge and storage release. These facts stay
     # inside purgeExpiredTrash and the owning attachments/object-sweep services.
-    purge_project_fn = slice_between(
+    purge_project_body = slice_between(
         proj_src, "async purgeExpiredTrash()", "async listMentionCandidates("
+    )
+    purge_project_fn = (
+        purge_project_body + "\n" + scrub_purge_targets_fn
+        if "scrubPurgeTargets(" in purge_project_body
+        else purge_project_body
     )
     attachment_src = read_text("apps/server/src/features/attachments/service.ts")
     attachment_project_purge_fn = slice_between(
@@ -2586,23 +2704,23 @@ def extract_code_facts() -> dict[str, Any]:
         "isNull(projects.purgedAt)",
         "projects.deletedAt} <= ${THIRTY_DAYS_AGO",
     )
-    m48_project_lock = ordered(
-        purge_project_fn,
-        ".orderBy(projects.id)",
-        '.for("update", { skipLocked: true })',
+    m48_project_lock = has_lock(
+        purge_project_fn, "projects", "update", skip_locked=True, ordered_by_id=True
     )
     m48_project_transaction = "return db.transaction(async (tx)" in purge_project_fn
-    m48_issue_child_lock = ordered(
-        purge_project_fn,
-        "const lockedIssues",
-        ".orderBy(issues.id)",
-        '.for("update", { skipLocked: true })',
+    m48_issue_child_lock = (
+        "const lockedIssues" in purge_project_fn
+        and has_lock(purge_project_fn, "issues", "update", skip_locked=True, ordered_by_id=True)
     )
-    m48_knowledge_child_lock = ordered(
-        purge_project_fn,
-        "const lockedKnowledge",
-        ".orderBy(knowledgeEntries.id)",
-        '.for("update", { skipLocked: true })',
+    m48_knowledge_child_lock = (
+        "const lockedKnowledge" in purge_project_fn
+        and has_lock(
+            purge_project_fn,
+            "knowledgeEntries",
+            "update",
+            skip_locked=True,
+            ordered_by_id=True,
+        )
     )
     m48_issue_backfill = (
         "deletedAt: sql`coalesce(${issues.deletedAt}, ${projects.deletedAt})`" in purge_project_fn
@@ -2647,18 +2765,19 @@ def extract_code_facts() -> dict[str, Any]:
         'name: "[deleted]"' in purge_project_fn
         and 'description: ""' in purge_project_fn
         and "purgedAt: sql`statement_timestamp()`" in purge_project_fn
-        and "projects.deletedAt" not in purge_project_fn.split('name: "[deleted]"', 1)[-1]
+        and "projects.deletedAt"
+        not in purge_project_fn.split('name: "[deleted]"', 1)[-1].split(
+            "async purgeExpiredTrash()", 1
+        )[0]
     )
     m48_attachment_holders = (
         "attachmentSeams.purgeForTrash(" in purge_project_fn
         and "attachmentHolders" in purge_project_fn
         and "expiredProjectIds" in purge_project_fn
-        and ordered(
-            purge_project_fn,
-            '.for("update", { of: workSessions })',
-            "streamObjectId: null",
-            "attachmentSeams.purgeForTrash(",
-        )
+        and has_lock(purge_project_fn, "workSessions", "update", ordered_by_id=True)
+        and lock_index(purge_project_fn, "workSessions", "update")
+        < purge_project_fn.index("streamObjectId: null")
+        < purge_project_fn.index("attachmentSeams.purgeForTrash(")
     )
     m48_attachment_rows = (
         "targetConditions.push(inArray(attachments.projectId, projectIds))"
@@ -2674,25 +2793,18 @@ def extract_code_facts() -> dict[str, Any]:
         ".update(storedObjects)" in purge_project_fn
         and 'status: "deleted"' in purge_project_fn
         and "update(storedObjects)" not in attachment_project_purge_fn
-        and ordered(
-            purge_project_fn,
-            "attachmentSeams.purgeForTrash(",
-            ".orderBy(storedObjects.id)",
-            '.for("update")',
-            ".update(storedObjects)",
-        )
+        and has_lock(purge_project_fn, "storedObjects", "update", ordered_by_id=True)
+        and purge_project_fn.index("attachmentSeams.purgeForTrash(")
+        < lock_index(purge_project_fn, "storedObjects", "update")
+        < purge_project_fn.index(".update(storedObjects)")
     )
     m48_stream_reference_release = (
         "inArray(issues.projectId, expiredProjectIds)" in purge_project_fn
-        and ".orderBy(workSessions.id)" in purge_project_fn
-        and '.for("update", { of: workSessions })' in purge_project_fn
+        and has_lock(purge_project_fn, "workSessions", "update", ordered_by_id=True)
         and "streamObjectId: null" in purge_project_fn
-        and ordered(
-            purge_project_fn,
-            '.for("update", { of: workSessions })',
-            "streamObjectId: null",
-            "attachmentSeams.purgeForTrash(",
-        )
+        and lock_index(purge_project_fn, "workSessions", "update")
+        < purge_project_fn.index("streamObjectId: null")
+        < purge_project_fn.index("attachmentSeams.purgeForTrash(")
     )
     m48_stream_object_status = (
         "inArray(storedObjects.id, releasedObjectIds)" in purge_project_fn
@@ -2700,7 +2812,7 @@ def extract_code_facts() -> dict[str, Any]:
         and "releasedAttachmentObjectIds" in purge_project_fn
         and 'status: "deleted"' in purge_project_fn
         and "selectDistinct({ id: workSessions.streamObjectId })" in purge_project_fn
-        and ".orderBy(storedObjects.id)" in purge_project_fn
+        and has_lock(purge_project_fn, "storedObjects", "update", ordered_by_id=True)
     )
     m48_object_sweeper = (
         'eq(storedObjects.status, "deleted")' in object_sweep_src
@@ -2726,12 +2838,21 @@ def extract_code_facts() -> dict[str, Any]:
     m48_independent_item_window = (
         "sql`${issues.deletedAt} <= ${THIRTY_DAYS_AGO}`" in purge_project_fn
         and "sql`${knowledgeEntries.deletedAt} <= ${THIRTY_DAYS_AGO}`" in purge_project_fn
-        and ".for(\"update\", { skipLocked: true })" in purge_project_fn
+        and all(
+            has_lock(
+                purge_project_fn,
+                table,
+                "update",
+                skip_locked=True,
+                ordered_by_id=True,
+            )
+            for table in ("projects", "issues", "knowledgeEntries")
+        )
     )
     m48_project_children_excluded = (
-        "const expiredProjectIdSet = new Set(expiredProjectIds);" in purge_project_fn
-        and "lockedIssues.filter((row) => !expiredProjectIdSet.has(row.projectId))" in purge_project_fn
-        and "lockedKnowledge.filter(\n          (row) => !expiredProjectIdSet.has(row.projectId)," in purge_project_fn
+        "const projectIdSet = new Set(projectIds);" in purge_project_fn
+        and "if (projectIdSet.has(issue.projectId)) continue;" in purge_project_fn
+        and "if (projectIdSet.has(entry.projectId)) continue;" in purge_project_fn
     )
 
     # M33 (#99): cross-workspace My work access boundaries.
@@ -2772,7 +2893,7 @@ def extract_code_facts() -> dict[str, Any]:
         "export const notifications = pgTable(",
         "export const webhooks = pgTable(",
     )
-    notif_readable_fn = slice_between(notif_src, "const readableAccess =", "export function createNotificationsService")
+    notif_readable_fn = slice_between(notif_src, "const projectAccessSql =", "export function createNotificationsService")
     notif_create_fn = slice_between(notif_src, "const createForActivity: NotifyActivity =", "const notificationColumns =")
     notif_list_fn = slice_between(notif_src, "async list(actor, input = {})", "async markRead(")
     notif_mark_read_fn = slice_between(notif_src, "async markRead(actor, notificationId)", "async markAllRead(")
@@ -3062,7 +3183,12 @@ def extract_code_facts() -> dict[str, Any]:
     )
     att_index_src = read_text("apps/server/src/features/attachments/index.ts")
     project_src = read_text("apps/server/src/features/projects/service.ts")
-    purge_fn = slice_between(project_src, "async purgeExpiredTrash()", "async createIssue(")
+    purge_body = slice_between(project_src, "async purgeExpiredTrash()", "async createIssue(")
+    purge_fn = (
+        purge_body + "\n" + scrub_purge_targets_fn
+        if "scrubPurgeTargets(" in purge_body
+        else purge_body
+    )
     restore_fn = slice_between(project_src, "async restoreIssue(", "async listTrash(")
     delete_fn = slice_between(project_src, "async deleteIssue(", "async restoreIssue(")
     contract_project_src = read_text("packages/contract/src/projects.ts")
@@ -3095,17 +3221,15 @@ def extract_code_facts() -> dict[str, Any]:
         "reclaimMany(tx, rows)" in att_sweep_fn
         and "await tx.delete(attachments)" in att_purge_fn
         and ".update(storedObjects)" in purge_fn
-        and '.orderBy(storedObjects.id)' in purge_fn
+        and has_lock(purge_fn, "storedObjects", "update", ordered_by_id=True)
         and 'status: "deleted"' in purge_fn
-        and ordered(
-            purge_fn,
-            "attachmentSeams.purgeForTrash(",
-            '.orderBy(storedObjects.id)',
-            '.for("update")',
-            ".update(storedObjects)",
-        )
+        and purge_fn.index("attachmentSeams.purgeForTrash(")
+        < lock_index(purge_fn, "storedObjects", "update")
+        < purge_fn.index(".update(storedObjects)")
     )
-    m39_purge_issue_lock = '.for("update", { skipLocked: true })' in purge_fn
+    m39_purge_issue_lock = has_lock(
+        purge_fn, "issues", "update", skip_locked=True, ordered_by_id=True
+    )
     m39_purge_holders = (
         '.for("update", { of: attachments })' in att_purge_fn
         and "await tx.delete(attachmentReferences)" in att_purge_fn
@@ -3136,7 +3260,8 @@ def extract_code_facts() -> dict[str, Any]:
     m39_holder_before_attachment = (
         project_src.count("await syncBody(tx, {") >= 5
         and "attachmentSeams.purgeForTrash(" in purge_fn
-        and purge_fn.index(".for(\"update\", { skipLocked: true })")
+        and has_lock(purge_fn, "projects", "update", skip_locked=True, ordered_by_id=True)
+        and lock_index(purge_fn, "projects", "update", skip_locked=True)
         < purge_fn.index("attachmentSeams.purgeForTrash(")
     )
     m39_metadata_rest_mcp = (
@@ -3197,7 +3322,7 @@ def extract_code_facts() -> dict[str, Any]:
     mig_backfill = read_text("db/migrations/0048_backfill_human_handles.sql")
     mentions_src = read_text("apps/server/src/features/notifications/mentions.ts")
     notif_create_fn = slice_between(notif_src, "const createForActivity: NotifyActivity", "const notificationColumns")
-    notif_readable_fn = slice_between(notif_src, "const readableAccess =", "export function createNotificationsService")
+    notif_readable_fn = slice_between(notif_src, "const projectAccessSql =", "export function createNotificationsService")
     m41_handle_check = (
         "humans_handle_valid" in schema_src
         and "humans_handle_valid" in mig_handle
@@ -3264,7 +3389,7 @@ def extract_code_facts() -> dict[str, Any]:
     )
 
     m42_exchange_for_update = (
-        'for("update")' in m42_exchange_fn
+        has_lock(m42_exchange_fn, "runnerDeviceCodes", "update")
         and "deviceCodeHash, tokenHash(input.deviceCode)" in m42_exchange_fn
     )
     m42_single_use = (
@@ -3504,8 +3629,8 @@ def extract_code_facts() -> dict[str, Any]:
     m44_stop_fn = slice_between(sess_src, "async requestStop(", "async activeSessions(")
 
     m44_seq_lock = (
-        '.for("update")' in m44_alloc_fn
-        and ".orderBy(asc(runners.id))" in m44_alloc_fn
+        has_lock(m44_alloc_fn, "runners", "update", ordered_by_id=True)
+        and "sortedLockIds(runnerIds)" in m44_alloc_fn
         and "max(${runnerCommands.seq})" in m44_alloc_fn
     )
     m44_seq_unique = (
@@ -3567,12 +3692,14 @@ def extract_code_facts() -> dict[str, Any]:
     m44_lock_order = (
         m44_issues_idx >= 0
         and m44_dispatch_lock_idx > m44_issues_idx
-        and '.for("update")' in m44_accept_fn[m44_issues_idx:m44_dispatch_lock_idx]
-        and '.for("update")' in m44_accept_fn[m44_dispatch_lock_idx : m44_dispatch_lock_idx + 300]
+        and has_lock(m44_accept_fn, "issues", "update", ordered_by_id=True)
+        and has_lock(m44_accept_fn, "runnerDispatches", "update", ordered_by_id=True)
+        and lock_index(m44_accept_fn, "issues", "update")
+        < lock_index(m44_accept_fn, "runnerDispatches", "update")
         and "await lockDispatchRows(" in m44_cancel_fn
         and m44_cancel_fn.index("allocateCommandSeqs(") < m44_cancel_fn.index("await lockDispatchRows(")
-        and ".orderBy(asc(runnerDispatches.id))" in m44_lock_fn
-        and '.for("update")' in m44_lock_fn
+        and "sortedLockIds(dispatchIds)" in m44_lock_fn
+        and has_lock(m44_lock_fn, "runnerDispatches", "update", ordered_by_id=True)
     )
     m44_lease_fence = (
         "gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`)" in m44_accept_fn
@@ -3714,13 +3841,17 @@ def extract_code_facts() -> dict[str, Any]:
         m46_inbox_src, "const evaluateDeadline = async (", "const questionDeadline:"
     )
 
-    m46_auto_lock_order = ordered(
-        m46_auto_fn, ".from(issues)", '.for("update")', "authenticateHostRunnerForDeps("
+    m46_auto_issue_lock = lock_index(m46_auto_fn, "issues", "update", ordered_by_id=True)
+    m46_auto_lock_order = (
+        m46_auto_issue_lock >= 0
+        and ".from(issues)" in m46_auto_fn
+        and m46_auto_issue_lock < m46_auto_fn.rfind("authenticateHostRunnerForDeps(")
     )
     m46_auto_recheck = (
         "await assertIssueStillDispatchable(tx, candidate.id, host.humanId, filter,"
         in m46_auto_fn
-        and ordered(m46_auto_fn, '.for("update")', "await assertIssueStillDispatchable(")
+        and m46_auto_issue_lock >= 0
+        and m46_auto_issue_lock < m46_auto_fn.index("await assertIssueStillDispatchable(")
     )
     m46_no_pending_dispatch = (
         'inArray(runnerDispatches.state, ["pending", "active", "uncertain"])' in m46_still_fn
@@ -3856,7 +3987,7 @@ def extract_code_facts() -> dict[str, Any]:
     inbox_access_fn = slice_between(inbox_trash_src, "async function requireAccess(", "export function createInboxService(")
     notification_access_fn = slice_between(
         notifications_trash_src,
-        "const readableAccess =",
+        "const projectAccessSql =",
         "const createForActivity:",
     )
     runner_fleet_fn = slice_between(
@@ -3956,12 +4087,12 @@ def extract_code_facts() -> dict[str, Any]:
     )
     sessions_project_lock_fn = slice_between(
         sessions_lock_issue_fn,
-        "const [project] = await tx",
+        "const [project] = await lockRows(",
         "if (project === undefined)",
     )
     sessions_locked_issue_fn = slice_between(
         sessions_lock_issue_fn,
-        "const [row] = await tx",
+        "const [row] = await lockRows(",
         "if (row === undefined)",
     )
     sessions_claim_fn = slice_between(
@@ -3986,17 +4117,17 @@ def extract_code_facts() -> dict[str, Any]:
     )
     runner_auto_claim_project_lock_fn = slice_between(
         runner_auto_claim_fn,
-        "const [activeProject] = await tx",
+        "const [activeProject] = await lockRows(",
         "if (activeProject === undefined)",
     )
     runner_create_dispatch_project_lock_fn = slice_between(
         runner_create_dispatch_fn,
-        "const [project] = await tx",
+        "const [project] = await lockRows(",
         "if (project === undefined)",
     )
     runner_manual_project_lock_fn = slice_between(
         runner_manual_dispatch_fn,
-        "const [activeProject] = await tx",
+        "const [activeProject] = await lockRows(",
         "if (activeProject === undefined)",
     )
     transfer_accept_project_lock_fn = slice_between(
@@ -4043,16 +4174,17 @@ def extract_code_facts() -> dict[str, Any]:
         and "isNull(projects.deletedAt)" in project_access_history_fn
     )
     m49_sessions_project_active_filter = "isNull(projects.deletedAt)" in sessions_project_lock_fn
-    m49_sessions_project_row_lock = '.for("no key update")' in sessions_project_lock_fn
+    m49_sessions_project_row_lock = has_lock(
+        sessions_project_lock_fn, "projects", "no key update", ordered_by_id=True
+    )
     m49_sessions_issue_active_filter = "isNull(projects.deletedAt)" in sessions_locked_issue_fn
     m49_sessions_lock_order = (
-        ordered(
-            sessions_lock_issue_fn,
-            "const [project]",
-            '.for("no key update")',
-            "const [row]",
-            '.for("update", { of: issues })',
-        )
+        "const [project] = await lockRows(" in sessions_lock_issue_fn
+        and "const [row] = await lockRows(" in sessions_lock_issue_fn
+        and has_lock(sessions_project_lock_fn, "projects", "no key update", ordered_by_id=True)
+        and has_lock(sessions_locked_issue_fn, "issues", "update", ordered_by_id=True)
+        and sessions_lock_issue_fn.index("const [project]")
+        < sessions_lock_issue_fn.index("const [row]")
         and "lockIssue(tx, input.issueId)" in sessions_claim_fn
     )
     m49_sessions_ready_work_hides_trashed_blockers = (
@@ -4080,8 +4212,13 @@ def extract_code_facts() -> dict[str, Any]:
         and "isNull(projects.deletedAt)" in runner_create_dispatch_project_lock_fn
     )
     m49_dispatch_project_row_lock = (
-        '.for("no key update")' in runner_auto_claim_project_lock_fn
-        and '.for("no key update")' in runner_create_dispatch_project_lock_fn
+        has_lock(runner_auto_claim_project_lock_fn, "projects", "no key update", ordered_by_id=True)
+        and has_lock(
+            runner_create_dispatch_project_lock_fn,
+            "projects",
+            "no key update",
+            ordered_by_id=True,
+        )
     )
     m49_dispatch_project_scope = (
         "eq(projects.id, scanned.runner.projectId)" in runner_auto_claim_project_lock_fn
@@ -4094,7 +4231,9 @@ def extract_code_facts() -> dict[str, Any]:
         and "await insertDispatchLocked(tx" in runner_create_dispatch_fn
     )
     m49_manual_dispatch_project_active_filter = "isNull(projects.deletedAt)" in runner_manual_project_lock_fn
-    m49_manual_dispatch_project_row_lock = '.for("no key update")' in runner_manual_project_lock_fn
+    m49_manual_dispatch_project_row_lock = has_lock(
+        runner_manual_project_lock_fn, "projects", "no key update", ordered_by_id=True
+    )
     m49_manual_dispatch_project_scope = (
         "eq(projects.id, issue.projectId)" in runner_manual_project_lock_fn
         and "eq(projects.workspaceId, issue.workspaceId)" in runner_manual_project_lock_fn
@@ -4201,53 +4340,66 @@ def extract_code_facts() -> dict[str, Any]:
         "await requireOwner(tx, workspaceId, actor.humanId)" in delete_workspace_fn
         and "isSystemAdministrator" not in delete_workspace_fn
     )
-    m51_ownership_lock_first = ordered(
-        delete_workspace_fn,
-        "await lockOwnershipWrites(tx)",
-        ".from(workspaces)",
-        '.for("update")',
-        "workspaceOwnershipGuards",
+    m51_ownership_lock_first = (
+        ordered(
+            delete_workspace_fn,
+            "await lockOwnershipWrites(tx)",
+            ".from(workspaces)",
+            "workspaceOwnershipGuards",
+        )
+        and has_lock(delete_workspace_fn, "workspaces", "update", ordered_by_id=True)
     )
-    m51_membership_before_projects = ordered(
-        delete_workspace_fn,
-        ".from(workspaceMemberships)",
-        '.orderBy(workspaceMemberships.id)',
-        '.for("update")',
-        ".from(projects)",
+    m51_membership_before_projects = (
+        ordered(
+            delete_workspace_fn,
+            ".from(workspaceMemberships)",
+            ".from(projects)",
+        )
+        and has_lock(delete_workspace_fn, "workspaceMemberships", "update", ordered_by_id=True)
+        and has_lock(delete_workspace_fn, "projects", "update", ordered_by_id=True)
     )
-    m51_webhooks_before_projects = ordered(
-        delete_workspace_fn,
-        ".from(webhooks)",
-        ".orderBy(webhooks.id)",
-        '.for("update")',
-        ".from(projects)",
+    m51_webhooks_before_projects = (
+        ordered(
+            delete_workspace_fn,
+            ".from(webhooks)",
+            ".from(projects)",
+        )
+        and has_lock(delete_workspace_fn, "webhooks", "update", ordered_by_id=True)
+        and has_lock(delete_workspace_fn, "projects", "update", ordered_by_id=True)
     )
-    m51_projects_before_transfer_auth = ordered(
-        delete_workspace_fn,
-        ".from(projects)",
-        ".orderBy(projects.id)",
-        '.for("update")',
-        ".from(projectTransferAuthorizations)",
-        ".orderBy(projectTransferAuthorizations.id)",
-        '.for("update")',
+    m51_projects_before_transfer_auth = (
+        ordered(
+            delete_workspace_fn,
+            ".from(projects)",
+            ".from(projectTransferAuthorizations)",
+        )
+        and has_lock(delete_workspace_fn, "projects", "update", ordered_by_id=True)
+        and has_lock(
+            delete_workspace_fn,
+            "projectTransferAuthorizations",
+            "update",
+            ordered_by_id=True,
+        )
     )
-    m51_external_issues_before_sessions = ordered(
-        delete_workspace_fn,
-        ".selectDistinct({ id: workSessions.issueId })",
-        "allIssueIdsToLock",
-        ".orderBy(issues.id)",
-        '.for("update")',
-        ".from(workSessions)",
-        '.for("update")',
+    m51_external_issues_before_sessions = (
+        ordered(
+            delete_workspace_fn,
+            ".selectDistinct({ id: workSessions.issueId })",
+            "allIssueIdsToLock",
+            ".from(issues)",
+            ".from(workSessions)",
+        )
+        and has_lock(delete_workspace_fn, "issues", "update", ordered_by_id=True)
+        and has_lock(delete_workspace_fn, "workSessions", "update", ordered_by_id=True)
     )
-    m51_knowledge_before_attachments = ordered(
-        delete_workspace_fn,
-        ".from(knowledgeEntries)",
-        ".orderBy(knowledgeEntries.id)",
-        '.for("update")',
-        ".from(attachments)",
-        ".orderBy(attachments.id)",
-        '.for("update")',
+    m51_knowledge_before_attachments = (
+        ordered(
+            delete_workspace_fn,
+            ".from(knowledgeEntries)",
+            ".from(attachments)",
+        )
+        and has_lock(delete_workspace_fn, "knowledgeEntries", "update", ordered_by_id=True)
+        and has_lock(delete_workspace_fn, "attachments", "update", ordered_by_id=True)
     )
     m51_live_session_guard = (
         "${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()"
@@ -4279,11 +4431,10 @@ def extract_code_facts() -> dict[str, Any]:
         "await releaseWorkspaceStoredObjects(" in delete_workspace_fn
         and "workSessions.streamObjectId" in release_ws_objects_fn
         and "attachments.objectId" in release_ws_objects_fn
+        and has_lock(release_ws_objects_fn, "storedObjects", "update", ordered_by_id=True)
         and ordered(
             release_ws_objects_fn,
             ".from(storedObjects)",
-            ".orderBy(storedObjects.id)",
-            '.for("update")',
             'status: "deleted"',
             "statement_timestamp()",
             'eq(storedObjects.status, "active")',

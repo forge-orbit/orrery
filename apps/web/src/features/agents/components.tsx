@@ -387,13 +387,18 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
       <Section padding={3} data-registered-agents="">
         <Stack gap={3}>
           <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
-            <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-              <Heading level={2} color="inherit">
-                Registered agents
-              </Heading>
-              <Text type="supporting">
-                {agents.length} agent{agents.length === 1 ? "" : "s"} · {liveKeys.length} active key
-                {liveKeys.length === 1 ? "" : "s"}
+            <Stack gap={0.5}>
+              <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
+                <Heading level={2} color="inherit">
+                  Registered agents
+                </Heading>
+                <Text type="supporting">
+                  {agents.length} agent{agents.length === 1 ? "" : "s"} · {liveKeys.length} active
+                  key{liveKeys.length === 1 ? "" : "s"}
+                </Text>
+              </Stack>
+              <Text as="p" type="supporting" size="xsm" color="secondary">
+                Human-owned installation-wide agents, scoped to this workspace via API keys.
               </Text>
             </Stack>
             {agents.length > 0 && (

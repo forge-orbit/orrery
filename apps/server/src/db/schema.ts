@@ -10,6 +10,8 @@ import {
   IssuePriority,
   IssueStatus,
   type IssueActivityDetail,
+  MAX_PLAN_STEP_TITLE_LENGTH,
+  MAX_PLAN_STEPS,
   NotificationKind,
   TERMINAL_ISSUE_STATUSES,
   ProjectAccessEventType,
@@ -27,6 +29,7 @@ import {
   WorkspaceKind,
   SmtpSecurity,
   StoredObjectStatus,
+  type PlanSteps,
   type StreamChunk,
 } from "@orrery/contract";
 import { sql } from "drizzle-orm";
@@ -34,6 +37,8 @@ import {
   type AnyPgColumn,
   boolean,
   check,
+  customType,
+  date,
   doublePrecision,
   index,
   integer,
@@ -44,6 +49,12 @@ import {
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+
+const tsvector = customType<{ data: string }>({
+  dataType() {
+    return "tsvector";
+  },
+});
 
 export const storedObjects = pgTable(
   "stored_objects",
@@ -129,6 +140,9 @@ export const workspaces = pgTable(
     kind: text("kind").$type<WorkspaceKind>().notNull(),
     name: text("name").notNull(),
     personalOwnerHumanId: text("personal_owner_human_id").references(() => humans.id),
+    defaultHarness: text("default_harness"),
+    defaultEffort: text("default_effort"),
+    questionDeadlineMinutes: integer("question_deadline_minutes").notNull().default(60),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -137,6 +151,18 @@ export const workspaces = pgTable(
     check(
       "workspace_owner_matches_kind",
       sql`(${t.kind} = ${personalKindSql}) = (${t.personalOwnerHumanId} is not null)`,
+    ),
+    check(
+      "workspaces_default_harness_valid",
+      sql`${t.defaultHarness} is null or char_length(${t.defaultHarness}) between 1 and 64`,
+    ),
+    check(
+      "workspaces_default_effort_valid",
+      sql`${t.defaultEffort} is null or char_length(${t.defaultEffort}) between 1 and 64`,
+    ),
+    check(
+      "workspaces_question_deadline_minutes_valid",
+      sql`${t.questionDeadlineMinutes} between 5 and 10080`,
     ),
 
     uniqueIndex("one_personal_workspace_per_human")
@@ -1011,6 +1037,12 @@ export const workSessions = pgTable(
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }).notNull(),
     progress: text("progress").notNull().default(""),
     progressUpdatedAt: timestamp("progress_updated_at", { withTimezone: true }),
+    /** Last structured plan snapshot reported by the runner stream or an agent. */
+    planSteps: jsonb("plan_steps").$type<PlanSteps | null>(),
+    /** Highest stream seq that produced the current plan snapshot; 0 = none. */
+    planStepsSeq: integer("plan_steps_seq").notNull().default(0),
+    /** Origin of the current plan snapshot: explicit MCP progress fences later stream writes. */
+    planStepsSource: text("plan_steps_source").$type<"stream" | "mcp">(),
 
     stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
     stopRequestedByHumanId: text("stop_requested_by_human_id").references(() => humans.id),
@@ -1050,6 +1082,36 @@ export const workSessions = pgTable(
     check(
       "work_sessions_cost_usd_micros_nonnegative",
       sql`${t.costUsdMicros} is null or ${t.costUsdMicros} >= 0`,
+    ),
+    check(
+      "work_sessions_plan_steps_valid",
+      sql`(
+        ${t.planSteps} is null
+        or (
+          jsonb_typeof(${t.planSteps}) = 'array'
+          and jsonb_array_length(${t.planSteps}) <= ${sql.raw(String(MAX_PLAN_STEPS))}
+          and not jsonb_path_exists(
+            ${t.planSteps},
+            ${sql.raw(
+              `'$[*] ? (
+                @.type() != "object"
+                || !exists(@.title)
+                || @.title.type() != "string"
+                || @.title == ""
+                || @.title like_regex "^.{255}.{${MAX_PLAN_STEP_TITLE_LENGTH - 254}}" flag "s"
+                || !exists(@.status)
+                || @.status.type() != "string"
+                || (@.status != "done" && @.status != "now" && @.status != "next")
+              )'`,
+            )}
+          )
+        )
+      )`,
+    ),
+    check("work_sessions_plan_steps_seq_nonnegative", sql`${t.planStepsSeq} >= 0`),
+    check(
+      "work_sessions_plan_steps_source_valid",
+      sql`${t.planStepsSource} is null or ${t.planStepsSource} in ('stream', 'mcp')`,
     ),
 
     uniqueIndex("one_active_work_session_per_issue")
@@ -1189,6 +1251,13 @@ export const knowledgeEntries = pgTable(
       .references(() => projects.id),
     title: text("title").notNull(),
     body: text("body").notNull().default(""),
+    tags: text("tags")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    searchVector: tsvector("search_vector").generatedAlwaysAs(
+      sql`setweight(to_tsvector('english', coalesce("title", '')), 'A') || setweight(to_tsvector('english', coalesce("body", '')), 'B')`,
+    ),
     createdByHumanId: text("created_by_human_id").references(() => humans.id),
     createdByAgentId: text("created_by_agent_id").references(() => agents.id),
     updatedByHumanId: text("updated_by_human_id").references(() => humans.id),
@@ -1217,7 +1286,22 @@ export const knowledgeEntries = pgTable(
       "knowledge_entries_purged_requires_deleted",
       sql`${t.purgedAt} is null or ${t.deletedAt} is not null`,
     ),
+    check("knowledge_entries_tags_limit", sql`cardinality(${t.tags}) <= 10`),
+    check(
+      "knowledge_entries_tags_format",
+      sql`cardinality(${t.tags}) = 0 or (
+        array_position(${t.tags}, null) is null
+        and array_to_string(${t.tags}, ',') ~ '^[a-z0-9][a-z0-9-]{0,47}(,[a-z0-9][a-z0-9-]{0,47})*$'
+        and length(array_to_string(${t.tags}, ',')) - length(replace(array_to_string(${t.tags}, ','), ',', '')) = cardinality(${t.tags}) - 1
+      )`,
+    ),
+    check(
+      "knowledge_entries_tags_unique",
+      sql`cardinality(${t.tags}) <= 1 or array_to_string(${t.tags}, ',') !~ '(^|,)([^,]+),(.*,)?\\2(,|$)'`,
+    ),
     index("knowledge_entries_project_created").on(t.projectId, t.createdAt),
+    index("knowledge_entries_tags_gin").using("gin", t.tags),
+    index("knowledge_entries_search_vector_gin").using("gin", t.searchVector),
   ],
 );
 
@@ -1367,6 +1451,32 @@ export const notifications = pgTable(
     index("notifications_human_unread")
       .on(t.humanId, t.createdAt.desc())
       .where(sql`${t.readAt} is null`),
+  ],
+);
+
+/**
+ * Per-human alert choices. The absence of a row resolves to defaults: question
+ * and handoff alerts on, daily digest off at 08:00 UTC, and no digest sent yet.
+ */
+export const humanNotificationPreferences = pgTable(
+  "human_notification_preferences",
+  {
+    humanId: text("human_id")
+      .primaryKey()
+      .references(() => humans.id, { onDelete: "cascade" }),
+    notifyOnQuestion: boolean("notify_on_question").notNull().default(true),
+    notifyOnHandoff: boolean("notify_on_handoff").notNull().default(true),
+    dailyDigestEnabled: boolean("daily_digest_enabled").notNull().default(false),
+    dailyDigestHourUtc: integer("daily_digest_hour_utc").notNull().default(8),
+    lastDigestUtcDate: date("last_digest_utc_date"),
+    lastDigestSentAt: timestamp("last_digest_sent_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check(
+      "human_notification_preferences_daily_digest_hour_utc",
+      sql`${t.dailyDigestHourUtc} between 0 and 23`,
+    ),
   ],
 );
 

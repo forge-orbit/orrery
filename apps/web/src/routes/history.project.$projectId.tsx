@@ -1,8 +1,8 @@
-import { Stack } from "@astryxdesign/core/Stack";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { HistoryList, projectHistoryQuery } from "../features/history/index.ts";
 import { projectQuery, ResourceLoadError } from "../features/projects/index.ts";
+import { PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 
@@ -21,7 +21,7 @@ function ProjectHistoryPage() {
   const { data: events } = useSuspenseQuery(projectHistoryQuery(projectId));
 
   return (
-    <Stack gap={5}>
+    <PageFrame width="detail">
       <PageHeader
         breadcrumbs={[
           <Link
@@ -34,13 +34,13 @@ function ProjectHistoryPage() {
             Back to {project.name}
           </Link>,
         ]}
-        title="Project history"
-        badge={project.name}
+        title={`${project.name} · Activity & History`}
+        subtitle="Unified stream of issue transitions, knowledge changes, and project access events."
       />
       <HistoryList
         events={events}
         emptyMessage="No activity or access changes have been recorded in this project."
       />
-    </Stack>
+    </PageFrame>
   );
 }

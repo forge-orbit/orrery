@@ -123,6 +123,7 @@ export interface SettingsService {
   verifyEmail(account: SessionAccount | null, input: { token: string }): Promise<SessionResponse>;
 
   deliver(mail: OutgoingMail): Promise<void>;
+  smtpConfigured(): Promise<boolean>;
 }
 
 interface StoredSettings {
@@ -402,6 +403,11 @@ export function createSettingsService({
         log?.warn("mail delivery failed", errorNameAndCode(error));
         throw new SettingsError(deliveryFailureKind(error));
       }
+    },
+
+    async smtpConfigured() {
+      const [row] = await db.select({ id: instanceSettings.id }).from(instanceSettings).limit(1);
+      return row !== undefined;
     },
   };
 }

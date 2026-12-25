@@ -13,7 +13,11 @@ import { TextField } from "../lib/fields.tsx";
 import { Link } from "../lib/Link.tsx";
 
 export const Route = createFileRoute("/forgot-password")({
-  staticData: { accessPage: true },
+  staticData: {
+    accessPage: true,
+    accessCoverHeading: "Recover access to your workspace.",
+    accessCoverBody: "We'll email a single-use reset link valid for 1 hour.",
+  },
   component: ForgotPasswordPage,
 });
 

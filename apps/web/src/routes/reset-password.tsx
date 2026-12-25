@@ -9,9 +9,14 @@ import { useState } from "react";
 import { confirmPasswordReset } from "../features/recovery/index.ts";
 import { TextField } from "../lib/fields.tsx";
 import { Link } from "../lib/Link.tsx";
+import { StatusPill } from "../lib/StatusPill.tsx";
 
 export const Route = createFileRoute("/reset-password")({
-  staticData: { accessPage: true },
+  staticData: {
+    accessPage: true,
+    accessCoverHeading: "Choose a new password.",
+    accessCoverBody: "Set a new password to regain access to your Orrery account.",
+  },
   validateSearch: (search: Record<string, unknown>) => ({
     token: typeof search.token === "string" ? search.token : "",
   }),
@@ -63,9 +68,14 @@ function ResetPasswordPage() {
 
   return (
     <Stack as="main" gap={5}>
-      <Heading level={1} color="inherit">
-        Choose a new password
-      </Heading>
+      <Stack gap={1.5}>
+        <Stack direction="horizontal" align="center" gap={1.5}>
+          <StatusPill status="active_agent" label="Password recovery" size="sm" hasIcon={false} />
+        </Stack>
+        <Heading level={1} color="inherit">
+          Choose a new password
+        </Heading>
+      </Stack>
       {message !== undefined ? (
         <Stack gap={3} align="start">
           <Banner status="success" role="status" title={message} />
