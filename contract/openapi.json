@@ -4801,6 +4801,72 @@
           "markedCount"
         ]
       },
+      "NotificationPreferences": {
+        "type": "object",
+        "properties": {
+          "notifyOnQuestion": {
+            "type": "boolean"
+          },
+          "notifyOnHandoff": {
+            "type": "boolean"
+          },
+          "dailyDigestEnabled": {
+            "type": "boolean"
+          },
+          "dailyDigestHourUtc": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 23
+          },
+          "lastDigestUtcDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "lastDigestSentAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "notifyOnQuestion",
+          "notifyOnHandoff",
+          "dailyDigestEnabled",
+          "dailyDigestHourUtc",
+          "lastDigestUtcDate",
+          "lastDigestSentAt"
+        ]
+      },
+      "UpdateNotificationPreferencesRequest": {
+        "type": "object",
+        "properties": {
+          "notifyOnQuestion": {
+            "type": "boolean"
+          },
+          "notifyOnHandoff": {
+            "type": "boolean"
+          },
+          "dailyDigestEnabled": {
+            "type": "boolean"
+          },
+          "dailyDigestHourUtc": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 23
+          }
+        }
+      },
       "MyWorkResponse": {
         "type": "object",
         "properties": {
@@ -17119,6 +17185,100 @@
           },
           "403": {
             "description": "Agent keys cannot read notifications",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/notification-preferences": {
+      "get": {
+        "summary": "The signed-in human's notification preferences",
+        "description": "Returns the stored alert choices, or the lazy defaults (question and handoff alerts on, daily digest off at 08:00 UTC) when the account has no preferences row yet. Agent keys are rejected.",
+        "responses": {
+          "200": {
+            "description": "The signed-in human's notification preferences",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPreferences"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid or revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent keys cannot manage notification preferences",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update the signed-in human's notification preferences",
+        "description": "Partially updates the caller's alert choices and persists them, creating the preferences row on first update. Agent keys are rejected.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNotificationPreferencesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated notification preferences",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPreferences"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid notification preference values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid or revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent keys cannot manage notification preferences",
             "content": {
               "application/problem+json": {
                 "schema": {

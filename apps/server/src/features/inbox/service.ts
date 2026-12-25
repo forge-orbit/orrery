@@ -22,7 +22,7 @@ import {
   workspaces,
 } from "../../db/schema.ts";
 import type { Logger } from "../../platform/log.ts";
-import type { NotifyActivity } from "../notifications/index.ts";
+import { readNotificationPreferences, type NotifyActivity } from "../notifications/index.ts";
 import type { EnqueueIssueCommand } from "../runners/index.ts";
 import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
 import { renderEmail, type OutgoingMail } from "../settings/index.ts";
@@ -608,11 +608,15 @@ export function createInboxService(deps: InboxDeps): InboxService {
           deps.onActivity,
         );
         const [owner] = await tx
-          .select({ email: humans.email, name: agents.name })
+          .select({ humanId: humans.id, email: humans.email, name: agents.name })
           .from(agents)
           .innerJoin(humans, eq(humans.id, agents.humanId))
           .where(eq(agents.id, identity.agentId))
           .limit(1);
+        const notifyOwner =
+          owner === undefined
+            ? false
+            : (await readNotificationPreferences(tx, owner.humanId)).notifyOnQuestion;
         return {
           question: toQuestion(created, {
             number: issue.number,
@@ -621,13 +625,14 @@ export function createInboxService(deps: InboxDeps): InboxService {
             canAnswer: false,
           }),
           ownerEmail: owner?.email ?? null,
+          notifyOwner,
           agentName: owner?.name ?? identity.agentId,
           issueTitle: issue.title,
           issueNumber: issue.number,
         };
       });
 
-      if (outcome.ownerEmail !== null) {
+      if (outcome.ownerEmail !== null && outcome.notifyOwner) {
         try {
           await deps.deliver({
             to: outcome.ownerEmail,

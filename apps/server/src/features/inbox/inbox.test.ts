@@ -7,6 +7,7 @@ import {
   agentApiKeyProjects,
   agentApiKeys,
   agents,
+  humanNotificationPreferences,
   humans,
   issues,
   projectAccessGrants,
@@ -347,6 +348,34 @@ describe("questions against real Postgres", () => {
     expect((await database.db.select().from(questionRows))[0]?.status).toBe("open");
     const listed = (await inbox.list(await humanActor(f))).find((row) => row.id === question.id);
     expect(listed?.canAnswer).toBe(true);
+  });
+
+  it("suppresses the question email when notifyOnQuestion is off and keeps the question in the inbox", async () => {
+    const f = await bootstrap();
+    await database.db
+      .insert(humanNotificationPreferences)
+      .values({ humanId: f.humanId, notifyOnQuestion: false });
+    const issue = await newIssue(f);
+    const runId = await newRun(f);
+    await claim(f, issue.id, runId);
+    const question = await ask(f, issue.id, runId);
+
+    expect(delivered).toHaveLength(0);
+    expect(await isNeedsInput(issue.id)).toBe(true);
+    const listed = (await inbox.list(await humanActor(f))).find((row) => row.id === question.id);
+    expect(listed?.id).toBe(question.id);
+
+    await database.db
+      .update(humanNotificationPreferences)
+      .set({ notifyOnQuestion: true })
+      .where(eq(humanNotificationPreferences.humanId, f.humanId));
+    const secondIssue = await newIssue(f, "Second issue");
+    const secondRun = await newRun(f);
+    await claim(f, secondIssue.id, secondRun);
+    await ask(f, secondIssue.id, secondRun);
+
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]?.to).toBe(f.email);
   });
 
   it("resolves exactly once when two humans answer concurrently", async () => {
