@@ -896,6 +896,7 @@
     max-inline-size: 100%;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
   }
 
   .astryx-table-header-cell {

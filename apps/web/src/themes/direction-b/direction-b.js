@@ -811,7 +811,8 @@ export const directionBTheme = {
         "inlineSize": "100%",
         "maxInlineSize": "100%",
         "overflowX": "auto",
-        "WebkitOverflowScrolling": "touch"
+        "WebkitOverflowScrolling": "touch",
+        "scrollbarWidth": "thin"
       }
     },
     "table-header-cell": {

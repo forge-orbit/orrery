@@ -420,6 +420,7 @@ export const directionBTheme = defineTheme({
         maxInlineSize: "100%",
         overflowX: "auto",
         WebkitOverflowScrolling: "touch",
+        scrollbarWidth: "thin",
       },
     },
     "table-header-cell": {

@@ -439,6 +439,10 @@ dialog[data-app-sidebar] nav > * {
   color: var(--orrery-agent);
 }
 
+[data-board-column-inner] {
+  min-block-size: clamp(16rem, 48svh, 30rem);
+}
+
 [data-board-column-new] {
   justify-content: flex-start;
 }
@@ -1111,6 +1115,7 @@ a[data-color="primary"]:hover {
   min-inline-size: 0;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
 }
 
 [data-tab-bar-scroll] {
@@ -1193,6 +1198,19 @@ a[data-color="primary"]:hover {
 }
 
 @media (max-width: 48rem) {
+  [data-board-column-inner] {
+    min-block-size: 9rem;
+  }
+
+  [data-tab-bar-scroll] {
+    mask-image: linear-gradient(
+      to right,
+      var(--orrery-ink) 0%,
+      var(--orrery-ink) 90%,
+      transparent 100%
+    );
+  }
+
   [data-workspace-grid] {
     grid-template-columns: minmax(0, 1fr);
   }

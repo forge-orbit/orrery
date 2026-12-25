@@ -763,7 +763,7 @@ function BoardPage() {
                     data-drag-over={isDropTarget ? "true" : undefined}
                   >
                     <Section variant="transparent" padding={0}>
-                      <Stack gap={2} minHeight="clamp(16rem, 48svh, 30rem)">
+                      <Stack gap={2} data-board-column-inner="">
                         <Stack
                           direction="horizontal"
                           justify="between"
