@@ -311,7 +311,7 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
   const selectedRun = runs.find((run) => run.id === selectedId) ?? null;
 
   return (
-    <Section padding={3} data-runs-section="">
+    <Section padding={4} data-runs-section="">
       <Stack gap={3}>
         <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
           <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
@@ -379,6 +379,13 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
                     data-ended-reason={run.endedReason ?? ""}
                     data-harness={run.harness ?? "unknown"}
                     data-model={run.model ?? "unknown"}
+                    data-row-clickable=""
+                    onClick={(event) => {
+                      if (event.target instanceof Element && event.target.closest("a, button")) {
+                        return;
+                      }
+                      setSelectedId(run.id);
+                    }}
                   >
                     <TableCell data-nowrap="">
                       <Stack gap={0}>

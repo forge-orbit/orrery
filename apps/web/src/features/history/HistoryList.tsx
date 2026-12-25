@@ -2,7 +2,6 @@ import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
-import { Token } from "@astryxdesign/core/Token";
 import type { HistoryEvent } from "@orrery/contract";
 import { HumanAvatar } from "../../lib/avatar.tsx";
 import { formatFullDateTime, relativeTime } from "../../lib/time.ts";
@@ -129,7 +128,7 @@ export function HistoryList({
 
   return (
     <Stack data-direction-panel="">
-      <Stack padding={3}>
+      <Stack paddingInline={4} paddingBlock={3}>
         <Text type="label" color="primary">
           Events · {events.length} total
         </Text>
@@ -152,7 +151,8 @@ export function HistoryList({
               align="start"
               justify="between"
               gap={3}
-              padding={3}
+              paddingInline={4}
+              paddingBlock={3}
               data-row-item=""
               data-wrap-mobile="true"
               data-event-kind={event.kind}
@@ -166,17 +166,9 @@ export function HistoryList({
                   size="sm"
                 />
                 <Stack gap={0.5} data-row-body="">
-                  <Stack direction="horizontal" gap={1.5} align="center" wrap="wrap">
-                    <Token label={meta.label} color={meta.color} size="sm" />
-                    <Text
-                      type="body"
-                      size="sm"
-                      color="primary"
-                      data-event-description={description}
-                    >
-                      {description}
-                    </Text>
-                  </Stack>
+                  <Text type="body" size="sm" color="primary" data-event-description={description}>
+                    {description}
+                  </Text>
                   {showSummary && (
                     <Text type="supporting" size="xsm" color="secondary">
                       “{event.summary}”
@@ -185,9 +177,9 @@ export function HistoryList({
                 </Stack>
               </Stack>
               <Stack direction="horizontal" gap={2} align="center" wrap="wrap" data-row-actions="">
-                {event.scope.name !== null && (
-                  <Token label={event.scope.name} color="gray" size="sm" />
-                )}
+                <Text type="supporting" size="xsm" color="secondary">
+                  {event.scope.name !== null ? `${meta.label} · ${event.scope.name}` : meta.label}
+                </Text>
                 <Text type="supporting" size="xsm" color="secondary">
                   <time dateTime={event.createdAt} title={formatFullDateTime(event.createdAt)}>
                     {relativeTime(event.createdAt)}

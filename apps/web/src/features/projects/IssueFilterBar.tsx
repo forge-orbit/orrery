@@ -114,7 +114,13 @@ export function IssueFilterBar({
                     data-issue-scope={id}
                     onPressedChange={(pressed) => onScopeChange(pressed ? id : "all")}
                   >
-                    {label} <Badge label={count} />
+                    {label}
+                    {(id === "all" || count > 0) && (
+                      <>
+                        {" "}
+                        <Badge label={count} />
+                      </>
+                    )}
                   </ToggleButton>
                 );
               })}

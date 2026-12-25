@@ -28,7 +28,8 @@ function InstallationHistoryPage() {
           </Link>,
         ]}
         title="Instance admin"
-        subtitle="Immutable installation-wide security and lifecycle audit log."
+        subtitle="Security and access events for this server."
+        hasDivider={false}
       />
 
       <Stack data-tab-bar-scroll="">

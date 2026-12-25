@@ -36,7 +36,7 @@ function WorkspaceHistoryPage() {
           </Link>,
         ]}
         title={`${workspace.name} · Access history`}
-        subtitle="Immutable workspace-level security, membership, and agent key audit trail."
+        subtitle="Membership, access, and agent key events."
       />
       <HistoryList
         events={events}

@@ -447,8 +447,6 @@ test("administrator sees installation invitation history and resends from the pa
   await expect(row).toContainText("Pending");
   await expect(row).toContainText("Email sent");
   await expect(row).toContainText(`Invited by ${ADMIN_EMAIL}`);
-  await expect(row).toContainText("This installation");
-  await expect(row).toContainText("Installation account");
 
   await row.getByRole("button", { name: "Resend" }).click();
   await expect
@@ -491,7 +489,6 @@ test("installation invite form refreshes failed delivery history without a reloa
     await page.keyboard.press("Escape");
     const row = page.locator("[data-invitation-id]").filter({ hasText: FAILED_EMAIL });
     await expect(row).toContainText("Pending");
-    await expect(row).toContainText("This installation");
     await expect(row).toContainText("Email failed");
     await expect(row.getByRole("button", { name: "Resend" })).toBeVisible();
     await expect(row).toContainText("Created");

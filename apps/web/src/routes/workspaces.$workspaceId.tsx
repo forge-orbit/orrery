@@ -266,12 +266,8 @@ function WorkspacePage() {
           </Link>,
         ]}
         title={workspace.name}
-        badge={
-          workspace.kind === "personal"
-            ? "Personal workspace"
-            : `Shared workspace · ${workspace.isOwner ? "Owner" : "Member"}`
-        }
-        subtitle={countSummary}
+        subtitle={`${workspace.kind === "personal" ? "Personal" : workspace.isOwner ? "Shared · Owner" : "Shared"} · ${countSummary}`}
+        hasDivider={false}
         actions={
           <>
             {(workspace.isOwner || workspace.canManageMemberPermissions) && (
@@ -332,20 +328,20 @@ function WorkspacePage() {
             value="projects"
             label="Projects"
             panelId="panel-projects"
-            endContent={<Badge label={projects.length} />}
+            {...(projects.length > 0 ? { endContent: <Badge label={projects.length} /> } : {})}
           />
           {workspace.isOwner && <Tab value="trash" label="Trash" panelId="panel-trash" />}
           <Tab
             value="agents"
             label="Agents"
             panelId="panel-agents"
-            endContent={<Badge label={agents.length} />}
+            {...(agents.length > 0 ? { endContent: <Badge label={agents.length} /> } : {})}
           />
           <Tab
             value="runs"
             label="Runs"
             panelId="panel-runs"
-            endContent={<Badge label={runs.length} />}
+            {...(runs.length > 0 ? { endContent: <Badge label={runs.length} /> } : {})}
           />
           <Tab value="runners" label="Runners" panelId="panel-runners" />
           {showMembersTab && (
@@ -353,11 +349,9 @@ function WorkspacePage() {
               value="members"
               label="Members"
               panelId="panel-members"
-              endContent={
-                membersQuery.data !== undefined ? (
-                  <Badge label={membersQuery.data.length} />
-                ) : undefined
-              }
+              {...(membersQuery.data !== undefined && membersQuery.data.length > 0
+                ? { endContent: <Badge label={membersQuery.data.length} /> }
+                : {})}
             />
           )}
           {showWebhooksTab && (
@@ -365,11 +359,9 @@ function WorkspacePage() {
               value="webhooks"
               label="Webhooks"
               panelId="panel-webhooks"
-              endContent={
-                webhooksQuery.data !== undefined ? (
-                  <Badge label={webhooksQuery.data.items.length} />
-                ) : undefined
-              }
+              {...(webhooksQuery.data !== undefined && webhooksQuery.data.items.length > 0
+                ? { endContent: <Badge label={webhooksQuery.data.items.length} /> }
+                : {})}
             />
           )}
           {showSettingsTab && <Tab value="settings" label="Settings" panelId="panel-settings" />}
@@ -626,7 +618,7 @@ function WorkspaceTrash({ workspaceId }: { workspaceId: string }) {
         </Stack>
       ) : (
         <Stack data-direction-panel="">
-          <Stack padding={3}>
+          <Stack paddingInline={4} paddingBlock={3}>
             <Text type="label" color="primary">
               Deleted projects · {projects.length}
             </Text>
@@ -852,13 +844,11 @@ function Projects({
                   </Link>
                 </Heading>
               </Stack>
-              {project.activeAgentCount > 0 ? (
+              {project.activeAgentCount > 0 && (
                 <StatusPill
                   status="active_agent"
                   label={`${project.activeAgentCount} ${project.activeAgentCount === 1 ? "agent" : "agents"} working`}
                 />
-              ) : (
-                <Token label="Idle" color="gray" size="sm" />
               )}
             </Stack>
             {project.description !== "" && (
@@ -1099,7 +1089,7 @@ function WorkspaceMembers({
             Active members · {members.length}
           </Heading>
           <Text as="p" type="supporting" color="secondary">
-            Owners hold full control; members receive granular workspace capabilities.
+            Owners can change anything; members get the permissions shown below.
           </Text>
         </Stack>
         {error !== undefined && (
@@ -1138,11 +1128,13 @@ function WorkspaceMembers({
                       </Stack>
                     </TableCell>
                     <TableCell>
-                      <Token
-                        label={member.isOwner ? "Owner" : "Member"}
-                        color={member.isOwner ? "orange" : "blue"}
-                        size="sm"
-                      />
+                      {member.isOwner ? (
+                        <Token label="Owner" color="orange" size="sm" />
+                      ) : (
+                        <Text type="supporting" color="secondary">
+                          Member
+                        </Text>
+                      )}
                     </TableCell>
                     <TableCell>
                       {member.isOwner ? (

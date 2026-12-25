@@ -74,7 +74,7 @@ export function NeedsInputComposer({ question, issueId }: { question: Question; 
   }
 
   return (
-    <Card padding={3} variant="orange" data-needs-input-card="" data-question-id={question.id}>
+    <Card padding={4} variant="orange" data-needs-input-card="" data-question-id={question.id}>
       <Stack gap={2}>
         <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center" justify="between">
           <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center">
@@ -223,7 +223,7 @@ export function PausedNeedsInput({
   });
 
   return (
-    <Card padding={3} variant="orange" data-needs-input-paused="" data-question-id={question.id}>
+    <Card padding={4} variant="orange" data-needs-input-paused="" data-question-id={question.id}>
       <Stack gap={2}>
         <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center">
           <Heading level={3} color="inherit">

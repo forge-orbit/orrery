@@ -244,7 +244,9 @@ function KnowledgePage() {
             <Text type="supporting" color="secondary">
               Author
             </Text>
-            <Token label={entry.createdBy.displayName} color="gray" size="sm" />
+            <Text type="body" size="sm" color="primary">
+              {entry.createdBy.displayName}
+            </Text>
           </Stack>
           <Divider />
           <Stack direction="horizontal" justify="between" align="center" gap={2}>
@@ -262,7 +264,9 @@ function KnowledgePage() {
             <Text type="supporting" color="secondary">
               FTS Status
             </Text>
-            <Token label="Indexed" color="green" size="sm" />
+            <Text type="body" size="sm" color="secondary">
+              Indexed
+            </Text>
           </Stack>
           <Divider />
           <Stack gap={2}>

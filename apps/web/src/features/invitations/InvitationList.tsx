@@ -102,7 +102,7 @@ export function InvitationList({
     );
     if (embedded) return empty;
     return (
-      <Section padding={3}>
+      <Section padding={4}>
         <Stack gap={2}>
           <Heading level={3} color="inherit">
             Invitation history
@@ -194,11 +194,16 @@ export function InvitationList({
                         {invitation.email}
                       </Text>
                       <Text type="supporting" color="secondary">
-                        Invited by {invitation.invitedBy.email} · {targetLabel(invitation)}
+                        {invitation.target.kind === "installation"
+                          ? `Invited by ${invitation.invitedBy.email}`
+                          : `Invited by ${invitation.invitedBy.email} · ${targetLabel(invitation)}`}
                       </Text>
-                      <Text type="supporting" color="secondary">
-                        {grantLabel(invitation)}
-                      </Text>
+                      {(invitation.target.kind !== "installation" ||
+                        invitation.grants.some((g) => g.kind !== "installation_account")) && (
+                        <Text type="supporting" color="secondary">
+                          {grantLabel(invitation)}
+                        </Text>
+                      )}
                     </Stack>
                   </TableCell>
                   <TableCell data-nowrap="">
@@ -318,5 +323,5 @@ export function InvitationList({
 
   if (embedded) return content;
 
-  return <Section padding={3}>{content}</Section>;
+  return <Section padding={4}>{content}</Section>;
 }

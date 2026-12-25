@@ -94,12 +94,9 @@ function InboxPage() {
           subtitle={summarizeInbox(open.length, resolved.length)}
           hasDivider={false}
           actions={
-            <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-              {open.length > 0 && (
-                <StatusPill status="needs_input" label={`${open.length} open`} hasIcon={false} />
-              )}
-              <StatusPill status="backlog" label={`${resolved.length} resolved`} hasIcon={false} />
-            </Stack>
+            open.length > 0 ? (
+              <StatusPill status="needs_input" label={`${open.length} open`} hasIcon={false} />
+            ) : undefined
           }
         />
         {issue !== undefined && (
@@ -160,7 +157,7 @@ function QuestionList({
           <Heading level={2} color="inherit">
             {title}
           </Heading>
-          <Badge label={questions.length} />
+          {questions.length > 0 && <Badge label={questions.length} />}
         </Stack>
         {questions.length === 0 ? (
           <EmptyState

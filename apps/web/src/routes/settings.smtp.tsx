@@ -68,21 +68,11 @@ function SmtpSettingsPage() {
           </Link>,
         ]}
         title="Instance admin"
-        subtitle="Installation-wide email transport, invitations, and audit trail."
+        subtitle="Outgoing email for invitations, resets, and digests."
+        hasDivider={false}
         statusToken={
-          settings !== null ? (
-            <Stack direction="horizontal" gap={1.5} wrap="wrap">
-              <Token
-                label={configured ? "Configured" : "Not configured"}
-                color={configured ? "green" : "gray"}
-                size="sm"
-              />
-              <Token
-                label={emailVerified ? "Email verified" : "Email unverified"}
-                color={emailVerified ? "green" : "yellow"}
-                size="sm"
-              />
-            </Stack>
+          settings !== null && !emailVerified ? (
+            <Token label="Email unverified" color="yellow" size="sm" />
           ) : undefined
         }
       />
@@ -113,11 +103,11 @@ function SmtpSettingsPage() {
         <Stack gap={4}>
           <FeedbackBanner
             status={configured ? "success" : "info"}
-            title={configured ? "SMTP transport configured" : "SMTP transport not configured"}
+            title={configured ? "Email is set up" : "Email isn't set up"}
             description={
               configured
                 ? `Outgoing email uses ${settings.host}:${settings.port ?? ""} (${settings.security?.toUpperCase() ?? "STARTTLS"}).`
-                : "Save your SMTP relay details below to enable invitations, password resets, and daily summary digests."
+                : "Add your SMTP details below to send invitations, password resets, and daily digests."
             }
           />
           <SmtpForm settings={settings} />
@@ -362,16 +352,9 @@ function TestAndVerification({
   return (
     <Stack padding={4} gap={3} hAlign="start" data-direction-panel="">
       <Stack gap={0.5}>
-        <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-          <Heading level={2} weight="semibold" color="inherit">
-            Test email and verification
-          </Heading>
-          <Token
-            label={emailVerified ? "Verified" : "Unverified"}
-            color={emailVerified ? "green" : "yellow"}
-            size="sm"
-          />
-        </Stack>
+        <Heading level={2} weight="semibold" color="inherit">
+          Test email and verification
+        </Heading>
         <Text as="p" display="block" type="supporting" color="secondary">
           {emailVerified
             ? "Your email address is verified."

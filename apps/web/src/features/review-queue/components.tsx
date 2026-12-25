@@ -168,7 +168,7 @@ export function ReviewQueueView({
         ];
 
   return (
-    <PageFrame width="detail" paddingBlock={4}>
+    <PageFrame width="detail">
       <Stack gap={5} data-review-queue-page="">
         <PageHeader
           {...(breadcrumbs === undefined ? {} : { breadcrumbs })}
@@ -534,6 +534,18 @@ function ReviewQueueRow({
       data-review-issue-id={item.id}
       data-selected={isSelected ? "true" : "false"}
       data-attention={item.needsInput ? "true" : "false"}
+      onClick={(event) => {
+        if (
+          event.target instanceof Element &&
+          event.target.closest('a, button, input, label, [role="checkbox"]')
+        ) {
+          return;
+        }
+        const link = event.currentTarget.querySelector<HTMLAnchorElement>(
+          `a[href="/issues/${item.id}"]`,
+        );
+        link?.click();
+      }}
     >
       <StackItem size="static" data-review-row-check="">
         <CheckboxInput
@@ -660,7 +672,7 @@ export function SendBackDialog({
 
 export function ReviewQueueLoadingState() {
   return (
-    <PageFrame width="detail" paddingBlock={4}>
+    <PageFrame width="detail">
       <Stack gap={5} data-review-queue-loading="">
         <PageHeader title="Review queue" hasDivider={false} />
         <Card padding={4}>
@@ -685,7 +697,7 @@ export function ReviewQueueErrorState({
   );
 
   return (
-    <PageFrame width="detail" paddingBlock={4}>
+    <PageFrame width="detail">
       <Stack gap={5} data-review-queue-error="">
         <PageHeader title="Review queue" hasDivider={false} />
         <FeedbackBanner
