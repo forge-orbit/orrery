@@ -5,13 +5,16 @@ import {
   CreateAgentKeyResponse,
   InvitationSummaries,
   InvitationSummary,
+  Issue,
   Problem,
+  Project,
   Workspace,
   WorkspaceInvitation,
   WorkspaceInvitationPreview,
   WorkspaceMember,
   WorkspaceMembersResponse,
   WorkspacesResponse,
+  type IssueStatus,
   type ProjectAccessLevel,
   type SmtpSettings,
 } from "@orrery/contract";
@@ -26,16 +29,20 @@ import { createSettingsFeature } from "../settings/index.ts";
 import {
   agentApiKeys,
   agentKeyEvents,
+  agents,
   browserSessions,
   humans,
+  issues,
   projectAccessGrants,
   projects,
+  runs,
   workspaceEvents,
   invitations,
   workspaceInvitationGrants,
   workspaceInvitations,
   workspaceMemberships,
   workspaces,
+  workSessions,
 } from "../../db/schema.ts";
 import { createDb, type Database } from "../../platform/db.ts";
 import { rootCause } from "../../platform/errors.ts";
@@ -262,6 +269,59 @@ async function createProjectDirect(workspaceId: string, humanId: string, name = 
   return id;
 }
 
+async function createIssue(
+  app: Hono,
+  cookie: string,
+  projectId: string,
+  input: { title: string; status?: IssueStatus },
+) {
+  const res = await postJson(app, `/api/projects/${projectId}/issues`, input, cookie);
+  expect(res.status).toBe(201);
+  return Issue.parse(await res.json());
+}
+
+async function createAgentRun(workspaceId: string, humanId: string) {
+  const agentId = randomUUID();
+  await currentDatabase()
+    .db.insert(agents)
+    .values({
+      id: agentId,
+      humanId,
+      name: `summary-agent-${agentId}`,
+    });
+  const runId = randomUUID();
+  await currentDatabase().db.insert(runs).values({
+    id: runId,
+    agentId,
+    workspaceId,
+    status: "active",
+  });
+  return { agentId, runId };
+}
+
+async function insertWorkSession(input: {
+  agentId: string;
+  runId: string;
+  workspaceId: string;
+  issueId: string;
+  status: "active" | "completed" | "released" | "expired";
+  leaseExpiresAt: Date;
+}) {
+  await currentDatabase()
+    .db.insert(workSessions)
+    .values({
+      id: randomUUID(),
+      ...input,
+    });
+}
+
+async function trashIssueRow(issueId: string, humanId: string) {
+  await currentDatabase()
+    .db.update(issues)
+    .set({ deletedAt: sql`statement_timestamp()`, deletedByHumanId: humanId })
+    .where(eq(issues.id, issueId));
+}
+
 async function invitationList(app: Hono, cookie: string, workspaceId: string) {
   const res = await getJson(app, `/api/workspaces/${workspaceId}/invitations`, cookie);
   expect(res.status).toBe(200);
@@ -293,6 +353,8 @@ describe("workspaces", () => {
 
   afterEach(async () => {
     await database.db.transaction(async (tx) => {
+      await tx.execute(sql`delete from work_sessions`);
+      await tx.execute(sql`delete from runs`);
       await tx.execute(sql`delete from agent_key_events`);
       await tx.execute(sql`delete from agent_api_key_projects`);
       await tx.execute(sql`delete from agent_api_keys`);
@@ -643,6 +705,9 @@ describe("workspaces", () => {
         },
       ],
       expiresAt: expect.any(String),
+      projectCount: 0,
+      memberCount: 1,
+      activeAgentCount: 0,
     });
     const forwarded = await postJson(
       app,
@@ -677,6 +742,9 @@ describe("workspaces", () => {
       defaultHarness: null,
       defaultEffort: null,
       questionDeadlineMinutes: 60,
+      projectCount: 0,
+      memberCount: 2,
+      activeAgentCount: 0,
     });
     const [membership] = await database.db
       .select()
@@ -754,6 +822,9 @@ describe("workspaces", () => {
         },
       ],
       expiresAt: expect.any(String),
+      projectCount: 0,
+      memberCount: 1,
+      activeAgentCount: 0,
     });
 
     expect(await database.db.select().from(humans)).toHaveLength(1);
@@ -3768,5 +3839,385 @@ describe("workspaces", () => {
       .where(eq(workspaces.id, created.id))
       .returning({ questionDeadlineMinutes: workspaces.questionDeadlineMinutes });
     expect(upper?.questionDeadlineMinutes).toBe(10080);
+  });
+
+  it("returns access-filtered summary counts on workspace responses with trash and lease exclusions (#318)", async () => {
+    const { app, admin, adminCookie } = await readyApp();
+    const personal = (await listing(app, adminCookie)).find(
+      (workspace) => workspace.kind === "personal",
+    );
+    if (personal === undefined) throw new Error("the personal workspace was not listed");
+    expect(personal).toMatchObject({
+      projectCount: 0,
+      memberCount: 1,
+      activeAgentCount: 0,
+    });
+
+    const activeWorkspace = personal;
+    const activeProjectRes = await postJson(
+      app,
+      `/api/workspaces/${activeWorkspace.id}/projects`,
+      { name: "Personal Work" },
+      adminCookie,
+    );
+    expect(activeProjectRes.status).toBe(201);
+    const activeProject = Project.parse(await activeProjectRes.json());
+    expect(activeProject).toMatchObject({
+      openCount: 0,
+      inReviewCount: 0,
+      activeAgentCount: 0,
+    });
+
+    const trashedProjectId = await createProjectDirect(
+      activeWorkspace.id,
+      admin.id,
+      "Trashed Personal Project",
+    );
+    const liveIssue = await createIssue(app, adminCookie, activeProject.id, {
+      title: "Live work",
+    });
+    const expiredLeaseIssue = await createIssue(app, adminCookie, activeProject.id, {
+      title: "Expired lease",
+    });
+    const completedIssue = await createIssue(app, adminCookie, activeProject.id, {
+      title: "Completed work",
+    });
+    const trashedIssue = await createIssue(app, adminCookie, activeProject.id, {
+      title: "Trashed work",
+    });
+    const trashedProjectIssue = await createIssue(app, adminCookie, trashedProjectId, {
+      title: "Trashed project work",
+    });
+
+    await trashIssueRow(trashedIssue.id, admin.id);
+    await database.db
+      .update(projects)
+      .set({ deletedAt: sql`statement_timestamp()`, deletedByHumanId: admin.id })
+      .where(eq(projects.id, trashedProjectId));
+
+    const { agentId, runId } = await createAgentRun(activeWorkspace.id, admin.id);
+    const future = new Date(Date.now() + 5 * 60 * 1000);
+    const past = new Date(Date.now() - 60 * 1000);
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId: activeWorkspace.id,
+      issueId: liveIssue.id,
+      status: "active",
+      leaseExpiresAt: future,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId: activeWorkspace.id,
+      issueId: expiredLeaseIssue.id,
+      status: "active",
+      leaseExpiresAt: past,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId: activeWorkspace.id,
+      issueId: completedIssue.id,
+      status: "completed",
+      leaseExpiresAt: future,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId: activeWorkspace.id,
+      issueId: trashedIssue.id,
+      status: "active",
+      leaseExpiresAt: future,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId: activeWorkspace.id,
+      issueId: trashedProjectIssue.id,
+      status: "active",
+      leaseExpiresAt: future,
+    });
+
+    const detail = await getJson(app, `/api/workspaces/${activeWorkspace.id}`, adminCookie);
+    expect(detail.status).toBe(200);
+    expect(Workspace.parse(await detail.json())).toMatchObject({
+      id: activeWorkspace.id,
+      projectCount: 1,
+      memberCount: 1,
+      activeAgentCount: 1,
+    });
+
+    const listed = (await listing(app, adminCookie)).find(
+      (workspace) => workspace.id === activeWorkspace.id,
+    );
+    expect(listed).toMatchObject({
+      projectCount: 1,
+      memberCount: 1,
+      activeAgentCount: 1,
+    });
+
+    const updated = await patchJson(
+      app,
+      `/api/workspaces/${activeWorkspace.id}`,
+      { questionDeadlineMinutes: 45 },
+      adminCookie,
+    );
+    expect(updated.status).toBe(200);
+    expect(Workspace.parse(await updated.json())).toMatchObject({
+      id: activeWorkspace.id,
+      projectCount: 1,
+      memberCount: 1,
+      activeAgentCount: 1,
+    });
+  });
+
+  it("computes shared workspace counts with access filtering and preview non-enumeration (#318)", async () => {
+    const { app, sent, admin, adminCookie } = await readyApp();
+    const workspace = await createWorkspace(app, adminCookie, "Counts Team");
+    expect(workspace).toMatchObject({
+      projectCount: 0,
+      memberCount: 1,
+      activeAgentCount: 0,
+    });
+
+    const visibleProjectRes = await postJson(
+      app,
+      `/api/workspaces/${workspace.id}/projects`,
+      { name: "Visible Rocket", key: "VSR" },
+      adminCookie,
+    );
+    expect(visibleProjectRes.status).toBe(201);
+    const visibleProject = Project.parse(await visibleProjectRes.json());
+    const hiddenProjectRes = await postJson(
+      app,
+      `/api/workspaces/${workspace.id}/projects`,
+      { name: "Hidden Secret Nebula", key: "ZZQ" },
+      adminCookie,
+    );
+    expect(hiddenProjectRes.status).toBe(201);
+    const hiddenProject = Project.parse(await hiddenProjectRes.json());
+    const trashedProjectRes = await postJson(
+      app,
+      `/api/workspaces/${workspace.id}/projects`,
+      { name: "Trashed Comet", key: "TRS" },
+      adminCookie,
+    );
+    expect(trashedProjectRes.status).toBe(201);
+    const trashedProject = Project.parse(await trashedProjectRes.json());
+
+    const member = await verifiedCookie(app, "counts-member@example.com");
+    await database.db.insert(workspaceMemberships).values({
+      id: randomUUID(),
+      workspaceId: workspace.id,
+      humanId: member.human.id,
+      isOwner: false,
+    });
+    await database.db.insert(projectAccessGrants).values({
+      id: randomUUID(),
+      projectId: visibleProject.id,
+      humanId: member.human.id,
+      level: "read",
+      grantedByHumanId: admin.id,
+    });
+
+    const suspended = await verifiedCookie(app, "suspended-counts@example.com");
+    await database.db.insert(workspaceMemberships).values({
+      id: randomUUID(),
+      workspaceId: workspace.id,
+      humanId: suspended.human.id,
+      isOwner: false,
+      suspendedAt: sql`statement_timestamp()`,
+    });
+    const deactivated = await verifiedCookie(app, "deactivated-counts@example.com");
+    await database.db.insert(workspaceMemberships).values({
+      id: randomUUID(),
+      workspaceId: workspace.id,
+      humanId: deactivated.human.id,
+      isOwner: false,
+    });
+    await database.db
+      .update(humans)
+      .set({ deactivatedAt: sql`statement_timestamp()` })
+      .where(eq(humans.id, deactivated.human.id));
+
+    const visibleLive = await createIssue(app, adminCookie, visibleProject.id, {
+      title: "Visible live",
+    });
+    const visibleExpired = await createIssue(app, adminCookie, visibleProject.id, {
+      title: "Visible expired lease",
+    });
+    const visibleCompleted = await createIssue(app, adminCookie, visibleProject.id, {
+      title: "Visible completed session",
+    });
+    const visibleTrashed = await createIssue(app, adminCookie, visibleProject.id, {
+      title: "Visible trashed issue",
+    });
+    const hiddenLive = await createIssue(app, adminCookie, hiddenProject.id, {
+      title: "Hidden live",
+    });
+    const trashedProjectIssue = await createIssue(app, adminCookie, trashedProject.id, {
+      title: "Trashed project live",
+    });
+
+    await trashIssueRow(visibleTrashed.id, admin.id);
+    await database.db
+      .update(projects)
+      .set({ deletedAt: sql`statement_timestamp()`, deletedByHumanId: admin.id })
+      .where(eq(projects.id, trashedProject.id));
+
+    const { agentId, runId } = await createAgentRun(workspace.id, admin.id);
+    const future = new Date(Date.now() + 5 * 60 * 1000);
+    const past = new Date(Date.now() - 60 * 1000);
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId: workspace.id,
+      issueId: visibleLive.id,
+      status: "active",
+      leaseExpiresAt: future,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId: workspace.id,
+      issueId: visibleExpired.id,
+      status: "active",
+      leaseExpiresAt: past,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId: workspace.id,
+      issueId: visibleCompleted.id,
+      status: "completed",
+      leaseExpiresAt: future,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId: workspace.id,
+      issueId: visibleTrashed.id,
+      status: "active",
+      leaseExpiresAt: future,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId: workspace.id,
+      issueId: hiddenLive.id,
+      status: "active",
+      leaseExpiresAt: future,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId: workspace.id,
+      issueId: trashedProjectIssue.id,
+      status: "active",
+      leaseExpiresAt: future,
+    });
+
+    const ownerDetail = await getJson(app, `/api/workspaces/${workspace.id}`, adminCookie);
+    expect(ownerDetail.status).toBe(200);
+    expect(Workspace.parse(await ownerDetail.json())).toMatchObject({
+      id: workspace.id,
+      projectCount: 2,
+      memberCount: 2,
+      activeAgentCount: 2,
+    });
+
+    const memberDetail = await getJson(app, `/api/workspaces/${workspace.id}`, member.cookie);
+    expect(memberDetail.status).toBe(200);
+    expect(Workspace.parse(await memberDetail.json())).toMatchObject({
+      id: workspace.id,
+      isOwner: false,
+      projectCount: 1,
+      memberCount: 2,
+      activeAgentCount: 1,
+    });
+
+    const memberListed = (await listing(app, member.cookie)).find(
+      (item) => item.id === workspace.id,
+    );
+    expect(memberListed).toMatchObject({
+      projectCount: 1,
+      memberCount: 2,
+      activeAgentCount: 1,
+    });
+
+    const updated = await patchJson(
+      app,
+      `/api/workspaces/${workspace.id}`,
+      { name: "Counts Team Renamed" },
+      adminCookie,
+    );
+    expect(updated.status).toBe(200);
+    expect(Workspace.parse(await updated.json())).toMatchObject({
+      id: workspace.id,
+      name: "Counts Team Renamed",
+      projectCount: 2,
+      memberCount: 2,
+      activeAgentCount: 2,
+    });
+
+    const invitee = await verifiedCookie(app, "counts-acceptor@example.com");
+    const invited = await postJson(
+      app,
+      `/api/workspaces/${workspace.id}/invitations`,
+      {
+        email: invitee.human.email,
+        projectGrants: [{ projectId: visibleProject.id, level: "read" }],
+      },
+      adminCookie,
+    );
+    expect(invited.status).toBe(201);
+    const token = tokenFrom(sent.at(-1)?.text ?? "");
+    if (token === undefined) throw new Error("the workspace invitation carried no token");
+
+    const previewRes = await getJson(
+      app,
+      `/api/workspace-invitations/preview?token=${encodeURIComponent(token)}`,
+    );
+    expect(previewRes.status).toBe(200);
+    const previewRaw: unknown = await previewRes.json();
+    const preview = WorkspaceInvitationPreview.parse(previewRaw);
+    expect(preview).toMatchObject({
+      workspaceId: workspace.id,
+      workspaceName: "Counts Team Renamed",
+      projectCount: 2,
+      memberCount: 2,
+      activeAgentCount: 2,
+    });
+    expect(preview.grants).toHaveLength(2);
+    const serializedPreview = JSON.stringify(previewRaw);
+    expect(serializedPreview).not.toContain(hiddenProject.id);
+    expect(serializedPreview).not.toContain(hiddenProject.name);
+    expect(serializedPreview).not.toContain(hiddenProject.key);
+    expect(serializedPreview).not.toContain(member.human.email);
+    expect(serializedPreview).not.toContain(suspended.human.email);
+    expect(serializedPreview).not.toContain(deactivated.human.email);
+
+    const acceptedRes = await postJson(
+      app,
+      "/api/workspace-invitations/acceptance",
+      { token },
+      invitee.cookie,
+    );
+    expect(acceptedRes.status).toBe(200);
+    expect(Workspace.parse(await acceptedRes.json())).toMatchObject({
+      id: workspace.id,
+      isOwner: false,
+      projectCount: 1,
+      memberCount: 3,
+      activeAgentCount: 1,
+    });
+
+    const ownerAfterAccept = await getJson(app, `/api/workspaces/${workspace.id}`, adminCookie);
+    expect(Workspace.parse(await ownerAfterAccept.json())).toMatchObject({
+      projectCount: 2,
+      memberCount: 3,
+      activeAgentCount: 2,
+    });
   });
 });

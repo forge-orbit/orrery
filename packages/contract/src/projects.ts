@@ -207,6 +207,10 @@ export const Project = z
     accessLevel: ProjectAccessLevel,
 
     fallbackPolicy: FallbackPolicy,
+
+    openCount: z.int().nonnegative(),
+    inReviewCount: z.int().nonnegative(),
+    activeAgentCount: z.int().nonnegative(),
   })
   .meta({ id: "Project" });
 export type Project = z.infer<typeof Project>;

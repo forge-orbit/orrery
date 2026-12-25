@@ -426,19 +426,193 @@ async function inviterStillAuthorized(
   return offered.every((grant) => managed.has(grant.projectId));
 }
 
-function toWorkspace(row: {
-  id: string;
-  kind: Workspace["kind"];
-  name: string;
-  defaultHarness: string | null;
-  defaultEffort: string | null;
-  questionDeadlineMinutes: number;
-  membershipIsOwner: boolean | null;
-  membershipCanCreateProjects: boolean | null;
-  membershipCanInviteMembers: boolean | null;
-  membershipCanRemoveMembers: boolean | null;
-  membershipCanManageMemberPermissions: boolean | null;
-}): Workspace {
+interface WorkspaceSummaryCounts {
+  projectCount: number;
+  memberCount: number;
+  activeAgentCount: number;
+}
+
+const zeroWorkspaceSummaryCounts: WorkspaceSummaryCounts = {
+  projectCount: 0,
+  memberCount: 0,
+  activeAgentCount: 0,
+};
+
+function visibleProjectFilter(humanId: string) {
+  return sql`(
+    (${workspaces.kind} = ${WorkspaceKind.enum.personal} and ${workspaces.personalOwnerHumanId} = ${humanId})
+    or (${workspaces.kind} = ${WorkspaceKind.enum.shared} and ${workspaceMemberships.isOwner} = true)
+    or (${workspaces.kind} = ${WorkspaceKind.enum.shared}
+      and ${workspaceMemberships.id} is not null
+      and exists (
+        select 1 from project_access_grants pag
+        where pag.project_id = ${projects.id} and pag.human_id = ${humanId}
+      ))
+  )`;
+}
+
+async function loadWorkspaceSummaryCounts(
+  db: PostgresJsDatabase | DbTransaction,
+  humanId: string,
+  workspaceRows: readonly { id: string; kind: Workspace["kind"] }[],
+): Promise<Map<string, WorkspaceSummaryCounts>> {
+  const counts = new Map<string, WorkspaceSummaryCounts>();
+  const ids = [...new Set(workspaceRows.map((row) => row.id))];
+  if (ids.length === 0) return counts;
+  for (const row of workspaceRows) {
+    counts.set(row.id, {
+      ...zeroWorkspaceSummaryCounts,
+      memberCount: row.kind === WorkspaceKind.enum.personal ? 1 : 0,
+    });
+  }
+
+  const sharedIds = workspaceRows
+    .filter((row) => row.kind === WorkspaceKind.enum.shared)
+    .map((row) => row.id);
+  if (sharedIds.length > 0) {
+    const memberRows = await db
+      .select({
+        workspaceId: workspaceMemberships.workspaceId,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(workspaceMemberships)
+      .innerJoin(humans, eq(humans.id, workspaceMemberships.humanId))
+      .where(
+        and(
+          inArray(workspaceMemberships.workspaceId, sharedIds),
+          isNull(workspaceMemberships.suspendedAt),
+          isNull(humans.deactivatedAt),
+        ),
+      )
+      .groupBy(workspaceMemberships.workspaceId);
+    for (const row of memberRows) {
+      const entry = counts.get(row.workspaceId);
+      if (entry !== undefined) entry.memberCount = row.count;
+    }
+  }
+
+  const projectRows = await db
+    .select({
+      workspaceId: projects.workspaceId,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(projects)
+    .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+    .leftJoin(
+      workspaceMemberships,
+      and(
+        eq(workspaceMemberships.workspaceId, workspaces.id),
+        eq(workspaceMemberships.humanId, humanId),
+        isNull(workspaceMemberships.suspendedAt),
+      ),
+    )
+    .where(
+      and(
+        inArray(projects.workspaceId, ids),
+        isNull(projects.deletedAt),
+        visibleProjectFilter(humanId),
+      ),
+    )
+    .groupBy(projects.workspaceId);
+  for (const row of projectRows) {
+    const entry = counts.get(row.workspaceId);
+    if (entry !== undefined) entry.projectCount = row.count;
+  }
+
+  const sessionRows = await db
+    .select({
+      workspaceId: projects.workspaceId,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(workSessions)
+    .innerJoin(issues, eq(issues.id, workSessions.issueId))
+    .innerJoin(projects, eq(projects.id, issues.projectId))
+    .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
+    .leftJoin(
+      workspaceMemberships,
+      and(
+        eq(workspaceMemberships.workspaceId, workspaces.id),
+        eq(workspaceMemberships.humanId, humanId),
+        isNull(workspaceMemberships.suspendedAt),
+      ),
+    )
+    .where(
+      and(
+        inArray(projects.workspaceId, ids),
+        isNull(projects.deletedAt),
+        isNull(issues.deletedAt),
+        eq(workSessions.status, "active"),
+        gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+        visibleProjectFilter(humanId),
+      ),
+    )
+    .groupBy(projects.workspaceId);
+  for (const row of sessionRows) {
+    const entry = counts.get(row.workspaceId);
+    if (entry !== undefined) entry.activeAgentCount = row.count;
+  }
+
+  return counts;
+}
+
+async function loadPreviewWorkspaceCounts(
+  db: PostgresJsDatabase,
+  workspaceId: string,
+): Promise<WorkspaceSummaryCounts> {
+  const [row] = await db
+    .select({
+      projectCount: sql<number>`(
+        select count(*)::int
+        from projects p
+        where p.workspace_id = ${workspaceId} and p.deleted_at is null
+      )`,
+      memberCount: sql<number>`(
+        select count(*)::int
+        from workspace_memberships wm
+        join humans h on h.id = wm.human_id
+        where wm.workspace_id = ${workspaceId}
+          and wm.suspended_at is null
+          and h.deactivated_at is null
+      )`,
+      activeAgentCount: sql<number>`(
+        select count(*)::int
+        from work_sessions ws
+        join issues i on i.id = ws.issue_id
+        join projects p on p.id = i.project_id
+        where p.workspace_id = ${workspaceId}
+          and p.deleted_at is null
+          and i.deleted_at is null
+          and ws.status = 'active'
+          and ws.lease_expires_at > statement_timestamp()
+      )`,
+    })
+    .from(workspaces)
+    .where(eq(workspaces.id, workspaceId))
+    .limit(1);
+  if (row === undefined) return zeroWorkspaceSummaryCounts;
+  return {
+    projectCount: row.projectCount,
+    memberCount: row.memberCount,
+    activeAgentCount: row.activeAgentCount,
+  };
+}
+
+function toWorkspace(
+  row: {
+    id: string;
+    kind: Workspace["kind"];
+    name: string;
+    defaultHarness: string | null;
+    defaultEffort: string | null;
+    questionDeadlineMinutes: number;
+    membershipIsOwner: boolean | null;
+    membershipCanCreateProjects: boolean | null;
+    membershipCanInviteMembers: boolean | null;
+    membershipCanRemoveMembers: boolean | null;
+    membershipCanManageMemberPermissions: boolean | null;
+  },
+  counts: WorkspaceSummaryCounts,
+): Workspace {
   const isOwner = row.kind === WorkspaceKind.enum.personal || row.membershipIsOwner === true;
   return {
     id: row.id,
@@ -452,6 +626,9 @@ function toWorkspace(row: {
     defaultHarness: row.defaultHarness,
     defaultEffort: row.defaultEffort,
     questionDeadlineMinutes: row.questionDeadlineMinutes,
+    projectCount: counts.projectCount,
+    memberCount: counts.memberCount,
+    activeAgentCount: counts.activeAgentCount,
   };
 }
 
@@ -993,7 +1170,8 @@ export function createWorkspacesService({
           ),
         )
         .orderBy(workspaces.createdAt, workspaces.id);
-      return rows.map(toWorkspace);
+      const counts = await loadWorkspaceSummaryCounts(db, account.humanId, rows);
+      return rows.map((row) => toWorkspace(row, counts.get(row.id) ?? zeroWorkspaceSummaryCounts));
     },
 
     async get(account, workspaceId) {
@@ -1035,7 +1213,8 @@ export function createWorkspacesService({
         )
         .limit(1);
       if (row === undefined) throw new WorkspacesError("workspace_not_found");
-      return toWorkspace(row);
+      const counts = await loadWorkspaceSummaryCounts(db, account.humanId, [row]);
+      return toWorkspace(row, counts.get(row.id) ?? zeroWorkspaceSummaryCounts);
     },
 
     async members(account, workspaceId) {
@@ -1207,6 +1386,9 @@ export function createWorkspacesService({
         defaultHarness,
         defaultEffort,
         questionDeadlineMinutes,
+        projectCount: 0,
+        memberCount: 1,
+        activeAgentCount: 0,
       };
     },
 
@@ -1277,6 +1459,7 @@ export function createWorkspacesService({
         if (updates.name !== undefined) {
           await recordEvent(tx, "workspace_renamed", workspaceId, actor.humanId, actor.humanId);
         }
+        const counts = await loadWorkspaceSummaryCounts(tx, actor.humanId, [workspace]);
 
         return {
           id: workspace.id,
@@ -1290,6 +1473,9 @@ export function createWorkspacesService({
           defaultHarness: next.defaultHarness,
           defaultEffort: next.defaultEffort,
           questionDeadlineMinutes: next.questionDeadlineMinutes,
+          projectCount: counts.get(workspace.id)?.projectCount ?? 0,
+          memberCount: counts.get(workspace.id)?.memberCount ?? 0,
+          activeAgentCount: counts.get(workspace.id)?.activeAgentCount ?? 0,
         };
       });
     },
@@ -1753,6 +1939,7 @@ export function createWorkspacesService({
         .from(humans)
         .where(eq(humans.email, row.email))
         .limit(1);
+      const counts = await loadPreviewWorkspaceCounts(db, row.workspaceId);
       return {
         workspaceId: row.workspaceId,
         workspaceName: row.workspaceName,
@@ -1773,6 +1960,9 @@ export function createWorkspacesService({
           })),
         ],
         expiresAt: row.expiresAt.toISOString(),
+        projectCount: counts.projectCount,
+        memberCount: counts.memberCount,
+        activeAgentCount: counts.activeAgentCount,
       };
     },
 
@@ -1864,10 +2054,15 @@ export function createWorkspacesService({
           invitation.offered,
         );
         if (missing.length > 0) throw new WorkspacesError("invitation_scope_invalid");
-        return invitation.workspace;
+        const counts = await loadWorkspaceSummaryCounts(tx, actor.humanId, [invitation.workspace]);
+        return {
+          workspace: invitation.workspace,
+          counts: counts.get(invitation.workspace.id) ?? zeroWorkspaceSummaryCounts,
+        };
       });
       return {
-        ...workspace,
+        ...workspace.workspace,
+        ...workspace.counts,
         isOwner: false,
         canCreateProjects: false,
         canInviteMembers: false,
