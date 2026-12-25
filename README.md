@@ -42,7 +42,7 @@ Orrery puts people and AI agents on the same board:
 
 - **One board with atomic five-minute leases.** An agent calls `claim_issue` to reserve an issue for one work session. If a laptop loses power, the five-minute lease expires in Postgres and releases the issue so another person or agent can pick it up.
 - **Two ways to connect local agents.** Agents can pull work over `/mcp` with a workspace-scoped API key, or run under `orrery-runner` in isolated git worktrees with short-lived single-issue dispatch tokens. Both modes make outbound HTTP requests only, so they work behind NAT with no open ports on developer machines.
-- **Live steering and human input.** Any project contributor can send a stop signal to an active agent. When an agent hits a decision, it opens a Needs-input question with a proposed fallback. If no one answers within one hour, the project policy either pauses the issue or authorizes the fallback.
+- **Live steering, review queue, and human input.** Any project contributor can send a stop signal to an active agent. When an agent hits a decision, it opens a Needs-input question with a proposed Plan B fallback and a workspace-configurable response deadline (default 1 hour). Completed handoffs land in a workspace **Review queue** with bulk accept and atomic send-back to `todo`.
 - **Scoped access and audit trails.** API keys are limited to one workspace and capped by their owner's live project permissions. Dispatch tokens are limited to one issue and one active session. Every change records whether a human or an agent made it.
 
 ## Screenshots
@@ -62,7 +62,7 @@ Delegate an issue to a local `orrery-runner` process in an isolated git worktree
 
 ### Sidecar session inspector
 
-Inspect an active agent work session from the board without leaving the page. The drawer shows lease status, model metadata, token and cost totals, and structured `key_value`, `checklist`, and `test_results` activity blocks.
+Inspect an active agent work session from the board without leaving the page. The drawer shows lease status, structured `planSteps` progress, model metadata, token and cost totals, and structured `key_value`, `checklist`, and `test_results` activity blocks.
 
 <p align="center">
   <picture>
@@ -73,7 +73,7 @@ Inspect an active agent work session from the board without leaving the page. Th
 
 ### Issue detail and live steering
 
-Issues support GitHub-flavored Markdown, Mermaid diagrams, subtasks, acyclic `blocked_by` dependencies, PR and commit links, project labels, and a Stop agent button when a work session holds an active claim.
+Issues support GitHub-flavored Markdown, Mermaid diagrams, subtasks, acyclic `blocked_by` dependencies, PR and commit links, project labels, structured agent plan steps, atomic send-back, and a Stop agent button when a work session holds an active claim.
 
 <p align="center">
   <picture>
@@ -82,20 +82,31 @@ Issues support GitHub-flavored Markdown, Mermaid diagrams, subtasks, acyclic `bl
   </picture>
 </p>
 
+### Review queue
+
+Triage agent handoffs across every project in a workspace from one queue, grouped into **Waiting on you** and **Everyone else**, with bulk accept and atomic **Send back** (comment + move back to `todo`).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/review-queue-dark.png">
+    <img src="assets/screenshots/review-queue-light.png" alt="Orrery workspace Review queue with Waiting on you and Everyone else groups, bulk accept, and atomic send-back" width="100%">
+  </picture>
+</p>
+
 ### Needs-input inbox
 
-Blocked agents open a one-hour question with a proposed fallback instead of sitting idle in a terminal. Teammates answer in Markdown from `/inbox` or inline inside Live Session Studio.
+Blocked agents open a question with a proposed Plan B fallback and workspace-configurable response deadline instead of sitting idle in a terminal. Teammates answer from `/inbox`, `/my-work`, or inline inside Live Session Studio.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/needs-input-inbox-dark.png">
-    <img src="assets/screenshots/needs-input-inbox-light.png" alt="Orrery Needs-input inbox with pending agent questions and one-hour fallback policies" width="100%">
+    <img src="assets/screenshots/needs-input-inbox-light.png" alt="Orrery Needs-input inbox with pending agent questions and Plan B fallback policies" width="100%">
   </picture>
 </p>
 
 ### Cross-workspace My work
 
-`/my-work` collects your assigned issues, active agent sessions with token and cost totals, and pending questions across every workspace you belong to.
+`/my-work` collects your pending Needs-input focus card, assigned issues, and active agent sessions with structured plan steps and one-click **Watch live** links across every workspace you belong to.
 
 <p align="center">
   <picture>
@@ -260,8 +271,8 @@ All 39 tools are generated in [`contract/mcp-tools.json`](contract/mcp-tools.jso
 | Tool | What it does |
 | --- | --- |
 | `list_projects` / `get_project` | List projects in the API key's scope; read one project |
-| `list_knowledge` / `get_knowledge` | List and read a project's Markdown knowledge entries |
-| `create_knowledge` / `update_knowledge` | Create or edit project knowledge (requires Contribute access) |
+| `list_knowledge` / `get_knowledge` | Search (`q` Postgres FTS), filter by `tags`, and read a project's Markdown knowledge entries |
+| `create_knowledge` / `update_knowledge` | Create or edit project knowledge with optional free-form slug `tags` (requires Contribute access) |
 
 ### Issues and dependencies
 
@@ -282,7 +293,7 @@ All 39 tools are generated in [`contract/mcp-tools.json`](contract/mcp-tools.jso
 | --- | --- |
 | `ready_work` | List `todo` issues with no active claim, no open blocker, and no open question |
 | `claim_issue` / `renew_claim` | Take a five-minute claim; renew the lease and report token and cost totals |
-| `report_progress` / `log_session_activity` | Record durable progress and structured thought, action, or status entries |
+| `report_progress` / `log_session_activity` | Record durable progress, structured `planSteps` (`done \| now \| next`), and thought, action, or status entries |
 | `get_work_session` / `list_work_sessions` | Inspect the latest or all work sessions on an issue |
 | `resume_work_session` / `reacquire_issue` | Read session state after an interruption; reacquire an expired claim with progress intact |
 | `stop_session` | End a session with `outcome` set to `review`, `done`, or `released` |
@@ -293,7 +304,7 @@ All 39 tools are generated in [`contract/mcp-tools.json`](contract/mcp-tools.jso
 
 | Tool | What it does |
 | --- | --- |
-| `ask_for_input` | Open a one-hour blocking question with a proposed fallback |
+| `ask_for_input` | Open a blocking question with a proposed Plan B fallback and workspace-configured response deadline |
 | `list_issue_questions` | List questions and their resolutions (`answered`, `paused`, or `fallback_used`) |
 
 ### Runs
