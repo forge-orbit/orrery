@@ -282,7 +282,8 @@ test("grants access in the browser and shows Read without mutation controls", as
   await page.getByRole("option", { name: "Contribute", exact: true }).click();
   await page.getByRole("button", { name: "Grant access" }).click();
   const grantRow = page.locator(`[data-project-access-for="${COLLEAGUE_EMAIL}"]`);
-  await expect(grantRow).toContainText("contribute");
+  await expect(grantRow).toContainText("Contribute");
+  await expect(grantRow.locator('[data-access-level="contribute"]')).toBeVisible();
   await expect(grantRow).toContainText(ADMIN_EMAIL);
 
   await page.goto(`/workspaces/${workspaceId}`);
@@ -362,9 +363,9 @@ test("a project manager without member-directory access gets a picker and an emp
   await member.click();
   await page.getByRole("option", { name: new RegExp(COLLEAGUE_EMAIL) }).click();
   await page.getByRole("button", { name: "Grant access" }).click();
-  await expect(page.locator(`[data-project-access-for="${COLLEAGUE_EMAIL}"]`)).toContainText(
-    "read",
-  );
+  const colleagueRow = page.locator(`[data-project-access-for="${COLLEAGUE_EMAIL}"]`);
+  await expect(colleagueRow).toContainText("Read");
+  await expect(colleagueRow.locator('[data-access-level="read"]')).toBeVisible();
 
   await expect(
     page.getByRole("heading", {

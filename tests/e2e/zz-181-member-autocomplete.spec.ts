@@ -150,9 +150,9 @@ test("Project Access uses a searchable member selector instead of typing an emai
   await page.getByRole("combobox", { name: "Access level" }).click();
   await page.getByRole("option", { name: "Contribute", exact: true }).click();
   await page.getByRole("button", { name: "Grant access" }).click();
-  await expect(page.locator(`[data-project-access-for="${TEAMMATE_EMAIL}"]`)).toContainText(
-    "contribute",
-  );
+  const teammateRow = page.locator(`[data-project-access-for="${TEAMMATE_EMAIL}"]`);
+  await expect(teammateRow).toContainText("Contribute");
+  await expect(teammateRow.locator('[data-access-level="contribute"]')).toBeVisible();
 });
 
 test("the invitation form suggests known Humans but still accepts a brand-new address", async ({
