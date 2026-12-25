@@ -1,2 +1,2 @@
 export { myWorkQuery } from "./queries.ts";
-export { MyWorkErrorState, MyWorkSections } from "./components.tsx";
+export { MyWorkErrorState, MyWorkSections, NewIssueDialogButton } from "./components.tsx";
