@@ -225,6 +225,26 @@ export const TrashedProjectsResponse = z.array(TrashedProject).meta({
 });
 export type TrashedProjectsResponse = z.infer<typeof TrashedProjectsResponse>;
 
+/** Counts of records permanently scrubbed by a manual Trash purge. */
+export const PurgeResult = z
+  .object({
+    purgedProjects: z.int().nonnegative(),
+    purgedIssues: z.int().nonnegative(),
+    purgedKnowledge: z.int().nonnegative(),
+  })
+  .meta({ id: "PurgeResult" });
+export type PurgeResult = z.infer<typeof PurgeResult>;
+
+export const TrashPurgeScope = z
+  .enum(["all", "issues", "knowledge"])
+  .meta({ id: "TrashPurgeScope" });
+export type TrashPurgeScope = z.infer<typeof TrashPurgeScope>;
+
+export const EmptyProjectTrashRequest = z
+  .object({ scope: TrashPurgeScope.optional() })
+  .meta({ id: "EmptyProjectTrashRequest" });
+export type EmptyProjectTrashRequest = z.infer<typeof EmptyProjectTrashRequest>;
+
 export const CreateProjectRequest = z
   .object({
     name: z.string().trim().min(1, "Name the project.").max(120),

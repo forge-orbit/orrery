@@ -1866,6 +1866,28 @@
           "name"
         ]
       },
+      "PurgeResult": {
+        "type": "object",
+        "properties": {
+          "purgedProjects": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "purgedIssues": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "purgedKnowledge": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "purgedProjects",
+          "purgedIssues",
+          "purgedKnowledge"
+        ]
+      },
       "TrashedProjectsResponse": {
         "type": "array",
         "items": {
@@ -2585,6 +2607,22 @@
           "contentType",
           "byteSize",
           "downloadUrl"
+        ]
+      },
+      "EmptyProjectTrashRequest": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/TrashPurgeScope"
+          }
+        }
+      },
+      "TrashPurgeScope": {
+        "type": "string",
+        "enum": [
+          "all",
+          "issues",
+          "knowledge"
         ]
       },
       "UpdateIssueRequest": {
@@ -12233,6 +12271,86 @@
         }
       }
     },
+    "/api/projects/{projectId}/purge": {
+      "post": {
+        "summary": "Permanently purge a trashed project",
+        "description": "Only a human Workspace owner can permanently purge a project from Trash without waiting for the 30-day sweep. The project must be trashed and not already purged: a live project answers 404 and an already purged project answers 410. Scrubbing locks and removes descendants, attachments and released stored objects in the same canonical order as the sweep.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The purge result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurgeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The project id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a Workspace owner can purge a project; agents cannot purge projects",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No trashed project with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The project has already been purged",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{workspaceId}/trash/projects": {
       "get": {
         "summary": "List restorable trashed projects in a workspace",
@@ -12282,6 +12400,76 @@
           },
           "403": {
             "description": "Only a Workspace owner can view project Trash",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workspace with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{workspaceId}/trash/projects/empty": {
+      "post": {
+        "summary": "Permanently purge every trashed project in a workspace",
+        "description": "Only a human Workspace owner can empty workspace project Trash. Every trashed project in the workspace that has not already been purged is scrubbed in one transaction using the same lock order and attachment cleanup as the 30-day sweep.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "workspaceId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The purge result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurgeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The workspace id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a Workspace owner can empty project Trash; agents cannot purge projects",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13301,6 +13489,86 @@
         }
       }
     },
+    "/api/issues/{issueId}/purge": {
+      "post": {
+        "summary": "Permanently purge a trashed issue",
+        "description": "Human Manage (Project manager) only. Permanently scrubs a trashed issue, its comments, links, labels, dependencies and attachments without waiting for the 30-day sweep. A live issue answers 404 and an already purged issue answers 409; agents and members below Manage answer 403, and non-members answer 404.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The purge result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurgeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The issue id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a Project manager can purge a trashed issue",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No trashed issue with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The issue has already been purged",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{projectId}/trash": {
       "get": {
         "summary": "The project's recoverable trashed issues",
@@ -13350,6 +13618,86 @@
           },
           "403": {
             "description": "Only a Project manager can read the trash",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No project with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/trash/empty": {
+      "post": {
+        "summary": "Permanently purge trashed issues and knowledge entries in a project",
+        "description": "Human Manage (Project manager) only. Permanently scrubs every trashed, unpurged issue and/or knowledge entry in the project without waiting for the 30-day sweep. The optional scope selects `all` (the default), `issues`, or `knowledge`. Live and already purged rows are left untouched.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyProjectTrashRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The purge result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurgeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The project id or request body is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a Project manager can empty project Trash",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15086,6 +15434,86 @@
           },
           "404": {
             "description": "No knowledge entry with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The knowledge entry has already been purged",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/knowledge/{entryId}/purge": {
+      "post": {
+        "summary": "Permanently purge a trashed knowledge entry",
+        "description": "Human Manage (Project manager) only. Permanently scrubs a trashed knowledge entry and releases its attachment references without waiting for the 30-day sweep. A live entry answers 404 and an already purged entry answers 409; agents and members below Manage answer 403, and non-members answer 404.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "entryId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The purge result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurgeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The entry id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a Project manager can purge a trashed knowledge entry",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No trashed knowledge entry with this id is accessible to the caller",
             "content": {
               "application/problem+json": {
                 "schema": {
