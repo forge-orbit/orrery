@@ -14,6 +14,8 @@ export interface DialogActionsProps {
   confirmVariant?: "primary" | "destructive";
   /** Native button type for the confirm button. Defaults to `"button"`. */
   confirmType?: "button" | "submit";
+  /** Optional `id` of a form element associated with the confirm button. */
+  confirmForm?: string;
   /** Show a loading spinner on the confirm button while submitting. */
   isConfirmLoading?: boolean;
   /** Disable the confirm button. */
@@ -34,6 +36,7 @@ export function DialogActions({
   onConfirm,
   confirmVariant = "primary",
   confirmType = "button",
+  confirmForm,
   isConfirmLoading = false,
   isConfirmDisabled = false,
   isCancelDisabled,
@@ -53,6 +56,7 @@ export function DialogActions({
         variant={confirmVariant}
         isLoading={isConfirmLoading}
         isDisabled={isConfirmDisabled}
+        {...(confirmForm === undefined ? {} : { form: confirmForm })}
         {...(onConfirm === undefined ? {} : { onClick: onConfirm })}
       />
     </Stack>

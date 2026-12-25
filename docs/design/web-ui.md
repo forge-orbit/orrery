@@ -32,7 +32,8 @@ setting and updates when it changes. The browser saves an explicit choice on tha
   secret and the first administrator's credentials. Email configuration happens after sign-in.
 - **Home and workspaces** show the workspaces and projects the current human can access. Group
   member management, invitations, agents, API keys, and runs under their own headings. Keep the
-  distinction between installation authority and workspace permissions visible.
+  distinction between installation authority and workspace permissions visible. Creation and
+  invitation forms on Home open in centered dialogs (`OverlayDialog`).
 - **Projects** show issues and knowledge beneath the project heading. Keep the Board and history
   links at the same level. Show settings and access controls according to the user's project level.
 - **Board** uses a simple page heading with workspace and project links in the breadcrumb. Keep
@@ -47,6 +48,14 @@ setting and updates when it changes. The browser saves an explicit choice on tha
 - **Inbox** groups questions into **Needs an answer** and **Resolved**. The question shows its
   issue, the agent when known, the deadline, the proposed fallback, and the recorded resolution.
   The same question in an issue's session inspector leads back to the filtered Inbox.
+- **Overlays and dialogs** use centered `OverlayDialog` surfaces (`--radius-page` / `24px`,
+  `--orrery-shadow-overlay`) for focused creation and action forms, and edge-anchored
+  `OverlayDrawer` panels (`--radius-container` / `16px`, `--orrery-shadow-overlay`) for
+  inspectors such as the Board session preview. Popovers and menus share the `16px` surface with
+  `--orrery-shadow-sheet`. Both overlay wrappers keep headers and footers pinned around a
+  scrollable content region, rely on Astryx's top-most-layer `Escape` stack and trigger focus
+  restoration, dismiss clean or read-only overlays immediately on `Escape`, and guard dirty forms
+  with an inline discard confirmation bar rather than stacking a second modal.
 - **Knowledge, history, and SMTP settings** use the same reading width, heading hierarchy, and
   form controls as project pages. Keep each history page's scope in the heading and retain its
   back link. Group SMTP configuration, test delivery, and verification by purpose.

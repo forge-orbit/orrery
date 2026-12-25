@@ -149,6 +149,7 @@ export const directionBTheme = defineTheme({
     "--color-icon-secondary": "var(--orrery-muted)",
     "--color-border": "var(--orrery-border)",
     "--color-border-emphasized": "var(--orrery-control-border)",
+    "--color-overlay": "light-dark(rgb(17 17 19 / 36%), rgb(0 0 0 / 64%))",
     "--color-accent": "var(--orrery-accent)",
     "--color-on-accent": "var(--orrery-on-accent)",
     "--color-text-accent": "var(--orrery-accent)",
@@ -230,17 +231,29 @@ export const directionBTheme = defineTheme({
     "side-nav": {
       base: {
         backgroundColor: "var(--orrery-sidebar)",
-        paddingBlock: "var(--spacing-6)",
+        paddingBlock: "var(--spacing-5)",
       },
     },
     "side-nav-item": {
       base: {
         borderRadius: "var(--orrery-radius)",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "transparent",
+        color: "var(--orrery-text)",
+        ":hover": {
+          backgroundColor: "color-mix(in srgb, var(--orrery-text) 5%, transparent)",
+        },
       },
       selected: {
-        backgroundColor: "color-mix(in srgb, var(--orrery-text) 7%, transparent)",
+        backgroundColor: "var(--orrery-surface)",
+        borderColor: "var(--orrery-border)",
         color: "var(--orrery-text)",
         fontWeight: "600",
+        boxShadow: "var(--orrery-shadow-card)",
+        ":hover": {
+          backgroundColor: "var(--orrery-surface)",
+        },
       },
     },
     token: {
@@ -251,13 +264,139 @@ export const directionBTheme = defineTheme({
         borderColor: "color-mix(in srgb, currentColor 18%, transparent)",
       },
     },
+    "tab-list": {
+      base: {
+        borderColor: "var(--orrery-border)",
+      },
+    },
     tab: {
       base: {
         borderRadius: "var(--orrery-radius)",
+        color: "var(--orrery-muted)",
+        ":hover": {
+          color: "var(--orrery-text)",
+          backgroundColor: "color-mix(in srgb, var(--orrery-text) 4%, transparent)",
+        },
       },
       selected: {
         color: "var(--orrery-text)",
         fontWeight: "600",
+      },
+    },
+    "tab-indicator": {
+      selected: {
+        backgroundColor: "var(--orrery-accent)",
+      },
+    },
+    breadcrumbs: {
+      base: {
+        color: "var(--orrery-muted)",
+      },
+    },
+    "breadcrumb-item": {
+      base: {
+        borderRadius: "var(--radius-inner)",
+        color: "var(--orrery-muted)",
+        ":hover": {
+          color: "var(--orrery-text)",
+        },
+      },
+    },
+    "breadcrumb-item-menu-trigger": {
+      base: {
+        borderRadius: "var(--radius-inner)",
+        color: "var(--orrery-muted)",
+        ":hover": {
+          backgroundColor: "var(--orrery-recessed)",
+          color: "var(--orrery-text)",
+        },
+      },
+    },
+    "breadcrumb-menu": {
+      base: popupSurface,
+    },
+    "dropdown-menu": {
+      base: popupSurface,
+      "presentation:bottom-sheet": {
+        borderWidth: "0",
+        borderRadius: "0",
+        backgroundColor: "transparent",
+        boxShadow: "none",
+      },
+    },
+    "dropdown-menu-item": {
+      base: {
+        ...optionRowBase,
+        color: "var(--orrery-text)",
+      },
+      "variant:destructive": {
+        color: "var(--orrery-error)",
+      },
+    },
+    "dropdown-menu-section-heading": {
+      base: {
+        color: "var(--orrery-muted)",
+      },
+    },
+    "dropdown-menu-divider": {
+      base: {
+        backgroundColor: "var(--orrery-border)",
+        borderColor: "var(--orrery-border)",
+      },
+    },
+    popover: {
+      base: popupSurface,
+    },
+    dialog: {
+      base: {
+        borderRadius: "var(--radius-page)",
+        backgroundColor: "var(--orrery-surface)",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "var(--orrery-border)",
+        boxShadow: "var(--orrery-shadow-overlay)",
+      },
+      "variant:fullscreen": {
+        borderRadius: "0",
+        borderWidth: "0",
+        boxShadow: "none",
+      },
+    },
+    "dialog-header": {
+      base: {
+        color: "var(--orrery-text)",
+      },
+    },
+    "alert-dialog": {
+      base: {
+        borderRadius: "var(--radius-page)",
+        backgroundColor: "var(--orrery-surface)",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "var(--orrery-border)",
+        boxShadow: "var(--orrery-shadow-overlay)",
+      },
+    },
+    drawer: {
+      base: {
+        backgroundColor: "var(--orrery-surface)",
+        borderColor: "var(--orrery-border)",
+        boxShadow: "var(--orrery-shadow-overlay)",
+      },
+      "side:end": {
+        borderInlineStart: "1px solid var(--orrery-border)",
+        borderStartStartRadius: "var(--orrery-panel-radius)",
+        borderEndStartRadius: "var(--orrery-panel-radius)",
+      },
+      "side:start": {
+        borderInlineEnd: "1px solid var(--orrery-border)",
+        borderStartEndRadius: "var(--orrery-panel-radius)",
+        borderEndEndRadius: "var(--orrery-panel-radius)",
+      },
+    },
+    "drawer-header": {
+      base: {
+        color: "var(--orrery-text)",
       },
     },
     table: {
@@ -279,7 +418,7 @@ export const directionBTheme = defineTheme({
     "app-shell-sidenav": {
       base: {
         backgroundColor: "var(--orrery-sidebar)",
-        borderInlineEnd: "0",
+        borderInlineEnd: "1px solid var(--orrery-border)",
       },
     },
     "app-shell-header": {

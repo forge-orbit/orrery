@@ -1,11 +1,9 @@
 import { Avatar } from "@astryxdesign/core/Avatar";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
-import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
-import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
 import { List, ListItem } from "@astryxdesign/core/List";
 import { Section } from "@astryxdesign/core/Section";
 import { Stack } from "@astryxdesign/core/Stack";
@@ -29,6 +27,7 @@ import {
 import { readinessQuery } from "../features/system/index.ts";
 import { createWorkspace, workspaceQuery, workspacesQuery } from "../features/workspaces/index.ts";
 import { TextField } from "../lib/fields.tsx";
+import { OverlayDialog, OverlayDialogActions } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 
@@ -139,39 +138,32 @@ function Home() {
 
       <InstallationInvitations />
 
-      <Drawer
-        isOpen={createOpen}
-        onOpenChange={setCreateOpen}
-        purpose="form"
-        label="Create a shared workspace"
-        width="26rem"
-      >
-        <Layout
-          height="auto"
-          header={
-            <DrawerHeader
-              title="Create a shared workspace"
-              onOpenChange={setCreateOpen}
-              hasDivider
-            />
-          }
-        >
-          <LayoutContent>
-            <CreateWorkspaceForm onCreated={() => setCreateOpen(false)} />
-          </LayoutContent>
-        </Layout>
-      </Drawer>
+      <CreateWorkspaceDialog isOpen={createOpen} onOpenChange={setCreateOpen} />
     </Stack>
   );
 }
 
-function CreateWorkspaceForm({ onCreated }: { onCreated: () => void }) {
+function CreateWorkspaceDialog({
+  isOpen,
+  onOpenChange,
+}: {
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const toast = useToast();
   const [name, setName] = useState("");
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
+
+  function handleOpenChange(open: boolean) {
+    if (!open) {
+      setName("");
+      setError(undefined);
+    }
+    onOpenChange(open);
+  }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -183,7 +175,7 @@ function CreateWorkspaceForm({ onCreated }: { onCreated: () => void }) {
       await queryClient.ensureQueryData(workspaceQuery(workspace.id));
       await queryClient.invalidateQueries({ queryKey: workspacesQuery.queryKey });
       setName("");
-      onCreated();
+      onOpenChange(false);
       toast({ body: `Created workspace "${workspace.name}".` });
       await navigate({
         to: "/workspaces/$workspaceId",
@@ -197,31 +189,42 @@ function CreateWorkspaceForm({ onCreated }: { onCreated: () => void }) {
   }
 
   return (
-    <form onSubmit={(event) => void onSubmit(event)}>
-      <FormLayout>
-        <TextField
-          label="Workspace name"
-          id="workspace-name"
-          htmlName="name"
-          value={name}
-          onChange={setName}
-          required
-          maxLength={120}
-          placeholder="e.g. Core Engineering"
-          width="100%"
+    <OverlayDialog
+      isOpen={isOpen}
+      onOpenChange={handleOpenChange}
+      purpose="form"
+      title="Create a shared workspace"
+      subtitle="Group projects, members, and agents in one place."
+      width="30rem"
+      isDirty={name.trim().length > 0}
+      contentLabel="Create workspace form"
+      footer={
+        <OverlayDialogActions
+          confirmLabel="Create workspace"
+          confirmType="submit"
+          confirmForm="create-workspace-form"
+          isConfirmLoading={submitting}
+          isConfirmDisabled={submitting}
         />
-        {error !== undefined && <Banner status="error" role="alert" title={error} />}
-        <Stack direction="horizontal" hAlign="start">
-          <Button
-            type="submit"
-            isDisabled={submitting}
-            isLoading={submitting}
-            label="Create workspace"
-            variant="primary"
+      }
+    >
+      <form id="create-workspace-form" onSubmit={(event) => void onSubmit(event)}>
+        <FormLayout>
+          <TextField
+            label="Workspace name"
+            id="workspace-name"
+            htmlName="name"
+            value={name}
+            onChange={setName}
+            required
+            maxLength={120}
+            placeholder="e.g. Core Engineering"
+            width="100%"
           />
-        </Stack>
-      </FormLayout>
-    </form>
+          {error !== undefined && <Banner status="error" role="alert" title={error} />}
+        </FormLayout>
+      </form>
+    </OverlayDialog>
   );
 }
 
@@ -314,53 +317,51 @@ function InstallationInvitations() {
         />
       </Stack>
 
-      <Drawer
+      <OverlayDialog
         isOpen={inviteOpen}
-        onOpenChange={setInviteOpen}
-        purpose="form"
-        label="Send installation invitation"
-        width="26rem"
-      >
-        <Layout
-          height="auto"
-          header={
-            <DrawerHeader
-              title="Invite someone to Orrery"
-              onOpenChange={setInviteOpen}
-              hasDivider
-            />
+        onOpenChange={(open) => {
+          if (!open) {
+            setEmail("");
+            setInviteError(undefined);
           }
-        >
-          <LayoutContent>
-            <form onSubmit={(event) => void onInvite(event)}>
-              <Stack gap={3} hAlign="start">
-                <TextField
-                  label="Email"
-                  id="installation-invite-email"
-                  htmlName="email"
-                  type="email"
-                  value={email}
-                  onChange={setEmail}
-                  required
-                  autoComplete="off"
-                  placeholder="teammate@example.com"
-                  width="100%"
-                />
-                {inviteError !== undefined && (
-                  <Banner status="error" role="alert" title={inviteError} />
-                )}
-                <Button
-                  type="submit"
-                  isDisabled={inviting}
-                  isLoading={inviting}
-                  label="Send installation invitation"
-                  variant="primary"
-                />
-              </Stack>
-            </form>
-          </LayoutContent>
-        </Layout>
-      </Drawer>
+          setInviteOpen(open);
+        }}
+        purpose="form"
+        title="Invite someone to Orrery"
+        subtitle="Send an account invitation for this installation."
+        width="30rem"
+        isDirty={email.trim().length > 0}
+        contentLabel="Installation invitation form"
+        footer={
+          <OverlayDialogActions
+            confirmLabel="Send installation invitation"
+            confirmType="submit"
+            confirmForm="installation-invite-form"
+            isConfirmLoading={inviting}
+            isConfirmDisabled={inviting}
+          />
+        }
+      >
+        <form id="installation-invite-form" onSubmit={(event) => void onInvite(event)}>
+          <Stack gap={3}>
+            <TextField
+              label="Email"
+              id="installation-invite-email"
+              htmlName="email"
+              type="email"
+              value={email}
+              onChange={setEmail}
+              required
+              autoComplete="off"
+              placeholder="teammate@example.com"
+              width="100%"
+            />
+            {inviteError !== undefined && (
+              <Banner status="error" role="alert" title={inviteError} />
+            )}
+          </Stack>
+        </form>
+      </OverlayDialog>
     </Section>
   );
 }

@@ -3,11 +3,9 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { Divider } from "@astryxdesign/core/Divider";
-import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
-import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
 import { Section } from "@astryxdesign/core/Section";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
@@ -53,6 +51,7 @@ import { activeSessionsQuery, SessionInspectorDetails } from "../features/work-s
 import { workspaceQuery } from "../features/workspaces/index.ts";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { AgentAvatar } from "../lib/harness.tsx";
+import { OverlayDrawer } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 
 export const Route = createFileRoute("/board/$projectId")({
@@ -884,61 +883,48 @@ function BoardPage() {
         </>
       )}
 
-      <Drawer
+      <OverlayDrawer
         isOpen={panelOpen}
         onOpenChange={setPanelOpen}
         purpose="info"
         label="Session preview"
+        title={inspected?.title ?? "Session preview"}
+        subtitle={inspected === undefined ? project.name : `${project.key}-${inspected.number}`}
         width="29rem"
+        contentLabel="Session preview"
       >
-        <Layout
-          height="auto"
-          header={
-            <DrawerHeader
-              title={inspected?.title ?? "Session preview"}
-              subtitle={
-                inspected === undefined ? project.name : `${project.key}-${inspected.number}`
-              }
-              onOpenChange={setPanelOpen}
-              hasDivider
-            />
-          }
-        >
-          <LayoutContent>
-            {panel?.kind === "session" && (
-              <>
-                {inspected === undefined ? (
-                  <Banner status="error" role="alert" title="This issue is no longer available." />
-                ) : (
-                  <Stack gap={3}>
-                    <Stack direction="horizontal" hAlign="start">
-                      <Link
-                        to="/issues/$issueId"
-                        params={{ issueId: panel.issueId }}
-                        search={{ inspector: true, session: panel.sessionId }}
-                        color="accent"
-                        weight="semibold"
-                        hasUnderline
-                      >
-                        Open issue
-                      </Link>
-                    </Stack>
-                    <SessionInspectorDetails
-                      key={panel.sessionId}
-                      issueId={panel.issueId}
-                      canContribute={canContribute}
-                      open={panelOpen}
-                      initialSessionId={panel.sessionId}
-                      compact
-                      liveStudioLink={<LiveStudioLink issueId={panel.issueId} />}
-                    />
-                  </Stack>
-                )}
-              </>
+        {panel?.kind === "session" && (
+          <>
+            {inspected === undefined ? (
+              <Banner status="error" role="alert" title="This issue is no longer available." />
+            ) : (
+              <Stack gap={3}>
+                <Stack direction="horizontal" hAlign="start">
+                  <Link
+                    to="/issues/$issueId"
+                    params={{ issueId: panel.issueId }}
+                    search={{ inspector: true, session: panel.sessionId }}
+                    color="accent"
+                    weight="semibold"
+                    hasUnderline
+                  >
+                    Open issue
+                  </Link>
+                </Stack>
+                <SessionInspectorDetails
+                  key={panel.sessionId}
+                  issueId={panel.issueId}
+                  canContribute={canContribute}
+                  open={panelOpen}
+                  initialSessionId={panel.sessionId}
+                  compact
+                  liveStudioLink={<LiveStudioLink issueId={panel.issueId} />}
+                />
+              </Stack>
             )}
-          </LayoutContent>
-        </Layout>
-      </Drawer>
+          </>
+        )}
+      </OverlayDrawer>
     </Stack>
   );
 }
