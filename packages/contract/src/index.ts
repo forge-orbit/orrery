@@ -19,6 +19,7 @@ export * from "./questions.ts";
 export * from "./recovery.ts";
 export * from "./runners.ts";
 export * from "./runs.ts";
+export * from "./search.ts";
 export * from "./sessions.ts";
 export * from "./settings.ts";
 export * from "./setup.ts";
