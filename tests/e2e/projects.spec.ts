@@ -278,6 +278,29 @@ test("runs the complete cycle in the browser", async ({ page }) => {
   for (const cookie of await page.context().cookies()) await recordSecret(cookie.value);
 });
 
+test("project sidebar links and browser history switch the visible tab", async ({ page }) => {
+  const created = await api.post(`/api/workspaces/${personalWorkspaceId}/projects`, {
+    data: { name: "Sidebar navigation" },
+  });
+  expect(created.status()).toBe(201);
+  const projectId = requiredText(field(await created.json(), "id"), "project id");
+  await page.context().addCookies((await api.storageState()).cookies);
+  await page.goto(`/projects/${projectId}`);
+  const sidebar = page.locator(`[data-project-nav="${projectId}"]`);
+  const panel = page.getByRole("tabpanel");
+  await expect(panel).toHaveId("panel-issues");
+  for (const name of ["Knowledge", "Settings", "Issues"]) {
+    const link = sidebar.getByRole("link", { name, exact: true });
+    await link.click();
+    await expect(link).toHaveAttribute("aria-current", "page");
+    await expect(panel).toHaveId(`panel-${name.toLowerCase()}`);
+  }
+  await page.goBack();
+  await expect(panel).toHaveId("panel-settings");
+  await page.goForward();
+  await expect(panel).toHaveId("panel-issues");
+});
+
 test("workspace and project controls fit the available width beside the sidebar", async ({
   page,
 }) => {
