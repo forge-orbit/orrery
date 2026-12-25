@@ -1360,7 +1360,7 @@ def extract_code_facts() -> dict[str, Any]:
         "lte(questions.responseDeadlineAt, sql`statement_timestamp()`)" in q_eval_fn
         and m20_answer_evaluates_deadline
         and "statement_timestamp()" in q_answer_fn
-        and "interval '1 hour'" in q_ask_fn
+        and "make_interval(mins => ${questionDeadlineMinutes})" in q_ask_fn
     )
     m20_exact_once = (
         "questions.status} in ('open', 'paused')" in q_answer_fn
@@ -2447,7 +2447,15 @@ def extract_code_facts() -> dict[str, Any]:
     delete_issue_fn = slice_between(proj_src, "async deleteIssue(actorArg, issueId)", "async restoreIssue(")
     restore_issue_fn = slice_between(proj_src, "async restoreIssue(actorArg, issueId)", "async listTrash(")
     list_trash_fn = slice_between(proj_src, "async listTrash(actorArg, projectId)", "async purgeExpiredTrash(")
-    purge_trash_fn = slice_between(proj_src, "async purgeExpiredTrash()", "async createIssue(")
+    scrub_purge_targets_fn = slice_between(
+        proj_src, "async function scrubPurgeTargets(", "export function createProjectsService({"
+    )
+    purge_trash_body = slice_between(proj_src, "async purgeExpiredTrash()", "async createIssue(")
+    purge_trash_fn = (
+        purge_trash_body + "\n" + scrub_purge_targets_fn
+        if "scrubPurgeTargets(" in purge_trash_body
+        else purge_trash_body
+    )
     m32_human_only_delete = (
         'actor.kind !== "human"' in delete_issue_fn
         and "agents_cannot_delete_issues" in delete_issue_fn
@@ -2677,8 +2685,13 @@ def extract_code_facts() -> dict[str, Any]:
 
     # M48 (#252): automatic project purge and storage release. These facts stay
     # inside purgeExpiredTrash and the owning attachments/object-sweep services.
-    purge_project_fn = slice_between(
+    purge_project_body = slice_between(
         proj_src, "async purgeExpiredTrash()", "async listMentionCandidates("
+    )
+    purge_project_fn = (
+        purge_project_body + "\n" + scrub_purge_targets_fn
+        if "scrubPurgeTargets(" in purge_project_body
+        else purge_project_body
     )
     attachment_src = read_text("apps/server/src/features/attachments/service.ts")
     attachment_project_purge_fn = slice_between(
@@ -2752,7 +2765,10 @@ def extract_code_facts() -> dict[str, Any]:
         'name: "[deleted]"' in purge_project_fn
         and 'description: ""' in purge_project_fn
         and "purgedAt: sql`statement_timestamp()`" in purge_project_fn
-        and "projects.deletedAt" not in purge_project_fn.split('name: "[deleted]"', 1)[-1]
+        and "projects.deletedAt"
+        not in purge_project_fn.split('name: "[deleted]"', 1)[-1].split(
+            "async purgeExpiredTrash()", 1
+        )[0]
     )
     m48_attachment_holders = (
         "attachmentSeams.purgeForTrash(" in purge_project_fn
@@ -2834,9 +2850,9 @@ def extract_code_facts() -> dict[str, Any]:
         )
     )
     m48_project_children_excluded = (
-        "const expiredProjectIdSet = new Set(expiredProjectIds);" in purge_project_fn
-        and "lockedIssues.filter((row) => !expiredProjectIdSet.has(row.projectId))" in purge_project_fn
-        and "lockedKnowledge.filter(\n          (row) => !expiredProjectIdSet.has(row.projectId)," in purge_project_fn
+        "const projectIdSet = new Set(projectIds);" in purge_project_fn
+        and "if (projectIdSet.has(issue.projectId)) continue;" in purge_project_fn
+        and "if (projectIdSet.has(entry.projectId)) continue;" in purge_project_fn
     )
 
     # M33 (#99): cross-workspace My work access boundaries.
@@ -2877,7 +2893,7 @@ def extract_code_facts() -> dict[str, Any]:
         "export const notifications = pgTable(",
         "export const webhooks = pgTable(",
     )
-    notif_readable_fn = slice_between(notif_src, "const readableAccess =", "export function createNotificationsService")
+    notif_readable_fn = slice_between(notif_src, "const projectAccessSql =", "export function createNotificationsService")
     notif_create_fn = slice_between(notif_src, "const createForActivity: NotifyActivity =", "const notificationColumns =")
     notif_list_fn = slice_between(notif_src, "async list(actor, input = {})", "async markRead(")
     notif_mark_read_fn = slice_between(notif_src, "async markRead(actor, notificationId)", "async markAllRead(")
@@ -3167,7 +3183,12 @@ def extract_code_facts() -> dict[str, Any]:
     )
     att_index_src = read_text("apps/server/src/features/attachments/index.ts")
     project_src = read_text("apps/server/src/features/projects/service.ts")
-    purge_fn = slice_between(project_src, "async purgeExpiredTrash()", "async createIssue(")
+    purge_body = slice_between(project_src, "async purgeExpiredTrash()", "async createIssue(")
+    purge_fn = (
+        purge_body + "\n" + scrub_purge_targets_fn
+        if "scrubPurgeTargets(" in purge_body
+        else purge_body
+    )
     restore_fn = slice_between(project_src, "async restoreIssue(", "async listTrash(")
     delete_fn = slice_between(project_src, "async deleteIssue(", "async restoreIssue(")
     contract_project_src = read_text("packages/contract/src/projects.ts")
@@ -3301,7 +3322,7 @@ def extract_code_facts() -> dict[str, Any]:
     mig_backfill = read_text("db/migrations/0048_backfill_human_handles.sql")
     mentions_src = read_text("apps/server/src/features/notifications/mentions.ts")
     notif_create_fn = slice_between(notif_src, "const createForActivity: NotifyActivity", "const notificationColumns")
-    notif_readable_fn = slice_between(notif_src, "const readableAccess =", "export function createNotificationsService")
+    notif_readable_fn = slice_between(notif_src, "const projectAccessSql =", "export function createNotificationsService")
     m41_handle_check = (
         "humans_handle_valid" in schema_src
         and "humans_handle_valid" in mig_handle
@@ -3966,7 +3987,7 @@ def extract_code_facts() -> dict[str, Any]:
     inbox_access_fn = slice_between(inbox_trash_src, "async function requireAccess(", "export function createInboxService(")
     notification_access_fn = slice_between(
         notifications_trash_src,
-        "const readableAccess =",
+        "const projectAccessSql =",
         "const createForActivity:",
     )
     runner_fleet_fn = slice_between(
