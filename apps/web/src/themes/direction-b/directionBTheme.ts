@@ -248,6 +248,7 @@ export const directionBTheme = defineTheme({
         borderWidth: "1px",
         borderStyle: "solid",
         borderColor: "transparent",
+        paddingInline: "calc(var(--spacing-2) - 1px)",
         color: "var(--orrery-text)",
         ":hover": {
           backgroundColor: "color-mix(in srgb, var(--orrery-text) 5%, transparent)",
