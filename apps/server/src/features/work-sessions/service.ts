@@ -26,6 +26,7 @@ import {
   exists,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lte,
   notExists,
@@ -47,6 +48,8 @@ import {
   projectActivity,
   projectLabels,
   projects,
+  runnerDispatches,
+  runners,
   runs,
   workSessionActivities,
   workSessions,
@@ -1417,11 +1420,43 @@ export function createSessionsService({
               .map((row) => row.id);
           }
           if (projectIds.length === 0) return [];
+          const latestDispatch = tx
+            .selectDistinctOn([runnerDispatches.workSessionId], {
+              workSessionId: runnerDispatches.workSessionId,
+              dispatchId: runnerDispatches.id,
+              runnerId: runnerDispatches.runnerId,
+              runnerDisplayName: runners.displayName,
+              dispatchState: runnerDispatches.state,
+              branchName: runnerDispatches.branchName,
+              effort: runnerDispatches.effort,
+              disconnectedAt: runnerDispatches.disconnectedAt,
+            })
+            .from(runnerDispatches)
+            .innerJoin(runners, eq(runners.id, runnerDispatches.runnerId))
+            .where(isNotNull(runnerDispatches.workSessionId))
+            .orderBy(
+              runnerDispatches.workSessionId,
+              sql`case when ${runnerDispatches.state} = 'ended' then 1 else 0 end`,
+              desc(runnerDispatches.createdAt),
+              desc(runnerDispatches.id),
+            )
+            .as("latest_dispatch");
           const rows = await tx
-            .select({ ...sessionColumns, projectId: issues.projectId })
+            .select({
+              ...sessionColumns,
+              projectId: issues.projectId,
+              dispatchId: latestDispatch.dispatchId,
+              runnerId: latestDispatch.runnerId,
+              runnerDisplayName: latestDispatch.runnerDisplayName,
+              dispatchState: latestDispatch.dispatchState,
+              branchName: latestDispatch.branchName,
+              effort: latestDispatch.effort,
+              disconnectedAt: latestDispatch.disconnectedAt,
+            })
             .from(workSessions)
             .innerJoin(issues, eq(workSessions.issueId, issues.id))
             .innerJoin(projects, eq(issues.projectId, projects.id))
+            .leftJoin(latestDispatch, eq(latestDispatch.workSessionId, workSessions.id))
             .where(
               and(
                 eq(workSessions.workspaceId, workspaceId),
@@ -1432,7 +1467,18 @@ export function createSessionsService({
               ),
             )
             .orderBy(desc(workSessions.createdAt));
-          return rows.map((row) => Object.assign(toSession(row), { projectId: row.projectId }));
+          return rows.map((row) =>
+            Object.assign(toSession(row), {
+              projectId: row.projectId,
+              runnerId: row.runnerId,
+              runnerDisplayName: row.runnerDisplayName,
+              dispatchId: row.dispatchId,
+              dispatchState: row.dispatchState,
+              branchName: row.branchName,
+              effort: row.effort,
+              disconnectedAt: iso(row.disconnectedAt),
+            }),
+          );
         },
         { accessMode: "read only" },
       );
