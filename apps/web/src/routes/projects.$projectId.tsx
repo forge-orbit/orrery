@@ -219,7 +219,7 @@ function ProjectPage() {
   const canSeeSettings = canManage || isWorkspaceOwner;
   const navigate = useNavigate();
   const search = Route.useSearch();
-  const [tab, setTab] = useState<ProjectTab>(search.tab ?? "issues");
+  const tab = search.tab ?? "issues";
   const [issueScope, setIssueScope] = useState<IssueStatusScope>("all");
   const [issueFilters, setIssueFilters] = useState<PowerSearchFilter[]>([]);
   const [issueSort, setIssueSort] = useState<IssueSortKey>("priority");
@@ -375,7 +375,6 @@ function ProjectPage() {
           value={activeTab}
           onChange={(value) => {
             if (isProjectTab(value)) {
-              setTab(value);
               void navigate({
                 to: "/projects/$projectId",
                 params: { projectId: project.id },

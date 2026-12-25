@@ -33,3 +33,32 @@ test("removes the sidebar attribution and pins the mobile drawer footer", async 
   expect(footerBox.y).toBeGreaterThan(contentBox.y + contentBox.height / 2);
   expect(contentBox.y + contentBox.height - (footerBox.y + footerBox.height)).toBeLessThan(24);
 });
+
+test("the workspace switcher dismisses mobile navigation after selecting a destination", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const login = await page.request.post("/api/auth/login", {
+    data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+  });
+  expect(login.status()).toBe(200);
+  const name = `Navigation ${Date.now()}`;
+  const created = await page.request.post("/api/workspaces", { data: { name } });
+  expect(created.status()).toBe(201);
+  await page.goto("/my-work");
+
+  const open = page.getByRole("button", { name: "Open navigation" });
+  const drawer = page.locator("dialog[data-app-sidebar]");
+  const switcher = drawer.locator("[data-workspace-switcher-trigger]");
+  await open.click();
+  await switcher.click();
+  await page.getByRole("menuitem", { name }).click();
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  await expect(drawer).toBeHidden();
+
+  await open.click();
+  await switcher.click();
+  await page.getByRole("menuitem", { name: "All workspaces" }).click();
+  await expect(page).toHaveURL("/");
+  await expect(drawer).toBeHidden();
+});
