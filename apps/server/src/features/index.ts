@@ -39,6 +39,7 @@ import {
   type EnqueueIssueCommand,
 } from "./runners/index.ts";
 import { createRunsFeature, runsRoutes } from "./runs/index.ts";
+import { createSearchFeature, searchRoutes } from "./search/index.ts";
 import { createSettingsFeature, settingsRoutes } from "./settings/index.ts";
 import { createSystemFeature, systemRoutes } from "./system/index.ts";
 import { createTransfersFeature, transfersRoutes } from "./transfers/index.ts";
@@ -175,6 +176,14 @@ export function createFeatures(
     projectAccessAtLeast,
   });
   authenticateAgent = agents.authenticator;
+
+  const search = createSearchFeature({
+    db: database.db,
+    sessionReader: accounts.sessionReader,
+    projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+      projects.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
+    projectAccessAtLeast,
+  });
 
   const avatars = createAvatarsFeature({
     db: database.db,
@@ -347,6 +356,7 @@ export function createFeatures(
     }),
     projects,
     agents,
+    search,
     webhooks,
 
     createHistoryFeature({
@@ -402,6 +412,7 @@ export const routes = [
   ...projectsRoutes,
   ...historyRoutes,
   ...runsRoutes,
+  ...searchRoutes,
   ...sessionsRoutes,
   ...inboxRoutes,
   ...notificationsRoutes,

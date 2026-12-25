@@ -4161,6 +4161,182 @@
           "endedAt"
         ]
       },
+      "WorkspaceSearchResponse": {
+        "type": "object",
+        "properties": {
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSearchProject"
+            }
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSearchIssue"
+            }
+          },
+          "knowledge": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSearchKnowledgeEntry"
+            }
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSearchAgent"
+            }
+          }
+        },
+        "required": [
+          "projects",
+          "issues",
+          "knowledge",
+          "agents"
+        ]
+      },
+      "WorkspaceSearchProject": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "key": {
+            "$ref": "#/components/schemas/ProjectKey"
+          },
+          "description": {
+            "type": "string"
+          },
+          "accessLevel": {
+            "$ref": "#/components/schemas/ProjectAccessLevel"
+          }
+        },
+        "required": [
+          "id",
+          "workspaceId",
+          "name",
+          "key",
+          "description",
+          "accessLevel"
+        ]
+      },
+      "WorkspaceSearchIssue": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "projectKey": {
+            "$ref": "#/components/schemas/ProjectKey"
+          },
+          "projectName": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "identifier": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/IssueStatus"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/IssuePriority"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "projectId",
+          "projectKey",
+          "projectName",
+          "number",
+          "identifier",
+          "title",
+          "status",
+          "priority",
+          "updatedAt"
+        ]
+      },
+      "WorkspaceSearchKnowledgeEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "projectKey": {
+            "$ref": "#/components/schemas/ProjectKey"
+          },
+          "projectName": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "tags": {
+            "$ref": "#/components/schemas/KnowledgeTags"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "projectId",
+          "projectKey",
+          "projectName",
+          "title",
+          "body",
+          "tags",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      "WorkspaceSearchAgent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "humanId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "humanId",
+          "name"
+        ]
+      },
       "WorkSession": {
         "type": "object",
         "properties": {
@@ -16666,6 +16842,87 @@
           },
           "404": {
             "description": "This workspace does not exist or you cannot access it",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{workspaceId}/search": {
+      "get": {
+        "summary": "Search a workspace",
+        "description": "Human-only access-filtered workspace search for the command palette. Requires a non-empty trimmed `q` and accepts an optional per-category `limit` (1-50, default 10). Resolves readable non-trashed projects first, then returns matching readable projects, non-trashed issues matching a case-insensitive project-key identifier or title, non-trashed knowledge entries matching title or Postgres full-text search, and non-deleted workspace agents. Ungranted or trashed projects and their issues and knowledge, trashed items, and soft-deleted agents are excluded.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "workspaceId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "required": true,
+            "name": "q",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The matching projects, issues, knowledge entries, and agents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSearchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The workspace id or search query is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workspace with this id is accessible to the caller",
             "content": {
               "application/problem+json": {
                 "schema": {
