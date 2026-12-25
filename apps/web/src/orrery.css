@@ -562,8 +562,64 @@ a[data-color="primary"]:hover {
   --color-border-success: var(--orrery-success);
 }
 
+/* Review queue (#330) */
+[data-review-group-card] {
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+[data-review-group-header] {
+  border-inline-start: 2px solid transparent;
+}
+
+[data-review-group-heading="waiting"] {
+  color: var(--orrery-agent);
+}
+
+[data-review-group-heading="others"] {
+  color: var(--orrery-muted);
+}
+
+[data-review-list] {
+  min-inline-size: 0;
+}
+
+[data-review-row] {
+  min-inline-size: 0;
+  border-inline-start: 2px solid transparent;
+  transition: background-color 120ms ease;
+}
+
+[data-review-list] > [data-review-row] + [data-review-row] {
+  border-block-start: 1px solid var(--orrery-border);
+}
+
+[data-review-row]:hover {
+  background: var(--orrery-recessed);
+}
+
+[data-review-row][data-selected="true"] {
+  background: color-mix(in srgb, var(--orrery-text) 7%, transparent);
+}
+
+[data-review-row][data-attention="true"] {
+  border-inline-start-color: var(--orrery-attention-line);
+}
+
+[data-review-row-body],
+[data-review-row-main],
+[data-review-row-meta] {
+  min-inline-size: 0;
+}
+
+[data-review-row-check],
+[data-review-row-trailing] {
+  flex-shrink: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  [data-dense-row] {
+  [data-dense-row],
+  [data-review-row] {
     transition: none;
   }
 }
