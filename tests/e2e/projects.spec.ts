@@ -278,6 +278,60 @@ test("runs the complete cycle in the browser", async ({ page }) => {
   for (const cookie of await page.context().cookies()) await recordSecret(cookie.value);
 });
 
+test("workspace and project controls fit the available width beside the sidebar", async ({
+  page,
+}) => {
+  const workspace = await api.post("/api/workspaces", { data: { name: "Engineering" } });
+  expect(workspace.status()).toBe(201);
+  const workspaceId = requiredText(field(await workspace.json(), "id"), "workspace id");
+  const project = await api.post(`/api/workspaces/${workspaceId}/projects`, {
+    data: { name: "Layout checks" },
+  });
+  expect(project.status()).toBe(201);
+  const projectId = requiredText(field(await project.json(), "id"), "project id");
+  await page.context().addCookies((await api.storageState()).cookies);
+  await page.setViewportSize({ width: 769, height: 900 });
+  await page.goto(`/workspaces/${workspaceId}`);
+  const settings = page.getByRole("link", { name: "Workspace settings" });
+  await expect(settings).toBeVisible();
+  await expect(settings).not.toHaveAttribute("aria-current", "page");
+  const heading = page.getByRole("heading", { name: "Engineering" });
+  const invite = page.getByRole("button", { name: "Invite member" });
+  await expect(heading).toBeVisible();
+  await expect(invite).toBeVisible();
+  const title = await heading.boundingBox();
+  const action = await invite.boundingBox();
+  expect(action!.y).toBeGreaterThanOrEqual(title!.y + title!.height);
+  const tabs = await page.getByRole("tablist").boundingBox();
+  const panel = await page.getByRole("tabpanel").boundingBox();
+  expect(tabs!.width).toBeCloseTo(panel!.width, 0);
+
+  await invite.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Email").fill("draft@example.com");
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("button", { name: "Discard changes" }).click();
+  await expect(dialog).toBeHidden();
+  await settings.click();
+  await expect(settings).toHaveAttribute("aria-current", "page");
+
+  await page.goto(`/projects/${projectId}?tab=labels`);
+  const issues = page.getByRole("link", { name: "Issues", exact: true });
+  await expect(issues).toBeVisible();
+  await expect(issues).not.toHaveAttribute("aria-current", "page");
+  await page.goto(`/projects/${projectId}/issues/new`);
+  const description = page.getByLabel("Description", { exact: true });
+  await expect(description).toBeVisible();
+  expect((await description.boundingBox())!.width).toBeGreaterThan(320);
+
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.goto(`/projects/${projectId}?tab=settings`);
+  const policy = page.locator("#project-fallback-policy");
+  await expect(policy).toBeVisible();
+  const bounds = await policy.boundingBox();
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(304);
+});
+
 async function personalWorkspaceOf(client: APIRequestContext): Promise<string> {
   const res = await client.get("/api/workspaces");
   expect(res.status()).toBe(200);

@@ -1117,6 +1117,7 @@ function ProjectSettings({
           <Selector
             label="Default fallback policy"
             id="project-fallback-policy"
+            width="100%"
             value={fallbackPolicy}
             isDisabled={savingPolicy}
             onChange={(value) => {

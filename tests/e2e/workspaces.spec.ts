@@ -516,6 +516,8 @@ test("workspace invite form refreshes failed delivery history without a reload",
       "Could not reach the SMTP server",
     );
     await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Discard changes" }).click();
+    await expect(page.getByRole("dialog")).toBeHidden();
     await expect(page.getByRole("heading", { name: "Invitation history" })).toBeVisible();
     const row = page.locator("[data-invitation-id]").filter({ hasText: FAILED_EMAIL });
     await expect(row).toContainText("Pending");

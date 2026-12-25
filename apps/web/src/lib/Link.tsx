@@ -18,7 +18,12 @@ export function RouterAnchor({
   const destination = typeof href === "string" ? href : typeof to === "string" ? to : undefined;
   if (destination !== undefined && destination.startsWith("/") && !destination.startsWith("//")) {
     return (
-      <RouterLink to={destination} {...(target !== undefined ? { target } : {})} {...props}>
+      <RouterLink
+        activeOptions={{ exact: true }}
+        to={destination}
+        {...(target !== undefined ? { target } : {})}
+        {...props}
+      >
         {children}
       </RouterLink>
     );

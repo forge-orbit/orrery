@@ -283,9 +283,9 @@ function OrbitDiagram() {
             { transform: reducedMotion ? "translate(374 200)" : undefined },
             createElement("circle", {
               r: 11,
-              fill: "color-mix(in srgb, var(--orrery-agent) 22%, transparent)",
+              fill: "color-mix(in srgb, var(--orrery-orange) 22%, transparent)",
             }),
-            createElement("circle", { r: 5, fill: "var(--orrery-agent)" }),
+            createElement("circle", { r: 5, fill: "var(--orrery-orange)" }),
             !reducedMotion &&
               createElement(
                 "animateMotion",
@@ -335,7 +335,7 @@ function OrbitDiagram() {
               r: 2.4,
               cx: reducedMotion ? 314 : undefined,
               cy: reducedMotion ? 200 : undefined,
-              fill: "color-mix(in srgb, var(--orrery-agent) 72%, var(--orrery-cream))",
+              fill: "color-mix(in srgb, var(--orrery-orange) 72%, var(--orrery-cream))",
             },
             !reducedMotion &&
               createElement(
@@ -349,9 +349,9 @@ function OrbitDiagram() {
           cx: 200,
           cy: 200,
           r: 11,
-          fill: "color-mix(in srgb, var(--orrery-agent) 20%, transparent)",
+          fill: "color-mix(in srgb, var(--orrery-orange) 20%, transparent)",
         }),
-        createElement("circle", { cx: 200, cy: 200, r: 5, fill: "var(--orrery-agent)" }),
+        createElement("circle", { cx: 200, cy: 200, r: 5, fill: "var(--orrery-orange)" }),
       )}
     </Stack>
   );
@@ -421,6 +421,7 @@ function SidebarHeader() {
 
 function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = useLocation({ select: (loc) => loc.pathname });
+  const tab = useLocation({ select: (loc) => loc.search.tab });
   const { data: session } = useQuery(sessionQuery);
   const signedIn = session?.signedIn === true;
   const { data: workspaces = [] } = useQuery({
@@ -672,7 +673,12 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
                   : `/workspaces/${activeWorkspace.id}`
               }
               icon={Settings}
-              isSelected={pathname === `/workspaces/${activeWorkspace.id}`}
+              isSelected={
+                pathname === `/workspaces/${activeWorkspace.id}` &&
+                (activeWorkspace.kind === "shared" && activeWorkspace.isOwner
+                  ? tab === "settings"
+                  : tab === undefined || tab === "projects")
+              }
               size="sm"
               {...clickProp}
             />
