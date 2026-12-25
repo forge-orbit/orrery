@@ -166,7 +166,7 @@ export function ReviewQueueView({
         ];
 
   return (
-    <PageFrame width="detail">
+    <PageFrame width="reading">
       <Stack gap={5} data-review-queue-page="">
         <PageHeader
           {...(breadcrumbs === undefined ? {} : { breadcrumbs })}
@@ -671,7 +671,7 @@ export function SendBackDialog({
 
 export function ReviewQueueLoadingState() {
   return (
-    <PageFrame width="detail">
+    <PageFrame width="reading">
       <Stack gap={5} data-review-queue-loading="">
         <PageHeader title="Review queue" hasDivider={false} />
         <Card padding={4}>
@@ -696,7 +696,7 @@ export function ReviewQueueErrorState({
   );
 
   return (
-    <PageFrame width="detail">
+    <PageFrame width="reading">
       <Stack gap={5} data-review-queue-error="">
         <PageHeader title="Review queue" hasDivider={false} />
         <FeedbackBanner

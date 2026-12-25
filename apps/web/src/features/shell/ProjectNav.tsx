@@ -21,13 +21,13 @@ export function ProjectNav({
 }: ProjectNavProps) {
   const location = useLocation();
   const pathname = location.pathname;
-  const search = location.search as { tab?: string };
+  const search = location.search;
 
   const isBoard = pathname === `/board/${project.id}`;
   const isProject = pathname === `/projects/${project.id}`;
   const isKnowledge = isProject && search.tab === "knowledge";
   const isSettings = isProject && search.tab === "settings";
-  const isIssues = isProject && !isKnowledge && !isSettings;
+  const isIssues = isProject && (search.tab === undefined || search.tab === "issues");
   const isProjectActive =
     isBoard ||
     isProject ||

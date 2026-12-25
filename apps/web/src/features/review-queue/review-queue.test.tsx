@@ -240,7 +240,7 @@ describe("ReviewQueueView rendering", () => {
       />,
     );
 
-    expect(html).toContain('data-page-frame="detail"');
+    expect(html).toContain('data-page-frame="reading"');
     expect(html).toContain("Review queue");
     expect(html).toContain("3 waiting. Start with the 2 that are assigned to you.");
     expect(html).toContain("Waiting on you · 2");
