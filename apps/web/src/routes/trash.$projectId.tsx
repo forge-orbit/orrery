@@ -214,9 +214,6 @@ function ProjectTrashPage() {
           >
             {project.name}
           </Link>,
-          <Text key="trash" as="span" type="inherit" color="inherit">
-            Trash
-          </Text>,
         ]}
         title={`${project.name} · Project trash`}
         subtitle="Restore soft-deleted issues and knowledge docs or purge them permanently."

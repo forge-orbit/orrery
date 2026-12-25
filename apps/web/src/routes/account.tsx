@@ -90,9 +90,6 @@ function AccountPage() {
           <Link key="home" to="/" color="secondary" weight="medium">
             Workspaces
           </Link>,
-          <Text key="account" as="span" type="inherit" color="inherit">
-            Account
-          </Text>,
         ]}
         title={session.displayName ?? "Account settings"}
         subtitle="Personal profile, password, appearance, and notification preferences."

@@ -21,7 +21,7 @@ export interface PageHeaderProps {
    * long descriptions wrap on the left without pushing actions to a second row.
    */
   nonWrappingActions?: boolean;
-  /** Draw a bottom divider beneath the header. Set false inside LayoutHeader hasDivider. */
+  /** Draw a bottom divider beneath the header. Defaults to false; tabbed views render TabList hasDivider. */
   hasDivider?: boolean;
 }
 
@@ -33,7 +33,7 @@ export function PageHeader({
   subtitle,
   actions,
   nonWrappingActions,
-  hasDivider = true,
+  hasDivider = false,
 }: PageHeaderProps) {
   const isCompact = useMediaQuery("(max-width: 48rem)");
   const keepActionsInline = nonWrappingActions ?? !isCompact;

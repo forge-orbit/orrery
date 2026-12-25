@@ -151,7 +151,7 @@ export function ReviewQueueView({
     workspaceName === undefined
       ? undefined
       : [
-          <Link key="home" to="/" color="secondary">
+          <Link key="home" to="/" color="secondary" weight="medium">
             Workspaces
           </Link>,
           <Link
@@ -159,12 +159,10 @@ export function ReviewQueueView({
             to="/workspaces/$workspaceId"
             params={{ workspaceId }}
             color="secondary"
+            weight="medium"
           >
             {workspaceName}
           </Link>,
-          <Text key="current" as="span" type="supporting" color="primary" weight="medium">
-            Review queue
-          </Text>,
         ];
 
   return (
@@ -179,6 +177,7 @@ export function ReviewQueueView({
             <Button
               type="button"
               variant="primary"
+              size="sm"
               label={formatBulkAcceptLabel(selectedArray.length)}
               isLoading={isBulkAccepting}
               isDisabled={selectedArray.length === 0 || isBusy}

@@ -64,7 +64,7 @@ export const Route = createFileRoute("/projects/$projectId_/issues/new")({
   },
   component: NewIssuePage,
   errorComponent: ({ error }) => (
-    <PageFrame width="reading">
+    <PageFrame width="detail">
       <ResourceLoadError resource="issue" error={error} />
     </PageFrame>
   ),
@@ -328,7 +328,7 @@ function NewIssuePage() {
   );
 
   return (
-    <PageFrame width="reading">
+    <PageFrame width="detail">
       <Stack gap={5} data-new-issue-page="">
         <PageHeader
           breadcrumbs={[
