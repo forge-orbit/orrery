@@ -695,6 +695,10 @@ const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : [
 describe("my-work service (real Postgres)", () => {
   it("aggregates assigned issues, live agent sessions and actionable questions across workspaces", async () => {
     const w = await buildWorld();
+    await database.db
+      .update(workSessions)
+      .set({ planSteps: [{ title: "Read the issue", status: "done" }] })
+      .where(eq(workSessions.id, w.personalSession.id));
     const result = await service.get(actor(w.alice));
 
     expect(ids(result.assignedIssues)).toEqual(
@@ -764,6 +768,8 @@ describe("my-work service (real Postgres)", () => {
     expect(
       result.activeAgentSessions.filter((s) => s.sessionId === w.personalSession.id),
     ).toHaveLength(1);
+    expect(live.planSteps).toEqual([{ title: "Read the issue", status: "done" }]);
+    expect(stopping.planSteps).toBeNull();
 
     for (const excluded of [w.lapsedSession.id, w.trashedSession.id, w.foreignSession.id]) {
       expect(result.activeAgentSessions.map((s) => s.sessionId)).not.toContain(excluded);

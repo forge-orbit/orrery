@@ -3115,6 +3115,92 @@ describe("cumulative session telemetry and v1 activity blocks (#96)", () => {
     expect(timeline.map((entry) => entry.detail)).toEqual([custom.detail, withBlock.detail]);
   });
 
+  it("accepts optional planSteps on progress and exposes null until a plan is reported", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Plan progress issue");
+    const runId = await newRun(identity);
+    const actor = { kind: "agent" as const, identity };
+
+    const claimed = await sessionsService.claim(actor, { issueId: issue.id, runId });
+    expect(claimed.planSteps).toBeNull();
+
+    const rest = await postJson(
+      `/api/issues/${issue.id}/work-sessions/progress`,
+      {
+        summary: "Plan from REST",
+        planSteps: [
+          { title: "  Read the issue  ", status: "done" },
+          { title: "Implement it", status: "now" },
+          { title: "Verify it", status: "next" },
+        ],
+      },
+      undefined,
+      f.secret,
+    );
+    expect(rest.status).toBe(200);
+    const planned = WorkSession.parse(await rest.json());
+    expect(planned.planSteps).toEqual([
+      { title: "Read the issue", status: "done" },
+      { title: "Implement it", status: "now" },
+      { title: "Verify it", status: "next" },
+    ]);
+
+    const summaryOnly = await postJson(
+      `/api/issues/${issue.id}/work-sessions/progress`,
+      { summary: "Summary without a plan" },
+      undefined,
+      f.secret,
+    );
+    expect(summaryOnly.status).toBe(200);
+    expect(WorkSession.parse(await summaryOnly.json()).planSteps).toEqual(planned.planSteps);
+
+    const current = await getJson(`/api/issues/${issue.id}/work-sessions`, undefined, f.secret);
+    expect(current.status).toBe(200);
+    expect(WorkSession.parse(await current.json()).planSteps).toEqual(planned.planSteps);
+
+    for (const invalid of [
+      { summary: "Bad status", planSteps: [{ title: "Step", status: "pending" }] },
+      {
+        summary: "Too many",
+        planSteps: Array.from({ length: 51 }, (_, index) => ({
+          title: `Step ${index}`,
+          status: "next",
+        })),
+      },
+      { summary: "Blank title", planSteps: [{ title: "   ", status: "next" }] },
+    ]) {
+      const rejected = await postJson(
+        `/api/issues/${issue.id}/work-sessions/progress`,
+        invalid,
+        undefined,
+        f.secret,
+      );
+      await expectProblem(rejected, 400, "validation_failed");
+    }
+
+    const handlers = new Map<string, ToolHandler>();
+    const tools: ToolRegistrar = {
+      registerTool(tool, handler) {
+        handlers.set(tool.name, handler);
+      },
+    };
+    sessionsFeatureForApp.registerTools?.(
+      tools,
+      new Request(`${PUBLIC_URL}/mcp`, { headers: { authorization: `Bearer ${f.secret}` } }),
+    );
+    const reportProgress = handlers.get("report_progress");
+    if (reportProgress === undefined) throw new Error("report_progress was not registered");
+    const mcpResult = await reportProgress({
+      issueId: issue.id,
+      summary: "Plan from MCP",
+      planSteps: [{ title: "MCP step", status: "now" }],
+    });
+    expect(mcpResult.isError).not.toBe(true);
+    const mcpSession = WorkSession.parse(field(mcpResult.structuredContent, "session"));
+    expect(mcpSession.planSteps).toEqual([{ title: "MCP step", status: "now" }]);
+  });
+
   it("accepts telemetry on REST check-ins and validates v1 blocks on the activity route", async () => {
     const f = await bootstrap();
     const identity = await identityFor(f.secret);

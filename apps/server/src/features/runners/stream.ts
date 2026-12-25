@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { StreamChunk } from "@orrery/contract";
+import { PlanSteps, StreamChunk, type PlanSteps as PlanStepsType } from "@orrery/contract";
 
 /** DB-time windows and caps for runner-to-server stream ingestion (#199). */
 export const STREAM_WINDOW_SECONDS = 60;
@@ -85,6 +85,32 @@ const NOISY_STREAM_EVENT_TYPES = new Set([
   "tool_call_update",
   "usage_update",
 ]);
+
+/** Highest-seq valid `eventType: "plan"` snapshot carried by a batch. */
+export interface PlanSnapshot {
+  seq: number;
+  planSteps: PlanStepsType;
+}
+
+/**
+ * Only a well-formed normalized plan chunk may move the persisted snapshot.
+ * Malformed payloads and non-plan chunks are ignored rather than failing the
+ * whole batch, so a hostile or buggy harness can never corrupt the plan.
+ */
+export function latestPlanSnapshot(chunks: readonly StreamChunk[]): PlanSnapshot | undefined {
+  let latest: PlanSnapshot | undefined;
+  for (const chunk of chunks) {
+    if (chunk.kind !== "event" || chunk.eventType !== "plan" || chunk.data === undefined) continue;
+    const candidate = chunk.data.planSteps ?? chunk.data.steps ?? chunk.data.entries;
+    if (candidate === undefined) continue;
+    const parsed = PlanSteps.safeParse(candidate);
+    if (!parsed.success) continue;
+    if (latest === undefined || chunk.seq > latest.seq) {
+      latest = { seq: chunk.seq, planSteps: parsed.data };
+    }
+  }
+  return latest;
+}
 
 /** Curated, coalesced timeline entries derived from a batch of raw chunks. */
 export function milestonesFor(chunks: readonly StreamChunk[]): StreamMilestone[] {

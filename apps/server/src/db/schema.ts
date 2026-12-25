@@ -10,6 +10,8 @@ import {
   IssuePriority,
   IssueStatus,
   type IssueActivityDetail,
+  MAX_PLAN_STEP_TITLE_LENGTH,
+  MAX_PLAN_STEPS,
   NotificationKind,
   TERMINAL_ISSUE_STATUSES,
   ProjectAccessEventType,
@@ -27,6 +29,7 @@ import {
   WorkspaceKind,
   SmtpSecurity,
   StoredObjectStatus,
+  type PlanSteps,
   type StreamChunk,
 } from "@orrery/contract";
 import { sql } from "drizzle-orm";
@@ -1034,6 +1037,10 @@ export const workSessions = pgTable(
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }).notNull(),
     progress: text("progress").notNull().default(""),
     progressUpdatedAt: timestamp("progress_updated_at", { withTimezone: true }),
+    /** Last structured plan snapshot reported by the runner stream or an agent. */
+    planSteps: jsonb("plan_steps").$type<PlanSteps | null>(),
+    /** Highest stream seq that produced the current plan snapshot; 0 = none. */
+    planStepsSeq: integer("plan_steps_seq").notNull().default(0),
 
     stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
     stopRequestedByHumanId: text("stop_requested_by_human_id").references(() => humans.id),
@@ -1074,6 +1081,32 @@ export const workSessions = pgTable(
       "work_sessions_cost_usd_micros_nonnegative",
       sql`${t.costUsdMicros} is null or ${t.costUsdMicros} >= 0`,
     ),
+    check(
+      "work_sessions_plan_steps_valid",
+      sql`(
+        ${t.planSteps} is null
+        or (
+          jsonb_typeof(${t.planSteps}) = 'array'
+          and jsonb_array_length(${t.planSteps}) <= ${sql.raw(String(MAX_PLAN_STEPS))}
+          and not jsonb_path_exists(
+            ${t.planSteps},
+            ${sql.raw(
+              `'$[*] ? (
+                @.type() != "object"
+                || !exists(@.title)
+                || @.title.type() != "string"
+                || @.title == ""
+                || @.title like_regex "^.{255}.{${MAX_PLAN_STEP_TITLE_LENGTH - 254}}" flag "s"
+                || !exists(@.status)
+                || @.status.type() != "string"
+                || (@.status != "done" && @.status != "now" && @.status != "next")
+              )'`,
+            )}
+          )
+        )
+      )`,
+    ),
+    check("work_sessions_plan_steps_seq_nonnegative", sql`${t.planStepsSeq} >= 0`),
 
     uniqueIndex("one_active_work_session_per_issue")
       .on(t.issueId)
