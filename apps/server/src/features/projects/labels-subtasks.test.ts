@@ -21,6 +21,7 @@ import {
 import { createDb, type Database } from "../../platform/db.ts";
 import { rootCause } from "../../platform/errors.ts";
 import { createApp } from "../../platform/http.ts";
+import type { ToolHandler, ToolRegistrar } from "../../platform/feature.ts";
 import { createLogger } from "../../platform/log.ts";
 import { migrate } from "../../platform/migrate.ts";
 import { createAccountsFeature } from "../accounts/index.ts";
@@ -67,12 +68,6 @@ async function problemOf(res: Response, status: number, code: string) {
   expect(res.status).toBe(status);
   expect(res.headers.get("content-type")).toBe("application/problem+json");
   expect(await res.json()).toMatchObject({ status, code });
-}
-
-type ToolRegistrar = Parameters<ReturnType<typeof createProjectsMcp>>[0];
-
-function isToolRegistrar(value: unknown): value is ToolRegistrar {
-  return typeof value === "object" && value !== null && "registerTool" in value;
 }
 
 async function adminHumanId(): Promise<string> {
@@ -663,29 +658,14 @@ describe("atomic issue creation (#175)", () => {
       validity: "90" as const,
       projects: [{ projectId: pid, projectName: "Labels", level: "contribute" as const }],
     };
-    const handlers = new Map<
-      string,
-      (args: Record<string, unknown>) => Promise<{
-        structuredContent?: Record<string, unknown>;
-        isError?: boolean;
-      }>
-    >();
-    // The tool registrar only calls registerTool; a capturing stub is enough here.
-    const rawServer = {
-      registerTool: (
-        name: string,
-        _config: unknown,
-        handler: (args: Record<string, unknown>) => Promise<{
-          structuredContent?: Record<string, unknown>;
-          isError?: boolean;
-        }>,
-      ) => {
-        handlers.set(name, handler);
+    const handlers = new Map<string, ToolHandler>();
+    const registrar: ToolRegistrar = {
+      registerTool(tool, handler) {
+        handlers.set(tool.name, handler);
       },
     };
-    if (!isToolRegistrar(rawServer)) throw new Error("the tool registrar stub is invalid");
     createProjectsMcp(service, async () => identity)(
-      rawServer,
+      registrar,
       new Request("http://orrery.test/mcp"),
     );
     const create = handlers.get("create_issue");
@@ -698,7 +678,7 @@ describe("atomic issue creation (#175)", () => {
       assigneeHumanId: await adminHumanId(),
     });
     expect(created.isError).not.toBe(true);
-    const createdIssue = created.structuredContent?.issue;
+    const createdIssue = field(created.structuredContent, "issue");
     expect(createdIssue).toMatchObject({ title: "MCP atomic issue", labels: [{ id: label }] });
     expect(field(createdIssue, "assignee")).toMatchObject({ humanId: await adminHumanId() });
 
