@@ -97,11 +97,9 @@ function AccountPage() {
         title={session.displayName ?? "Account settings"}
         subtitle="Personal profile, password, appearance, and notification preferences."
         statusToken={
-          <Token
-            label={session.emailVerified ? "Email verified" : "Email unverified"}
-            color={session.emailVerified ? "green" : "yellow"}
-            size="sm"
-          />
+          !session.emailVerified ? (
+            <Token label="Email unverified" color="yellow" size="sm" />
+          ) : undefined
         }
       />
       <ProfileSection

@@ -337,7 +337,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
   return (
     <Stack gap={3}>
       {secret !== undefined && (
-        <Section padding={3}>
+        <Section padding={4}>
           <Stack role="status" data-agent-secret="" gap={2}>
             <Banner
               status="warning"
@@ -384,7 +384,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
         />
       )}
 
-      <Section padding={3} data-registered-agents="">
+      <Section padding={4} data-registered-agents="">
         <Stack gap={3}>
           <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
             <Stack gap={0.5}>
@@ -556,7 +556,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
         </Stack>
       </Section>
 
-      <Section padding={3} data-workspace-keys="">
+      <Section padding={4} data-workspace-keys="">
         <Stack gap={3}>
           <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
             <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
@@ -735,7 +735,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
         </Stack>
       </Section>
 
-      <Section padding={3}>
+      <Section padding={4}>
         <Stack gap={3}>
           <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
             <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
@@ -982,7 +982,7 @@ function ActiveSessions({
     return (
       <Text as="p" display="block" type="supporting">
         No active work sessions. When an agent claims an issue in this workspace, its live lease and
-        telemetry appear here.
+        usage appear here.
       </Text>
     );
   }
@@ -995,7 +995,7 @@ function ActiveSessions({
           <TableHeaderCell>Issue</TableHeaderCell>
           <TableHeaderCell>Runtime</TableHeaderCell>
           <TableHeaderCell>Lease & heartbeat</TableHeaderCell>
-          <TableHeaderCell>Telemetry</TableHeaderCell>
+          <TableHeaderCell>Usage</TableHeaderCell>
           <TableHeaderCell>State</TableHeaderCell>
           <TableHeaderCell>Inspector</TableHeaderCell>
         </TableRow>

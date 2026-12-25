@@ -48,7 +48,7 @@ export const Route = createFileRoute("/signin")({
   staticData: {
     accessPage: true,
     accessCoverHeading: "Track issues, share knowledge, and guide your agents.",
-    accessCoverBody: "One calm workspace for human decisions and autonomous agent sessions.",
+    accessCoverBody: "One place for people and coding agents to get work done.",
   },
   validateSearch: (search: Record<string, unknown>): { next?: string | undefined } => ({
     next: safeNextPath(search.next),

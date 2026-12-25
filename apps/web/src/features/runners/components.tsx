@@ -181,7 +181,7 @@ export function RunnersSection({ workspaceId }: { workspaceId: string }) {
   const hosts = fleet?.hosts ?? [];
 
   return (
-    <Section padding={3}>
+    <Section padding={4}>
       <Stack gap={3}>
         <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
           <Stack gap={0}>

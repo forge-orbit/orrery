@@ -119,7 +119,7 @@ export const Route = createFileRoute("/issues/$issueId")({
   errorComponent: ({ error }) => (
     <Layout padding={0}>
       <LayoutContent isScrollable>
-        <PageFrame width="detail" paddingBlock={6}>
+        <PageFrame width="detail">
           <ResourceLoadError resource="issue" error={error} />
         </PageFrame>
       </LayoutContent>
@@ -718,7 +718,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
 
   const mainColumn = (
     <Stack gap={4}>
-      <Card padding={5}>
+      <Card padding={4}>
         <Stack gap={4}>
           {isEditing ? (
             <Stack gap={2} data-issue-editor="">
@@ -800,7 +800,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         </Stack>
       </Card>
 
-      <Card padding={5}>
+      <Card padding={4}>
         <Stack gap={4}>
           <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
             <Heading level={2} color="inherit">
@@ -809,7 +809,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           </Stack>
           {timeline.length === 0 ? (
             <Text as="p" display="block" type="supporting" color="secondary">
-              No comments or lifecycle events yet.
+              No comments or updates yet.
             </Text>
           ) : (
             <Stack as="ul" gap={3} data-issue-timeline="">
@@ -877,7 +877,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       </Card>
 
       {(blockedBy.length > 0 || blocking.length > 0 || canContribute) && (
-        <Card padding={5}>
+        <Card padding={4}>
           <Blockers
             issueId={issue.id}
             projectId={issue.projectId}
@@ -890,7 +890,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       )}
 
       {(issue.links.length > 0 || canContribute) && (
-        <Card padding={5}>
+        <Card padding={4}>
           <Stack gap={3}>
             <Heading level={2} color="inherit">
               Links
@@ -961,7 +961,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
 
   const inspectorColumn = (
     <Stack gap={4}>
-      <Card padding={5}>
+      <Card padding={4}>
         <Stack gap={3} aria-label="Issue properties" data-issue-property-row-stack="">
           <Heading level={2} color="inherit">
             Properties
@@ -1044,7 +1044,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         </Stack>
       </Card>
 
-      <Card padding={5}>
+      <Card padding={4}>
         <Stack gap={3} aria-label="Session">
           <Heading level={2} color="inherit">
             {activeSession !== undefined ? "Active session" : "Session"}
@@ -1121,15 +1121,13 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         header={
           !isNarrow && (
             <LayoutHeader hasDivider>
-              <PageFrame width="detail" paddingBlock={4}>
-                {pageHeader}
-              </PageFrame>
+              <PageFrame width="detail">{pageHeader}</PageFrame>
             </LayoutHeader>
           )
         }
         content={
           <LayoutContent isScrollable>
-            <PageFrame width="detail" gap={5} paddingBlock={5}>
+            <PageFrame width="detail">
               {isNarrow && pageHeader}
               {banners}
               {mainColumn}

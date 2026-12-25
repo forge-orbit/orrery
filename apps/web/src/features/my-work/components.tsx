@@ -9,7 +9,6 @@ import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useToast } from "@astryxdesign/core/Toast";
-import { Token } from "@astryxdesign/core/Token";
 import {
   type MyWorkActiveSession,
   type MyWorkAssignedIssue,
@@ -85,9 +84,11 @@ export function MyWorkSections({ work }: { work: MyWorkResponse }) {
                 <Heading level={2} color="inherit">
                   Assigned to me
                 </Heading>
-                <Badge label={work.assignedIssues.length} />
+                {work.assignedIssues.length > 0 && <Badge label={work.assignedIssues.length} />}
               </Stack>
-              <Token label="Cross-workspace" color="gray" size="sm" />
+              <Text type="supporting" color="secondary">
+                Cross-workspace
+              </Text>
             </Stack>
             <Divider />
             {work.assignedIssues.length === 0 ? (
@@ -113,7 +114,7 @@ export function MyWorkSections({ work }: { work: MyWorkResponse }) {
           <Heading level={2} color="inherit">
             My active agent sessions
           </Heading>
-          <Badge label={work.activeAgentSessions.length} />
+          {work.activeAgentSessions.length > 0 && <Badge label={work.activeAgentSessions.length} />}
         </Stack>
         {work.activeAgentSessions.length === 0 ? (
           <EmptyState
@@ -140,7 +141,7 @@ function SectionHeading({ title, count }: { title: string; count: number }) {
       <Heading level={2} color="inherit">
         {title}
       </Heading>
-      <Badge label={count} />
+      {count > 0 && <Badge label={count} />}
     </Stack>
   );
 }
