@@ -6,6 +6,7 @@ import {
   LoginRequest,
   LoginResponse,
   LogoutResponse,
+  RevokeOtherSessionsResponse,
   SessionResponse,
   SetupAdminRequest,
   SetupAdminResponse,
@@ -136,6 +137,21 @@ const changePassword = createRoute({
   },
 });
 
+const revokeOtherSessions = createRoute({
+  method: "post",
+  path: "/api/account/sessions/revoke-others",
+  summary: "Sign out all other browser sessions",
+  description:
+    "Revokes every browser session belonging to the signed-in human except the one making the request. Requires a live human browser session; unauthenticated callers and agent API keys are refused. Answers with the number of revoked sessions, or 0 when only the current session exists.",
+  responses: {
+    200: {
+      description: "Other browser sessions revoked; the current session stays active",
+      content: { "application/json": { schema: RevokeOtherSessionsResponse } },
+    },
+    401: problem("No valid session"),
+  },
+});
+
 export const routes = [
   setupStatus,
   setupAdmin,
@@ -144,6 +160,7 @@ export const routes = [
   session,
   updateProfile,
   changePassword,
+  revokeOtherSessions,
 ];
 
 const SESSION_COOKIE = "orrery_session";
@@ -155,6 +172,7 @@ const statusFor = {
   setup_complete: 409,
   invalid_credentials: 401,
   invalid_current_password: 401,
+  not_signed_in: 401,
   handle_taken: 409,
 } as const satisfies Record<AccountsErrorKind, number>;
 
@@ -282,6 +300,26 @@ export function createAccountsRest(service: AccountsService) {
       if (error instanceof AccountsError && error.kind === "invalid_current_password") {
         return problemResponse(c, {
           status: statusFor.invalid_current_password,
+          code: error.kind,
+          title: error.message,
+        });
+      }
+      throw error;
+    }
+  });
+
+  app.openapi(revokeOtherSessions, async (c) => {
+    const token = getCookie(c, SESSION_COOKIE);
+    const account = token === undefined ? null : await service.session(token);
+    if (token === undefined || account === null) {
+      return problemResponse(c, { status: 401, code: "not_signed_in", title: "Not signed in." });
+    }
+    try {
+      return c.json(await service.revokeOtherSessions(account.humanId, token), 200);
+    } catch (error) {
+      if (error instanceof AccountsError && error.kind === "not_signed_in") {
+        return problemResponse(c, {
+          status: statusFor.not_signed_in,
           code: error.kind,
           title: error.message,
         });

@@ -1,9 +1,12 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
   ListNotificationsQuery,
   MarkAllReadResponse,
+  NotificationPreferences,
   NotificationsResponse,
+  NotificationParams,
+  UpdateNotificationPreferencesRequest,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -19,8 +22,6 @@ import {
   type NotificationsErrorKind,
   type NotificationsService,
 } from "./service.ts";
-
-const notificationParams = z.object({ notificationId: z.string().min(1).max(200) });
 
 const listNotifications = createRoute({
   method: "get",
@@ -46,7 +47,7 @@ const markNotificationRead = createRoute({
   summary: "Mark one notification read",
   description:
     "Idempotently sets the notification's read time. A notification the caller does not own or can no longer access answers exactly like a missing one.",
-  request: { params: notificationParams },
+  request: { params: NotificationParams },
   responses: {
     204: { description: "The notification is read" },
     400: problem("The notification id is invalid"),
@@ -72,7 +73,52 @@ const markAllNotificationsRead = createRoute({
   },
 });
 
-export const routes = [listNotifications, markNotificationRead, markAllNotificationsRead];
+const getNotificationPreferences = createRoute({
+  method: "get",
+  path: "/api/account/notification-preferences",
+  summary: "The signed-in human's notification preferences",
+  description:
+    "Returns the stored alert choices, or the lazy defaults (question and handoff alerts on, daily digest off at 08:00 UTC) when the account has no preferences row yet. Agent keys are rejected.",
+  responses: {
+    200: {
+      description: "The signed-in human's notification preferences",
+      content: { "application/json": { schema: NotificationPreferences } },
+    },
+    401: problem("Not signed in, or the agent key is invalid or revoked"),
+    403: problem("Agent keys cannot manage notification preferences"),
+  },
+});
+
+const updateNotificationPreferences = createRoute({
+  method: "patch",
+  path: "/api/account/notification-preferences",
+  summary: "Update the signed-in human's notification preferences",
+  description:
+    "Partially updates the caller's alert choices and persists them, creating the preferences row on first update. Agent keys are rejected.",
+  request: {
+    body: {
+      required: true,
+      content: { "application/json": { schema: UpdateNotificationPreferencesRequest } },
+    },
+  },
+  responses: {
+    200: {
+      description: "The updated notification preferences",
+      content: { "application/json": { schema: NotificationPreferences } },
+    },
+    400: problem("Invalid notification preference values"),
+    401: problem("Not signed in, or the agent key is invalid or revoked"),
+    403: problem("Agent keys cannot manage notification preferences"),
+  },
+});
+
+export const routes = [
+  listNotifications,
+  markNotificationRead,
+  markAllNotificationsRead,
+  getNotificationPreferences,
+  updateNotificationPreferences,
+];
 
 const statusFor = {
   not_signed_in: 401,
@@ -117,6 +163,7 @@ const readKinds = [
   "notification_not_found",
 ] as const;
 const readAllKinds = ["not_signed_in", "agents_cannot_use_notifications"] as const;
+const preferenceKinds = ["not_signed_in", "agents_cannot_use_notifications"] as const;
 
 export function createNotificationsRest(
   service: NotificationsService,
@@ -165,6 +212,22 @@ export function createNotificationsRest(
       return c.json({ markedCount: await service.markAllRead(await workActor(c)) }, 200);
     } catch (error) {
       return failure(c, error, readAllKinds);
+    }
+  });
+
+  app.openapi(getNotificationPreferences, async (c) => {
+    try {
+      return c.json(await service.preferences(await workActor(c)), 200);
+    } catch (error) {
+      return failure(c, error, preferenceKinds);
+    }
+  });
+
+  app.openapi(updateNotificationPreferences, async (c) => {
+    try {
+      return c.json(await service.updatePreferences(await workActor(c), c.req.valid("json")), 200);
+    } catch (error) {
+      return failure(c, error, preferenceKinds);
     }
   });
 

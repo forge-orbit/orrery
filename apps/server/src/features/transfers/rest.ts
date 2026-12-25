@@ -1,4 +1,4 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
   AcceptTransferRequest,
@@ -7,6 +7,7 @@ import {
   Project,
   TransferAuthorization,
   TransferPreview,
+  ProjectParams,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -16,8 +17,6 @@ import {
 import type { SessionReader } from "../accounts/index.ts";
 import { TransfersError, type TransfersErrorKind, type TransfersService } from "./service.ts";
 
-const projectParams = z.object({ projectId: z.string().min(1).max(200) });
-
 const previewTransfer = createRoute({
   method: "post",
   path: "/api/projects/{projectId}/transfer/preview",
@@ -25,7 +24,7 @@ const previewTransfer = createRoute({
   description:
     "The source owner sees where the project would go, the visibility and access changes, and any live work that must finish first. Both personal-to-shared (#39) and shared-to-shared (#46) moves are supported. Nothing is written.",
   request: {
-    params: projectParams,
+    params: ProjectParams,
     body: {
       required: true,
       content: { "application/json": { schema: AuthorizeTransferRequest } },
@@ -49,7 +48,7 @@ const authorizeTransfer = createRoute({
   description:
     "The source owner (a personal workspace's owner, or a shared workspace's owner) authorizes moving the project into a different shared workspace and receives a one-time token. A destination owner or a member with Create projects then accepts. The authorization is recorded in the source workspace's history.",
   request: {
-    params: projectParams,
+    params: ProjectParams,
     body: {
       required: true,
       content: { "application/json": { schema: AuthorizeTransferRequest } },
@@ -94,7 +93,7 @@ const completeTransfer = createRoute({
   description:
     "One person who owns the source project (personally or in a shared workspace) and also holds Create projects in the destination completes both authorization and acceptance in a single transaction.",
   request: {
-    params: projectParams,
+    params: ProjectParams,
     body: {
       required: true,
       content: { "application/json": { schema: CompleteTransferRequest } },

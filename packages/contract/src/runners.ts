@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Timestamp, WorkspaceKind } from "./common.ts";
 import { ProjectAccessLevel } from "./projects.ts";
 import { Run } from "./runs.ts";
-import { LabelFilter, ReadyWorkFilter, WorkSession } from "./sessions.ts";
+import { DispatchState, LabelFilter, ReadyWorkFilter, WorkSession } from "./sessions.ts";
 
 /** A stable, opaque identity for a runner-related resource. */
 export const RunnerId = z.string().min(1).max(200).meta({ id: "RunnerId" });
@@ -375,12 +375,6 @@ export type DispatchPrompt = z.infer<typeof DispatchPrompt>;
 export const NullableDispatchPrompt = DispatchPrompt.nullable().meta({
   id: "NullableDispatchPrompt",
 });
-
-/** Database-backed reconciliation state of a Dispatch. */
-export const DispatchState = z
-  .enum(["pending", "active", "uncertain", "ended"])
-  .meta({ id: "DispatchState" });
-export type DispatchState = z.infer<typeof DispatchState>;
 
 /**
  * Per-dispatch execution options (issue #241). The Runner is the authority for

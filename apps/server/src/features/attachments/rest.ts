@@ -1,5 +1,11 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
-import { Attachment, AttachmentUploadRequest } from "@orrery/contract";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
+import {
+  Attachment,
+  AttachmentUploadRequest,
+  AttachmentDownloadHeaders,
+  AttachmentParams,
+  ProjectParams,
+} from "@orrery/contract";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
@@ -13,9 +19,6 @@ import { assertDispatchRestAllowed } from "../agents/index.ts";
 import type { WorkActor } from "../projects/index.ts";
 import { AttachmentsError, type AttachmentsErrorKind, type AttachmentsService } from "./service.ts";
 
-const projectParams = z.object({ projectId: z.string().min(1) });
-const attachmentParams = projectParams.extend({ attachmentId: z.string().min(1) });
-
 const postAttachment = createRoute({
   method: "post",
   path: "/api/projects/{projectId}/attachments",
@@ -23,7 +26,7 @@ const postAttachment = createRoute({
   description:
     "A Human with Contribute/Manage access or an Agent with an effective Contribute/Manage grant uploads one multipart file. Magic bytes are sniffed, inline raster images are re-encoded without EXIF, and the pending-to-active promotion plus the attachments row commit before the downloadUrl is returned.",
   request: {
-    params: projectParams,
+    params: ProjectParams,
     body: {
       required: true,
       content: { "multipart/form-data": { schema: AttachmentUploadRequest } },
@@ -44,23 +47,15 @@ const postAttachment = createRoute({
   },
 });
 
-const downloadHeaders = z.object({
-  "Content-Type": z.string(),
-  "Content-Disposition": z.string(),
-  "Content-Length": z.string(),
-  "Cache-Control": z.string(),
-  "X-Content-Type-Options": z.string(),
-});
-
 const getAttachment = createRoute({
   method: "get",
   path: "/api/projects/{projectId}/attachments/{attachmentId}",
   summary: "Download a project-scoped attachment",
   description:
     "Requires project Read access for a Human session or Agent API key. Inline images are served with immutable caching; every other file (including SVG) is forced to a download with X-Content-Type-Options: nosniff.",
-  request: { params: attachmentParams },
+  request: { params: AttachmentParams },
   responses: {
-    200: { description: "The attachment bytes", headers: downloadHeaders },
+    200: { description: "The attachment bytes", headers: AttachmentDownloadHeaders },
     401: problem("No valid session or agent key"),
     403: problem("The caller cannot read this project"),
     404: problem("No such attachment in this project"),

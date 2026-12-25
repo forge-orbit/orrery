@@ -9,6 +9,7 @@ import type {
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { runnerCommands, runnerDispatches, runners } from "../../db/schema.ts";
 import type { DbTransaction } from "../../platform/db.ts";
+import { lockRows, sortedLockIds } from "../../platform/locks.ts";
 
 /** Commands expire in database time; a disconnected runner never sees a stale one. */
 export const RUNNER_COMMAND_TTL_SECONDS = 60 * 60;
@@ -63,14 +64,17 @@ export type SeqAllocator = { next: (runnerId: string) => number };
  * runner rows are held, so `acceptDispatch` and cancel cascades cannot AB-BA.
  */
 export async function lockDispatchRows(tx: DbTransaction, dispatchIds: readonly string[]) {
-  const ordered = [...new Set(dispatchIds)].toSorted();
+  const ordered = sortedLockIds(dispatchIds);
   if (ordered.length === 0) return;
-  await tx
-    .select({ id: runnerDispatches.id })
-    .from(runnerDispatches)
-    .where(inArray(runnerDispatches.id, ordered))
-    .orderBy(asc(runnerDispatches.id))
-    .for("update");
+  await lockRows(
+    tx,
+    tx
+      .select({ id: runnerDispatches.id })
+      .from(runnerDispatches)
+      .where(inArray(runnerDispatches.id, ordered)),
+    runnerDispatches,
+    { strength: "update" },
+  );
 }
 
 /**
@@ -82,16 +86,16 @@ export async function allocateCommandSeqs(
   tx: DbTransaction,
   runnerIds: readonly string[],
 ): Promise<SeqAllocator> {
-  const ordered = [...new Set(runnerIds)].toSorted();
+  const ordered = sortedLockIds(runnerIds);
   const next = new Map<string, number>(ordered.map((id) => [id, 1]));
   if (ordered.length === 0) return { next: (runnerId) => next.get(runnerId) ?? 1 };
 
-  await tx
-    .select({ id: runners.id })
-    .from(runners)
-    .where(inArray(runners.id, ordered))
-    .orderBy(asc(runners.id))
-    .for("update");
+  await lockRows(
+    tx,
+    tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, ordered)),
+    runners,
+    { strength: "update" },
+  );
   const rows = await tx
     .select({
       runnerId: runnerCommands.runnerId,

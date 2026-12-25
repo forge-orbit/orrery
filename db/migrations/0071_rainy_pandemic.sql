@@ -1,0 +1,2 @@
+ALTER TABLE "work_sessions" ADD COLUMN "plan_steps_source" text;--> statement-breakpoint
+ALTER TABLE "work_sessions" ADD CONSTRAINT "work_sessions_plan_steps_source_valid" CHECK ("work_sessions"."plan_steps_source" is null or "work_sessions"."plan_steps_source" in ('stream', 'mcp'));

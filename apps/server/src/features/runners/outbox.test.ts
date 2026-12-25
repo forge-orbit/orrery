@@ -34,7 +34,7 @@ import { createApp } from "../../platform/http.ts";
 import { createLogger } from "../../platform/log.ts";
 import { migrate } from "../../platform/migrate.ts";
 import { tokenHash } from "../../platform/tokens.ts";
-import { createFeatures } from "../index.ts";
+import { createFeatures, findInboxFeature } from "../index.ts";
 import { createCommandNotifier } from "./notifier.ts";
 
 const SECRET = "outbox-test-bootstrap-secret-123456";
@@ -264,17 +264,9 @@ async function insertQuestion(input: {
 
 function evaluateDeadlineFor(issueId: string) {
   // The inbox feature exposes the deadline seam used by the expiry sweeper.
-  const inbox = features.find((feature) => feature.name === "inbox");
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- feature seam
-  const service = inbox as unknown as {
-    service: {
-      evaluateDeadline(
-        tx: Parameters<Parameters<typeof database.db.transaction>[0]>[0],
-        issueId: string,
-      ): Promise<void>;
-    };
-  };
-  return database.db.transaction((tx) => service.service.evaluateDeadline(tx, issueId));
+  const inbox = findInboxFeature(features);
+  if (inbox === undefined) throw new Error("inbox feature is not registered");
+  return database.db.transaction((tx) => inbox.evaluateDeadline(tx, issueId));
 }
 
 beforeAll(async () => {

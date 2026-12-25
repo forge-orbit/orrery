@@ -1,4 +1,4 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
   AcceptWorkspaceInvitationRequest,
@@ -17,10 +17,13 @@ import {
   Workspace,
   WorkspaceInvitation,
   WorkspaceInvitationPreview,
-  WorkspaceInvitationToken,
   WorkspaceMember,
   WorkspaceMembersResponse,
   WorkspacesResponse,
+  WorkspaceInvitationParams,
+  WorkspaceInvitationPreviewQuery,
+  WorkspaceMemberParams,
+  WorkspaceParams,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -30,11 +33,6 @@ import {
 import type { SessionReader } from "../accounts/index.ts";
 import { deliveryProblem } from "../settings/index.ts";
 import { WorkspacesError, type WorkspacesErrorKind, type WorkspacesService } from "./service.ts";
-
-const workspaceParams = z.object({ workspaceId: z.string().min(1).max(200) });
-const memberParams = workspaceParams.extend({ humanId: z.string().min(1).max(200) });
-const invitationParams = workspaceParams.extend({ invitationId: z.string().min(1).max(200) });
-const previewQuery = z.object({ token: WorkspaceInvitationToken });
 
 const listWorkspaces = createRoute({
   method: "get",
@@ -57,7 +55,7 @@ const getWorkspace = createRoute({
   summary: "One workspace the signed-in account can access",
   description:
     "The caller's personal workspace or a shared workspace they belong to. A workspace outside the caller's access answers exactly like a missing one.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     200: {
       description: "The workspace",
@@ -75,7 +73,7 @@ const listWorkspaceMembers = createRoute({
   summary: "The members of a shared workspace",
   description:
     "Owners and members holding Remove members or Manage member permissions: the directory used to manage a team. An ordinary member without those capabilities does not receive everyone else's address.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     200: {
       description: "The workspace's members",
@@ -94,7 +92,7 @@ const suggestHumans = createRoute({
   summary: "Known Humans to suggest when inviting someone to a shared workspace",
   description:
     "The free-text email field stays authoritative: these are only suggestions, never a directory of the installation. System administrators may find any active Human not already in the workspace. Other owners and delegated inviters — the same authority required to send an invitation — may only find active Humans they already share another workspace with; strangers answer exactly like a query with no matches. Permission managers without invite authority are refused. Deactivated accounts and current members are never suggested.",
-  request: { params: workspaceParams, query: HumanSuggestionsQuery },
+  request: { params: WorkspaceParams, query: HumanSuggestionsQuery },
   responses: {
     200: {
       description: "Up to twenty matching Humans, ordered by email",
@@ -112,7 +110,7 @@ const createWorkspace = createRoute({
   path: "/api/workspaces",
   summary: "Create a shared workspace",
   description:
-    "Creates a shared workspace and makes the signed-in human its first owner in one transaction.",
+    "Creates a shared workspace and makes the signed-in human its first owner in one transaction. Optionally sets defaultHarness, defaultEffort, and questionDeadlineMinutes; omitted defaults are null, null, and 60 minutes.",
   request: {
     body: { required: true, content: { "application/json": { schema: CreateWorkspaceRequest } } },
   },
@@ -129,21 +127,21 @@ const createWorkspace = createRoute({
 const updateWorkspace = createRoute({
   method: "patch",
   path: "/api/workspaces/{workspaceId}",
-  summary: "Rename a shared workspace",
+  summary: "Update a workspace's name and agent settings",
   description:
-    "Renames a shared workspace. Owners only: members are refused with 403, non-members receive 404, and personal workspaces cannot be renamed. Records a workspace_renamed history event when the name changes.",
+    "Updates a shared or personal workspace's name, defaultHarness, defaultEffort, and questionDeadlineMinutes; at least one field is required. Owners only: non-owner shared members are refused with 403 and non-members receive 404. Personal workspace owners may update or clear defaults, but renaming a personal workspace is refused with 403 personal_workspace_cannot_be_renamed only when name is supplied and differs from the current name. Passing null clears defaultHarness or defaultEffort. Records a workspace_renamed history event when the name changes.",
   request: {
-    params: workspaceParams,
+    params: WorkspaceParams,
     body: { required: true, content: { "application/json": { schema: UpdateWorkspaceRequest } } },
   },
   responses: {
     200: {
-      description: "The updated shared workspace",
+      description: "The updated workspace",
       content: { "application/json": { schema: Workspace } },
     },
-    400: problem("The workspace id or name is invalid"),
+    400: problem("The workspace id or settings are invalid, or no update was supplied"),
     401: problem("Not signed in"),
-    403: problem("Only a shared workspace owner can rename it"),
+    403: problem("Only a workspace owner can update it, and personal workspaces cannot be renamed"),
     404: problem("No workspace with this id is accessible to the caller"),
   },
 });
@@ -155,7 +153,7 @@ const inviteWorkspaceMember = createRoute({
   description:
     "Owners and delegated inviters, whose email must be verified. A single-use link valid for seven days goes to the invited address, offering workspace membership and any selected project grants. Every offered project must currently belong to the workspace, and a delegated inviter may only offer projects they currently Manage in that workspace. Owners may offer any workspace project. An existing account accepts it after signing in; a new address registers through it. Following the link (GET) changes nothing.",
   request: {
-    params: workspaceParams,
+    params: WorkspaceParams,
     body: {
       required: true,
       content: { "application/json": { schema: InviteWorkspaceMemberRequest } },
@@ -185,7 +183,7 @@ const listWorkspaceInvitations = createRoute({
   summary: "List a shared workspace's invitations",
   description:
     "Owners and delegated inviters. Every invitation for this workspace, newest first, with recipient, inviter, target, offered grants, lifecycle timestamps, and email delivery as a separate fact. A pending invitation whose seven days have passed is reported and stored as expired. The token never appears.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     200: {
       description: "The workspace's invitations",
@@ -204,7 +202,7 @@ const resendWorkspaceInvitation = createRoute({
   summary: "Resend a workspace invitation",
   description:
     "Owners and delegated inviters, whose email must be verified exactly as for an initial invitation. A delegate may only resend an offer whose projects they currently Manage. Rotates the link: a still-live pending invitation becomes revoked at replacement time, one past its deadline becomes expired at the deadline it passed, and a new pending invitation from the current inviter starts a fresh seven-day deadline. The previous link stops working. A delivery failure is recorded on the new invitation and answered as a delivery Problem; the invitation's lifecycle stays pending. Answers 409 invitation_not_pending when the invitation is accepted, declined, or revoked; invitation_scope_invalid when an offered project left the workspace; invitation_pending when a concurrent invitation already owns the address; smtp_unconfigured when SMTP is missing; and smtp_password_unreadable when the stored password cannot be read. Answers 502 smtp_unreachable, smtp_auth_failed, smtp_tls_failed, or smtp_send_failed when the relay refuses the message.",
-  request: { params: invitationParams },
+  request: { params: WorkspaceInvitationParams },
   responses: {
     200: {
       description: "The new pending invitation, with its delivery recorded",
@@ -229,7 +227,7 @@ const revokeWorkspaceInvitation = createRoute({
   summary: "Revoke a workspace invitation",
   description:
     "Owners and delegated inviters. Only a pending, unexpired invitation is revoked; the link stops working and the row keeps its history and revocation timestamp. A delegate cannot revoke an offer containing a project they do not Manage.",
-  request: { params: invitationParams },
+  request: { params: WorkspaceInvitationParams },
   responses: {
     200: {
       description: "The revoked invitation",
@@ -267,7 +265,7 @@ const previewWorkspaceInvitation = createRoute({
   summary: "The workspace and address a workspace invitation link offers",
   description:
     "A read-only preview of a single-use invitation token. It never consumes the token and changes nothing. It returns the workspace, invited address, inviter, whether an account already exists for that address, deadline, and the actual offered grants, including every project and level. Invalid, expired, used, or failed-delivery links answer the same Problem. An offer whose project left the workspace answers 409 invitation_scope_invalid without returning project metadata.",
-  request: { query: previewQuery },
+  request: { query: WorkspaceInvitationPreviewQuery },
   responses: {
     200: {
       description: "The invitation's workspace and invited address",
@@ -340,7 +338,7 @@ const appointWorkspaceOwner = createRoute({
   description:
     "Owners only. The target must already be a member; an existing owner is returned unchanged.",
   request: {
-    params: workspaceParams,
+    params: WorkspaceParams,
     body: {
       required: true,
       content: { "application/json": { schema: AppointWorkspaceOwnerRequest } },
@@ -365,7 +363,7 @@ const updateWorkspaceMember = createRoute({
   description:
     "Grant or revoke Create projects, Invite members, Remove members, and Manage member permissions independently; at least one field is required. Owners may change any capability on any non-owner. A permission manager may change only capabilities they hold themselves, on someone else, and may never appoint or remove a permission manager. An owner's capabilities are implicit: setting one true is a no-op and setting one false is refused. A non-member answers 404 like a missing workspace. Each real change records an attributed event. Create projects never grants access to an existing project, and Project Manage grants no workspace capability.",
   request: {
-    params: memberParams,
+    params: WorkspaceMemberParams,
     body: {
       required: true,
       content: { "application/json": { schema: UpdateWorkspaceMemberRequest } },
@@ -390,7 +388,7 @@ const removeWorkspaceMember = createRoute({
   summary: "Remove a member from a shared workspace",
   description:
     "Owners, and members holding Remove members. A delegated remover cannot remove an owner or a permission manager, even themselves; owners may remove either but not the last owner. The removed human keeps their personal workspace and every other membership.",
-  request: { params: memberParams },
+  request: { params: WorkspaceMemberParams },
   responses: {
     204: { description: "The membership was removed" },
     400: problem("The workspace or member id is invalid"),
@@ -407,7 +405,7 @@ const leaveWorkspace = createRoute({
   summary: "Leave a shared workspace voluntarily",
   description:
     "A member ends their own membership, with the same immediate key revocation, project-access cleanup, and active-claim release as a removal, but records a leave event. A personal workspace cannot be left, and the last owner of a shared workspace cannot leave: appoint another owner first. The caller's personal work and every other membership stay intact.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     204: { description: "The membership was ended" },
     400: problem("The workspace id is invalid"),
@@ -423,7 +421,7 @@ const deleteWorkspace = createRoute({
   summary: "Permanently delete a shared workspace",
   description:
     "Owners only (human browser session; agents and system administrators who do not own the workspace are refused). Permanently deletes a shared workspace along with its projects, issues, knowledge, pending invitations, workspace-scoped API keys, runs, work sessions, runners, webhooks, notifications, and transfer authorizations, and marks referenced attachment and session-stream blobs for object-storage sweeping. Blocked with 409 workspace_has_active_work while any live work session or non-ended dispatch exists in the workspace. Personal workspaces cannot be deleted and answer 404.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     204: { description: "The shared workspace was permanently deleted" },
     400: problem("The workspace id is invalid"),

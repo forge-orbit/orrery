@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import type { FallbackPolicy, IssueStatus, ProjectAccessLevel } from "@orrery/contract";
+import {
+  MyWorkResponse,
+  type FallbackPolicy,
+  type IssueStatus,
+  type ProjectAccessLevel,
+} from "@orrery/contract";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -12,6 +17,9 @@ import {
   projectAccessGrants,
   projects,
   questions,
+  runnerDispatches,
+  runnerHosts,
+  runners,
   runs,
   workSessions,
   workspaceMemberships,
@@ -75,6 +83,11 @@ afterAll(async () => {
 
 afterEach(async () => {
   await database.db.transaction(async (tx) => {
+    await tx.execute(sql`delete from dispatch_tokens`);
+    await tx.execute(sql`delete from runner_commands`);
+    await tx.execute(sql`delete from runner_dispatches`);
+    await tx.execute(sql`delete from runners`);
+    await tx.execute(sql`delete from runner_hosts`);
     await tx.execute(sql`delete from project_activity`);
     await tx.execute(sql`delete from questions`);
     await tx.execute(sql`delete from work_sessions`);
@@ -273,6 +286,7 @@ async function session(
   opts: {
     leaseMinutes?: number;
     progress?: string;
+    progressUpdatedAt?: Date | null;
     stopReason?: string;
     requester?: Human;
     inputTokens?: number | null;
@@ -292,6 +306,7 @@ async function session(
       status: "active",
       leaseExpiresAt: new Date(Date.now() + (opts.leaseMinutes ?? 5) * 60_000),
       progress: opts.progress ?? "working",
+      progressUpdatedAt: opts.progressUpdatedAt ?? null,
       stopRequestedAt: stop,
       stopRequestedByHumanId: stop === null ? null : (opts.requester?.id ?? defaultHumanId),
       stopReason: opts.stopReason ?? null,
@@ -301,6 +316,61 @@ async function session(
     })
     .returning();
   return { id: row!.id, issueId: row!.issueId };
+}
+
+async function dispatchToRunner(input: {
+  humanId: string;
+  workspaceId: string;
+  projectId: string;
+  issueId: string;
+  runId: string;
+  sessionId: string;
+  agentId: string;
+  displayName?: string;
+  state?: "active" | "uncertain" | "ended";
+  branchName?: string | null;
+  effort?: string | null;
+  disconnectedAt?: Date | null;
+  createdAt?: Date;
+}) {
+  const hostId = randomUUID();
+  await database.db.insert(runnerHosts).values({
+    id: hostId,
+    humanId: input.humanId,
+    displayName: input.displayName ?? "dev-laptop",
+    platform: "linux-x64",
+    credentialHash: tokenHash(randomUUID()),
+  });
+  const runnerId = randomUUID();
+  await database.db.insert(runners).values({
+    id: runnerId,
+    hostId,
+    workspaceId: input.workspaceId,
+    projectId: input.projectId,
+    agentId: input.agentId,
+    displayName: input.displayName ?? "dev-laptop",
+    repoFingerprint: tokenHash(randomUUID()),
+  });
+  const dispatchId = randomUUID();
+  await database.db.insert(runnerDispatches).values({
+    id: dispatchId,
+    runnerId,
+    workspaceId: input.workspaceId,
+    projectId: input.projectId,
+    issueId: input.issueId,
+    requestedByHumanId: input.humanId,
+    agentId: input.agentId,
+    dispatchAttemptId: randomUUID(),
+    state: input.state ?? "active",
+    branchName: input.branchName ?? null,
+    effort: input.effort ?? null,
+    runId: input.runId,
+    workSessionId: input.sessionId,
+    acceptedAt: new Date(),
+    disconnectedAt: input.disconnectedAt ?? null,
+    ...(input.createdAt === undefined ? {} : { createdAt: input.createdAt }),
+  });
+  return { hostId, runnerId, dispatchId };
 }
 
 async function question(
@@ -425,7 +495,10 @@ async function buildWorld() {
   const contributeActiveIssue = await issue(contributeProject, bob, {
     title: "Agent on shared project",
   });
-  const contributeSession = await session(aliceAgent, aliceTeamRun, contributeActiveIssue);
+  const contributeProgressUpdatedAt = new Date("2026-01-03T04:05:06.000Z");
+  const contributeSession = await session(aliceAgent, aliceTeamRun, contributeActiveIssue, {
+    progressUpdatedAt: contributeProgressUpdatedAt,
+  });
   const lapsedIssue = await issue(contributeProject, bob, { title: "Lapsed lease" });
   const lapsedSession = await session(aliceAgent, aliceTeamRun, lapsedIssue, { leaseMinutes: -5 });
   const trashedSessionIssue = await issue(contributeProject, bob, {
@@ -433,6 +506,47 @@ async function buildWorld() {
     deletedBy: alice,
   });
   const trashedSession = await session(aliceAgent, aliceTeamRun, trashedSessionIssue);
+  const readSessionDisconnectedAt = new Date("2026-01-02T03:04:05.000Z");
+  const personalDispatch = await dispatchToRunner({
+    humanId: alice.id,
+    workspaceId: personal.id,
+    projectId: personalProject.id,
+    issueId: personalIssue.id,
+    runId: aliceRun.id,
+    sessionId: personalSession.id,
+    agentId: aliceAgent.id,
+    displayName: "dev-laptop",
+    state: "active",
+    branchName: "orrery/my-work",
+    effort: "high",
+    disconnectedAt: null,
+  });
+  await dispatchToRunner({
+    humanId: alice.id,
+    workspaceId: personal.id,
+    projectId: personalProject.id,
+    issueId: personalIssue.id,
+    runId: aliceRun.id,
+    sessionId: personalSession.id,
+    agentId: aliceAgent.id,
+    displayName: "old-host",
+    state: "ended",
+    createdAt: new Date(Date.now() - 60_000),
+  });
+  const readDispatch = await dispatchToRunner({
+    humanId: alice.id,
+    workspaceId: shared.id,
+    projectId: readProject.id,
+    issueId: readIssue.id,
+    runId: aliceTeamRun.id,
+    sessionId: readSession.id,
+    agentId: aliceAgent.id,
+    displayName: "dev-laptop",
+    state: "uncertain",
+    branchName: "orrery/review",
+    effort: "low",
+    disconnectedAt: readSessionDisconnectedAt,
+  });
   const foreignIssue = await issue(contributeProject, bob, { title: "Carol's work" });
   const foreignSession = await session(carolAgent, carolTeamRun, foreignIssue);
 
@@ -553,9 +667,13 @@ async function buildWorld() {
     personalSession,
     readSession,
     contributeSession,
+    contributeProgressUpdatedAt,
     lapsedSession,
     trashedSession,
     foreignSession,
+    personalDispatch,
+    readDispatch,
+    readSessionDisconnectedAt,
     openQuestion,
     pausedQuestion,
     expiredQuestion,
@@ -577,6 +695,10 @@ const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : [
 describe("my-work service (real Postgres)", () => {
   it("aggregates assigned issues, live agent sessions and actionable questions across workspaces", async () => {
     const w = await buildWorld();
+    await database.db
+      .update(workSessions)
+      .set({ planSteps: [{ title: "Read the issue", status: "done" }] })
+      .where(eq(workSessions.id, w.personalSession.id));
     const result = await service.get(actor(w.alice));
 
     expect(ids(result.assignedIssues)).toEqual(
@@ -611,13 +733,43 @@ describe("my-work service (real Postgres)", () => {
     expect(live.issueTitle).toBe(w.personalIssue.title);
     expect(live.workspaceName).toBe(w.personal.name);
     expect(live.leaseExpiresAt).toBeTruthy();
+    expect(live.createdAt).toBeTruthy();
+    expect(live.progressUpdatedAt).toBeNull();
     expect(live.inputTokens).toBe(1200);
     expect(live.outputTokens).toBe(340);
     expect(live.costUsdMicros).toBe(98765);
+    expect(live.runnerId).toBe(w.personalDispatch.runnerId);
+    expect(live.runnerDisplayName).toBe("dev-laptop");
+    expect(live.dispatchId).toBe(w.personalDispatch.dispatchId);
+    expect(live.dispatchState).toBe("active");
+    expect(live.branchName).toBe("orrery/my-work");
+    expect(live.effort).toBe("high");
+    expect(live.disconnectedAt).toBeNull();
     const stopping = result.activeAgentSessions.find((s) => s.sessionId === w.readSession.id)!;
     expect(stopping.stopRequestedAt).toBeTruthy();
     expect(stopping.stopReason).toBe("pause for review");
     expect(stopping.inputTokens).toBeNull();
+    expect(stopping.runnerId).toBe(w.readDispatch.runnerId);
+    expect(stopping.runnerDisplayName).toBe("dev-laptop");
+    expect(stopping.dispatchId).toBe(w.readDispatch.dispatchId);
+    expect(stopping.dispatchState).toBe("uncertain");
+    expect(stopping.branchName).toBe("orrery/review");
+    expect(stopping.effort).toBe("low");
+    expect(stopping.disconnectedAt).toBe(w.readSessionDisconnectedAt.toISOString());
+    const direct = result.activeAgentSessions.find((s) => s.sessionId === w.contributeSession.id)!;
+    expect(direct.progressUpdatedAt).toBe(w.contributeProgressUpdatedAt.toISOString());
+    expect(direct.runnerId).toBeNull();
+    expect(direct.runnerDisplayName).toBeNull();
+    expect(direct.dispatchId).toBeNull();
+    expect(direct.dispatchState).toBeNull();
+    expect(direct.branchName).toBeNull();
+    expect(direct.effort).toBeNull();
+    expect(direct.disconnectedAt).toBeNull();
+    expect(
+      result.activeAgentSessions.filter((s) => s.sessionId === w.personalSession.id),
+    ).toHaveLength(1);
+    expect(live.planSteps).toEqual([{ title: "Read the issue", status: "done" }]);
+    expect(stopping.planSteps).toBeNull();
 
     for (const excluded of [w.lapsedSession.id, w.trashedSession.id, w.foreignSession.id]) {
       expect(result.activeAgentSessions.map((s) => s.sessionId)).not.toContain(excluded);
@@ -628,12 +780,17 @@ describe("my-work service (real Postgres)", () => {
     );
     const open = result.needsInputQuestions.find((q) => q.id === w.openQuestion)!;
     expect(open.status).toBe("open");
+    expect(open.proposedFallback).toBe("Use the safe default");
+    expect(open.canAnswer).toBe(true);
     expect(open.issueIdentifier).toBe(`${w.contributeProject.key}-${w.openIssue.number}`);
     expect(open.issueTitle).toBe(w.openIssue.title);
     expect(open.agentName).toBe(w.aliceAgent.name);
     expect(open.workspaceName).toBe(w.shared.name);
     const paused = result.needsInputQuestions.find((q) => q.id === w.expiredQuestion)!;
     expect(paused.status).toBe("paused");
+    expect(paused.proposedFallback).toBe("Use the safe default");
+    expect(paused.canAnswer).toBe(true);
+    expect(result.needsInputQuestions.every((q) => q.canAnswer)).toBe(true);
     for (const excluded of [
       w.fallbackQuestion,
       w.answeredQuestion,
@@ -690,6 +847,22 @@ describe("my-work service (real Postgres)", () => {
     expect(result.needsInputQuestions.map((q) => q.id)).not.toContain(w.openQuestion);
     expect(result.needsInputQuestions).toEqual([]);
 
+    expect(result.assignedIssues.map((i) => i.id)).toContain(w.personalIssue.id);
+  });
+
+  it("excludes data from a project trashed after the grant was issued", async () => {
+    const w = await buildWorld();
+    await database.db
+      .update(projects)
+      .set({ deletedAt: new Date(), deletedByHumanId: w.alice.id })
+      .where(eq(projects.id, w.contributeProject.id));
+
+    const result = await service.get(actor(w.alice));
+    expect(result.assignedIssues.map((i) => i.id)).not.toContain(w.contributeIssue.id);
+    expect(result.activeAgentSessions.map((s) => s.sessionId)).not.toContain(
+      w.contributeSession.id,
+    );
+    expect(result.needsInputQuestions.map((q) => q.id)).not.toContain(w.openQuestion);
     expect(result.assignedIssues.map((i) => i.id)).toContain(w.personalIssue.id);
   });
 
@@ -752,9 +925,31 @@ describe("my-work REST (real Postgres, real session reader)", () => {
     const signedIn = await rest.request("/api/my-work", { headers: { cookie } });
     expect(signedIn.status).toBe(200);
     const body: unknown = await signedIn.json();
+    const parsed = MyWorkResponse.parse(body);
     expect(asArray(field(body, "assignedIssues")).length).toBe(3);
     expect(asArray(field(body, "activeAgentSessions")).length).toBe(3);
     expect(asArray(field(body, "needsInputQuestions")).length).toBe(3);
+    expect(
+      parsed.needsInputQuestions.every(
+        (item) => item.canAnswer && item.proposedFallback.length > 0,
+      ),
+    ).toBe(true);
+    const sessions = parsed.activeAgentSessions;
+    expect(sessions.find((entry) => entry.sessionId === w.personalSession.id)).toMatchObject({
+      runnerDisplayName: "dev-laptop",
+      dispatchState: "active",
+      effort: "high",
+      progressUpdatedAt: null,
+    });
+    expect(sessions.find((entry) => entry.sessionId === w.contributeSession.id)).toMatchObject({
+      runnerId: null,
+      runnerDisplayName: null,
+      dispatchId: null,
+      dispatchState: null,
+      branchName: null,
+      effort: null,
+      disconnectedAt: null,
+    });
 
     const anonymous = await rest.request("/api/my-work");
     expect(anonymous.status).toBe(401);

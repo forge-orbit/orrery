@@ -1,6 +1,6 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
-import { RunHookEvent, RunReportResponse, RunsResponse } from "@orrery/contract";
+import { RunHookEvent, RunReportResponse, RunsResponse, WorkspaceParams } from "@orrery/contract";
 import {
   problemContent as problem,
   problemResponse,
@@ -38,7 +38,7 @@ const workspaceRuns = createRoute({
   path: "/api/workspaces/{workspaceId}/runs",
   summary: "List the runs and child workers in one workspace",
   description: `A human with access to the workspace sees each run's reported harness, model (or \`unknown\`), model-change history, and child workers. Runs are attributed to agents, never to a transport session. Before listing, active runs with no start, heartbeat or check-in for ${RUN_STALE_AFTER_SECONDS / 60} minutes and no live work session are expired with \`endedReason: stale\`; a later heartbeat or start resumes them.`,
-  request: { params: z.object({ workspaceId: z.string().min(1).max(200) }) },
+  request: { params: WorkspaceParams },
   responses: {
     200: {
       description: "The workspace's runs",

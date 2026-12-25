@@ -207,6 +207,10 @@ export const Project = z
     accessLevel: ProjectAccessLevel,
 
     fallbackPolicy: FallbackPolicy,
+
+    openCount: z.int().nonnegative(),
+    inReviewCount: z.int().nonnegative(),
+    activeAgentCount: z.int().nonnegative(),
   })
   .meta({ id: "Project" });
 export type Project = z.infer<typeof Project>;
@@ -224,6 +228,26 @@ export const TrashedProjectsResponse = z.array(TrashedProject).meta({
   id: "TrashedProjectsResponse",
 });
 export type TrashedProjectsResponse = z.infer<typeof TrashedProjectsResponse>;
+
+/** Counts of records permanently scrubbed by a manual Trash purge. */
+export const PurgeResult = z
+  .object({
+    purgedProjects: z.int().nonnegative(),
+    purgedIssues: z.int().nonnegative(),
+    purgedKnowledge: z.int().nonnegative(),
+  })
+  .meta({ id: "PurgeResult" });
+export type PurgeResult = z.infer<typeof PurgeResult>;
+
+export const TrashPurgeScope = z
+  .enum(["all", "issues", "knowledge"])
+  .meta({ id: "TrashPurgeScope" });
+export type TrashPurgeScope = z.infer<typeof TrashPurgeScope>;
+
+export const EmptyProjectTrashRequest = z
+  .object({ scope: TrashPurgeScope.optional() })
+  .meta({ id: "EmptyProjectTrashRequest" });
+export type EmptyProjectTrashRequest = z.infer<typeof EmptyProjectTrashRequest>;
 
 export const CreateProjectRequest = z
   .object({
@@ -553,8 +577,93 @@ export const CreateIssueCommentRequest = z
   .meta({ id: "CreateIssueCommentRequest" });
 export type CreateIssueCommentRequest = z.infer<typeof CreateIssueCommentRequest>;
 
+export const REVIEW_QUEUE_ACCEPT_MAX = 200;
+
+export const ReviewQueueItem = z
+  .object({
+    id: z.string(),
+    identifier: z.string(),
+    title: z.string(),
+    projectId: z.string(),
+    projectKey: z.string(),
+    projectName: z.string(),
+    priority: IssuePriority,
+    labels: z.array(ProjectLabel),
+    assignee: IssueAssignee,
+    needsInput: z.boolean(),
+    updatedAt: Timestamp,
+    actor: Actor.nullable(),
+  })
+  .meta({ id: "ReviewQueueItem" });
+export type ReviewQueueItem = z.infer<typeof ReviewQueueItem>;
+
+export const ReviewQueueResponse = z
+  .object({
+    waitingOnYou: z.array(ReviewQueueItem),
+    everyoneElse: z.array(ReviewQueueItem),
+    waitingOnYouCount: z.int().nonnegative(),
+    everyoneElseCount: z.int().nonnegative(),
+    totalCount: z.int().nonnegative(),
+  })
+  .meta({ id: "ReviewQueueResponse" });
+export type ReviewQueueResponse = z.infer<typeof ReviewQueueResponse>;
+
+export const AcceptReviewQueueRequest = z
+  .object({
+    issueIds: z
+      .array(z.string().trim().min(1).max(200))
+      .min(1, "Choose at least one issue.")
+      .max(REVIEW_QUEUE_ACCEPT_MAX),
+  })
+  .meta({ id: "AcceptReviewQueueRequest" });
+export type AcceptReviewQueueRequest = z.infer<typeof AcceptReviewQueueRequest>;
+
+export const AcceptReviewQueueResponse = z
+  .object({
+    acceptedIds: z.array(z.string()),
+    acceptedCount: z.int().nonnegative(),
+  })
+  .meta({ id: "AcceptReviewQueueResponse" });
+export type AcceptReviewQueueResponse = z.infer<typeof AcceptReviewQueueResponse>;
+
+export const SendBackIssueRequest = z
+  .object({
+    body: z
+      .string()
+      .trim()
+      .min(1, "Write a comment explaining what should change.")
+      .max(20_000),
+  })
+  .meta({ id: "SendBackIssueRequest" });
+export type SendBackIssueRequest = z.infer<typeof SendBackIssueRequest>;
 
 
+
+
+export const KnowledgeTag = z
+  .string()
+  .regex(
+    /^[a-z0-9][a-z0-9-]{0,47}$/,
+    "Use a lowercase slug tag: letters, digits or hyphens, starting with a letter or digit, up to 48 characters.",
+  )
+  .meta({ id: "KnowledgeTag" });
+export type KnowledgeTag = z.infer<typeof KnowledgeTag>;
+
+export const KnowledgeTags = z
+  .array(KnowledgeTag)
+  .max(10, "Attach at most 10 tags.")
+  .refine((tags) => new Set(tags).size === tags.length, {
+    message: "Tags must be distinct.",
+  })
+  .meta({ id: "KnowledgeTags" });
+export type KnowledgeTags = z.infer<typeof KnowledgeTags>;
+
+/** Requested tag filters; duplicates are harmless because containment AND dedupes. */
+export const KnowledgeTagFilter = z
+  .array(KnowledgeTag)
+  .max(10, "Filter by at most 10 tags.")
+  .meta({ id: "KnowledgeTagFilter" });
+export type KnowledgeTagFilter = z.infer<typeof KnowledgeTagFilter>;
 
 export const KnowledgeEntry = z
   .object({
@@ -562,6 +671,7 @@ export const KnowledgeEntry = z
     projectId: z.string(),
     title: z.string(),
     body: z.string(),
+    tags: KnowledgeTags,
     createdAt: Timestamp,
     updatedAt: Timestamp,
     createdBy: Actor,
@@ -579,10 +689,24 @@ export type KnowledgeEntriesResponse = z.infer<typeof KnowledgeEntriesResponse>;
 export const KnowledgeBody = z.string().max(100_000).meta({ id: "KnowledgeBody" });
 export type KnowledgeBody = z.infer<typeof KnowledgeBody>;
 
+export const ListKnowledgeQuery = z
+  .object({
+    q: z.string().max(500).optional(),
+    // Hono collapses a single repeated query value to a scalar, so accept both
+    // `?tag=one` and `?tag=one&tag=two` for the same validated tag array.
+    tag: z.preprocess(
+      (value) => (typeof value === "string" ? [value] : value),
+      KnowledgeTagFilter.optional(),
+    ),
+  })
+  .meta({ id: "ListKnowledgeQuery" });
+export type ListKnowledgeQuery = z.infer<typeof ListKnowledgeQuery>;
+
 export const CreateKnowledgeEntryRequest = z
   .object({
     title: z.string().trim().min(1, "Give the entry a title.").max(200),
     body: KnowledgeBody.optional(),
+    tags: KnowledgeTags.optional(),
   })
   .meta({ id: "CreateKnowledgeEntryRequest" });
 export type CreateKnowledgeEntryRequest = z.infer<typeof CreateKnowledgeEntryRequest>;
@@ -591,6 +715,7 @@ export const UpdateKnowledgeEntryRequest = z
   .object({
     title: z.string().trim().min(1, "Give the entry a title.").max(200).optional(),
     body: KnowledgeBody.optional(),
+    tags: KnowledgeTags.optional(),
   })
   .meta({ id: "UpdateKnowledgeEntryRequest" });
 export type UpdateKnowledgeEntryRequest = z.infer<typeof UpdateKnowledgeEntryRequest>;

@@ -1,4 +1,3 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import {
   AssigneeHumanId,
   CreateIssueRequest,
@@ -6,8 +5,11 @@ import {
   IssuePriority,
   IssueStatus,
   IssueSortOrder,
+  KnowledgeTagFilter,
+  KnowledgeTags,
   projectTools,
 } from "@orrery/contract";
+import type { ToolRegistrar } from "../../platform/feature.ts";
 import {
   assertDispatchToolAllowed,
   isAgentError,
@@ -36,6 +38,12 @@ const labelIds = (value: unknown): string[] | undefined =>
 
 const parentIssueId = (value: unknown): string | null | undefined =>
   value === undefined ? undefined : value === null ? null : str(value, "parentIssueId");
+
+const knowledgeTags = (value: unknown): string[] | undefined =>
+  value === undefined ? undefined : KnowledgeTags.parse(value);
+
+const knowledgeTagFilter = (value: unknown): string[] | undefined =>
+  value === undefined ? undefined : KnowledgeTagFilter.parse(value);
 
 export function createProjectsMcp(service: ProjectsService, authenticate: AgentAuthenticator) {
   const strategies: Record<string, Strategy> = {
@@ -152,9 +160,20 @@ export function createProjectsMcp(service: ProjectsService, authenticate: AgentA
     list_activity: async (actor, args) => ({
       activity: await service.listActivity(actor, str(args.projectId, "projectId")),
     }),
-    list_knowledge: async (actor, args) => ({
-      entries: await service.listKnowledge(actor, str(args.projectId, "projectId")),
-    }),
+    list_knowledge: async (actor, args) => {
+      const tags = [
+        ...new Set([
+          ...(knowledgeTagFilter(args.tag) ?? []),
+          ...(knowledgeTagFilter(args.tags) ?? []),
+        ]),
+      ];
+      return {
+        entries: await service.listKnowledge(actor, str(args.projectId, "projectId"), {
+          q: args.q === undefined ? undefined : str(args.q, "q"),
+          tags,
+        }),
+      };
+    },
     get_knowledge: async (actor, args) => ({
       entry: await service.getKnowledge(actor, str(args.entryId, "entryId")),
     }),
@@ -162,12 +181,14 @@ export function createProjectsMcp(service: ProjectsService, authenticate: AgentA
       entry: await service.createKnowledge(actor, str(args.projectId, "projectId"), {
         title: str(args.title, "title"),
         body: args.body === undefined ? undefined : str(args.body, "body"),
+        tags: knowledgeTags(args.tags),
       }),
     }),
     update_knowledge: async (actor, args) => ({
       entry: await service.updateKnowledge(actor, str(args.entryId, "entryId"), {
         title: args.title === undefined ? undefined : str(args.title, "title"),
         body: args.body === undefined ? undefined : str(args.body, "body"),
+        tags: knowledgeTags(args.tags),
       }),
     }),
   };
@@ -176,48 +197,40 @@ export function createProjectsMcp(service: ProjectsService, authenticate: AgentA
     if (!(tool.name in strategies)) throw new Error(`no strategy for MCP tool ${tool.name}`);
   }
 
-  return (server: McpServer, request: Request): void => {
+  return (tools: ToolRegistrar, request: Request): void => {
     for (const tool of projectTools) {
       const strategy = strategies[tool.name];
       if (strategy === undefined) continue;
-      server.registerTool(
-        tool.name,
-        {
-          description: tool.description,
-          inputSchema: tool.input,
-          outputSchema: tool.output,
-        },
-        async (rawArgs) => {
-          try {
-            const identity = await authenticate(request);
-            if (identity === null) throw new ProjectsError("not_signed_in");
-            const parsed = tool.input.parse(rawArgs);
-            assertDispatchToolAllowed(identity, tool.name, parsed);
-            const result = await strategy(
-              { kind: "agent", identity },
-              Object.fromEntries(Object.entries(parsed)),
-            );
+      tools.registerTool(tool, async (rawArgs) => {
+        try {
+          const identity = await authenticate(request);
+          if (identity === null) throw new ProjectsError("not_signed_in");
+          const parsed = tool.input.parse(rawArgs);
+          assertDispatchToolAllowed(identity, tool.name, parsed);
+          const result = await strategy(
+            { kind: "agent", identity },
+            Object.fromEntries(Object.entries(parsed)),
+          );
+          return {
+            content: [{ type: "text" as const, text: JSON.stringify(result) }],
+            structuredContent: result,
+          };
+        } catch (error) {
+          if (isAgentError(error) || error instanceof ProjectsError) {
             return {
-              content: [{ type: "text" as const, text: JSON.stringify(result) }],
-              structuredContent: result,
+              content: [
+                {
+                  type: "text" as const,
+                  text: JSON.stringify({ code: error.kind, message: error.message }),
+                },
+              ],
+              structuredContent: { code: error.kind, message: error.message },
+              isError: true,
             };
-          } catch (error) {
-            if (isAgentError(error) || error instanceof ProjectsError) {
-              return {
-                content: [
-                  {
-                    type: "text" as const,
-                    text: JSON.stringify({ code: error.kind, message: error.message }),
-                  },
-                ],
-                structuredContent: { code: error.kind, message: error.message },
-                isError: true,
-              };
-            }
-            throw error;
           }
-        },
-      );
+          throw error;
+        }
+      });
     }
   };
 }

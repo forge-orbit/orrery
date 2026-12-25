@@ -93,6 +93,7 @@ import {
 import type { DbTransaction, Sql } from "../../platform/db.ts";
 import { uniqueConstraintName } from "../../platform/errors.ts";
 import type { Logger } from "../../platform/log.ts";
+import { lockRows, sortedLockIds } from "../../platform/locks.ts";
 import { discardObject, isDeleted } from "../../platform/object-sweep.ts";
 import type { ObjectStore } from "../../platform/storage.ts";
 import { tokenHash } from "../../platform/tokens.ts";
@@ -123,6 +124,7 @@ import {
 import {
   computeAckedSeq,
   DISPATCH_UNCERTAIN_AFTER_SECONDS,
+  latestPlanSnapshot,
   MAX_STREAM_BATCHES_PER_WINDOW,
   mergeChunks,
   milestonesFor,
@@ -478,7 +480,7 @@ async function authenticateHostRunnerForDeps(
 ) {
   const host = await readHostByCredential(tx, credential);
   const query = tx.select().from(runners).where(eq(runners.id, runnerId)).limit(1);
-  const [runner] = lock ? await query.for("update") : await query;
+  const [runner] = lock ? await lockRows(tx, query, runners, { strength: "update" }) : await query;
   if (runner === undefined || runner.hostId !== host.host.id) {
     throw new RunnersError("runner_not_found");
   }
@@ -651,17 +653,21 @@ async function assertIssueDispatchable(
   issueId: string,
   ownerHumanId: string,
 ): Promise<void> {
-  let [issue] = await tx
-    .select({
-      status: issues.status,
-      needsInput: issues.needsInput,
-      assigneeHumanId: issues.assigneeHumanId,
-    })
-    .from(issues)
-    .innerJoin(projects, eq(issues.projectId, projects.id))
-    .where(and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)))
-    .limit(1)
-    .for("update", { of: issues });
+  let [issue] = await lockRows(
+    tx,
+    tx
+      .select({
+        status: issues.status,
+        needsInput: issues.needsInput,
+        assigneeHumanId: issues.assigneeHumanId,
+      })
+      .from(issues)
+      .innerJoin(projects, eq(issues.projectId, projects.id))
+      .where(and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)))
+      .limit(1),
+    issues,
+    { strength: "update" },
+  );
   if (issue === undefined) throw new RunnersError("issue_not_found");
   // Retire a lease that lapsed in database time before checking claimability,
   // mirroring the work-session service's lazy expiry.
@@ -846,12 +852,12 @@ async function rollUpSessionById(
 
     // Step 4: committing transaction in global lock order.
     const activated = await db.transaction(async (tx) => {
-      await tx
-        .select({ id: issues.id })
-        .from(issues)
-        .where(eq(issues.id, snapshot.issueId))
-        .limit(1)
-        .for("update");
+      await lockRows(
+        tx,
+        tx.select({ id: issues.id }).from(issues).where(eq(issues.id, snapshot.issueId)).limit(1),
+        issues,
+        { strength: "update" },
+      );
       const [dispatch] = await tx
         .select({ id: runnerDispatches.id, runnerId: runnerDispatches.runnerId })
         .from(runnerDispatches)
@@ -859,25 +865,37 @@ async function rollUpSessionById(
         .orderBy(desc(runnerDispatches.createdAt))
         .limit(1);
       if (dispatch !== undefined) {
-        await tx
-          .select({ id: runners.id })
-          .from(runners)
-          .where(eq(runners.id, dispatch.runnerId))
-          .limit(1)
-          .for("update");
-        await tx
-          .select({ id: runnerDispatches.id })
-          .from(runnerDispatches)
-          .where(eq(runnerDispatches.id, dispatch.id))
-          .limit(1)
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: runners.id })
+            .from(runners)
+            .where(eq(runners.id, dispatch.runnerId))
+            .limit(1),
+          runners,
+          { strength: "update" },
+        );
+        await lockRows(
+          tx,
+          tx
+            .select({ id: runnerDispatches.id })
+            .from(runnerDispatches)
+            .where(eq(runnerDispatches.id, dispatch.id))
+            .limit(1),
+          runnerDispatches,
+          { strength: "update" },
+        );
       }
-      const [fresh] = await tx
-        .select({ status: workSessions.status, streamObjectId: workSessions.streamObjectId })
-        .from(workSessions)
-        .where(eq(workSessions.id, sessionId))
-        .limit(1)
-        .for("update");
+      const [fresh] = await lockRows(
+        tx,
+        tx
+          .select({ status: workSessions.status, streamObjectId: workSessions.streamObjectId })
+          .from(workSessions)
+          .where(eq(workSessions.id, sessionId))
+          .limit(1),
+        workSessions,
+        { strength: "update" },
+      );
       const abort = (): false => {
         discard = { id: objectId, key };
         return false;
@@ -987,18 +1005,22 @@ function createStreamHelpers(deps: RunnersDeps) {
         .where(eq(runnerDispatches.id, dispatchId))
         .limit(1);
       if (peek === undefined) throw new RunnersError("dispatch_not_found");
-      await tx
-        .select({ id: issues.id })
-        .from(issues)
-        .where(eq(issues.id, peek.issueId))
-        .limit(1)
-        .for("update");
-      await tx
-        .select({ id: runnerDispatches.id })
-        .from(runnerDispatches)
-        .where(eq(runnerDispatches.id, dispatchId))
-        .limit(1)
-        .for("update");
+      await lockRows(
+        tx,
+        tx.select({ id: issues.id }).from(issues).where(eq(issues.id, peek.issueId)).limit(1),
+        issues,
+        { strength: "update" },
+      );
+      await lockRows(
+        tx,
+        tx
+          .select({ id: runnerDispatches.id })
+          .from(runnerDispatches)
+          .where(eq(runnerDispatches.id, dispatchId))
+          .limit(1),
+        runnerDispatches,
+        { strength: "update" },
+      );
       const dispatch = await readDispatch(tx, dispatchId);
       if (dispatch.runnerId !== runnerId) throw new RunnersError("dispatch_not_found");
       if (dispatch.dispatchAttemptId !== input.dispatchAttemptId) {
@@ -1011,12 +1033,16 @@ function createStreamHelpers(deps: RunnersDeps) {
         throw new RunnersError("dispatch_not_pending");
       }
       const sessionId = dispatch.workSessionId;
-      const [session] = await tx
-        .select({ id: workSessions.id, runId: workSessions.runId })
-        .from(workSessions)
-        .where(eq(workSessions.id, sessionId))
-        .limit(1)
-        .for("update");
+      const [session] = await lockRows(
+        tx,
+        tx
+          .select({ id: workSessions.id, runId: workSessions.runId })
+          .from(workSessions)
+          .where(eq(workSessions.id, sessionId))
+          .limit(1),
+        workSessions,
+        { strength: "update" },
+      );
       if (session === undefined) throw new RunnersError("dispatch_not_pending");
 
       if (input.toSeq - input.fromSeq + 1 > 1000) {
@@ -1073,6 +1099,31 @@ function createStreamHelpers(deps: RunnersDeps) {
       });
       if (chunkRows.length > 0) {
         await tx.insert(workSessionStreamChunks).values(chunkRows).onConflictDoNothing();
+      }
+
+      // A structured plan snapshot only advances while the session is live,
+      // only for a strictly newer stream seq, and never overwrites an explicit
+      // MCP progress plan; replays and late terminal chunks leave the stored
+      // plan and progress timestamp untouched.
+      const plan = latestPlanSnapshot(input.chunks);
+      if (plan !== undefined) {
+        await tx
+          .update(workSessions)
+          .set({
+            planSteps: plan.planSteps,
+            planStepsSeq: plan.seq,
+            planStepsSource: "stream",
+            progressUpdatedAt: sql`statement_timestamp()`,
+          })
+          .where(
+            and(
+              eq(workSessions.id, sessionId),
+              eq(workSessions.status, WorkSessionStatus.enum.active),
+              gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+              lt(workSessions.planStepsSeq, plan.seq),
+              sql`${workSessions.planStepsSource} is distinct from 'mcp'`,
+            ),
+          );
       }
 
       // Curated milestones are coalesced by summary within a DB-time window:
@@ -1258,29 +1309,35 @@ function createStreamHelpers(deps: RunnersDeps) {
       );
       // runner is locked by authenticateHostRunner; dispatches then work
       // sessions follow the global lock order.
-      const rows = await tx
-        .select(dispatchFields)
-        .from(runnerDispatches)
-        .innerJoin(runners, eq(runnerDispatches.runnerId, runners.id))
-        .innerJoin(runnerHosts, eq(runners.hostId, runnerHosts.id))
-        .where(
-          and(
-            eq(runnerDispatches.runnerId, runnerId),
-            inArray(runnerDispatches.state, ["active", "uncertain"]),
+      const rows = await lockRows(
+        tx,
+        tx
+          .select(dispatchFields)
+          .from(runnerDispatches)
+          .innerJoin(runners, eq(runnerDispatches.runnerId, runners.id))
+          .innerJoin(runnerHosts, eq(runners.hostId, runnerHosts.id))
+          .where(
+            and(
+              eq(runnerDispatches.runnerId, runnerId),
+              inArray(runnerDispatches.state, ["active", "uncertain"]),
+            ),
           ),
-        )
-        .orderBy(asc(runnerDispatches.id))
-        .for("update", { of: runnerDispatches });
+        runnerDispatches,
+        { strength: "update" },
+      );
       const sessionIds = [
         ...new Set(rows.map((row) => row.workSessionId).filter((id) => id !== null)),
       ].toSorted();
       if (sessionIds.length > 0) {
-        await tx
-          .select({ id: workSessions.id })
-          .from(workSessions)
-          .where(inArray(workSessions.id, sessionIds))
-          .orderBy(asc(workSessions.id))
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: workSessions.id })
+            .from(workSessions)
+            .where(inArray(workSessions.id, sortedLockIds(sessionIds))),
+          workSessions,
+          { strength: "update" },
+        );
       }
       const resolutions: ReconnectResponse["resolutions"] = [];
       for (const row of rows) {
@@ -1420,37 +1477,43 @@ function createStreamHelpers(deps: RunnersDeps) {
       if (candidates.length === 0) return 0;
 
       // One FOR UPDATE pass per table in global lock order, never inside a loop.
-      const issueIds = [...new Set(candidates.map((c) => c.issueId))].toSorted();
-      await tx
-        .select({ id: issues.id })
-        .from(issues)
-        .where(inArray(issues.id, issueIds))
-        .orderBy(asc(issues.id))
-        .for("update");
-      const runnerIds = [...new Set(candidates.map((c) => c.runnerId))].toSorted();
-      await tx
-        .select({ id: runners.id })
-        .from(runners)
-        .where(inArray(runners.id, runnerIds))
-        .orderBy(asc(runners.id))
-        .for("update");
-      const dispatchIds = candidates.map((c) => c.dispatchId).toSorted();
-      await tx
-        .select({ id: runnerDispatches.id })
-        .from(runnerDispatches)
-        .where(inArray(runnerDispatches.id, dispatchIds))
-        .orderBy(asc(runnerDispatches.id))
-        .for("update");
-      const sessionIds = [
-        ...new Set(candidates.map((c) => c.workSessionId).filter((id) => id !== null)),
-      ].toSorted();
+      const issueIds = sortedLockIds(candidates.map((c) => c.issueId));
+      await lockRows(
+        tx,
+        tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
+        issues,
+        { strength: "update" },
+      );
+      const runnerIds = sortedLockIds(candidates.map((c) => c.runnerId));
+      await lockRows(
+        tx,
+        tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, runnerIds)),
+        runners,
+        { strength: "update" },
+      );
+      const dispatchIds = sortedLockIds(candidates.map((c) => c.dispatchId));
+      await lockRows(
+        tx,
+        tx
+          .select({ id: runnerDispatches.id })
+          .from(runnerDispatches)
+          .where(inArray(runnerDispatches.id, dispatchIds)),
+        runnerDispatches,
+        { strength: "update" },
+      );
+      const sessionIds = sortedLockIds(
+        candidates.flatMap((c) => (c.workSessionId === null ? [] : [c.workSessionId])),
+      );
       if (sessionIds.length > 0) {
-        await tx
-          .select({ id: workSessions.id })
-          .from(workSessions)
-          .where(inArray(workSessions.id, sessionIds))
-          .orderBy(asc(workSessions.id))
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: workSessions.id })
+            .from(workSessions)
+            .where(inArray(workSessions.id, sessionIds)),
+          workSessions,
+          { strength: "update" },
+        );
       }
 
       let marked = 0;
@@ -1542,24 +1605,28 @@ function createStreamHelpers(deps: RunnersDeps) {
         .limit(1);
       if (peek === undefined) throw new RunnersError("dispatch_not_found");
       // Global lock order: issues -> runners -> runner_dispatches -> work_sessions.
-      await tx
-        .select({ id: issues.id })
-        .from(issues)
-        .where(eq(issues.id, peek.issueId))
-        .limit(1)
-        .for("update");
-      await tx
-        .select({ id: runners.id })
-        .from(runners)
-        .where(eq(runners.id, peek.runnerId))
-        .limit(1)
-        .for("update");
-      await tx
-        .select({ id: runnerDispatches.id })
-        .from(runnerDispatches)
-        .where(eq(runnerDispatches.id, dispatchId))
-        .limit(1)
-        .for("update");
+      await lockRows(
+        tx,
+        tx.select({ id: issues.id }).from(issues).where(eq(issues.id, peek.issueId)).limit(1),
+        issues,
+        { strength: "update" },
+      );
+      await lockRows(
+        tx,
+        tx.select({ id: runners.id }).from(runners).where(eq(runners.id, peek.runnerId)).limit(1),
+        runners,
+        { strength: "update" },
+      );
+      await lockRows(
+        tx,
+        tx
+          .select({ id: runnerDispatches.id })
+          .from(runnerDispatches)
+          .where(eq(runnerDispatches.id, dispatchId))
+          .limit(1),
+        runnerDispatches,
+        { strength: "update" },
+      );
       const dispatch = await readDispatch(tx, dispatchId);
       // Re-check visibility inside the committing transaction, before state.
       if (
@@ -1593,12 +1660,16 @@ function createStreamHelpers(deps: RunnersDeps) {
 
       if (dispatch.workSessionId !== null) {
         sessionToRollUp = dispatch.workSessionId;
-        await tx
-          .select({ id: workSessions.id })
-          .from(workSessions)
-          .where(eq(workSessions.id, dispatch.workSessionId))
-          .limit(1)
-          .for("update");
+        await lockRows(
+          tx,
+          tx
+            .select({ id: workSessions.id })
+            .from(workSessions)
+            .where(eq(workSessions.id, dispatch.workSessionId))
+            .limit(1),
+          workSessions,
+          { strength: "update" },
+        );
         const expiredThisSession = await tx
           .update(workSessions)
           .set({
@@ -2168,14 +2239,18 @@ export function createRunnersService(deps: RunnersDeps) {
           .insert(runnerDeviceCodeAttempts)
           .values({ humanId: human.humanId, failedCount: 0 })
           .onConflictDoNothing();
-        const [attempt] = await tx
-          .select({
-            failedCount: runnerDeviceCodeAttempts.failedCount,
-            expired: attemptWindowExpired,
-          })
-          .from(runnerDeviceCodeAttempts)
-          .where(eq(runnerDeviceCodeAttempts.humanId, human.humanId))
-          .for("update");
+        const [attempt] = await lockRows(
+          tx,
+          tx
+            .select({
+              failedCount: runnerDeviceCodeAttempts.failedCount,
+              expired: attemptWindowExpired,
+            })
+            .from(runnerDeviceCodeAttempts)
+            .where(eq(runnerDeviceCodeAttempts.humanId, human.humanId)),
+          runnerDeviceCodeAttempts,
+          { strength: "update", orderById: false },
+        );
         let failedCount = attempt?.failedCount ?? 0;
         if (attempt?.expired === true && failedCount > 0) {
           await tx
@@ -2188,18 +2263,22 @@ export function createRunnersService(deps: RunnersDeps) {
           return { error: "device_code_rate_limited" as const };
         }
 
-        const [row] = await tx
-          .select({ code: runnerDeviceCodes, notExpired: deviceCodeNotExpired })
-          .from(runnerDeviceCodes)
-          .where(
-            and(
-              eq(runnerDeviceCodes.userCode, userCode),
-              isNull(runnerDeviceCodes.usedAt),
-              isNull(runnerDeviceCodes.approvedAt),
-              sql`${runnerDeviceCodes.failedAttempts} < ${MAX_FAILED_VERIFIER_ATTEMPTS}`,
+        const [row] = await lockRows(
+          tx,
+          tx
+            .select({ code: runnerDeviceCodes, notExpired: deviceCodeNotExpired })
+            .from(runnerDeviceCodes)
+            .where(
+              and(
+                eq(runnerDeviceCodes.userCode, userCode),
+                isNull(runnerDeviceCodes.usedAt),
+                isNull(runnerDeviceCodes.approvedAt),
+                sql`${runnerDeviceCodes.failedAttempts} < ${MAX_FAILED_VERIFIER_ATTEMPTS}`,
+              ),
             ),
-          )
-          .for("update");
+          runnerDeviceCodes,
+          { strength: "update" },
+        );
         if (row === undefined) {
           await tx
             .update(runnerDeviceCodeAttempts)
@@ -2234,11 +2313,15 @@ export function createRunnersService(deps: RunnersDeps) {
     async exchangeDeviceCode(input: ExchangeDeviceCodeRequest): Promise<HostCredentialResponse> {
       // As above, verifier failures must commit their capped increment.
       const result = await db.transaction(async (tx) => {
-        const [row] = await tx
-          .select({ code: runnerDeviceCodes, notExpired: deviceCodeNotExpired })
-          .from(runnerDeviceCodes)
-          .where(eq(runnerDeviceCodes.deviceCodeHash, tokenHash(input.deviceCode)))
-          .for("update");
+        const [row] = await lockRows(
+          tx,
+          tx
+            .select({ code: runnerDeviceCodes, notExpired: deviceCodeNotExpired })
+            .from(runnerDeviceCodes)
+            .where(eq(runnerDeviceCodes.deviceCodeHash, tokenHash(input.deviceCode))),
+          runnerDeviceCodes,
+          { strength: "update" },
+        );
         if (row === undefined) return { error: "device_code_invalid" as const };
         const state = effectiveDeviceCodeState({
           approved: row.code.approvedAt !== null && row.code.humanId !== null,
@@ -2331,21 +2414,29 @@ export function createRunnersService(deps: RunnersDeps) {
 
           let agentId: string;
           if (input.agentId === undefined) {
-            const [defaultAgent] = await tx
-              .select({ id: agents.id })
-              .from(agents)
-              .where(and(eq(agents.humanId, host.humanId), isNull(agents.deletedAt)))
-              .orderBy(agents.createdAt, agents.id)
-              .limit(1)
-              .for("key share");
+            const [defaultAgent] = await lockRows(
+              tx,
+              tx
+                .select({ id: agents.id })
+                .from(agents)
+                .where(and(eq(agents.humanId, host.humanId), isNull(agents.deletedAt)))
+                .orderBy(agents.createdAt, agents.id)
+                .limit(1),
+              agents,
+              { strength: "key share", orderById: false },
+            );
             if (defaultAgent === undefined) throw new RunnersError("no_default_agent");
             agentId = defaultAgent.id;
           } else {
-            const [ownedAgent] = await tx
-              .select({ id: agents.id, deletedAt: agents.deletedAt })
-              .from(agents)
-              .where(and(eq(agents.id, input.agentId), eq(agents.humanId, host.humanId)))
-              .for("key share");
+            const [ownedAgent] = await lockRows(
+              tx,
+              tx
+                .select({ id: agents.id, deletedAt: agents.deletedAt })
+                .from(agents)
+                .where(and(eq(agents.id, input.agentId), eq(agents.humanId, host.humanId))),
+              agents,
+              { strength: "key share" },
+            );
             if (ownedAgent === undefined || ownedAgent.deletedAt !== null) {
               throw new RunnersError("agent_not_found");
             }
@@ -2361,19 +2452,23 @@ export function createRunnersService(deps: RunnersDeps) {
             : input.repoFingerprint;
           const [existing] = input.ephemeral
             ? []
-            : await tx
-                .select({ id: runners.id, harnessCatalog: runners.harnessCatalog })
-                .from(runners)
-                .for("update")
-                .where(
-                  and(
-                    eq(runners.hostId, host.host.id),
-                    eq(runners.workspaceId, input.workspaceId),
-                    eq(runners.projectId, input.projectId),
-                    eq(runners.repoFingerprint, fingerprint),
-                    isNull(runners.revokedAt),
+            : await lockRows(
+                tx,
+                tx
+                  .select({ id: runners.id, harnessCatalog: runners.harnessCatalog })
+                  .from(runners)
+                  .where(
+                    and(
+                      eq(runners.hostId, host.host.id),
+                      eq(runners.workspaceId, input.workspaceId),
+                      eq(runners.projectId, input.projectId),
+                      eq(runners.repoFingerprint, fingerprint),
+                      isNull(runners.revokedAt),
+                    ),
                   ),
-                );
+                runners,
+                { strength: "update" },
+              );
           if (existing !== undefined) {
             await tx
               .update(runners)
@@ -2460,11 +2555,12 @@ export function createRunnersService(deps: RunnersDeps) {
     async heartbeat(credential: string | undefined, runnerId: string, input: HeartbeatRequest) {
       return db.transaction(async (tx) => {
         const host = await readHostByCredential(tx, credential);
-        const [runner] = await tx
-          .select()
-          .from(runners)
-          .where(eq(runners.id, runnerId))
-          .for("update");
+        const [runner] = await lockRows(
+          tx,
+          tx.select().from(runners).where(eq(runners.id, runnerId)),
+          runners,
+          { strength: "update" },
+        );
         if (runner === undefined || runner.hostId !== host.host.id)
           throw new RunnersError("runner_not_found");
         if (runner.revokedAt !== null) throw new RunnersError("runner_revoked");
@@ -2754,12 +2850,16 @@ export function createRunnersService(deps: RunnersDeps) {
         // prompt is stored trimmed so Live Studio never shows padding.
         const requestedPrompt = input.prompt ?? "";
         const prompt = requestedPrompt.trim() === "" ? undefined : requestedPrompt.trim();
-        const [agent] = await tx
-          .select({ id: agents.id, name: agents.name, deletedAt: agents.deletedAt })
-          .from(agents)
-          .where(and(eq(agents.id, agentId), eq(agents.humanId, joined.hostHumanId)))
-          .limit(1)
-          .for("key share");
+        const [agent] = await lockRows(
+          tx,
+          tx
+            .select({ id: agents.id, name: agents.name, deletedAt: agents.deletedAt })
+            .from(agents)
+            .where(and(eq(agents.id, agentId), eq(agents.humanId, joined.hostHumanId)))
+            .limit(1),
+          agents,
+          { strength: "key share" },
+        );
         if (agent === undefined || agent.deletedAt !== null) {
           throw new RunnersError("agent_not_found");
         }
@@ -2772,35 +2872,47 @@ export function createRunnersService(deps: RunnersDeps) {
         // Lock the project row first, then the issue row (global lock order:
         // projects -> issues) before checking uncertain dispatches so
         // markDisconnected and project Trash cannot race this check.
-        const [activeProject] = await tx
-          .select({ id: projects.id })
-          .from(projects)
-          .where(
-            and(
-              eq(projects.id, issue.projectId),
-              eq(projects.workspaceId, issue.workspaceId),
-              isNull(projects.deletedAt),
-            ),
-          )
-          .for("no key update")
-          .limit(1);
+        const [activeProject] = await lockRows(
+          tx,
+          tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.id, issue.projectId),
+                eq(projects.workspaceId, issue.workspaceId),
+                isNull(projects.deletedAt),
+              ),
+            )
+            .limit(1),
+          projects,
+          { strength: "no key update" },
+        );
         if (activeProject === undefined) throw new RunnersError("issue_not_found");
-        const [lockedIssue] = await tx
-          .select({ id: issues.id })
-          .from(issues)
-          .where(and(eq(issues.id, issueId), isNull(issues.deletedAt)))
-          .limit(1)
-          .for("update");
+        const [lockedIssue] = await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(and(eq(issues.id, issueId), isNull(issues.deletedAt)))
+            .limit(1),
+          issues,
+          { strength: "update" },
+        );
         if (lockedIssue === undefined) throw new RunnersError("issue_not_found");
         // Lock the runner in global projects -> issues -> runners order and
         // re-check revocation under lock so a concurrent offboard/revoke cannot
         // leave an orphaned pending dispatch on a revoked runner.
-        const [lockedRunner] = await tx
-          .select({ id: runners.id })
-          .from(runners)
-          .where(and(eq(runners.id, runnerId), isNull(runners.revokedAt)))
-          .limit(1)
-          .for("update");
+        const [lockedRunner] = await lockRows(
+          tx,
+          tx
+            .select({ id: runners.id })
+            .from(runners)
+            .where(and(eq(runners.id, runnerId), isNull(runners.revokedAt)))
+            .limit(1),
+          runners,
+          { strength: "update" },
+        );
         if (lockedRunner === undefined) throw new RunnersError("runner_unavailable");
         // A disconnected write may have happened but not been acknowledged.
         // Never start a second attempt on this issue until a human resolves it.
@@ -2947,31 +3059,33 @@ export function createRunnersService(deps: RunnersDeps) {
 
         // Lock the project first, then every candidate issue in ONE ascending
         // pass (global lock order: projects -> issues -> runners).
-        const [activeProject] = await tx
-          .select({ id: projects.id })
-          .from(projects)
-          .where(
-            and(
-              eq(projects.id, scanned.runner.projectId),
-              eq(projects.workspaceId, scanned.runner.workspaceId),
-              isNull(projects.deletedAt),
-            ),
-          )
-          .for("no key update")
-          .limit(1);
+        const [activeProject] = await lockRows(
+          tx,
+          tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.id, scanned.runner.projectId),
+                eq(projects.workspaceId, scanned.runner.workspaceId),
+                isNull(projects.deletedAt),
+              ),
+            )
+            .limit(1),
+          projects,
+          { strength: "no key update" },
+        );
         if (activeProject === undefined) return { dispatch: null };
 
-        const locked = await tx
-          .select({ id: issues.id })
-          .from(issues)
-          .where(
-            inArray(
-              issues.id,
-              candidates.map((row) => row.id),
-            ),
-          )
-          .orderBy(asc(issues.id))
-          .for("update");
+        const locked = await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(inArray(issues.id, sortedLockIds(candidates.map((row) => row.id)))),
+          issues,
+          { strength: "update" },
+        );
         const held = new Set(locked.map((row) => row.id));
 
         // Only now lock the runner and re-verify revocation, membership,
@@ -3067,30 +3181,40 @@ export function createRunnersService(deps: RunnersDeps) {
           false,
           "contribute",
         );
-        const [project] = await tx
-          .select({ workspaceId: projects.workspaceId })
-          .from(projects)
-          .where(
-            and(
-              eq(projects.id, scanned.runner.projectId),
-              eq(projects.workspaceId, scanned.runner.workspaceId),
-              isNull(projects.deletedAt),
-            ),
-          )
-          .for("no key update")
-          .limit(1);
+        const [project] = await lockRows(
+          tx,
+          tx
+            .select({ workspaceId: projects.workspaceId })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.id, scanned.runner.projectId),
+                eq(projects.workspaceId, scanned.runner.workspaceId),
+                isNull(projects.deletedAt),
+              ),
+            )
+            .limit(1),
+          projects,
+          { strength: "no key update" },
+        );
         if (project === undefined) throw new RunnersError("issue_not_found");
-        const [issue] = await tx
-          .select({
-            projectId: issues.projectId,
-            workspaceId: projects.workspaceId,
-            deletedAt: issues.deletedAt,
-          })
-          .from(issues)
-          .innerJoin(projects, eq(issues.projectId, projects.id))
-          .where(and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)))
-          .limit(1)
-          .for("update", { of: issues });
+        const [issue] = await lockRows(
+          tx,
+          tx
+            .select({
+              projectId: issues.projectId,
+              workspaceId: projects.workspaceId,
+              deletedAt: issues.deletedAt,
+            })
+            .from(issues)
+            .innerJoin(projects, eq(issues.projectId, projects.id))
+            .where(
+              and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)),
+            )
+            .limit(1),
+          issues,
+          { strength: "update" },
+        );
         const { host, runner } = await authenticateHostRunnerForDeps(
           deps,
           tx,
@@ -3214,12 +3338,12 @@ export function createRunnersService(deps: RunnersDeps) {
         const host = await readHostByCredential(tx, credential);
         // Lock the runner first, then settle its dispatches (global order:
         // runners -> runner_dispatches); this path holds no issue lock.
-        const [runner] = await tx
-          .select()
-          .from(runners)
-          .where(eq(runners.id, runnerId))
-          .limit(1)
-          .for("update");
+        const [runner] = await lockRows(
+          tx,
+          tx.select().from(runners).where(eq(runners.id, runnerId)).limit(1),
+          runners,
+          { strength: "update" },
+        );
         if (runner === undefined || runner.hostId !== host.host.id) {
           throw new RunnersError("runner_not_found");
         }
@@ -3408,17 +3532,39 @@ export function createRunnersService(deps: RunnersDeps) {
             throw new RunnersError("runner_revoked");
           }
 
-          // Global lock order: humans/workspace_memberships (FOR KEY SHARE) ->
-          // projects -> issues -> runners -> runner_dispatches.
+          // Read the dispatch's issue/agent without locking, then take the
+          // global lock order: humans/agents/workspace_memberships (FOR KEY
+          // SHARE) -> projects -> issues -> runners -> runner_dispatches.
           // Locking membership before projects/issues/dispatches prevents an AB-BA
           // deadlock with workspace member removal (which deletes membership first,
           // then locks runner_dispatches to cancel dispatches).
-          const [activeOwner] = await tx
-            .select({ id: humans.id })
-            .from(humans)
-            .where(and(eq(humans.id, host.humanId), isNull(humans.deactivatedAt)))
-            .for("key share");
+          const [peek] = await tx
+            .select({
+              issueId: runnerDispatches.issueId,
+              agentId: runnerDispatches.agentId,
+            })
+            .from(runnerDispatches)
+            .where(
+              and(eq(runnerDispatches.id, dispatchId), eq(runnerDispatches.runnerId, runnerId)),
+            )
+            .limit(1);
+          if (peek === undefined) throw new RunnersError("dispatch_not_found");
+          const [activeOwner] = await lockRows(
+            tx,
+            tx
+              .select({ id: humans.id })
+              .from(humans)
+              .where(and(eq(humans.id, host.humanId), isNull(humans.deactivatedAt))),
+            humans,
+            { strength: "key share" },
+          );
           if (activeOwner === undefined) throw new RunnersError("runner_revoked");
+          await lockRows(
+            tx,
+            tx.select({ id: agents.id }).from(agents).where(eq(agents.id, peek.agentId)),
+            agents,
+            { strength: "key share" },
+          );
           const [ws] = await tx
             .select({ personalOwnerHumanId: workspaces.personalOwnerHumanId })
             .from(workspaces)
@@ -3426,69 +3572,74 @@ export function createRunnersService(deps: RunnersDeps) {
             .limit(1);
           if (ws === undefined) throw new RunnersError("runner_revoked");
           if (ws.personalOwnerHumanId !== host.humanId) {
-            const [membership] = await tx
-              .select({ id: workspaceMemberships.id })
-              .from(workspaceMemberships)
-              .where(
-                and(
-                  eq(workspaceMemberships.workspaceId, joined.runner.workspaceId),
-                  eq(workspaceMemberships.humanId, host.humanId),
-                  isNull(workspaceMemberships.suspendedAt),
+            const [membership] = await lockRows(
+              tx,
+              tx
+                .select({ id: workspaceMemberships.id })
+                .from(workspaceMemberships)
+                .where(
+                  and(
+                    eq(workspaceMemberships.workspaceId, joined.runner.workspaceId),
+                    eq(workspaceMemberships.humanId, host.humanId),
+                    isNull(workspaceMemberships.suspendedAt),
+                  ),
                 ),
-              )
-              .for("key share");
+              workspaceMemberships,
+              { strength: "key share" },
+            );
             if (membership === undefined) throw new RunnersError("runner_revoked");
           }
 
-          // Read the dispatch's issue without locking, then lock the project and
-          // issue rows before the dispatch row so this path cannot AB-BA against
-          // deleteProject/requestStop/inbox/seq.
-          const [peek] = await tx
-            .select({ issueId: runnerDispatches.issueId })
-            .from(runnerDispatches)
-            .where(
-              and(eq(runnerDispatches.id, dispatchId), eq(runnerDispatches.runnerId, runnerId)),
-            )
-            .limit(1);
-          if (peek === undefined) throw new RunnersError("dispatch_not_found");
-          const [activeProject] = await tx
-            .select({ id: projects.id })
-            .from(projects)
-            .where(
-              and(
-                eq(projects.id, joined.runner.projectId),
-                eq(projects.workspaceId, joined.runner.workspaceId),
-                isNull(projects.deletedAt),
-              ),
-            )
-            .for("no key update")
-            .limit(1);
+          const [activeProject] = await lockRows(
+            tx,
+            tx
+              .select({ id: projects.id })
+              .from(projects)
+              .where(
+                and(
+                  eq(projects.id, joined.runner.projectId),
+                  eq(projects.workspaceId, joined.runner.workspaceId),
+                  isNull(projects.deletedAt),
+                ),
+              )
+              .limit(1),
+            projects,
+            { strength: "no key update" },
+          );
           if (activeProject === undefined) throw new RunnersError("runner_revoked");
-          await tx
-            .select({ id: issues.id })
-            .from(issues)
-            .where(eq(issues.id, peek.issueId))
-            .limit(1)
-            .for("update");
+          await lockRows(
+            tx,
+            tx.select({ id: issues.id }).from(issues).where(eq(issues.id, peek.issueId)).limit(1),
+            issues,
+            { strength: "update" },
+          );
           // Lock the runner in global projects -> issues -> runners ->
           // runner_dispatches order and re-check revocation so a concurrent
           // host revocation or offline teardown cannot race token minting or
           // AB-BA deadlock on runner_dispatches -> runners.
-          const [lockedRunner] = await tx
-            .select({ id: runners.id })
-            .from(runners)
-            .where(and(eq(runners.id, runnerId), isNull(runners.revokedAt)))
-            .limit(1)
-            .for("update");
+          const [lockedRunner] = await lockRows(
+            tx,
+            tx
+              .select({ id: runners.id })
+              .from(runners)
+              .where(and(eq(runners.id, runnerId), isNull(runners.revokedAt)))
+              .limit(1),
+            runners,
+            { strength: "update" },
+          );
           if (lockedRunner === undefined) throw new RunnersError("runner_revoked");
-          const [dispatch] = await tx
-            .select()
-            .from(runnerDispatches)
-            .where(
-              and(eq(runnerDispatches.id, dispatchId), eq(runnerDispatches.runnerId, runnerId)),
-            )
-            .limit(1)
-            .for("update");
+          const [dispatch] = await lockRows(
+            tx,
+            tx
+              .select()
+              .from(runnerDispatches)
+              .where(
+                and(eq(runnerDispatches.id, dispatchId), eq(runnerDispatches.runnerId, runnerId)),
+              )
+              .limit(1),
+            runnerDispatches,
+            { strength: "update" },
+          );
           if (dispatch === undefined) throw new RunnersError("dispatch_not_found");
           if (!canAcceptDispatch(dispatch.state)) {
             // A redelivered dispatch command (the ack had not committed) must be
@@ -3589,19 +3740,23 @@ export function createRunnersService(deps: RunnersDeps) {
             .returning();
           let runRow = insertedRun;
           if (runRow === undefined) {
-            const [existing] = await tx
-              .select()
-              .from(runs)
-              .where(
-                and(
-                  eq(runs.agentId, agent.id),
-                  eq(runs.workspaceId, joined.runner.workspaceId),
-                  eq(runs.harness, harness),
-                  eq(runs.nativeSessionId, dispatch.dispatchAttemptId),
-                ),
-              )
-              .limit(1)
-              .for("update");
+            const [existing] = await lockRows(
+              tx,
+              tx
+                .select()
+                .from(runs)
+                .where(
+                  and(
+                    eq(runs.agentId, agent.id),
+                    eq(runs.workspaceId, joined.runner.workspaceId),
+                    eq(runs.harness, harness),
+                    eq(runs.nativeSessionId, dispatch.dispatchAttemptId),
+                  ),
+                )
+                .limit(1),
+              runs,
+              { strength: "update" },
+            );
             if (existing === undefined) throw new RunnersError("dispatch_not_found");
             runRow = existing;
           }

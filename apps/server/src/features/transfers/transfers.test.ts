@@ -14,6 +14,7 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createTrace } from "vitest-spock";
 import {
   agentApiKeyProjects,
   browserSessions,
@@ -41,6 +42,7 @@ import { tokenHash } from "../../platform/tokens.ts";
 import { createAccountsFeature } from "../accounts/index.ts";
 import { createAgentsFeature, type AgentAuthenticator } from "../agents/index.ts";
 import { createHistoryFeature } from "../history/index.ts";
+import { createInboxService, type InboxService } from "../inbox/index.ts";
 import { createProjectsFeature, type WorkSessionGate } from "../projects/index.ts";
 import { createSessionsFeature, type SessionsService } from "../work-sessions/index.ts";
 import { createWorkspacesFeature } from "../workspaces/index.ts";
@@ -56,6 +58,7 @@ let pg: StartedPostgreSqlContainer;
 let database: Database;
 let app: Hono;
 let sessionsService: SessionsService;
+let inboxService: InboxService;
 
 const postJson = (path: string, body: unknown, cookie?: string, bearer?: string) =>
   app.request(path, {
@@ -389,6 +392,16 @@ beforeAll(async () => {
   gate = (tx, agentId, workspaceId, issueId) =>
     sessionsFeature.agentHoldsSession(tx, agentId, workspaceId, issueId);
   sessionsService = sessionsFeature.service;
+  inboxService = createInboxService({
+    db: database.db,
+    projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+      projectsFeature.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
+    projectAccessAtLeast: (actual, required) =>
+      ["read", "contribute", "manage"].indexOf(actual) >=
+      ["read", "contribute", "manage"].indexOf(required),
+    deliver: async () => {},
+    log: silentLogger,
+  });
   const workspacesFeature = createWorkspacesFeature({
     db: database.db,
     publicUrl: PUBLIC_URL,
@@ -513,6 +526,181 @@ async function sharedSource(name: string) {
   const created = await createSharedWorkspace(cookie, name, ADMIN_EMAIL);
   const project = await createPersonalProject(cookie, created.workspaceId, `${name} project`);
   return { cookie, humanId: admin.id, workspaceId: created.workspaceId, project };
+}
+
+type TransferDest = "shared1" | "shared2";
+type TransferWorkspaceValue = "Personal" | { Shared: TransferDest };
+
+async function observeTransfer(input: {
+  sourceHumanId: string;
+  authorityHumanId: string;
+  sourceWorkspaceId: string;
+  projectId: string;
+  issueId: string;
+  destinations: Record<TransferDest, string>;
+}) {
+  const [clock] = await database.sql<{ now: string | Date }[]>`
+    select statement_timestamp() as now
+  `;
+  const now = clock === undefined ? Date.now() : new Date(clock.now).getTime();
+  const labelOf = (workspaceId: string): TransferWorkspaceValue => {
+    if (workspaceId === input.sourceWorkspaceId) return "Personal";
+    for (const dest of ["shared1", "shared2"] as const) {
+      if (input.destinations[dest] === workspaceId) return { Shared: dest };
+    }
+    throw new Error(`unknown workspace in transfer trace: ${workspaceId}`);
+  };
+  const [project] = await database.db
+    .select()
+    .from(projects)
+    .where(eq(projects.id, input.projectId));
+  if (project === undefined) throw new Error("the transfer project was not found");
+  const authRows = await database.db
+    .select()
+    .from(projectTransferAuthorizations)
+    .where(eq(projectTransferAuthorizations.projectId, input.projectId));
+  const latestAuth = (destId: string) =>
+    authRows
+      .filter((row) => row.destinationWorkspaceId === destId)
+      .toSorted((left, right) => right.createdAt.getTime() - left.createdAt.getTime())[0];
+  const authStatus = (destId: string) => {
+    const row = latestAuth(destId);
+    if (row === undefined) return "NoAuth";
+    const statuses: Record<string, string> = {
+      pending: "PendingAuth",
+      accepted: "AcceptedAuth",
+      revoked: "RevokedAuth",
+      expired: "ExpiredAuth",
+    };
+    return statuses[row.status] ?? "NoAuth";
+  };
+  const authExpired = (destId: string) => {
+    const row = latestAuth(destId);
+    return row !== undefined && row.status === "pending" && row.expiresAt.getTime() <= now;
+  };
+  const memberships = await database.db
+    .select()
+    .from(workspaceMemberships)
+    .where(eq(workspaceMemberships.humanId, input.authorityHumanId));
+  const destAuthority = (destId: string) => {
+    const membership = memberships.find((row) => row.workspaceId === destId);
+    return (
+      membership !== undefined &&
+      membership.suspendedAt === null &&
+      (membership.isOwner || membership.canCreateProjects)
+    );
+  };
+  const [sourceWorkspace] = await database.db
+    .select()
+    .from(workspaces)
+    .where(eq(workspaces.id, input.sourceWorkspaceId));
+  const [sourceHuman] = await database.db
+    .select({ deactivatedAt: humans.deactivatedAt })
+    .from(humans)
+    .where(eq(humans.id, input.sourceHumanId));
+  const sourceAuthority =
+    sourceWorkspace?.personalOwnerHumanId === input.sourceHumanId &&
+    sourceHuman?.deactivatedAt === null;
+
+  const sessionRows = await database.db
+    .select()
+    .from(workSessions)
+    .where(eq(workSessions.issueId, input.issueId));
+  const session = sessionRows.toSorted(
+    (left, right) => right.createdAt.getTime() - left.createdAt.getTime(),
+  )[0];
+  const sessionStatus =
+    session === undefined
+      ? "NoSession"
+      : session.status === "active"
+        ? "ActiveSession"
+        : session.status === "expired"
+          ? "ExpiredSession"
+          : "NoSession";
+  const questionRows = await database.db
+    .select()
+    .from(questions)
+    .where(eq(questions.issueId, input.issueId));
+  const question = questionRows.toSorted(
+    (left, right) => right.createdAt.getTime() - left.createdAt.getTime(),
+  )[0];
+  const questionStatus =
+    question === undefined
+      ? "NoQuestion"
+      : question.status === "open"
+        ? "QOpen"
+        : question.status === "paused"
+          ? "QPaused"
+          : question.status === "answered"
+            ? "QAnswered"
+            : "NoQuestion";
+
+  return {
+    project_workspace: labelOf(project.workspaceId),
+    auth_status: [
+      ["shared1", authStatus(input.destinations.shared1)],
+      ["shared2", authStatus(input.destinations.shared2)],
+    ],
+    auth_expired: [
+      ["shared1", authExpired(input.destinations.shared1)],
+      ["shared2", authExpired(input.destinations.shared2)],
+    ],
+    dest_authority: [
+      ["shared1", destAuthority(input.destinations.shared1)],
+      ["shared2", destAuthority(input.destinations.shared2)],
+    ],
+    source_authority: sourceAuthority,
+    session_status: sessionStatus,
+    session_workspace: session === undefined ? "None" : { Some: labelOf(session.workspaceId) },
+    lease_lapsed: session !== undefined && session.leaseExpiresAt.getTime() <= now,
+    question_status: questionStatus,
+    question_workspace: question === undefined ? "None" : { Some: labelOf(question.workspaceId) },
+  };
+}
+
+async function transferTraceFixture() {
+  const s = await source();
+  const dest1 = await createSharedWorkspace(
+    s.cookie,
+    `Transfer Trace Dest 1 ${randomUUID()}`,
+    ADMIN_EMAIL,
+  );
+  const dest2 = await createSharedWorkspace(
+    s.cookie,
+    `Transfer Trace Dest 2 ${randomUUID()}`,
+    ADMIN_EMAIL,
+  );
+  const receiver = await insertHuman(`transfer-trace-${randomUUID()}@example.com`);
+  await addMembership(dest1.workspaceId, receiver.id, true);
+  await addMembership(dest2.workspaceId, receiver.id, true);
+  const receiverCookie = await sessionFor(receiver.id);
+  const issueId = await createIssue(s.cookie, s.project.id, "Transfer trace issue");
+  const secret = await issueKey(s.cookie, s.workspaceId, s.project.id);
+  const identity = await identityFor(secret);
+  const destinations: Record<TransferDest, string> = {
+    shared1: dest1.workspaceId,
+    shared2: dest2.workspaceId,
+  };
+  return {
+    cookie: s.cookie,
+    humanId: s.humanId,
+    workspaceId: s.workspaceId,
+    project: s.project,
+    issueId,
+    identity,
+    receiverId: receiver.id,
+    receiverCookie,
+    destinations,
+    observe: () =>
+      observeTransfer({
+        sourceHumanId: s.humanId,
+        authorityHumanId: receiver.id,
+        sourceWorkspaceId: s.workspaceId,
+        projectId: s.project.id,
+        issueId,
+        destinations,
+      }),
+  };
 }
 
 async function setAccess(cookie: string, projectId: string, email: string, level: string) {
@@ -1046,6 +1234,97 @@ describe("personal-to-shared project transfer against real Postgres", () => {
       .from(questions)
       .where(eq(questions.id, questionId));
     expect(moved?.workspaceId).toBe(dest.workspaceId);
+  });
+
+  it("conforms to project transfer authorization, lease, question pause and acceptance trace (spock trace)", async () => {
+    const f = await transferTraceFixture();
+    const trace = createTrace(await f.observe());
+
+    const auth1 = await authorize(f.cookie, f.project.id, f.destinations.shared1);
+    trace.step("authorize", ["shared1"], await f.observe());
+
+    await authorize(f.cookie, f.project.id, f.destinations.shared2);
+    trace.step("authorize", ["shared2"], await f.observe());
+
+    await database.db
+      .update(workspaceMemberships)
+      .set({ canCreateProjects: false })
+      .where(
+        and(
+          eq(workspaceMemberships.workspaceId, f.destinations.shared2),
+          eq(workspaceMemberships.humanId, f.receiverId),
+        ),
+      );
+    trace.step("toggle_dest_authority", ["shared2"], await f.observe());
+
+    const [run] = await database.db
+      .insert(runs)
+      .values({
+        id: randomUUID(),
+        agentId: f.identity.agentId,
+        workspaceId: f.workspaceId,
+        status: "active",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .returning({ id: runs.id });
+    if (run === undefined) throw new Error("the run was not created");
+    await sessionsService.claim(
+      { kind: "agent", identity: f.identity },
+      { issueId: f.issueId, runId: run.id },
+    );
+    trace.step("claim_work", await f.observe());
+
+    await inboxService.ask(
+      { kind: "agent", identity: f.identity },
+      {
+        issueId: f.issueId,
+        runId: run.id,
+        question: "Which workspace should own this work?",
+        proposedFallback: "Keep the current workspace",
+      },
+    );
+    trace.step("ask_question", await f.observe());
+
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 minute'` })
+      .where(eq(workSessions.issueId, f.issueId));
+    trace.step("lease_lapses", await f.observe());
+
+    await database.db.execute(
+      sql`update questions set created_at = statement_timestamp() - interval '2 hours', response_deadline_at = statement_timestamp() - interval '1 minute' where issue_id = ${f.issueId} and status = 'open'`,
+    );
+    await database.db.transaction((tx) => inboxService.evaluateDeadline(tx, f.issueId));
+    trace.step("pause_question", await f.observe());
+
+    const accepted = await accept(f.receiverCookie, auth1.token);
+    expect(accepted.status).toBe(200);
+    trace.step("accept_transfer", ["shared1"], await f.observe());
+
+    await expect(trace).toConformTo("spec/project_transfer.spock", {
+      model: "two_destinations",
+      requireAllFields: true,
+    });
+  });
+
+  it("conforms to project transfer authorization expiry trace (spock trace)", async () => {
+    const f = await transferTraceFixture();
+    const trace = createTrace(await f.observe());
+
+    const auth = await authorize(f.cookie, f.project.id, f.destinations.shared1);
+    trace.step("authorize", ["shared1"], await f.observe());
+
+    await database.db
+      .update(projectTransferAuthorizations)
+      .set({ expiresAt: sql`statement_timestamp() - interval '1 minute'` })
+      .where(eq(projectTransferAuthorizations.id, auth.authorizationId));
+    trace.step("expire_auth", ["shared1"], await f.observe());
+
+    await expect(trace).toConformTo("spec/project_transfer.spock", {
+      model: "two_destinations",
+      requireAllFields: true,
+    });
   });
 });
 

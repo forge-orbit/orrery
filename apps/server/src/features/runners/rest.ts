@@ -1,4 +1,4 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
   AckCommandsRequest,
@@ -11,7 +11,6 @@ import {
   CommandsQuery,
   CreateDeviceCodeRequest,
   CreateDispatchRequest,
-  DispatchId,
   DeviceCodePreview,
   DeviceCodeResponse,
   Dispatch,
@@ -32,15 +31,20 @@ import {
   RevokeRunnerHostResponse,
   Runner,
   RunnerCommandsResponse,
-  RunnerHostId,
-  RunnerId,
   RunnerTargetsResponse,
   StreamBatchRequest,
   StreamBatchResponse,
   StreamQuery,
   StreamResponse,
-  UserCode,
   WorkspaceRunnersFleet,
+  DispatchAcceptParams,
+  DispatchParams,
+  IssueParams,
+  RetryAfterHeaders,
+  RunnerHostParams,
+  RunnerParams,
+  RunnerUserCodeParams,
+  WorkspaceParams,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -50,14 +54,6 @@ import {
 import type { SessionReader } from "../accounts/index.ts";
 import { readBearerToken } from "../agents/index.ts";
 import { RunnersError, type RunnersErrorKind, type RunnersService } from "./service.ts";
-
-const userCodeParams = z.object({ userCode: UserCode });
-const hostParams = z.object({ hostId: RunnerHostId });
-const runnerParams = z.object({ runnerId: RunnerId });
-const workspaceParams = z.object({ workspaceId: z.string().min(1).max(200) });
-const issueParams = z.object({ issueId: z.string().min(1).max(200) });
-const acceptParams = z.object({ runnerId: RunnerId, dispatchId: DispatchId });
-const resolveParams = z.object({ dispatchId: DispatchId });
 
 const dispatchErrors = {
   400: problem("The dispatch request is invalid"),
@@ -100,7 +96,7 @@ const previewDeviceCode = createRoute({
   path: "/api/runners/device-codes/{userCode}",
   summary: "Preview a device code for browser approval",
   description: "Read-only: a GET can never approve an enrollment or reveal a credential.",
-  request: { params: userCodeParams },
+  request: { params: RunnerUserCodeParams },
   responses: {
     200: {
       description: "The requesting host's display name and platform",
@@ -116,7 +112,7 @@ const approveDeviceCode = createRoute({
   summary: "Approve a Runner host enrollment",
   description:
     "Requires an authenticated human POST. Binds the host to the approving human across the installation; records up to five failed user-code attempts.",
-  request: { params: userCodeParams },
+  request: { params: RunnerUserCodeParams },
   responses: {
     200: {
       description: "The approved host's display name and platform",
@@ -172,7 +168,7 @@ const updateRunnerCatalog = createRoute({
   description:
     "Runner host credential only. The submitted catalog is merged with the stored one so a slower startup probe or later refresh never regresses a previously known model's effort levels; heartbeats keep carrying only `activeSlotCount`.",
   request: {
-    params: runnerParams,
+    params: RunnerParams,
     body: { content: { "application/json": { schema: HarnessCatalog } }, required: true },
   },
   responses: {
@@ -191,7 +187,7 @@ const heartbeat = createRoute({
   description:
     "A 401 means the host or human was revoked; the CLI must stop local operation immediately.",
   request: {
-    params: runnerParams,
+    params: RunnerParams,
     body: { content: { "application/json": { schema: HeartbeatRequest } }, required: true },
   },
   responses: {
@@ -211,7 +207,7 @@ const probeCatalogErrors = {
   409: problem("The Runner is offline or unavailable"),
   429: {
     ...problem("This catalog probe was requested too recently"),
-    headers: z.object({ "Retry-After": z.string() }),
+    headers: RetryAfterHeaders,
   },
 };
 
@@ -222,7 +218,7 @@ const probeCatalog = createRoute({
   description:
     "Owner-only. Enqueues a short-lived probe_model or probe_catalog command on the Runner's durable outbox and rings the pg_notify doorbell; a per-runner/harness/model cooldown applies.",
   request: {
-    params: runnerParams,
+    params: RunnerParams,
     body: { content: { "application/json": { schema: CatalogProbeRequest } }, required: true },
   },
   responses: {
@@ -238,7 +234,7 @@ const listWorkspaceRunners = createRoute({
   path: "/api/workspaces/{workspaceId}/runners",
   summary: "List a workspace's Runners Fleet",
   description: "Runners grouped under their Runner host with live, DB-time presence.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     200: {
       description: "The workspace Runners Fleet",
@@ -253,7 +249,7 @@ const revokeRunnerHost = createRoute({
   path: "/api/runner-hosts/{hostId}/revoke",
   summary: "Revoke a Runner host and all its Runners",
   description: "Only the human who owns the host may revoke it.",
-  request: { params: hostParams },
+  request: { params: RunnerHostParams },
   responses: {
     200: {
       description: "The revoked host and the number of Runners invalidated",
@@ -270,7 +266,7 @@ const createDispatch = createRoute({
   description:
     "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed.",
   request: {
-    params: issueParams,
+    params: IssueParams,
     body: { content: { "application/json": { schema: CreateDispatchRequest } }, required: true },
   },
   responses: {
@@ -286,7 +282,7 @@ const listIssueDispatches = createRoute({
   method: "get",
   path: "/api/issues/{issueId}/dispatches",
   summary: "List the signed-in human's dispatches for an issue",
-  request: { params: issueParams },
+  request: { params: IssueParams },
   responses: {
     200: {
       description: "The human's dispatches for this issue",
@@ -308,7 +304,7 @@ const readDispatchRoute = createRoute({
   summary: "Read one Dispatch's metadata, including its custom prompt",
   description:
     "A human with project Read access or the Runner host may read it; workspace members without project Read access receive 404.",
-  request: { params: resolveParams },
+  request: { params: DispatchParams },
   responses: {
     200: {
       description: "The Dispatch",
@@ -324,7 +320,7 @@ const acceptDispatch = createRoute({
   summary: "Accept a Dispatch from a Runner host",
   description:
     "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction.",
-  request: { params: acceptParams },
+  request: { params: DispatchAcceptParams },
   responses: {
     200: {
       description: "The accepted Dispatch, Run, Work session and Dispatch token",
@@ -340,7 +336,7 @@ const pollCommands = createRoute({
   summary: "Read a Runner's durable command outbox",
   description:
     "Authenticates the host credential and live ACLs on every poll. Queries unacknowledged, unexpired commands with seq > afterSeq before waiting on pg_notify; Accept: text/event-stream returns one SSE batch.",
-  request: { params: runnerParams, query: CommandsQuery },
+  request: { params: RunnerParams, query: CommandsQuery },
   responses: {
     200: {
       description: "Commands after the supplied sequence cursor",
@@ -359,7 +355,7 @@ const ackCommands = createRoute({
   summary: "Acknowledge commands up to a sequence cursor",
   description: "Marks every unacknowledged command with seq <= upToSeq acknowledged.",
   request: {
-    params: runnerParams,
+    params: RunnerParams,
     body: { content: { "application/json": { schema: AckCommandsRequest } }, required: true },
   },
   responses: {
@@ -380,7 +376,7 @@ const streamErrors = {
   409: problem("The attempt fenced by dispatchAttemptId is not active"),
   429: {
     ...problem("Backpressure: retry after the Retry-After interval"),
-    headers: z.object({ "Retry-After": z.string() }),
+    headers: RetryAfterHeaders,
   },
 };
 
@@ -391,7 +387,7 @@ const ingestStream = createRoute({
   description:
     "Runner host credential only. Chunks are keyed by (work session, seq); replaying fromSeq..toSeq returns the contiguous ackedSeq or 429 Retry-After backpressure.",
   request: {
-    params: acceptParams,
+    params: DispatchAcceptParams,
     body: { content: { "application/json": { schema: StreamBatchRequest } }, required: true },
   },
   responses: {
@@ -409,7 +405,7 @@ const readStream = createRoute({
   summary: "Read the live or archived session stream after a sequence cursor",
   description:
     "A human with project Read access or the Runner host may poll ?afterSeq=N. owner_only raw chunks are removed server-side for every viewer who is not the Runner host owner, including administrators.",
-  request: { params: acceptParams, query: StreamQuery },
+  request: { params: DispatchAcceptParams, query: StreamQuery },
   responses: {
     200: {
       description: "The visible chunks and the next cursor",
@@ -471,7 +467,7 @@ const autoClaim = createRoute({
   description:
     "Runner host credential only. Applies Orrery's readiness and claim rules within one transaction; `assignedToMe` never claims unassigned issues. Optional `labels` keeps only issues carrying every named project label, matched case-insensitively, and is re-checked under the claim lock. A null dispatch means no work is ready or every slot is occupied.",
   request: {
-    params: runnerParams,
+    params: RunnerParams,
     body: { content: { "application/json": { schema: AutoClaimRequest } }, required: true },
   },
   responses: {
@@ -490,7 +486,7 @@ const createRunnerDispatch = createRoute({
   description:
     "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path.",
   request: {
-    params: runnerParams,
+    params: RunnerParams,
     body: { content: { "application/json": { schema: RunnerDispatchRequest } }, required: true },
   },
   responses: {
@@ -546,7 +542,7 @@ const markRunnerOffline = createRoute({
   summary: "Mark an ephemeral Runner offline during one-shot teardown",
   description:
     "Runner host credential only. Revokes the single-use Runner and its Dispatch tokens so no credential outlives the one-shot process.",
-  request: { params: runnerParams },
+  request: { params: RunnerParams },
   responses: {
     200: {
       description: "The revoked Runner id",
@@ -563,7 +559,7 @@ const reconnectRunner = createRoute({
   description:
     "An uncertain attempt absent from activeAttempts stays uncertain and blocks further dispatch until explicit human resolution.",
   request: {
-    params: runnerParams,
+    params: RunnerParams,
     body: { content: { "application/json": { schema: ReconnectRequest } }, required: true },
   },
   responses: {
@@ -582,7 +578,7 @@ const resolveUncertain = createRoute({
   description:
     "Only a human who owns the request/host or has project Manage access may settle an uncertain attempt, releasing its claim before any re-dispatch.",
   request: {
-    params: resolveParams,
+    params: DispatchParams,
     body: { content: { "application/json": { schema: ResolveUncertainRequest } }, required: true },
   },
   responses: {

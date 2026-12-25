@@ -1,5 +1,11 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
-import { AvatarUploadRequest, SessionResponse } from "@orrery/contract";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
+import {
+  AvatarUploadRequest,
+  SessionResponse,
+  AvatarHeaders,
+  AvatarQuery,
+  HumanParams,
+} from "@orrery/contract";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
@@ -63,30 +69,21 @@ const deleteAvatar = createRoute({
   },
 });
 
-const avatarHeaders = z.object({
-  ETag: z.string(),
-  "Cache-Control": z.string(),
-  "X-Content-Type-Options": z.string(),
-});
-
 const getAvatar = createRoute({
   method: "get",
   path: "/api/humans/{humanId}/avatar",
   summary: "Serve a human's profile photo to someone who shares a workspace with them",
   description:
     "Requires a browser session or an agent API key. The caller must be the human or share a workspace with them; everyone else gets the same 404 as a missing photo. A matching `?v=<objectId>` allows immutable caching, and `If-None-Match` returns 304.",
-  request: {
-    params: z.object({ humanId: z.string().min(1) }),
-    query: z.object({ v: z.string().optional() }),
-  },
+  request: { params: HumanParams, query: AvatarQuery },
   responses: {
     200: {
       description: "The 256x256 WebP avatar",
-      headers: avatarHeaders,
+      headers: AvatarHeaders,
     },
     304: {
       description: "The avatar has not changed",
-      headers: avatarHeaders.omit({ "X-Content-Type-Options": true }),
+      headers: AvatarHeaders.omit({ "X-Content-Type-Options": true }),
     },
     401: problem("No valid session"),
     403: problem("The credential is not permitted for this operation"),

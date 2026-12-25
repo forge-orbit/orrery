@@ -20,7 +20,7 @@ import { createDeactivationFeature, deactivationRoutes } from "./deactivation/in
 import type { AgentAuthenticator } from "./agents/index.ts";
 import type { IssueSessionGate, WorkSessionGate } from "./projects/index.ts";
 import { createHistoryFeature, historyRoutes } from "./history/index.ts";
-import { createInboxFeature, inboxRoutes } from "./inbox/index.ts";
+import { createInboxFeature, inboxRoutes, type InboxFeature } from "./inbox/index.ts";
 import { createInvitationsFeature, invitationsRoutes } from "./invitations/index.ts";
 import { createMyWorkFeature, myWorkRoutes } from "./my-work/index.ts";
 import {
@@ -39,6 +39,7 @@ import {
   type EnqueueIssueCommand,
 } from "./runners/index.ts";
 import { createRunsFeature, runsRoutes } from "./runs/index.ts";
+import { createSearchFeature, searchRoutes } from "./search/index.ts";
 import { createSettingsFeature, settingsRoutes } from "./settings/index.ts";
 import { createSystemFeature, systemRoutes } from "./system/index.ts";
 import { createTransfersFeature, transfersRoutes } from "./transfers/index.ts";
@@ -176,6 +177,14 @@ export function createFeatures(
   });
   authenticateAgent = agents.authenticator;
 
+  const search = createSearchFeature({
+    db: database.db,
+    sessionReader: accounts.sessionReader,
+    projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+      projects.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
+    projectAccessAtLeast,
+  });
+
   const avatars = createAvatarsFeature({
     db: database.db,
     store: storage,
@@ -215,6 +224,9 @@ export function createFeatures(
     db: database.db,
     sessionReader: accounts.sessionReader,
     authenticate: agentAuthenticator,
+    isSmtpConfigured: () => settings.smtpConfigured(),
+    deliver: settings.deliver,
+    publicUrl: config.PUBLIC_URL,
     log,
   });
   wiredNotifyActivity = notifications.notifyActivity;
@@ -344,6 +356,7 @@ export function createFeatures(
     }),
     projects,
     agents,
+    search,
     webhooks,
 
     createHistoryFeature({
@@ -379,6 +392,11 @@ export function createFeatures(
   ];
 }
 
+/** Narrow the feature registry in tests when a feature needs its typed seam. */
+export function findInboxFeature(features: readonly Feature[]): InboxFeature | undefined {
+  return features.find((feature): feature is InboxFeature => feature.name === "inbox");
+}
+
 export const routes = [
   ...systemRoutes,
   ...accountsRoutes,
@@ -394,6 +412,7 @@ export const routes = [
   ...projectsRoutes,
   ...historyRoutes,
   ...runsRoutes,
+  ...searchRoutes,
   ...sessionsRoutes,
   ...inboxRoutes,
   ...notificationsRoutes,

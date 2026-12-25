@@ -14,6 +14,7 @@ import {
   IssueCommentsResponse,
   KnowledgeEntriesResponse,
   KnowledgeEntry,
+  KnowledgeTagFilter,
   Project,
   ProjectLabelsResponse,
   ProjectsResponse,
@@ -236,8 +237,14 @@ const listActivity = {
 
 const listKnowledge = {
   name: "list_knowledge",
-  description: "List the knowledge entries in an in-scope project.",
-  input: z.object({ projectId: id("The project id") }),
+  description:
+    "List the knowledge entries in an in-scope project. Optional `q` ranks entries by Postgres full-text relevance across title and body (blank or whitespace-only queries are ignored); optional `tag` (or `tags`) filters keep only entries carrying every requested normalized free-form tag. Trashed entries are always excluded.",
+  input: z.object({
+    projectId: id("The project id"),
+    q: z.string().max(500).optional(),
+    tags: KnowledgeTagFilter.optional(),
+    tag: KnowledgeTagFilter.optional(),
+  }),
   output: z.object({ entries: KnowledgeEntriesResponse }),
 };
 
@@ -250,14 +257,16 @@ const getKnowledge = {
 
 const createKnowledge = {
   name: "create_knowledge",
-  description: "Create a knowledge entry in an in-scope project. Requires Contribute access.",
+  description:
+    "Create a knowledge entry in an in-scope project, optionally with normalized lowercase slug free-form tags (at most 10, distinct). Requires Contribute access.",
   input: CreateKnowledgeEntryRequest.extend({ projectId: id("The project id") }),
   output: z.object({ entry: KnowledgeEntry }),
 };
 
 const updateKnowledge = {
   name: "update_knowledge",
-  description: "Edit a knowledge entry in an in-scope project. Requires Contribute access.",
+  description:
+    "Edit a knowledge entry's title, body, or normalized lowercase slug tags in an in-scope project; omitted fields stay unchanged. Requires Contribute access.",
   input: UpdateKnowledgeEntryRequest.extend({ entryId: id("The knowledge entry id") }),
   output: z.object({ entry: KnowledgeEntry }),
 };
@@ -381,7 +390,7 @@ const listSessionActivities = {
 const askForInput = {
   name: "ask_for_input",
   description:
-    "Ask the team a blocking question about an issue this agent currently holds. Include a concrete proposed fallback; the agent cannot authorize it. The question opens for one hour in database time, keeps the claim while the agent checks in, sets the issue to Needs input and emails the agent's owner. A human with Contribute or Manage answers through the inbox. Only a human may set the project fallback policy or an issue override; the agent cannot authorize its own fallback. At the deadline a require_human question pauses, releasing the claim and keeping Needs input; a fallback_allowed question resolves to fallback_used, clears Needs input and lets the worker continue without releasing its claim.",
+    "Ask the team a blocking question about an issue this agent currently holds. Include a concrete proposed fallback; the agent cannot authorize it. The question opens for the workspace's configured question deadline in database time, keeps the claim while the agent checks in, sets the issue to Needs input and emails the agent's owner. A human with Contribute or Manage answers through the inbox. Only a human may set the project fallback policy or an issue override; the agent cannot authorize its own fallback. At the deadline a require_human question pauses, releasing the claim and keeping Needs input; a fallback_allowed question resolves to fallback_used, clears Needs input and lets the worker continue without releasing its claim.",
   input: AskForInputInput,
   output: QuestionResponse,
 };
@@ -391,7 +400,7 @@ const askForInput = {
 const listIssueQuestions = {
   name: "list_issue_questions",
   description:
-    "List every question asked about an in-scope issue and its resolution, newest first. A pending question past its one-hour deadline is reported in database time as paused (require_human) or fallback_used (fallback_allowed). A fallback_used question carries authorizedFallback, the proposed fallback the harness may act on; before authorization, on pause or on answer, authorizedFallback is null. Needs no claim; answering remains a human-only REST operation, and a late human answer is a follow-up that never reverses the fallback.",
+    "List every question asked about an in-scope issue and its resolution, newest first. A pending question past its response deadline is reported in database time as paused (require_human) or fallback_used (fallback_allowed). A fallback_used question carries authorizedFallback, the proposed fallback the harness may act on; before authorization, on pause or on answer, authorizedFallback is null. Needs no claim; answering remains a human-only REST operation, and a late human answer is a follow-up that never reverses the fallback.",
   input: IssueQuestionParams,
   output: z.object({ questions: InboxResponse }),
 };
