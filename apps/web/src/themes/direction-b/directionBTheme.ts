@@ -1,6 +1,87 @@
 import { defineTheme } from "@astryxdesign/core/theme";
 import { neutralTheme } from "@astryxdesign/theme-neutral/built";
 
+const fieldControlBase = {
+  borderRadius: "var(--orrery-radius)",
+  backgroundColor: "var(--orrery-canvas)",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "var(--orrery-control-border)",
+  color: "var(--orrery-text)",
+  ":hover": {
+    borderColor: "var(--orrery-text)",
+    boxShadow: "none",
+  },
+  ":focus-within": {
+    borderColor: "var(--orrery-accent)",
+    boxShadow:
+      "0 0 0 1px var(--orrery-accent), 0 0 0 4px color-mix(in srgb, var(--orrery-accent) 14%, transparent)",
+  },
+};
+
+const selectorInputBase = {
+  ...fieldControlBase,
+  ":focus-visible": {
+    outline: "none",
+    borderColor: "var(--orrery-accent)",
+    boxShadow:
+      "0 0 0 1px var(--orrery-accent), 0 0 0 4px color-mix(in srgb, var(--orrery-accent) 14%, transparent)",
+  },
+};
+
+const fieldControlStatus = (borderToken: string, focusShadowColor: string) => ({
+  borderColor: borderToken,
+  ":hover": {
+    borderColor: borderToken,
+    boxShadow: `0 0 0 2px color-mix(in srgb, ${focusShadowColor} 18%, transparent)`,
+  },
+  ":focus-within": {
+    borderColor: borderToken,
+    boxShadow: `0 0 0 1px ${borderToken}, 0 0 0 4px color-mix(in srgb, ${focusShadowColor} 18%, transparent)`,
+  },
+});
+
+const selectorStatus = (borderToken: string, focusShadowColor: string) => ({
+  ...fieldControlStatus(borderToken, focusShadowColor),
+  ":focus-visible": {
+    outline: "none",
+    borderColor: borderToken,
+    boxShadow: `0 0 0 1px ${borderToken}, 0 0 0 4px color-mix(in srgb, ${focusShadowColor} 18%, transparent)`,
+  },
+});
+
+const fieldControlDisabled = {
+  backgroundColor: "var(--orrery-recessed)",
+  borderColor: "var(--orrery-border)",
+  boxShadow: "none",
+  opacity: "0.65",
+};
+
+const fieldControlReadonly = {
+  backgroundColor: "var(--orrery-recessed)",
+  borderColor: "var(--orrery-control-border)",
+  boxShadow: "none",
+};
+
+const popupSurface = {
+  borderRadius: "var(--orrery-panel-radius)",
+  backgroundColor: "var(--orrery-surface)",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "var(--orrery-border)",
+  boxShadow: "var(--orrery-shadow-sheet)",
+};
+
+const optionRowBase = {
+  borderRadius: "var(--radius-inner)",
+};
+
+const optionRowSelected = {
+  backgroundColor: "color-mix(in srgb, var(--orrery-text) 7%, transparent)",
+  color: "var(--orrery-text)",
+  fontWeight: "500",
+};
+
 /*
  * Direction B. Keeps the `--orrery-*` local token names so the app's global stylesheet works
  * with either theme. Values come from `docs/design/direction-b/tokens.css` (plus inferred
@@ -99,6 +180,12 @@ export const directionBTheme = defineTheme({
       "inset 0px 0px 0px 2px color-mix(in srgb, var(--orrery-accent) 28%, transparent)",
     "--shadow-inset-selected":
       "inset 0px 0px 0px 2px color-mix(in srgb, var(--orrery-accent) 52%, transparent)",
+    "--shadow-inset-success":
+      "inset 0px 0px 0px 2px color-mix(in srgb, var(--orrery-success) 24%, transparent)",
+    "--shadow-inset-warning":
+      "inset 0px 0px 0px 2px color-mix(in srgb, var(--orrery-attention-line) 24%, transparent)",
+    "--shadow-inset-error":
+      "inset 0px 0px 0px 2px color-mix(in srgb, var(--orrery-error) 24%, transparent)",
   },
   components: {
     card: {
@@ -199,6 +286,319 @@ export const directionBTheme = defineTheme({
       base: {
         backgroundColor: "var(--orrery-canvas)",
         borderBlockEnd: "1px solid var(--orrery-border)",
+      },
+    },
+    field: {
+      base: {
+        borderRadius: "var(--orrery-radius)",
+      },
+    },
+    "field-label": {
+      base: {
+        color: "var(--orrery-text)",
+        fontWeight: "500",
+      },
+    },
+    "field-status": {
+      base: {
+        borderRadius: "var(--orrery-radius)",
+      },
+      "type:error": {
+        backgroundColor: "var(--orrery-error-fill)",
+        color: "var(--orrery-error)",
+      },
+      "type:warning": {
+        backgroundColor: "var(--orrery-attention-fill)",
+        color: "var(--orrery-attention-text)",
+      },
+      "type:success": {
+        backgroundColor: "var(--orrery-success-fill)",
+        color: "var(--orrery-success)",
+      },
+    },
+    "text-input": {
+      base: fieldControlBase,
+      "status:error": fieldControlStatus("var(--orrery-error)", "var(--orrery-error)"),
+      "status:warning": fieldControlStatus(
+        "var(--orrery-attention-line)",
+        "var(--orrery-attention-line)",
+      ),
+      "status:success": fieldControlStatus("var(--orrery-success)", "var(--orrery-success)"),
+      disabled: fieldControlDisabled,
+      readonly: fieldControlReadonly,
+    },
+    "text-area": {
+      base: fieldControlBase,
+      "status:error": fieldControlStatus("var(--orrery-error)", "var(--orrery-error)"),
+      "status:warning": fieldControlStatus(
+        "var(--orrery-attention-line)",
+        "var(--orrery-attention-line)",
+      ),
+      "status:success": fieldControlStatus("var(--orrery-success)", "var(--orrery-success)"),
+      disabled: fieldControlDisabled,
+      readonly: fieldControlReadonly,
+    },
+    "text-area-control": {
+      base: {
+        color: "var(--orrery-text)",
+      },
+    },
+    "text-area-counter": {
+      base: {
+        color: "var(--orrery-muted)",
+      },
+    },
+    "number-input": {
+      base: fieldControlBase,
+      "status:error": fieldControlStatus("var(--orrery-error)", "var(--orrery-error)"),
+      "status:warning": fieldControlStatus(
+        "var(--orrery-attention-line)",
+        "var(--orrery-attention-line)",
+      ),
+      "status:success": fieldControlStatus("var(--orrery-success)", "var(--orrery-success)"),
+      disabled: fieldControlDisabled,
+      readonly: fieldControlReadonly,
+    },
+    selector: {
+      base: {
+        borderRadius: "var(--orrery-radius)",
+      },
+      "variant:input": selectorInputBase,
+      "variant:input+status:error": selectorStatus("var(--orrery-error)", "var(--orrery-error)"),
+      "variant:input+status:warning": selectorStatus(
+        "var(--orrery-attention-line)",
+        "var(--orrery-attention-line)",
+      ),
+      "variant:input+status:success": selectorStatus(
+        "var(--orrery-success)",
+        "var(--orrery-success)",
+      ),
+      "variant:secondary": {
+        backgroundColor: "var(--orrery-canvas)",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "var(--orrery-control-border)",
+        color: "var(--orrery-text)",
+        ":hover": {
+          backgroundColor: "var(--orrery-recessed)",
+          borderColor: "var(--orrery-text)",
+        },
+      },
+      "variant:ghost": {
+        color: "var(--orrery-text)",
+        ":hover": {
+          backgroundColor: "var(--orrery-recessed)",
+        },
+      },
+      disabled: fieldControlDisabled,
+      readonly: fieldControlReadonly,
+    },
+    "selector-popup": {
+      base: popupSurface,
+    },
+    "selector-option-row": {
+      base: optionRowBase,
+      selected: optionRowSelected,
+    },
+    "multi-selector": {
+      base: {
+        borderRadius: "var(--orrery-radius)",
+      },
+      "variant:input": selectorInputBase,
+      "variant:input+status:error": selectorStatus("var(--orrery-error)", "var(--orrery-error)"),
+      "variant:input+status:warning": selectorStatus(
+        "var(--orrery-attention-line)",
+        "var(--orrery-attention-line)",
+      ),
+      "variant:input+status:success": selectorStatus(
+        "var(--orrery-success)",
+        "var(--orrery-success)",
+      ),
+      "variant:secondary": {
+        backgroundColor: "var(--orrery-canvas)",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "var(--orrery-control-border)",
+        color: "var(--orrery-text)",
+        ":hover": {
+          backgroundColor: "var(--orrery-recessed)",
+          borderColor: "var(--orrery-text)",
+        },
+      },
+      "variant:ghost": {
+        color: "var(--orrery-text)",
+        ":hover": {
+          backgroundColor: "var(--orrery-recessed)",
+        },
+      },
+      disabled: fieldControlDisabled,
+      readonly: fieldControlReadonly,
+    },
+    "multi-selector-popup": {
+      base: popupSurface,
+    },
+    "multi-selector-option": {
+      base: optionRowBase,
+      selected: optionRowSelected,
+    },
+    "checkbox-indicator": {
+      base: {
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "var(--orrery-control-border)",
+        borderRadius: "var(--radius-inner)",
+        backgroundColor: "var(--orrery-canvas)",
+      },
+      checked: {
+        backgroundColor: "var(--orrery-accent)",
+        borderColor: "var(--orrery-accent)",
+        color: "var(--orrery-on-accent)",
+      },
+      "checked:indeterminate": {
+        backgroundColor: "var(--orrery-accent)",
+        borderColor: "var(--orrery-accent)",
+        color: "var(--orrery-on-accent)",
+      },
+      disabled: {
+        backgroundColor: "var(--orrery-recessed)",
+        borderColor: "var(--orrery-border)",
+      },
+    },
+    "checkbox-label": {
+      base: {
+        color: "var(--orrery-text)",
+        fontWeight: "500",
+      },
+    },
+    switch: {
+      base: {
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "var(--orrery-control-border)",
+        backgroundColor: "var(--orrery-recessed)",
+      },
+      checked: {
+        backgroundColor: "var(--orrery-accent)",
+        borderColor: "var(--orrery-accent)",
+      },
+      disabled: {
+        opacity: "0.6",
+      },
+    },
+    "switch-thumb": {
+      base: {
+        backgroundColor: "var(--orrery-canvas)",
+      },
+      checked: {
+        backgroundColor: "var(--orrery-on-accent)",
+      },
+    },
+    "switch-label": {
+      base: {
+        color: "var(--orrery-text)",
+        fontWeight: "500",
+      },
+    },
+    "file-input": {
+      base: {
+        borderRadius: "var(--orrery-radius)",
+        borderColor: "var(--orrery-control-border)",
+        backgroundColor: "var(--orrery-recessed)",
+      },
+      "mode:dropzone": {
+        borderRadius: "var(--orrery-panel-radius)",
+        borderWidth: "1px",
+        borderStyle: "dashed",
+        borderColor: "var(--orrery-control-border)",
+        backgroundColor: "var(--orrery-recessed)",
+        ":hover": {
+          borderColor: "var(--orrery-text)",
+        },
+      },
+      "status:error": {
+        borderColor: "var(--orrery-error)",
+        backgroundColor: "var(--orrery-error-fill)",
+      },
+    },
+    button: {
+      base: {
+        borderRadius: "var(--orrery-radius)",
+        "--button-focus-offset": "2px",
+      },
+      "variant:primary": {
+        backgroundColor: "var(--orrery-accent)",
+        color: "var(--orrery-on-accent)",
+        ":hover": {
+          backgroundColor: "var(--orrery-accent-hover)",
+        },
+      },
+      "variant:secondary": {
+        backgroundColor: "var(--orrery-canvas)",
+        color: "var(--orrery-text)",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "var(--orrery-control-border)",
+        ":hover": {
+          backgroundColor: "var(--orrery-recessed)",
+          borderColor: "var(--orrery-text)",
+        },
+      },
+      "variant:ghost": {
+        backgroundColor: "transparent",
+        color: "var(--orrery-text)",
+        ":hover": {
+          backgroundColor: "var(--orrery-recessed)",
+        },
+      },
+      "variant:destructive": {
+        backgroundColor: "var(--orrery-error-fill)",
+        color: "var(--orrery-error)",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "var(--orrery-error)",
+        ":hover": {
+          backgroundColor: "color-mix(in srgb, var(--orrery-error) 12%, var(--orrery-error-fill))",
+        },
+      },
+    },
+    "toggle-button": {
+      base: {
+        borderRadius: "var(--orrery-radius)",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "var(--orrery-control-border)",
+        backgroundColor: "var(--orrery-canvas)",
+        color: "var(--orrery-text)",
+        ":hover": {
+          backgroundColor: "var(--orrery-recessed)",
+          borderColor: "var(--orrery-text)",
+        },
+      },
+      "isPressed:true": {
+        backgroundColor: "var(--orrery-accent)",
+        borderColor: "var(--orrery-accent)",
+        color: "var(--orrery-on-accent)",
+      },
+    },
+    "segmented-control": {
+      base: {
+        borderRadius: "var(--orrery-radius)",
+        backgroundColor: "var(--orrery-recessed)",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "var(--orrery-border)",
+      },
+    },
+    "segmented-control-item": {
+      base: {
+        color: "var(--orrery-muted)",
+        fontWeight: "500",
+      },
+      selected: {
+        backgroundColor: "var(--orrery-canvas)",
+        color: "var(--orrery-text)",
+        fontWeight: "600",
+        boxShadow: "var(--orrery-shadow-card)",
       },
     },
   },

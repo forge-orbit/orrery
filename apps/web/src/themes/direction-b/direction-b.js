@@ -212,9 +212,9 @@ export const directionBTheme = {
     "--shadow-high": "var(--orrery-shadow-overlay)",
     "--shadow-inset-hover": "inset 0px 0px 0px 2px color-mix(in srgb, var(--orrery-accent) 28%, transparent)",
     "--shadow-inset-selected": "inset 0px 0px 0px 2px color-mix(in srgb, var(--orrery-accent) 52%, transparent)",
-    "--shadow-inset-success": "inset 0px 0px 0px 2px #2f7d334D",
-    "--shadow-inset-warning": "inset 0px 0px 0px 2px #f8d36a4D",
-    "--shadow-inset-error": "inset 0px 0px 0px 2px #de47454D"
+    "--shadow-inset-success": "inset 0px 0px 0px 2px color-mix(in srgb, var(--orrery-success) 24%, transparent)",
+    "--shadow-inset-warning": "inset 0px 0px 0px 2px color-mix(in srgb, var(--orrery-attention-line) 24%, transparent)",
+    "--shadow-inset-error": "inset 0px 0px 0px 2px color-mix(in srgb, var(--orrery-error) 24%, transparent)"
   },
   localTokens: {
     "--astryx-theme-neutral-color-status-fill-accent": "light-dark(#0074e2, #6d9cfe)",
@@ -395,7 +395,24 @@ export const directionBTheme = {
     },
     "file-input": {
       "mode:dropzone": {
-        "--color-text-secondary": "light-dark(#474747, #c6c6c6)"
+        "--color-text-secondary": "light-dark(#474747, #c6c6c6)",
+        "borderRadius": "var(--orrery-panel-radius)",
+        "borderWidth": "1px",
+        "borderStyle": "dashed",
+        "borderColor": "var(--orrery-control-border)",
+        "backgroundColor": "var(--orrery-recessed)",
+        ":hover": {
+          "borderColor": "var(--orrery-text)"
+        }
+      },
+      "base": {
+        "borderRadius": "var(--orrery-radius)",
+        "borderColor": "var(--orrery-control-border)",
+        "backgroundColor": "var(--orrery-recessed)"
+      },
+      "status:error": {
+        "borderColor": "var(--orrery-error)",
+        "backgroundColor": "var(--orrery-error-fill)"
       }
     },
     "citation": {
@@ -405,8 +422,43 @@ export const directionBTheme = {
     },
     "button": {
       "variant:destructive": {
-        "backgroundColor": "var(--color-error-muted)",
-        "color": "var(--color-on-error-muted)"
+        "backgroundColor": "var(--orrery-error-fill)",
+        "color": "var(--orrery-error)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-error)",
+        ":hover": {
+          "backgroundColor": "color-mix(in srgb, var(--orrery-error) 12%, var(--orrery-error-fill))"
+        }
+      },
+      "base": {
+        "borderRadius": "var(--orrery-radius)",
+        "--button-focus-offset": "2px"
+      },
+      "variant:primary": {
+        "backgroundColor": "var(--orrery-accent)",
+        "color": "var(--orrery-on-accent)",
+        ":hover": {
+          "backgroundColor": "var(--orrery-accent-hover)"
+        }
+      },
+      "variant:secondary": {
+        "backgroundColor": "var(--orrery-canvas)",
+        "color": "var(--orrery-text)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-control-border)",
+        ":hover": {
+          "backgroundColor": "var(--orrery-recessed)",
+          "borderColor": "var(--orrery-text)"
+        }
+      },
+      "variant:ghost": {
+        "backgroundColor": "transparent",
+        "color": "var(--orrery-text)",
+        ":hover": {
+          "backgroundColor": "var(--orrery-recessed)"
+        }
       }
     },
     "badge": {
@@ -457,12 +509,19 @@ export const directionBTheme = {
     },
     "segmented-control": {
       "base": {
-        "padding": "var(--spacing-1)"
+        "padding": "var(--spacing-1)",
+        "borderRadius": "var(--orrery-radius)",
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-border)"
       }
     },
     "segmented-control-item": {
       "base": {
-        "--color-text-secondary": "light-dark(#474747, #c6c6c6)"
+        "--color-text-secondary": "light-dark(#474747, #c6c6c6)",
+        "color": "var(--orrery-muted)",
+        "fontWeight": "500"
       },
       "size:sm": {
         "height": "calc(var(--size-element-sm) - 8px)"
@@ -474,12 +533,26 @@ export const directionBTheme = {
         "height": "calc(var(--size-element-lg) - 8px)"
       },
       "selected": {
-        "boxShadow": "none"
+        "boxShadow": "var(--orrery-shadow-card)",
+        "backgroundColor": "var(--orrery-canvas)",
+        "color": "var(--orrery-text)",
+        "fontWeight": "600"
       }
     },
     "switch": {
       "base": {
-        "--color-background-gray": "var(--color-border-emphasized)"
+        "--color-background-gray": "var(--color-border-emphasized)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-control-border)",
+        "backgroundColor": "var(--orrery-recessed)"
+      },
+      "checked": {
+        "backgroundColor": "var(--orrery-accent)",
+        "borderColor": "var(--orrery-accent)"
+      },
+      "disabled": {
+        "opacity": "0.6"
       }
     },
     "progress-bar": {
@@ -585,6 +658,536 @@ export const directionBTheme = {
       "base": {
         "backgroundColor": "var(--orrery-canvas)",
         "borderBlockEnd": "1px solid var(--orrery-border)"
+      }
+    },
+    "field": {
+      "base": {
+        "borderRadius": "var(--orrery-radius)"
+      }
+    },
+    "field-label": {
+      "base": {
+        "color": "var(--orrery-text)",
+        "fontWeight": "500"
+      }
+    },
+    "field-status": {
+      "base": {
+        "borderRadius": "var(--orrery-radius)"
+      },
+      "type:error": {
+        "backgroundColor": "var(--orrery-error-fill)",
+        "color": "var(--orrery-error)"
+      },
+      "type:warning": {
+        "backgroundColor": "var(--orrery-attention-fill)",
+        "color": "var(--orrery-attention-text)"
+      },
+      "type:success": {
+        "backgroundColor": "var(--orrery-success-fill)",
+        "color": "var(--orrery-success)"
+      }
+    },
+    "text-input": {
+      "base": {
+        "borderRadius": "var(--orrery-radius)",
+        "backgroundColor": "var(--orrery-canvas)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-control-border)",
+        "color": "var(--orrery-text)",
+        ":hover": {
+          "borderColor": "var(--orrery-text)",
+          "boxShadow": "none"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-accent)",
+          "boxShadow": "0 0 0 1px var(--orrery-accent), 0 0 0 4px color-mix(in srgb, var(--orrery-accent) 14%, transparent)"
+        }
+      },
+      "status:error": {
+        "borderColor": "var(--orrery-error)",
+        ":hover": {
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 1px var(--orrery-error), 0 0 0 4px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        }
+      },
+      "status:warning": {
+        "borderColor": "var(--orrery-attention-line)",
+        ":hover": {
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 1px var(--orrery-attention-line), 0 0 0 4px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        }
+      },
+      "status:success": {
+        "borderColor": "var(--orrery-success)",
+        ":hover": {
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 1px var(--orrery-success), 0 0 0 4px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        }
+      },
+      "disabled": {
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderColor": "var(--orrery-border)",
+        "boxShadow": "none",
+        "opacity": "0.65"
+      },
+      "readonly": {
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderColor": "var(--orrery-control-border)",
+        "boxShadow": "none"
+      }
+    },
+    "text-area": {
+      "base": {
+        "borderRadius": "var(--orrery-radius)",
+        "backgroundColor": "var(--orrery-canvas)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-control-border)",
+        "color": "var(--orrery-text)",
+        ":hover": {
+          "borderColor": "var(--orrery-text)",
+          "boxShadow": "none"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-accent)",
+          "boxShadow": "0 0 0 1px var(--orrery-accent), 0 0 0 4px color-mix(in srgb, var(--orrery-accent) 14%, transparent)"
+        }
+      },
+      "status:error": {
+        "borderColor": "var(--orrery-error)",
+        ":hover": {
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 1px var(--orrery-error), 0 0 0 4px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        }
+      },
+      "status:warning": {
+        "borderColor": "var(--orrery-attention-line)",
+        ":hover": {
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 1px var(--orrery-attention-line), 0 0 0 4px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        }
+      },
+      "status:success": {
+        "borderColor": "var(--orrery-success)",
+        ":hover": {
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 1px var(--orrery-success), 0 0 0 4px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        }
+      },
+      "disabled": {
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderColor": "var(--orrery-border)",
+        "boxShadow": "none",
+        "opacity": "0.65"
+      },
+      "readonly": {
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderColor": "var(--orrery-control-border)",
+        "boxShadow": "none"
+      }
+    },
+    "text-area-control": {
+      "base": {
+        "color": "var(--orrery-text)"
+      }
+    },
+    "text-area-counter": {
+      "base": {
+        "color": "var(--orrery-muted)"
+      }
+    },
+    "number-input": {
+      "base": {
+        "borderRadius": "var(--orrery-radius)",
+        "backgroundColor": "var(--orrery-canvas)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-control-border)",
+        "color": "var(--orrery-text)",
+        ":hover": {
+          "borderColor": "var(--orrery-text)",
+          "boxShadow": "none"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-accent)",
+          "boxShadow": "0 0 0 1px var(--orrery-accent), 0 0 0 4px color-mix(in srgb, var(--orrery-accent) 14%, transparent)"
+        }
+      },
+      "status:error": {
+        "borderColor": "var(--orrery-error)",
+        ":hover": {
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 1px var(--orrery-error), 0 0 0 4px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        }
+      },
+      "status:warning": {
+        "borderColor": "var(--orrery-attention-line)",
+        ":hover": {
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 1px var(--orrery-attention-line), 0 0 0 4px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        }
+      },
+      "status:success": {
+        "borderColor": "var(--orrery-success)",
+        ":hover": {
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 1px var(--orrery-success), 0 0 0 4px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        }
+      },
+      "disabled": {
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderColor": "var(--orrery-border)",
+        "boxShadow": "none",
+        "opacity": "0.65"
+      },
+      "readonly": {
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderColor": "var(--orrery-control-border)",
+        "boxShadow": "none"
+      }
+    },
+    "selector": {
+      "base": {
+        "borderRadius": "var(--orrery-radius)"
+      },
+      "variant:input": {
+        "borderRadius": "var(--orrery-radius)",
+        "backgroundColor": "var(--orrery-canvas)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-control-border)",
+        "color": "var(--orrery-text)",
+        ":hover": {
+          "borderColor": "var(--orrery-text)",
+          "boxShadow": "none"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-accent)",
+          "boxShadow": "0 0 0 1px var(--orrery-accent), 0 0 0 4px color-mix(in srgb, var(--orrery-accent) 14%, transparent)"
+        },
+        ":focus-visible": {
+          "outline": "none",
+          "borderColor": "var(--orrery-accent)",
+          "boxShadow": "0 0 0 1px var(--orrery-accent), 0 0 0 4px color-mix(in srgb, var(--orrery-accent) 14%, transparent)"
+        }
+      },
+      "variant:input+status:error": {
+        "borderColor": "var(--orrery-error)",
+        ":hover": {
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 1px var(--orrery-error), 0 0 0 4px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        },
+        ":focus-visible": {
+          "outline": "none",
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 1px var(--orrery-error), 0 0 0 4px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        }
+      },
+      "variant:input+status:warning": {
+        "borderColor": "var(--orrery-attention-line)",
+        ":hover": {
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 1px var(--orrery-attention-line), 0 0 0 4px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        },
+        ":focus-visible": {
+          "outline": "none",
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 1px var(--orrery-attention-line), 0 0 0 4px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        }
+      },
+      "variant:input+status:success": {
+        "borderColor": "var(--orrery-success)",
+        ":hover": {
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 1px var(--orrery-success), 0 0 0 4px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        },
+        ":focus-visible": {
+          "outline": "none",
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 1px var(--orrery-success), 0 0 0 4px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        }
+      },
+      "variant:secondary": {
+        "backgroundColor": "var(--orrery-canvas)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-control-border)",
+        "color": "var(--orrery-text)",
+        ":hover": {
+          "backgroundColor": "var(--orrery-recessed)",
+          "borderColor": "var(--orrery-text)"
+        }
+      },
+      "variant:ghost": {
+        "color": "var(--orrery-text)",
+        ":hover": {
+          "backgroundColor": "var(--orrery-recessed)"
+        }
+      },
+      "disabled": {
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderColor": "var(--orrery-border)",
+        "boxShadow": "none",
+        "opacity": "0.65"
+      },
+      "readonly": {
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderColor": "var(--orrery-control-border)",
+        "boxShadow": "none"
+      }
+    },
+    "selector-popup": {
+      "base": {
+        "borderRadius": "var(--orrery-panel-radius)",
+        "backgroundColor": "var(--orrery-surface)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-border)",
+        "boxShadow": "var(--orrery-shadow-sheet)"
+      }
+    },
+    "selector-option-row": {
+      "base": {
+        "borderRadius": "var(--radius-inner)"
+      },
+      "selected": {
+        "backgroundColor": "color-mix(in srgb, var(--orrery-text) 7%, transparent)",
+        "color": "var(--orrery-text)",
+        "fontWeight": "500"
+      }
+    },
+    "multi-selector": {
+      "base": {
+        "borderRadius": "var(--orrery-radius)"
+      },
+      "variant:input": {
+        "borderRadius": "var(--orrery-radius)",
+        "backgroundColor": "var(--orrery-canvas)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-control-border)",
+        "color": "var(--orrery-text)",
+        ":hover": {
+          "borderColor": "var(--orrery-text)",
+          "boxShadow": "none"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-accent)",
+          "boxShadow": "0 0 0 1px var(--orrery-accent), 0 0 0 4px color-mix(in srgb, var(--orrery-accent) 14%, transparent)"
+        },
+        ":focus-visible": {
+          "outline": "none",
+          "borderColor": "var(--orrery-accent)",
+          "boxShadow": "0 0 0 1px var(--orrery-accent), 0 0 0 4px color-mix(in srgb, var(--orrery-accent) 14%, transparent)"
+        }
+      },
+      "variant:input+status:error": {
+        "borderColor": "var(--orrery-error)",
+        ":hover": {
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 1px var(--orrery-error), 0 0 0 4px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        },
+        ":focus-visible": {
+          "outline": "none",
+          "borderColor": "var(--orrery-error)",
+          "boxShadow": "0 0 0 1px var(--orrery-error), 0 0 0 4px color-mix(in srgb, var(--orrery-error) 18%, transparent)"
+        }
+      },
+      "variant:input+status:warning": {
+        "borderColor": "var(--orrery-attention-line)",
+        ":hover": {
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 1px var(--orrery-attention-line), 0 0 0 4px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        },
+        ":focus-visible": {
+          "outline": "none",
+          "borderColor": "var(--orrery-attention-line)",
+          "boxShadow": "0 0 0 1px var(--orrery-attention-line), 0 0 0 4px color-mix(in srgb, var(--orrery-attention-line) 18%, transparent)"
+        }
+      },
+      "variant:input+status:success": {
+        "borderColor": "var(--orrery-success)",
+        ":hover": {
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 2px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        },
+        ":focus-within": {
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 1px var(--orrery-success), 0 0 0 4px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        },
+        ":focus-visible": {
+          "outline": "none",
+          "borderColor": "var(--orrery-success)",
+          "boxShadow": "0 0 0 1px var(--orrery-success), 0 0 0 4px color-mix(in srgb, var(--orrery-success) 18%, transparent)"
+        }
+      },
+      "variant:secondary": {
+        "backgroundColor": "var(--orrery-canvas)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-control-border)",
+        "color": "var(--orrery-text)",
+        ":hover": {
+          "backgroundColor": "var(--orrery-recessed)",
+          "borderColor": "var(--orrery-text)"
+        }
+      },
+      "variant:ghost": {
+        "color": "var(--orrery-text)",
+        ":hover": {
+          "backgroundColor": "var(--orrery-recessed)"
+        }
+      },
+      "disabled": {
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderColor": "var(--orrery-border)",
+        "boxShadow": "none",
+        "opacity": "0.65"
+      },
+      "readonly": {
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderColor": "var(--orrery-control-border)",
+        "boxShadow": "none"
+      }
+    },
+    "multi-selector-popup": {
+      "base": {
+        "borderRadius": "var(--orrery-panel-radius)",
+        "backgroundColor": "var(--orrery-surface)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-border)",
+        "boxShadow": "var(--orrery-shadow-sheet)"
+      }
+    },
+    "multi-selector-option": {
+      "base": {
+        "borderRadius": "var(--radius-inner)"
+      },
+      "selected": {
+        "backgroundColor": "color-mix(in srgb, var(--orrery-text) 7%, transparent)",
+        "color": "var(--orrery-text)",
+        "fontWeight": "500"
+      }
+    },
+    "checkbox-indicator": {
+      "base": {
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-control-border)",
+        "borderRadius": "var(--radius-inner)",
+        "backgroundColor": "var(--orrery-canvas)"
+      },
+      "checked": {
+        "backgroundColor": "var(--orrery-accent)",
+        "borderColor": "var(--orrery-accent)",
+        "color": "var(--orrery-on-accent)"
+      },
+      "checked:indeterminate": {
+        "backgroundColor": "var(--orrery-accent)",
+        "borderColor": "var(--orrery-accent)",
+        "color": "var(--orrery-on-accent)"
+      },
+      "disabled": {
+        "backgroundColor": "var(--orrery-recessed)",
+        "borderColor": "var(--orrery-border)"
+      }
+    },
+    "checkbox-label": {
+      "base": {
+        "color": "var(--orrery-text)",
+        "fontWeight": "500"
+      }
+    },
+    "switch-thumb": {
+      "base": {
+        "backgroundColor": "var(--orrery-canvas)"
+      },
+      "checked": {
+        "backgroundColor": "var(--orrery-on-accent)"
+      }
+    },
+    "switch-label": {
+      "base": {
+        "color": "var(--orrery-text)",
+        "fontWeight": "500"
+      }
+    },
+    "toggle-button": {
+      "base": {
+        "borderRadius": "var(--orrery-radius)",
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--orrery-control-border)",
+        "backgroundColor": "var(--orrery-canvas)",
+        "color": "var(--orrery-text)",
+        ":hover": {
+          "backgroundColor": "var(--orrery-recessed)",
+          "borderColor": "var(--orrery-text)"
+        }
+      },
+      "isPressed:true": {
+        "backgroundColor": "var(--orrery-accent)",
+        "borderColor": "var(--orrery-accent)",
+        "color": "var(--orrery-on-accent)"
       }
     }
   },
