@@ -706,6 +706,7 @@
     border-width: 1px;
     border-style: solid;
     border-color: transparent;
+    padding-inline: calc(var(--spacing-2) - 1px);
     color: var(--orrery-text);
   }
 
