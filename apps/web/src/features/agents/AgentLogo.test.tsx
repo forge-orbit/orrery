@@ -34,15 +34,19 @@ const allLogoKeys: readonly AgentLogoKey[] = [
   "claudecode",
   "claude",
   "codex",
+  "cursor",
   "deepseek",
+  "devin",
   "gemini",
+  "hermes",
   "openai",
   "opencode",
+  "pi",
   "zhipu",
 ];
 
 describe("resolveAgentLogoKey", () => {
-  it("maps all 9 bundled harnesses and common aliases", () => {
+  it("maps all 13 bundled harnesses and common aliases", () => {
     expect(resolveAgentLogoKey("antigravity")).toBe("antigravity");
     expect(resolveAgentLogoKey("acp-antigravity-acp")).toBe("antigravity");
     expect(resolveAgentLogoKey("google-antigravity")).toBe("antigravity");
@@ -79,6 +83,21 @@ describe("resolveAgentLogoKey", () => {
     expect(resolveAgentLogoKey("open-code")).toBe("opencode");
     expect(resolveAgentLogoKey("acp-opencode")).toBe("opencode");
 
+    expect(resolveAgentLogoKey("cursor")).toBe("cursor");
+    expect(resolveAgentLogoKey("cursor-agent")).toBe("cursor");
+    expect(resolveAgentLogoKey("grok-build")).toBe("cursor");
+
+    expect(resolveAgentLogoKey("devin")).toBe("devin");
+    expect(resolveAgentLogoKey("devin-cloud")).toBe("devin");
+    expect(resolveAgentLogoKey("devin-local")).toBe("devin");
+    expect(resolveAgentLogoKey("windsurf")).toBe("devin");
+
+    expect(resolveAgentLogoKey("hermes")).toBe("hermes");
+    expect(resolveAgentLogoKey("hermes-agent")).toBe("hermes");
+
+    expect(resolveAgentLogoKey("pi")).toBe("pi");
+    expect(resolveAgentLogoKey("pi-coding-agent")).toBe("pi");
+
     expect(resolveAgentLogoKey("zhipu")).toBe("zhipu");
     expect(resolveAgentLogoKey("zhipu-ai")).toBe("zhipu");
     expect(resolveAgentLogoKey("zhipuai")).toBe("zhipu");
@@ -93,6 +112,8 @@ describe("resolveAgentLogoKey", () => {
     expect(resolveAgentLogoKey("   ")).toBeNull();
     expect(resolveAgentLogoKey("unknown-runner")).toBeNull();
     expect(resolveAgentLogoKey("codexia")).toBeNull();
+    expect(resolveAgentLogoKey("pipeline")).toBeNull();
+    expect(resolveAgentLogoKey("cursorial")).toBeNull();
     expect(resolveAgentLogoKey("e2e")).toBeNull();
   });
 });
@@ -113,7 +134,7 @@ describe("agentMonogram", () => {
 const inlineSvgTag = ["<", "svg"].join("");
 
 describe("AgentLogo", () => {
-  it("renders all 9 bundled SVG assets as static <img> tags with zero inline SVG", () => {
+  it("renders all 13 bundled SVG assets as static <img> tags with zero inline SVG", () => {
     expect(Object.keys(agentLogoAssets).toSorted()).toEqual([...allLogoKeys].toSorted());
 
     for (const key of allLogoKeys) {
