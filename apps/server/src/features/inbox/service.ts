@@ -22,7 +22,7 @@ import {
   workspaces,
 } from "../../db/schema.ts";
 import type { Logger } from "../../platform/log.ts";
-import type { NotifyActivity } from "../notifications/index.ts";
+import { readNotificationPreferences, type NotifyActivity } from "../notifications/index.ts";
 import type { EnqueueIssueCommand } from "../runners/index.ts";
 import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
 import { renderEmail, type OutgoingMail } from "../settings/index.ts";
@@ -422,7 +422,7 @@ const evaluateDeadline = async (
         projectId: used.projectId,
         issueId,
         type: "issue_question_fallback_used",
-        summary: `Authorized fallback used at the one-hour deadline: ${used.question}`,
+        summary: `Authorized fallback used at the response deadline: ${used.question}`,
         agentId: used.agentId,
       },
       notify,
@@ -489,7 +489,7 @@ const evaluateDeadline = async (
       projectId: paused.projectId,
       issueId,
       type: "issue_question_paused",
-      summary: `Question paused at the one-hour deadline: ${paused.question}`,
+      summary: `Question paused at the response deadline: ${paused.question}`,
       agentId: paused.agentId,
     },
     notify,
@@ -573,6 +573,12 @@ export function createInboxService(deps: InboxDeps): InboxService {
           )
           .limit(1);
         if (existing !== undefined) throw new InboxError("question_open");
+        const [workspaceSettings] = await tx
+          .select({ questionDeadlineMinutes: workspaces.questionDeadlineMinutes })
+          .from(workspaces)
+          .where(eq(workspaces.id, access.project.workspaceId))
+          .limit(1);
+        const questionDeadlineMinutes = workspaceSettings?.questionDeadlineMinutes ?? 60;
         const [created] = await tx
           .insert(questions)
           .values({
@@ -586,7 +592,7 @@ export function createInboxService(deps: InboxDeps): InboxService {
             question: input.question,
             proposedFallback: input.proposedFallback,
             status: "open",
-            responseDeadlineAt: sql`statement_timestamp() + interval '1 hour'`,
+            responseDeadlineAt: sql`statement_timestamp() + make_interval(mins => ${questionDeadlineMinutes})`,
             createdAt: sql`statement_timestamp()`,
           })
           .returning();
@@ -608,11 +614,15 @@ export function createInboxService(deps: InboxDeps): InboxService {
           deps.onActivity,
         );
         const [owner] = await tx
-          .select({ email: humans.email, name: agents.name })
+          .select({ humanId: humans.id, email: humans.email, name: agents.name })
           .from(agents)
           .innerJoin(humans, eq(humans.id, agents.humanId))
           .where(eq(agents.id, identity.agentId))
           .limit(1);
+        const notifyOwner =
+          owner === undefined
+            ? false
+            : (await readNotificationPreferences(tx, owner.humanId)).notifyOnQuestion;
         return {
           question: toQuestion(created, {
             number: issue.number,
@@ -621,13 +631,14 @@ export function createInboxService(deps: InboxDeps): InboxService {
             canAnswer: false,
           }),
           ownerEmail: owner?.email ?? null,
+          notifyOwner,
           agentName: owner?.name ?? identity.agentId,
           issueTitle: issue.title,
           issueNumber: issue.number,
         };
       });
 
-      if (outcome.ownerEmail !== null) {
+      if (outcome.ownerEmail !== null && outcome.notifyOwner) {
         try {
           await deps.deliver({
             to: outcome.ownerEmail,

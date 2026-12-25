@@ -1,9 +1,10 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
   InstallationDirectoryResponse,
   OwnershipRecovery,
   RecoverOwnershipRequest,
+  WorkspaceParams,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -12,8 +13,6 @@ import {
 } from "../../platform/problem.ts";
 import type { SessionReader } from "../accounts/index.ts";
 import { OwnershipError, type OwnershipErrorKind, type OwnershipService } from "./service.ts";
-
-const workspaceParams = z.object({ workspaceId: z.string().min(1).max(200) });
 
 const directory = createRoute({
   method: "get",
@@ -38,7 +37,7 @@ const recoverOwnership = createRoute({
   description:
     "Active system administrators only. Promotes an active member or a reactivated former owner (including the sole member whose deactivation left the workspace ownerless) in one transaction under the workspace ownership lock. Refused while an active owner remains, for self-promotion, for a still-deactivated or ineligible target, and for a missing or personal workspace. The administrator never becomes a member and gains no project access; members are notified after commit. Human browser sessions only, never agent keys.",
   request: {
-    params: workspaceParams,
+    params: WorkspaceParams,
     body: { required: true, content: { "application/json": { schema: RecoverOwnershipRequest } } },
   },
   responses: {

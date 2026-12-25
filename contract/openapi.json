@@ -276,6 +276,18 @@
           "newPassword"
         ]
       },
+      "RevokeOtherSessionsResponse": {
+        "type": "object",
+        "properties": {
+          "revokedCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "revokedCount"
+        ]
+      },
       "AvatarUploadRequest": {
         "type": "object",
         "properties": {
@@ -1382,6 +1394,35 @@
           },
           "canManageMemberPermissions": {
             "type": "boolean"
+          },
+          "defaultHarness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultEffort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "questionDeadlineMinutes": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 10080
+          },
+          "projectCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "memberCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "activeAgentCount": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [
@@ -1392,7 +1433,13 @@
           "canCreateProjects",
           "canInviteMembers",
           "canRemoveMembers",
-          "canManageMemberPermissions"
+          "canManageMemberPermissions",
+          "defaultHarness",
+          "defaultEffort",
+          "questionDeadlineMinutes",
+          "projectCount",
+          "memberCount",
+          "activeAgentCount"
         ]
       },
       "WorkspaceKind": {
@@ -1493,6 +1540,27 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 120
+          },
+          "defaultHarness": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "defaultEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "questionDeadlineMinutes": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 10080
           }
         },
         "required": [
@@ -1506,11 +1574,29 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 120
+          },
+          "defaultHarness": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "defaultEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "questionDeadlineMinutes": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 10080
           }
-        },
-        "required": [
-          "name"
-        ]
+        }
       },
       "WorkspaceInvitation": {
         "type": "object",
@@ -1609,6 +1695,18 @@
           "expiresAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "projectCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "memberCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "activeAgentCount": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [
@@ -1618,7 +1716,10 @@
           "invitedByEmail",
           "accountExists",
           "grants",
-          "expiresAt"
+          "expiresAt",
+          "projectCount",
+          "memberCount",
+          "activeAgentCount"
         ]
       },
       "AcceptWorkspaceInvitationRequest": {
@@ -1677,62 +1778,158 @@
           }
         }
       },
-      "ProjectsResponse": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/Project"
-        }
+      "ReviewQueueResponse": {
+        "type": "object",
+        "properties": {
+          "waitingOnYou": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewQueueItem"
+            }
+          },
+          "everyoneElse": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewQueueItem"
+            }
+          },
+          "waitingOnYouCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "everyoneElseCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "totalCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "waitingOnYou",
+          "everyoneElse",
+          "waitingOnYouCount",
+          "everyoneElseCount",
+          "totalCount"
+        ]
       },
-      "Project": {
+      "ReviewQueueItem": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string"
           },
-          "workspaceId": {
+          "identifier": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "projectKey": {
+            "type": "string"
+          },
+          "projectName": {
+            "type": "string"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/IssuePriority"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectLabel"
+            }
+          },
+          "assignee": {
+            "$ref": "#/components/schemas/IssueAssignee"
+          },
+          "needsInput": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "actor": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "identifier",
+          "title",
+          "projectId",
+          "projectKey",
+          "projectName",
+          "priority",
+          "labels",
+          "assignee",
+          "needsInput",
+          "updatedAt",
+          "actor"
+        ]
+      },
+      "IssuePriority": {
+        "type": "string",
+        "enum": [
+          "urgent",
+          "high",
+          "medium",
+          "low",
+          "none"
+        ]
+      },
+      "ProjectLabel": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "projectId": {
             "type": "string"
           },
           "name": {
             "type": "string"
           },
-          "description": {
-            "type": "string"
-          },
-          "key": {
-            "$ref": "#/components/schemas/ProjectKey"
+          "color": {
+            "$ref": "#/components/schemas/LabelColor"
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
           "createdBy": {
             "$ref": "#/components/schemas/Actor"
-          },
-          "workspaceKind": {
-            "$ref": "#/components/schemas/WorkspaceKind"
-          },
-          "accessLevel": {
-            "$ref": "#/components/schemas/ProjectAccessLevel"
-          },
-          "fallbackPolicy": {
-            "$ref": "#/components/schemas/FallbackPolicy"
           }
         },
         "required": [
           "id",
-          "workspaceId",
+          "projectId",
           "name",
-          "description",
-          "key",
+          "color",
           "createdAt",
-          "createdBy",
-          "workspaceKind",
-          "accessLevel",
-          "fallbackPolicy"
+          "updatedAt",
+          "createdBy"
         ]
       },
-      "ProjectKey": {
+      "LabelColor": {
         "type": "string",
-        "pattern": "^[A-Z][A-Z0-9]{1,9}$"
+        "pattern": "^#[0-9a-fA-F]{6}$"
       },
       "Actor": {
         "type": "object",
@@ -1805,184 +2002,17 @@
           "avatarUrl"
         ]
       },
-      "FallbackPolicy": {
-        "type": "string",
-        "enum": [
-          "require_human",
-          "fallback_allowed"
-        ]
-      },
-      "CreateProjectRequest": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120
-          },
-          "description": {
-            "$ref": "#/components/schemas/ProjectDescription"
-          },
-          "key": {
-            "$ref": "#/components/schemas/ProjectKey"
-          }
-        },
-        "required": [
-          "name"
-        ]
-      },
-      "ProjectDescription": {
-        "type": "string",
-        "maxLength": 350
-      },
-      "UpdateProjectRequest": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120
-          },
-          "description": {
-            "$ref": "#/components/schemas/ProjectDescription"
-          },
-          "key": {
-            "$ref": "#/components/schemas/ProjectKey"
-          }
-        },
-        "required": [
-          "name"
-        ]
-      },
-      "TrashedProjectsResponse": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/TrashedProject"
-        }
-      },
-      "TrashedProject": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "workspaceId": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "key": {
-            "$ref": "#/components/schemas/ProjectKey"
-          },
-          "createdAt": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "createdBy": {
-            "$ref": "#/components/schemas/Actor"
-          },
-          "workspaceKind": {
-            "$ref": "#/components/schemas/WorkspaceKind"
-          },
-          "accessLevel": {
-            "$ref": "#/components/schemas/ProjectAccessLevel"
-          },
-          "fallbackPolicy": {
-            "$ref": "#/components/schemas/FallbackPolicy"
-          },
-          "deletedAt": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "deletedByHumanId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "workspaceId",
-          "name",
-          "description",
-          "key",
-          "createdAt",
-          "createdBy",
-          "workspaceKind",
-          "accessLevel",
-          "fallbackPolicy",
-          "deletedAt",
-          "deletedByHumanId"
-        ]
-      },
-      "SetProjectFallbackPolicyRequest": {
-        "type": "object",
-        "properties": {
-          "fallbackPolicy": {
-            "$ref": "#/components/schemas/FallbackPolicy"
-          }
-        },
-        "required": [
-          "fallbackPolicy"
-        ]
-      },
-      "ProjectAccessGrantsResponse": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/ProjectAccessGrant"
-        }
-      },
-      "ProjectAccessGrant": {
-        "type": "object",
+      "IssueAssignee": {
+        "type": [
+          "object",
+          "null"
+        ],
         "properties": {
           "humanId": {
             "type": "string"
-          },
-          "email": {
-            "$ref": "#/components/schemas/Email"
-          },
-          "level": {
-            "$ref": "#/components/schemas/ProjectAccessLevel"
-          },
-          "grantedBy": {
-            "$ref": "#/components/schemas/Actor"
-          },
-          "createdAt": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "updatedAt": {
-            "$ref": "#/components/schemas/Timestamp"
-          }
-        },
-        "required": [
-          "humanId",
-          "email",
-          "level",
-          "grantedBy",
-          "createdAt",
-          "updatedAt"
-        ]
-      },
-      "ProjectAccessCandidatesResponse": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/ProjectAccessCandidate"
-        }
-      },
-      "ProjectAccessCandidate": {
-        "type": "object",
-        "properties": {
-          "humanId": {
-            "type": "string"
-          },
-          "email": {
-            "$ref": "#/components/schemas/Email"
           },
           "displayName": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "avatarUrl": {
             "$ref": "#/components/schemas/AvatarUrl"
@@ -1990,37 +2020,46 @@
         },
         "required": [
           "humanId",
-          "email",
           "displayName",
           "avatarUrl"
         ]
       },
-      "ProjectAccessHumanIds": {
-        "type": "array",
-        "items": {
-          "type": "string"
-        }
-      },
-      "SetProjectAccessRequest": {
+      "AcceptReviewQueueResponse": {
         "type": "object",
         "properties": {
-          "email": {
-            "$ref": "#/components/schemas/Email"
+          "acceptedIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
-          "level": {
-            "$ref": "#/components/schemas/ProjectAccessLevel"
+          "acceptedCount": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [
-          "email",
-          "level"
+          "acceptedIds",
+          "acceptedCount"
         ]
       },
-      "IssuesResponse": {
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/Issue"
-        }
+      "AcceptReviewQueueRequest": {
+        "type": "object",
+        "properties": {
+          "issueIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "minItems": 1,
+            "maxItems": 200
+          }
+        },
+        "required": [
+          "issueIds"
+        ]
       },
       "Issue": {
         "type": "object",
@@ -2144,40 +2183,8 @@
           "cancelled"
         ]
       },
-      "IssuePriority": {
-        "type": "string",
-        "enum": [
-          "urgent",
-          "high",
-          "medium",
-          "low",
-          "none"
-        ]
-      },
       "IssueSortOrder": {
         "type": "number"
-      },
-      "IssueAssignee": {
-        "type": [
-          "object",
-          "null"
-        ],
-        "properties": {
-          "humanId": {
-            "type": "string"
-          },
-          "displayName": {
-            "type": "string"
-          },
-          "avatarUrl": {
-            "$ref": "#/components/schemas/AvatarUrl"
-          }
-        },
-        "required": [
-          "humanId",
-          "displayName",
-          "avatarUrl"
-        ]
       },
       "FallbackPolicyOverride": {
         "type": [
@@ -2190,44 +2197,344 @@
           null
         ]
       },
-      "ProjectLabel": {
+      "FallbackPolicy": {
+        "type": "string",
+        "enum": [
+          "require_human",
+          "fallback_allowed"
+        ]
+      },
+      "SendBackIssueRequest": {
+        "type": "object",
+        "properties": {
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000
+          }
+        },
+        "required": [
+          "body"
+        ]
+      },
+      "ProjectsResponse": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Project"
+        }
+      },
+      "Project": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string"
           },
-          "projectId": {
+          "workspaceId": {
             "type": "string"
           },
           "name": {
             "type": "string"
           },
-          "color": {
-            "$ref": "#/components/schemas/LabelColor"
+          "description": {
+            "type": "string"
+          },
+          "key": {
+            "$ref": "#/components/schemas/ProjectKey"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "createdBy": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "workspaceKind": {
+            "$ref": "#/components/schemas/WorkspaceKind"
+          },
+          "accessLevel": {
+            "$ref": "#/components/schemas/ProjectAccessLevel"
+          },
+          "fallbackPolicy": {
+            "$ref": "#/components/schemas/FallbackPolicy"
+          },
+          "openCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "inReviewCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "activeAgentCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "workspaceId",
+          "name",
+          "description",
+          "key",
+          "createdAt",
+          "createdBy",
+          "workspaceKind",
+          "accessLevel",
+          "fallbackPolicy",
+          "openCount",
+          "inReviewCount",
+          "activeAgentCount"
+        ]
+      },
+      "ProjectKey": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9]{1,9}$"
+      },
+      "CreateProjectRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "description": {
+            "$ref": "#/components/schemas/ProjectDescription"
+          },
+          "key": {
+            "$ref": "#/components/schemas/ProjectKey"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "ProjectDescription": {
+        "type": "string",
+        "maxLength": 350
+      },
+      "UpdateProjectRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "description": {
+            "$ref": "#/components/schemas/ProjectDescription"
+          },
+          "key": {
+            "$ref": "#/components/schemas/ProjectKey"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "PurgeResult": {
+        "type": "object",
+        "properties": {
+          "purgedProjects": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "purgedIssues": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "purgedKnowledge": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "purgedProjects",
+          "purgedIssues",
+          "purgedKnowledge"
+        ]
+      },
+      "TrashedProjectsResponse": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/TrashedProject"
+        }
+      },
+      "TrashedProject": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "key": {
+            "$ref": "#/components/schemas/ProjectKey"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "createdBy": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "workspaceKind": {
+            "$ref": "#/components/schemas/WorkspaceKind"
+          },
+          "accessLevel": {
+            "$ref": "#/components/schemas/ProjectAccessLevel"
+          },
+          "fallbackPolicy": {
+            "$ref": "#/components/schemas/FallbackPolicy"
+          },
+          "openCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "inReviewCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "activeAgentCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deletedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "deletedByHumanId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspaceId",
+          "name",
+          "description",
+          "key",
+          "createdAt",
+          "createdBy",
+          "workspaceKind",
+          "accessLevel",
+          "fallbackPolicy",
+          "openCount",
+          "inReviewCount",
+          "activeAgentCount",
+          "deletedAt",
+          "deletedByHumanId"
+        ]
+      },
+      "SetProjectFallbackPolicyRequest": {
+        "type": "object",
+        "properties": {
+          "fallbackPolicy": {
+            "$ref": "#/components/schemas/FallbackPolicy"
+          }
+        },
+        "required": [
+          "fallbackPolicy"
+        ]
+      },
+      "ProjectAccessGrantsResponse": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/ProjectAccessGrant"
+        }
+      },
+      "ProjectAccessGrant": {
+        "type": "object",
+        "properties": {
+          "humanId": {
+            "type": "string"
+          },
+          "email": {
+            "$ref": "#/components/schemas/Email"
+          },
+          "level": {
+            "$ref": "#/components/schemas/ProjectAccessLevel"
+          },
+          "grantedBy": {
+            "$ref": "#/components/schemas/Actor"
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
           "updatedAt": {
             "$ref": "#/components/schemas/Timestamp"
-          },
-          "createdBy": {
-            "$ref": "#/components/schemas/Actor"
           }
         },
         "required": [
-          "id",
-          "projectId",
-          "name",
-          "color",
+          "humanId",
+          "email",
+          "level",
+          "grantedBy",
           "createdAt",
-          "updatedAt",
-          "createdBy"
+          "updatedAt"
         ]
       },
-      "LabelColor": {
-        "type": "string",
-        "pattern": "^#[0-9a-fA-F]{6}$"
+      "ProjectAccessCandidatesResponse": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/ProjectAccessCandidate"
+        }
+      },
+      "ProjectAccessCandidate": {
+        "type": "object",
+        "properties": {
+          "humanId": {
+            "type": "string"
+          },
+          "email": {
+            "$ref": "#/components/schemas/Email"
+          },
+          "displayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "avatarUrl": {
+            "$ref": "#/components/schemas/AvatarUrl"
+          }
+        },
+        "required": [
+          "humanId",
+          "email",
+          "displayName",
+          "avatarUrl"
+        ]
+      },
+      "ProjectAccessHumanIds": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "SetProjectAccessRequest": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "$ref": "#/components/schemas/Email"
+          },
+          "level": {
+            "$ref": "#/components/schemas/ProjectAccessLevel"
+          }
+        },
+        "required": [
+          "email",
+          "level"
+        ]
+      },
+      "IssuesResponse": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Issue"
+        }
       },
       "MentionCandidatesResponse": {
         "type": "object",
@@ -2573,6 +2880,22 @@
           "contentType",
           "byteSize",
           "downloadUrl"
+        ]
+      },
+      "EmptyProjectTrashRequest": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/TrashPurgeScope"
+          }
+        }
+      },
+      "TrashPurgeScope": {
+        "type": "string",
+        "enum": [
+          "all",
+          "issues",
+          "knowledge"
         ]
       },
       "UpdateIssueRequest": {
@@ -3233,6 +3556,9 @@
           "body": {
             "type": "string"
           },
+          "tags": {
+            "$ref": "#/components/schemas/KnowledgeTags"
+          },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -3257,12 +3583,31 @@
           "projectId",
           "title",
           "body",
+          "tags",
           "createdAt",
           "updatedAt",
           "createdBy",
           "updatedBy",
           "attachments"
         ]
+      },
+      "KnowledgeTags": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/KnowledgeTag"
+        },
+        "maxItems": 10
+      },
+      "KnowledgeTag": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+      },
+      "KnowledgeTagFilter": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/KnowledgeTag"
+        },
+        "maxItems": 10
       },
       "CreateKnowledgeEntryRequest": {
         "type": "object",
@@ -3274,6 +3619,9 @@
           },
           "body": {
             "$ref": "#/components/schemas/KnowledgeBody"
+          },
+          "tags": {
+            "$ref": "#/components/schemas/KnowledgeTags"
           }
         },
         "required": [
@@ -3294,6 +3642,9 @@
           },
           "body": {
             "$ref": "#/components/schemas/KnowledgeBody"
+          },
+          "tags": {
+            "$ref": "#/components/schemas/KnowledgeTags"
           }
         }
       },
@@ -3870,6 +4221,182 @@
           "endedAt"
         ]
       },
+      "WorkspaceSearchResponse": {
+        "type": "object",
+        "properties": {
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSearchProject"
+            }
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSearchIssue"
+            }
+          },
+          "knowledge": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSearchKnowledgeEntry"
+            }
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSearchAgent"
+            }
+          }
+        },
+        "required": [
+          "projects",
+          "issues",
+          "knowledge",
+          "agents"
+        ]
+      },
+      "WorkspaceSearchProject": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "key": {
+            "$ref": "#/components/schemas/ProjectKey"
+          },
+          "description": {
+            "type": "string"
+          },
+          "accessLevel": {
+            "$ref": "#/components/schemas/ProjectAccessLevel"
+          }
+        },
+        "required": [
+          "id",
+          "workspaceId",
+          "name",
+          "key",
+          "description",
+          "accessLevel"
+        ]
+      },
+      "WorkspaceSearchIssue": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "projectKey": {
+            "$ref": "#/components/schemas/ProjectKey"
+          },
+          "projectName": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "identifier": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/IssueStatus"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/IssuePriority"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "projectId",
+          "projectKey",
+          "projectName",
+          "number",
+          "identifier",
+          "title",
+          "status",
+          "priority",
+          "updatedAt"
+        ]
+      },
+      "WorkspaceSearchKnowledgeEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "projectKey": {
+            "$ref": "#/components/schemas/ProjectKey"
+          },
+          "projectName": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "tags": {
+            "$ref": "#/components/schemas/KnowledgeTags"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "projectId",
+          "projectKey",
+          "projectName",
+          "title",
+          "body",
+          "tags",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      "WorkspaceSearchAgent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "humanId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "humanId",
+          "name"
+        ]
+      },
       "WorkSession": {
         "type": "object",
         "properties": {
@@ -3909,6 +4436,9 @@
                 ]
               }
             ]
+          },
+          "planSteps": {
+            "$ref": "#/components/schemas/PlanSteps"
           },
           "stopRequested": {
             "type": "boolean"
@@ -3983,6 +4513,7 @@
           "leaseExpiresAt",
           "progress",
           "progressUpdatedAt",
+          "planSteps",
           "stopRequested",
           "stopRequestedAt",
           "stopReason",
@@ -4001,6 +4532,41 @@
           "completed",
           "released",
           "expired"
+        ]
+      },
+      "PlanSteps": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "$ref": "#/components/schemas/PlanStep"
+        },
+        "maxItems": 50
+      },
+      "PlanStep": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "status": {
+            "$ref": "#/components/schemas/PlanStepStatus"
+          }
+        },
+        "required": [
+          "title",
+          "status"
+        ]
+      },
+      "PlanStepStatus": {
+        "type": "string",
+        "enum": [
+          "done",
+          "now",
+          "next"
         ]
       },
       "WorkSessionOutcome": {
@@ -4355,6 +4921,9 @@
               }
             ]
           },
+          "planSteps": {
+            "$ref": "#/components/schemas/PlanSteps"
+          },
           "stopRequested": {
             "type": "boolean"
           },
@@ -4419,6 +4988,52 @@
           },
           "projectId": {
             "type": "string"
+          },
+          "runnerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runnerDisplayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dispatchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dispatchState": {
+            "$ref": "#/components/schemas/NullableDispatchState"
+          },
+          "branchName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disconnectedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
           }
         },
         "required": [
@@ -4431,6 +5046,7 @@
           "leaseExpiresAt",
           "progress",
           "progressUpdatedAt",
+          "planSteps",
           "stopRequested",
           "stopRequestedAt",
           "stopReason",
@@ -4440,7 +5056,27 @@
           "createdAt",
           "updatedAt",
           "endedAt",
-          "projectId"
+          "projectId",
+          "runnerId",
+          "runnerDisplayName",
+          "dispatchId",
+          "dispatchState",
+          "branchName",
+          "effort",
+          "disconnectedAt"
+        ]
+      },
+      "NullableDispatchState": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "pending",
+          "active",
+          "uncertain",
+          "ended",
+          null
         ]
       },
       "ReadyWorkFilter": {
@@ -4801,6 +5437,72 @@
           "markedCount"
         ]
       },
+      "NotificationPreferences": {
+        "type": "object",
+        "properties": {
+          "notifyOnQuestion": {
+            "type": "boolean"
+          },
+          "notifyOnHandoff": {
+            "type": "boolean"
+          },
+          "dailyDigestEnabled": {
+            "type": "boolean"
+          },
+          "dailyDigestHourUtc": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 23
+          },
+          "lastDigestUtcDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "lastDigestSentAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "notifyOnQuestion",
+          "notifyOnHandoff",
+          "dailyDigestEnabled",
+          "dailyDigestHourUtc",
+          "lastDigestUtcDate",
+          "lastDigestSentAt"
+        ]
+      },
+      "UpdateNotificationPreferencesRequest": {
+        "type": "object",
+        "properties": {
+          "notifyOnQuestion": {
+            "type": "boolean"
+          },
+          "notifyOnHandoff": {
+            "type": "boolean"
+          },
+          "dailyDigestEnabled": {
+            "type": "boolean"
+          },
+          "dailyDigestHourUtc": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 23
+          }
+        }
+      },
       "MyWorkResponse": {
         "type": "object",
         "properties": {
@@ -4943,6 +5645,25 @@
           "progress": {
             "type": "string"
           },
+          "progressUpdatedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "planSteps": {
+            "$ref": "#/components/schemas/PlanSteps"
+          },
           "stopRequestedAt": {
             "allOf": [
               {
@@ -4982,6 +5703,52 @@
               "null"
             ],
             "minimum": 0
+          },
+          "runnerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runnerDisplayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dispatchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dispatchState": {
+            "$ref": "#/components/schemas/NullableDispatchState"
+          },
+          "branchName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disconnectedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
           }
         },
         "required": [
@@ -5000,11 +5767,21 @@
           "workspaceName",
           "leaseExpiresAt",
           "progress",
+          "progressUpdatedAt",
+          "createdAt",
+          "planSteps",
           "stopRequestedAt",
           "stopReason",
           "inputTokens",
           "outputTokens",
-          "costUsdMicros"
+          "costUsdMicros",
+          "runnerId",
+          "runnerDisplayName",
+          "dispatchId",
+          "dispatchState",
+          "branchName",
+          "effort",
+          "disconnectedAt"
         ]
       },
       "MyWorkQuestion": {
@@ -5043,6 +5820,9 @@
           "question": {
             "type": "string"
           },
+          "proposedFallback": {
+            "type": "string"
+          },
           "status": {
             "$ref": "#/components/schemas/QuestionStatus"
           },
@@ -5051,6 +5831,9 @@
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "canAnswer": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -5065,9 +5848,11 @@
           "agentId",
           "agentName",
           "question",
+          "proposedFallback",
           "status",
           "responseDeadlineAt",
-          "createdAt"
+          "createdAt",
+          "canAnswer"
         ]
       },
       "TransferPreview": {
@@ -8359,6 +9144,34 @@
         }
       }
     },
+    "/api/account/sessions/revoke-others": {
+      "post": {
+        "summary": "Sign out all other browser sessions",
+        "description": "Revokes every browser session belonging to the signed-in human except the one making the request. Requires a live human browser session; unauthenticated callers and agent API keys are refused. Answers with the number of revoked sessions, or 0 when only the current session exists.",
+        "responses": {
+          "200": {
+            "description": "Other browser sessions revoked; the current session stays active",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeOtherSessionsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/account/avatar": {
       "put": {
         "summary": "Upload or replace the signed-in human's profile photo",
@@ -8491,7 +9304,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 200
             },
             "required": true,
             "name": "humanId",
@@ -8588,7 +9402,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 200
             },
             "required": true,
             "name": "projectId",
@@ -8697,7 +9512,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 200
             },
             "required": true,
             "name": "projectId",
@@ -8706,7 +9522,8 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 200
             },
             "required": true,
             "name": "attachmentId",
@@ -10431,7 +11248,7 @@
       },
       "post": {
         "summary": "Create a shared workspace",
-        "description": "Creates a shared workspace and makes the signed-in human its first owner in one transaction.",
+        "description": "Creates a shared workspace and makes the signed-in human its first owner in one transaction. Optionally sets defaultHarness, defaultEffort, and questionDeadlineMinutes; omitted defaults are null, null, and 60 minutes.",
         "requestBody": {
           "required": true,
           "content": {
@@ -10536,8 +11353,8 @@
         }
       },
       "patch": {
-        "summary": "Rename a shared workspace",
-        "description": "Renames a shared workspace. Owners only: members are refused with 403, non-members receive 404, and personal workspaces cannot be renamed. Records a workspace_renamed history event when the name changes.",
+        "summary": "Update a workspace's name and agent settings",
+        "description": "Updates a shared or personal workspace's name, defaultHarness, defaultEffort, and questionDeadlineMinutes; at least one field is required. Owners only: non-owner shared members are refused with 403 and non-members receive 404. Personal workspace owners may update or clear defaults, but renaming a personal workspace is refused with 403 personal_workspace_cannot_be_renamed only when name is supplied and differs from the current name. Passing null clears defaultHarness or defaultEffort. Records a workspace_renamed history event when the name changes.",
         "parameters": [
           {
             "schema": {
@@ -10562,7 +11379,7 @@
         },
         "responses": {
           "200": {
-            "description": "The updated shared workspace",
+            "description": "The updated workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -10572,7 +11389,7 @@
             }
           },
           "400": {
-            "description": "The workspace id or name is invalid",
+            "description": "The workspace id or settings are invalid, or no update was supplied",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10592,7 +11409,7 @@
             }
           },
           "403": {
-            "description": "Only a shared workspace owner can rename it",
+            "description": "Only a workspace owner can update it, and personal workspaces cannot be renamed",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11722,6 +12539,256 @@
         }
       }
     },
+    "/api/workspaces/{workspaceId}/review-queue": {
+      "get": {
+        "summary": "The workspace Review queue",
+        "description": "Human-only. Lists every non-trashed issue in `review` across non-trashed projects the caller can read, grouped into `waitingOnYou` (assigned to the caller) and `everyoneElse`, oldest first by `updatedAt`, with group counts and `totalCount`. Ungranted and trashed projects and issues are omitted, and each item includes its display fields and the nullable handing-off actor from the latest `issue_review_handoff` activity.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "workspaceId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The workspace's grouped Review queue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewQueueResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The workspace id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agents cannot use the Review queue",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workspace with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{workspaceId}/review-queue/accept": {
+      "post": {
+        "summary": "Accept review issues in bulk",
+        "description": "Human Contribute or Manage only. Deduplicates the requested issue ids, locks them in canonical ascending id order, verifies every issue belongs to this workspace, is non-trashed with a non-trashed parent project, is in `review`, and has no unanswered `needsInput`, then transitions all of them to `done` with `closedAt` set and records project activity and webhooks. Any failure aborts the whole transaction so zero issues change; ungranted or foreign-workspace ids answer as missing.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "workspaceId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptReviewQueueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The accepted issue ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptReviewQueueResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agents cannot accept review issues, or the caller lacks Contribute access",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No issue with one of these ids is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An issue is not in review or has an unanswered question",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/send-back": {
+      "post": {
+        "summary": "Send a review issue back for changes",
+        "description": "Human Contribute or Manage only. Atomically inserts the required trimmed feedback comment, transitions the issue from `review` to `todo`, clears `closedAt`, records project activity and webhooks, notifies `@handle` mentions via `issue_mentioned`, and notifies the human assignee when set and distinct from the actor. Read-only members, non-review issues, trashed issues, and issues in trashed projects are rejected without partial writes.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendBackIssueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The issue after sending back",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agents cannot send issues back, or the caller lacks Contribute access",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No issue with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The issue is not in review",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{workspaceId}/projects": {
       "get": {
         "summary": "The projects the caller can access in a workspace",
@@ -12189,6 +13256,86 @@
         }
       }
     },
+    "/api/projects/{projectId}/purge": {
+      "post": {
+        "summary": "Permanently purge a trashed project",
+        "description": "Only a human Workspace owner can permanently purge a project from Trash without waiting for the 30-day sweep. The project must be trashed and not already purged: a live project answers 404 and an already purged project answers 410. Scrubbing locks and removes descendants, attachments and released stored objects in the same canonical order as the sweep.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The purge result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurgeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The project id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a Workspace owner can purge a project; agents cannot purge projects",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No trashed project with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The project has already been purged",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{workspaceId}/trash/projects": {
       "get": {
         "summary": "List restorable trashed projects in a workspace",
@@ -12259,10 +13406,80 @@
         }
       }
     },
+    "/api/workspaces/{workspaceId}/trash/projects/empty": {
+      "post": {
+        "summary": "Permanently purge every trashed project in a workspace",
+        "description": "Only a human Workspace owner can empty workspace project Trash. Every trashed project in the workspace that has not already been purged is scrubbed in one transaction using the same lock order and attachment cleanup as the 30-day sweep.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "workspaceId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The purge result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurgeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The workspace id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a Workspace owner can empty project Trash; agents cannot purge projects",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workspace with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{projectId}/fallback-policy": {
       "patch": {
         "summary": "Set a project's fallback policy",
-        "description": "Human, Manage only. `require_human` (the default) pauses a question at its one-hour deadline; `fallback_allowed` authorizes returning the agent's proposed fallback and lets work continue. No agent key is accepted: an agent cannot authorize its own fallback. A real change is recorded in the project's activity.",
+        "description": "Human, Manage only. `require_human` (the default) pauses a question at its response deadline; `fallback_allowed` authorizes returning the agent's proposed fallback and lets work continue. No agent key is accepted: an agent cannot authorize its own fallback. A real change is recorded in the project's activity.",
         "parameters": [
           {
             "schema": {
@@ -13257,6 +14474,86 @@
         }
       }
     },
+    "/api/issues/{issueId}/purge": {
+      "post": {
+        "summary": "Permanently purge a trashed issue",
+        "description": "Human Manage (Project manager) only. Permanently scrubs a trashed issue, its comments, links, labels, dependencies and attachments without waiting for the 30-day sweep. A live issue answers 404 and an already purged issue answers 409; agents and members below Manage answer 403, and non-members answer 404.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The purge result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurgeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The issue id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a Project manager can purge a trashed issue",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No trashed issue with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The issue has already been purged",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{projectId}/trash": {
       "get": {
         "summary": "The project's recoverable trashed issues",
@@ -13306,6 +14603,86 @@
           },
           "403": {
             "description": "Only a Project manager can read the trash",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No project with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/trash/empty": {
+      "post": {
+        "summary": "Permanently purge trashed issues and knowledge entries in a project",
+        "description": "Human Manage (Project manager) only. Permanently scrubs every trashed, unpurged issue and/or knowledge entry in the project without waiting for the 30-day sweep. The optional scope selects `all` (the default), `issues`, or `knowledge`. Live and already purged rows are left untouched.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyProjectTrashRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The purge result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurgeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The project id or request body is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a Project manager can empty project Trash",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14629,7 +16006,7 @@
     "/api/projects/{projectId}/knowledge": {
       "get": {
         "summary": "The basic Markdown knowledge entries in a project",
-        "description": "A title and a Markdown body per entry, with who created and last edited it. This is the basic entry from #26, not the full vault editor (#6). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+        "description": "A title and a Markdown body per entry, with who created and last edited it. Optional `q` ranks entries by Postgres full-text relevance across title (weight A) and body (weight B), ignoring blank or whitespace-only queries. Optional repeatable `tag` parameters keep only entries carrying every requested tag (AND containment). Trashed entries are always excluded. This is the basic entry from #26, not the full vault editor (#6). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
         "parameters": [
           {
             "schema": {
@@ -14640,6 +16017,23 @@
             "required": true,
             "name": "projectId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "required": false,
+            "name": "q",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/KnowledgeTagFilter"
+            },
+            "required": false,
+            "name": "tag",
+            "in": "query"
           }
         ],
         "responses": {
@@ -14654,7 +16048,7 @@
             }
           },
           "400": {
-            "description": "The project id is invalid",
+            "description": "The project id or query is invalid",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14697,7 +16091,7 @@
       },
       "post": {
         "summary": "Create a basic Markdown knowledge entry",
-        "description": "Contribute or Manage. Stores the title and Markdown body as written, records the creator, and adds a creation event to the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+        "description": "Contribute or Manage. Stores the title, Markdown body and optional normalized free-form tags as written, records the creator, and adds a creation event to the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
         "parameters": [
           {
             "schema": {
@@ -15042,6 +16436,86 @@
           },
           "404": {
             "description": "No knowledge entry with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The knowledge entry has already been purged",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/knowledge/{entryId}/purge": {
+      "post": {
+        "summary": "Permanently purge a trashed knowledge entry",
+        "description": "Human Manage (Project manager) only. Permanently scrubs a trashed knowledge entry and releases its attachment references without waiting for the 30-day sweep. A live entry answers 404 and an already purged entry answers 409; agents and members below Manage answer 403, and non-members answer 404.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "entryId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The purge result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurgeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The entry id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a Project manager can purge a trashed knowledge entry",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No trashed knowledge entry with this id is accessible to the caller",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15439,6 +16913,87 @@
         }
       }
     },
+    "/api/workspaces/{workspaceId}/search": {
+      "get": {
+        "summary": "Search a workspace",
+        "description": "Human-only access-filtered workspace search for the command palette. Requires a non-empty trimmed `q` and accepts an optional per-category `limit` (1-50, default 10). Resolves readable non-trashed projects first, then returns matching readable projects, non-trashed issues matching a case-insensitive project-key identifier or title, non-trashed knowledge entries matching title or Postgres full-text search, and non-deleted workspace agents. Ungranted or trashed projects and their issues and knowledge, trashed items, and soft-deleted agents are excluded.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "workspaceId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "required": true,
+            "name": "q",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The matching projects, issues, knowledge entries, and agents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSearchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The workspace id or search query is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workspace with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/issues/{issueId}/work-sessions": {
       "post": {
         "summary": "Claim an issue for an agent and run",
@@ -15765,6 +17320,9 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 20000
+                  },
+                  "planSteps": {
+                    "$ref": "#/components/schemas/PlanSteps"
                   },
                   "sessionId": {
                     "type": "string",
@@ -16660,7 +18218,7 @@
     "/api/questions": {
       "post": {
         "summary": "Ask the team a blocking question",
-        "description": "An agent with a live claim asks a question, proposes a fallback and sets its issue to Needs input. The agent's owner is emailed after the question commits. The agent cannot authorize its own fallback: at the one-hour deadline a require_human question pauses and releases the claim, while a fallback_allowed question resolves to fallback_used, clears Needs input and keeps a checking-in worker's claim.",
+        "description": "An agent with a live claim asks a question, proposes a fallback and sets its issue to Needs input. The agent's owner is emailed after the question commits. The agent cannot authorize its own fallback: at the response deadline a require_human question pauses and releases the claim, while a fallback_allowed question resolves to fallback_used, clears Needs input and keeps a checking-in worker's claim.",
         "requestBody": {
           "required": true,
           "content": {
@@ -16786,7 +18344,7 @@
     "/api/questions/{questionId}/answer": {
       "post": {
         "summary": "Answer a question in the inbox",
-        "description": "A human with Contribute or Manage answers a question. Answering before the one-hour deadline, or after a paused question, resolves it exactly once and clears Needs input. An answer on or after the deadline to a fallback_allowed question is stored as a follow-up: it never reverses the authorized fallback, reopens the issue, or restores Needs input. Agents and sibling runs are refused, as are Readers and unrelated members.",
+        "description": "A human with Contribute or Manage answers a question. Answering before the response deadline, or after a paused question, resolves it exactly once and clears Needs input. An answer on or after the deadline to a fallback_allowed question is stored as a follow-up: it never reverses the authorized fallback, reopens the issue, or restores Needs input. Agents and sibling runs are refused, as are Readers and unrelated members.",
         "parameters": [
           {
             "schema": {
@@ -17115,6 +18673,100 @@
           },
           "403": {
             "description": "Agent keys cannot read notifications",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/notification-preferences": {
+      "get": {
+        "summary": "The signed-in human's notification preferences",
+        "description": "Returns the stored alert choices, or the lazy defaults (question and handoff alerts on, daily digest off at 08:00 UTC) when the account has no preferences row yet. Agent keys are rejected.",
+        "responses": {
+          "200": {
+            "description": "The signed-in human's notification preferences",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPreferences"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid or revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent keys cannot manage notification preferences",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update the signed-in human's notification preferences",
+        "description": "Partially updates the caller's alert choices and persists them, creating the preferences row on first update. Agent keys are rejected.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNotificationPreferencesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated notification preferences",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPreferences"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid notification preference values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid or revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent keys cannot manage notification preferences",
             "content": {
               "application/problem+json": {
                 "schema": {

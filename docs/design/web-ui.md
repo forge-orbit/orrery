@@ -1,37 +1,156 @@
 # Orrery web UI
 
-Orrery uses the existing mark on the account pages, in the workspace navigation, and as the
-favicon. The [mark](../../assets/orrery-mark.svg) supplies charcoal `#14161B`, cream
-`#F6F3EC`, and orange `#F2561D`. The navigation and account illustration use charcoal.
-Light mode uses a cream canvas. Dark mode uses charcoal with lighter surfaces for forms,
-lists, and issue cards. Orange marks a selected navigation item or a question that needs
-attention. Link and action colors adapt to the active mode. A state always has a text label.
+Orrery ships **Direction B** (`direction-b`) as its active Astryx theme, with the original
+`orrery` theme retained solely as an internal rollback theme. The exported Direction B design
+variables live in [`docs/design/direction-b/`](direction-b/tokens.css).
+
+Direction B uses a monochrome Ink & Paper palette: white canvas (`#FFFFFF`) and warm stone
+sidebar (`#F1F0EC`) in light mode, charcoal canvas (`#141416`) and near-black sidebar (`#09090A`)
+in dark mode, with Ink (`#111113` / `#F2F2F4`) for primary actions, Teal (`#0B7A6F` / `#3FD0BC`)
+for agent identity and activity, and Amber (`#8A4A06` / `#F7C26B` text on `#FEF6EA` / `#241B0D`
+fill) for attention states. Headings use **Manrope Variable** (`--orrery-display`), body text
+uses **Inter Variable** (`--orrery-sans`), and code uses the monospace stack (`--orrery-mono`).
+Both families are declared in `directionBTheme.ts`'s `typography` and `tokens` so the `<1024px`
+touch scale does not revert to the base theme's Figtree. Controls use `10px` radius
+(`--radius-element`) and panels use `16px` (`--radius-container`). Elevation pairs light and dark
+shadows per color stop via `light-dark(...)` for cards (`--orrery-shadow-card` → `--shadow-low`),
+sheets (`--orrery-shadow-sheet` → `--shadow-med`), and overlays (`--orrery-shadow-overlay` →
+`--shadow-high`). Dark and sheet shadow values are inferred and flagged for designer sign-off.
+A state always has a text label, and links inside `@layer orrery-base` remain underlined so
+monochrome links pass WCAG 1.4.1.
+
+The [mark](../../assets/orrery-mark.svg) supplies the brand mark on account pages, in workspace
+navigation, and as the favicon.
 
 The appearance control offers **System**, **Light**, and **Dark**. System follows the device
 setting and updates when it changes. The browser saves an explicit choice on that device.
 
 ## Page layouts
 
-- **Setup, sign-in, invitations, and password recovery** share the account layout. Use a single
-  column for each form and show the error beside the action. Setup asks for the server's setup
-  secret and the first administrator's credentials. Email configuration happens after sign-in.
-- **Home and workspaces** show the workspaces and projects the current human can access. Group
-  member management, invitations, agents, API keys, and runs under their own headings. Keep the
-  distinction between installation authority and workspace permissions visible.
+- **Setup, sign-in, invitations, password recovery, and device enrollment** share the split
+  Direction B account layout: a sticky dark ink cover panel with the teal-accented orbit diagram
+  and a warm stone / near-black right surface framing the centered card. Forms use a single column
+  and show errors beside the action. Setup requires the server's `BOOTSTRAP_SECRET` and the first
+  administrator's credentials; email configuration happens after sign-in. Registration (`/register`)
+  is strictly **invite-only** and requires an invitation token (never open self-signup). Password
+  recovery uses a single-use reset link valid for 1 hour. Workspace invitations
+  (`/workspace-invitation`) render `#318` preview summary counts (`projectCount`, `memberCount`,
+  `activeAgentCount`) inside a recessed workspace card alongside explicit project grants and expiry.
+  Device enrollment (`/device`) accepts and displays the backend's **8-character** `XXXX-XXXX`
+  `UserCode` (never 12-character `ORRY-XXXX-XXXX`).
+- **App shell and sidebar** use a `256px` (`16rem`) warm stone / near-black rail grouped into
+  three visually distinct scopes:
+  1. **Header & search:** `WorkspaceSwitcher` at the top (showing workspace kind and `#318`
+     counts `projectCount`, `memberCount`, and `activeAgentCount`) and the `Search or jump to`
+     trigger (`Cmd+K` / `Ctrl+K`) wired to `GET /api/workspaces/{workspaceId}/search` (`#315`).
+  2. **Human-global:** `My work`, `Inbox`, `Review queue`, and `Notifications` with live count
+     pills when non-zero (never silently filtered when switching workspaces).
+  3. **Active workspace:** `AGENTS` (`Hub →` shortcut + live sessions from `/api/my-work` with
+     `AgentLogo` and `working` / `stopping` / `stuck` pills), `PROJECTS` expandable tree (`Board`,
+     `Issues`, `Knowledge`, and `Settings` for managers/owners), and `Workspace settings` /
+     `Workspace overview`.
+  4. **Installation admin:** `SMTP settings` and `Installation history` under a separated
+     `ADMIN` heading (`System administrator` only).
+  Active workspace resolution derives from the current route's owning workspace
+  (workspace/project/board/issue/knowledge/trash/history routes), falling back to the
+  last-selected workspace in `localStorage` and then the personal/first accessible workspace.
+  The footer keeps the appearance picker, account profile link, and sign-out action reachable on
+  desktop and in the mobile drawer. Content regions use responsive `--gutter` inline padding and
+  drop the outer padding when a route wraps itself in `PageFrame`.
+- **Home and workspaces** (`/`) render inside `PageFrame width="detail"` as a responsive
+  2-column card grid (1 column below `48rem`). The active workspace card carries the ink border
+  and teal `Active` pill; inactive cards show a `Switch` action. Each card displays `#318`
+  summary counts (`projectCount`, `memberCount`, `activeAgentCount`), workspace kind
+  (`Shared` / `Personal`), and role token (`Owner` / `Member` for shared workspaces), omitting
+  workspace description text because the backend schema does not store one. Installation
+  administration remains separated below for system administrators. Creation and invitation
+  forms on Home open in centered dialogs (`OverlayDialog`).
+- **Command palette (`Cmd+K` / `Ctrl+K`)** opens inside `OverlayDialog` with debounced
+  access-filtered workspace search (`GET /api/workspaces/{workspaceId}/search`, zero client
+  fan-out), instant quick actions and workspace/project jump targets when the query is empty,
+  grouped results for projects, issues, knowledge entries, and workspace agents, arrow-key +
+  `Enter` navigation (ignoring IME composition), and inline loading/empty/retryable-error states.
 - **Projects** show issues and knowledge beneath the project heading. Keep the Board and history
   links at the same level. Show settings and access controls according to the user's project level.
-- **Board** uses a simple page heading with workspace and project links in the breadcrumb. Keep
-  the six issue statuses in fixed order when filtering for issues that need input or are ready
-  to claim. "New issue" opens the dedicated `/projects/$projectId/issues/new` page while the
-  session inspector stays in its board drawer. An open question links directly to the Inbox.
-  On narrow screens the board scrolls horizontally within the page.
-- **Issue detail** places the description and discussion in the main column and the session
-  inspector alongside them. On narrow screens the inspector stacks below the issue content so
-  the description is immediately visible and destructive actions stay at the bottom of the page.
-  Keep session progress, run metadata, and activity distinct from issue comments.
-- **Inbox** groups questions into **Needs an answer** and **Resolved**. The question shows its
-  issue, the agent when known, the deadline, the proposed fallback, and the recorded resolution.
-  The same question in an issue's session inspector leads back to the filtered Inbox.
+- **My work** uses `PageFrame width="reading"` with a summary subtitle and a project-picking
+  "New issue" dialog. Open questions lead with a Focus Card for the soonest deadline showing
+  the agent callout, duration-neutral countdown pill, warm attention **Plan B** box
+  (`proposedFallback`), and inline answer composer when `canAnswer` is true (plus "Answer in
+  Inbox" links on every question). **Assigned to me** frames dense hairline-divided rows inside
+  one container with `Cross-workspace` context, `StatusPill`, `PriorityBadge`, and "Check work"
+  / "Open issue" actions. **My active agent sessions** renders a responsive 2-column card grid
+  (1 column on `<48rem`) with `AgentBadge`, `PlanStepsList`, optional runner/branch/effort/
+  disconnected metadata (collapsing cleanly for direct MCP sessions with null dispatch fields),
+  and a teal "Watch live" link for runner-backed sessions. Unbacked pause/resume controls and
+  token/cost/duration telemetry are omitted.
+- **Board** uses `PageFrame width="wide"` with workspace and project breadcrumbs, a
+  `<Project> · Board` heading, `#318` summary counts (`open · in review · active agents`), and
+  underline filter tabs (`All issues`, conditional `Needs input`, `Ready to claim`) beside
+  compact assignee, priority, label, and search controls. Keep the six issue statuses in fixed
+  order inside rounded recessed column wells with count pills, crisp cards (`key`,
+  `PriorityBadge`, title, labels, live session status/branch/effort/disconnected metadata, teal
+  `AgentBadge` pill, and human avatar), and a `+ New issue` footer row per column. "New issue"
+  opens `/projects/$projectId/issues/new` while the session inspector stays in its `OverlayDrawer`.
+  An open question links directly to the Inbox. Horizontal scroll stays strictly contained inside
+  `[data-board]` on narrow screens.
+- **Issue detail** places the description and subtasks card, dependencies/links, and comments &
+  timeline card in the main column (`PageFrame width="detail"`) and the Properties & Active session
+  inspector cards in the right rail on desktop. On tablet and narrow screens the inspector stacks
+  below the issue content so the description is immediately visible and destructive actions stay at
+  the bottom of the page. Assignee is human-only (`ADR-0013`) and rendered distinctly from the
+  active agent claim / "Held by" (`AgentBadge`). The session inspector renders structured
+  `planSteps` (`#312`) with `PlanStepsList` and omits unbacked controls (session pause/resume,
+  token/cost/duration telemetry, `filesChanged`). When an issue is in `review`, **Send back** opens
+  a centered `OverlayDialog` with a dirty-form discard guard that calls
+  `POST /api/issues/{issueId}/send-back` (`#310`) and moves the issue back to **Todo**
+  (`ADR-0005`). Keep session progress, run metadata, and activity distinct from issue comments.
+- **Inbox** uses `PageFrame width="reading"` with `N open` and `M resolved` header pills, grouping
+  questions into **Needs an answer** and **Resolved**. Open questions lead with the agent callout,
+  duration-neutral deadline pill (`formatDeadlineStatus`, `#313`), issue link, question text, warm
+  attention **Plan B** box (`proposedFallback`), and inline answer composer (plus **Go with
+  Plan B**) when `canAnswer` is true (`#309`). Resolved questions display the recorded answer,
+  fallback outcome, and timestamp.
+- **Notifications** uses `PageFrame width="reading"` with `Unread` / `All` filters, **Mark all
+  read**, and day-grouped rounded cards (**Today**, **Earlier**) containing hairline-divided rows
+  with semantic status dots (`needs_input`, `handoff`, `session_expired`, `issue_mentioned`),
+  relative timestamps, and **Mark read** actions. Delivery copy reflects in-app and SMTP email
+  only (no push alerts), linking to Account notification preferences (`#314`).
+- **Live session** (`/live/$runnerId/$dispatchId`) uses `PageFrame width="wide"` with a 2-column
+  layout (stacking on tablet and mobile). The main column renders structured `planSteps` (`#312`)
+  with `PlanStepsList` above the **Live Activity & Stream** card (with filters, owner-gated raw
+  output toggle, diagnostics, and inline Needs Input composer); the right rail shows a **Session
+  Metadata** card (Agent, Model, Effort, Runner, Worktree branch, Lease) and stream-derived context.
+  Unbacked controls (pause/resume, token/cost/duration telemetry, session `filesChanged`, and runner
+  `version`/`spoolPath`) are omitted.
+- **New issue** (`/projects/$projectId/issues/new`) uses `PageFrame width="reading"` with top-right
+  `Cancel` and `Create issue` actions and a 2-column card grid (Title and Markdown/attachments
+  Description on the left; human-only Assignee, Status, Priority, Labels, Parent issue, and `Create
+  more` in **Properties** on the right, stacking on tablet and mobile). Unbacked delegate-on-create
+  and batch subtask checklists are omitted.
+- **Review queue** (`/workspaces/$workspaceId/review`, with `/review` redirecting to the active
+  workspace) groups non-trashed issues in `review` into two cards: **Waiting on you · N** (teal
+  `--orrery-agent` heading) and **Everyone else · N · oldest first** (muted heading). Selection is
+  manual multi-select for the header **Accept selected (k)** all-or-nothing bulk accept action (no
+  `"Accept all passing"` or `"CI passed"` badges). Each row includes a selection checkbox, issue
+  key, priority badge, title link, labels, hand-off actor and assignee metadata with relative time,
+  **Send back**, and single-row **Accept**. **Send back** opens a centered `OverlayDialog` with a
+  dirty-form discard guard and required feedback comment that atomically comments and moves the
+  issue back to **Todo** (`ADR-0005`), never "In Progress".
+- **Overlays, dialogs, and keyboard shortcuts** use centered `OverlayDialog` surfaces
+  (`--radius-page` / `24px`, `--orrery-shadow-overlay`) for focused creation and action forms, and
+  edge-anchored `OverlayDrawer` panels (`--radius-container` / `16px`, `--orrery-shadow-overlay`)
+  for inspectors such as the Board session preview. Popovers and menus share the `16px` surface
+  with `--orrery-shadow-sheet`. Both overlay wrappers keep headers and footers pinned around a
+  scrollable content region, rely on Astryx's top-most-layer `Escape` stack and trigger focus
+  restoration, dismiss clean or read-only overlays immediately on `Escape`, and guard dirty forms
+  with an inline discard confirmation bar rather than stacking a second modal. Global shortcuts are
+  registered through `useAppShortcuts` (`apps/web/src/lib/shortcuts.ts`, backed by Astryx
+  `useHotkeys`), which ignores IME composition (`isComposing` / `keyCode === 229`), never intercepts
+  browser/OS chords (`Cmd/Ctrl+T/W/R/L/C/V/X/Z` plus `Shift+R`/`Shift+Z`) or `Alt`-modified text
+  input, and suppresses single-key shortcuts (`?`, `J`/`K`/`A`/`S`, etc.) inside editable controls
+  and open dialogs, menus, or listboxes. Pressing `?` (or clicking the sidebar footer's keyboard
+  icon button) opens the centered **Keyboard shortcuts** `OverlayDialog` documenting `Cmd/Ctrl+K`,
+  `?`, `Escape`, and command palette navigation.
 - **Knowledge, history, and SMTP settings** use the same reading width, heading hierarchy, and
   form controls as project pages. Keep each history page's scope in the heading and retain its
   back link. Group SMTP configuration, test delivery, and verification by purpose.
@@ -45,9 +164,14 @@ adopting a control. For example, from the repository root run
 surfaces. Keep native form submission and validation, and use the shared link for client-side
 navigation.
 
-Change palette and type tokens in
-[`orreryTheme.ts`](../../apps/web/src/themes/orrery/orreryTheme.ts), then run
-`pnpm astryx theme build src/themes/orrery/orreryTheme.ts`.
-The generated app module selects the built theme. Its CSS, the Astryx reset and component
-styles, and the packaged font files ship with the web app.
+Change Direction B palette, type, radius, or shadow tokens in
+[`directionBTheme.ts`](../../apps/web/src/themes/direction-b/directionBTheme.ts), then run
+`pnpm astryx theme build src/themes/direction-b/directionBTheme.ts`. Keep `localTokens` key parity
+with the rollback theme [`orreryTheme.ts`](../../apps/web/src/themes/orrery/orreryTheme.ts)
+(rebuilt with `pnpm astryx theme build src/themes/orrery/orreryTheme.ts`), enforced by
+`apps/web/src/themes/themes.test.ts`.
+The generated app module [`astryx-themes.ts`](../../apps/web/src/astryx-themes.ts) registers both
+themes and selects `direction-b` as the default (matching `data-astryx-theme="direction-b"` in
+`apps/web/index.html`). Its CSS, the Astryx reset and component styles, and the packaged font
+files ship with the web app.
 Use [Astryx's theme guide](https://astryx.atmeta.com/docs/theme) to change how the app loads themes.

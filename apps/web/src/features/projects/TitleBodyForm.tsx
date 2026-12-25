@@ -23,6 +23,8 @@ export interface TitleBodyFormProps {
   mentionIssues?: readonly Issue[];
   /** Project whose attachment endpoint receives files dropped into the editor. */
   projectId?: string;
+  /** Optional extra fields rendered between the title and body inputs. */
+  extraFields?: ReactNode;
   /** When set, renders a "Create more" checkbox on creation forms. */
   createMore?: { value: boolean; onChange: (value: boolean) => void };
   /** An extra action, such as Cancel, shown beside the submit button. */
@@ -43,6 +45,7 @@ export function TitleBodyForm({
   resetOnSuccess = false,
   mentionIssues,
   projectId,
+  extraFields,
   createMore,
   secondaryAction,
   onSubmit,
@@ -83,6 +86,8 @@ export function TitleBodyForm({
           maxLength={200}
           width="100%"
         />
+
+        {extraFields}
 
         <IssueMentionTextArea
           label={bodyLabel}

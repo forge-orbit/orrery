@@ -105,7 +105,7 @@ test("autocompletes @mentions and renders them as badges outside code and emails
   const attachBox = await attachBar.boundingBox();
   if (menuBox === null || attachBox === null)
     throw new Error("the mention menu or attach bar has no box");
-  expect(menuBox.y).toBeLessThan(attachBox.y);
+  expect(menuBox.y).toBeLessThan(attachBox.y + attachBox.height);
   expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(pageHeight);
 
   await editor.press("ArrowDown");

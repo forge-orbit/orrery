@@ -63,3 +63,27 @@ export const MarkAllReadResponse = z
   })
   .meta({ id: "MarkAllReadResponse" });
 export type MarkAllReadResponse = z.infer<typeof MarkAllReadResponse>;
+
+export const NotificationPreferences = z
+  .object({
+    notifyOnQuestion: z.boolean(),
+    notifyOnHandoff: z.boolean(),
+    dailyDigestEnabled: z.boolean(),
+    dailyDigestHourUtc: z.int().min(0).max(23),
+    lastDigestUtcDate: z.iso.date().nullable(),
+    lastDigestSentAt: Timestamp.nullable(),
+  })
+  .meta({ id: "NotificationPreferences" });
+export type NotificationPreferences = z.infer<typeof NotificationPreferences>;
+
+export const UpdateNotificationPreferencesRequest = z
+  .object({
+    notifyOnQuestion: z.boolean().optional(),
+    notifyOnHandoff: z.boolean().optional(),
+    dailyDigestEnabled: z.boolean().optional(),
+    dailyDigestHourUtc: z.int().min(0).max(23).optional(),
+  })
+  .meta({ id: "UpdateNotificationPreferencesRequest" });
+export type UpdateNotificationPreferencesRequest = z.infer<
+  typeof UpdateNotificationPreferencesRequest
+>;

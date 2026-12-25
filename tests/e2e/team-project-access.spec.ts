@@ -273,7 +273,10 @@ test("grants access in the browser and shows Read without mutation controls", as
 
   await page.goto(`/projects/${projectId}`);
   await page.getByRole("tab", { name: "Settings" }).click();
-  await page.getByRole("button", { name: /Member/ }).click();
+  await page
+    .locator("#panel-settings")
+    .getByRole("button", { name: /Member/ })
+    .click();
   await page.getByRole("option", { name: new RegExp(COLLEAGUE_EMAIL) }).click();
   await page.getByRole("combobox", { name: "Access level" }).click();
   await page.getByRole("option", { name: "Contribute", exact: true }).click();
@@ -354,7 +357,7 @@ test("a project manager without member-directory access gets a picker and an emp
   await page.goto(`/projects/${memberProjectId}`);
   await page.getByRole("tab", { name: "Settings" }).click();
   await expect(page.getByLabel("Email")).toHaveCount(0);
-  const member = page.getByRole("button", { name: /Member/ });
+  const member = page.locator("#panel-settings").getByRole("button", { name: /Member/ });
   await expect(member).toBeVisible();
   await member.click();
   await page.getByRole("option", { name: new RegExp(COLLEAGUE_EMAIL) }).click();

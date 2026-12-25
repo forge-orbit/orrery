@@ -7,12 +7,15 @@ import {
   Project,
   ProjectAccessGrant,
   ProjectLabel,
+  PurgeResult,
   type CreateIssueCommentRequest,
   type CreateIssueLinkRequest,
   type CreateIssueRequest,
   type CreateKnowledgeEntryRequest,
   type CreateProjectLabelRequest,
   type CreateProjectRequest,
+  type EmptyProjectTrashRequest,
+  type SendBackIssueRequest,
   type SetProjectAccessRequest,
   type SetProjectFallbackPolicyRequest,
   type UpdateIssueRequest,
@@ -29,6 +32,29 @@ export function deleteProject(projectId: string): Promise<void> {
 export function restoreProject(projectId: string): Promise<Project> {
   return postJson(`/api/projects/${encodeURIComponent(projectId)}/restore`, {}, (value) =>
     Project.parse(value),
+  );
+}
+
+export function purgeProject(projectId: string): Promise<PurgeResult> {
+  return postJson(`/api/projects/${encodeURIComponent(projectId)}/purge`, {}, (value) =>
+    PurgeResult.parse(value),
+  );
+}
+
+export function emptyWorkspaceProjectTrash(workspaceId: string): Promise<PurgeResult> {
+  return postJson(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/trash/projects/empty`,
+    {},
+    (value) => PurgeResult.parse(value),
+  );
+}
+
+export function emptyProjectTrash(
+  projectId: string,
+  input: EmptyProjectTrashRequest = {},
+): Promise<PurgeResult> {
+  return postJson(`/api/projects/${encodeURIComponent(projectId)}/trash/empty`, input, (value) =>
+    PurgeResult.parse(value),
   );
 }
 
@@ -88,6 +114,18 @@ export function deleteIssue(issueId: string): Promise<void> {
 
 export function restoreIssue(issueId: string): Promise<Issue> {
   return postJson(`/api/issues/${encodeURIComponent(issueId)}/restore`, {}, (value) =>
+    Issue.parse(value),
+  );
+}
+
+export function purgeIssue(issueId: string): Promise<PurgeResult> {
+  return postJson(`/api/issues/${encodeURIComponent(issueId)}/purge`, {}, (value) =>
+    PurgeResult.parse(value),
+  );
+}
+
+export function sendBackIssue(issueId: string, input: SendBackIssueRequest): Promise<Issue> {
+  return postJson(`/api/issues/${encodeURIComponent(issueId)}/send-back`, input, (value) =>
     Issue.parse(value),
   );
 }
@@ -189,5 +227,11 @@ export function deleteKnowledgeEntry(entryId: string): Promise<void> {
 export function restoreKnowledgeEntry(entryId: string): Promise<KnowledgeEntry> {
   return post(`/api/knowledge/${encodeURIComponent(entryId)}/restore`, (value) =>
     KnowledgeEntry.parse(value),
+  );
+}
+
+export function purgeKnowledgeEntry(entryId: string): Promise<PurgeResult> {
+  return postJson(`/api/knowledge/${encodeURIComponent(entryId)}/purge`, {}, (value) =>
+    PurgeResult.parse(value),
   );
 }

@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { LiveStudio } from "../features/runners/index.ts";
+import { PageFrame } from "../lib/index.ts";
 
 export const Route = createFileRoute("/live/$runnerId/$dispatchId")({
-  staticData: { fullHeightLayout: true },
   validateSearch: (search: Record<string, unknown>) => {
     const parsed: {
       issueId: string;
@@ -24,14 +24,16 @@ function LiveStudioRoute() {
   const { runnerId, dispatchId } = Route.useParams();
   const { issueId, workspaceId, filter, file } = Route.useSearch();
   return (
-    <LiveStudio
-      key={`${runnerId}:${dispatchId}`}
-      issueId={issueId}
-      runnerId={runnerId}
-      dispatchId={dispatchId}
-      workspaceId={workspaceId}
-      filter={filter}
-      file={file}
-    />
+    <PageFrame width="wide">
+      <LiveStudio
+        key={`${runnerId}:${dispatchId}`}
+        issueId={issueId}
+        runnerId={runnerId}
+        dispatchId={dispatchId}
+        workspaceId={workspaceId}
+        filter={filter}
+        file={file}
+      />
+    </PageFrame>
   );
 }

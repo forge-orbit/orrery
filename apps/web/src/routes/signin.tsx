@@ -1,5 +1,6 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { Divider } from "@astryxdesign/core/Divider";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Stack } from "@astryxdesign/core/Stack";
@@ -44,7 +45,11 @@ function safeNextPath(value: unknown): string | undefined {
 }
 
 export const Route = createFileRoute("/signin")({
-  staticData: { accessPage: true },
+  staticData: {
+    accessPage: true,
+    accessCoverHeading: "Track issues, share knowledge, and guide your agents.",
+    accessCoverBody: "One calm workspace for human decisions and autonomous agent sessions.",
+  },
   validateSearch: (search: Record<string, unknown>): { next?: string | undefined } => ({
     next: safeNextPath(search.next),
   }),
@@ -138,11 +143,17 @@ function SignInPage() {
           />
         </FormLayout>
       </form>
-      <Text as="p" display="block" type="supporting">
-        <Link to="/forgot-password" hasUnderline isStandalone>
-          Forgot your password?
-        </Link>
-      </Text>
+      <Stack gap={3}>
+        <Text as="p" display="block" type="supporting">
+          <Link to="/forgot-password" hasUnderline isStandalone>
+            Forgot your password?
+          </Link>
+        </Text>
+        <Divider />
+        <Text as="p" display="block" type="supporting" color="secondary">
+          Have an invite link? Open it directly to join a workspace.
+        </Text>
+      </Stack>
     </Stack>
   );
 }

@@ -237,7 +237,7 @@ export function ProjectLabels({
                     Create label
                   </Heading>
                   <Text type="supporting" color="secondary">
-                    Categorize issues across the board and issue lists.
+                    Curated, project-scoped labels for issues. Knowledge entries use free-form tags.
                   </Text>
                 </Stack>
                 <LabelPreview name={name} color={color} />

@@ -2,6 +2,7 @@ import {
   ChangePasswordResponse,
   LoginResponse,
   LogoutResponse,
+  RevokeOtherSessionsResponse,
   SessionResponse,
   SetupAdminResponse,
 } from "@orrery/contract";
@@ -41,4 +42,10 @@ export function removeAvatar(): Promise<SessionResponse> {
 
 export function changePassword(input: ChangePasswordRequest): Promise<ChangePasswordResponse> {
   return postJson("/api/account/password", input, (value) => ChangePasswordResponse.parse(value));
+}
+
+export function revokeOtherSessions(): Promise<RevokeOtherSessionsResponse> {
+  return post("/api/account/sessions/revoke-others", (value) =>
+    RevokeOtherSessionsResponse.parse(value),
+  );
 }

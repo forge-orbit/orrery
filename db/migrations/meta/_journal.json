@@ -470,6 +470,41 @@
       "when": 1797228871812,
       "tag": "0066_tough_grim_reaper",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1798186992567,
+      "tag": "0067_lonely_adam_warlock",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1798188228246,
+      "tag": "0068_sloppy_sunspot",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1798188489170,
+      "tag": "0069_polite_human_robot",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1798189591012,
+      "tag": "0070_sharp_gideon",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1798197946401,
+      "tag": "0071_rainy_pandemic",
+      "breakpoints": true
     }
   ]
 }

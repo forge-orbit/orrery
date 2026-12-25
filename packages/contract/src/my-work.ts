@@ -2,6 +2,7 @@ import { z } from "zod";
 import { Timestamp } from "./common.ts";
 import { IssuePriority, IssueStatus } from "./projects.ts";
 import { QuestionStatus } from "./questions.ts";
+import { NullableDispatchState, PlanSteps } from "./sessions.ts";
 
 
 
@@ -51,11 +52,21 @@ export const MyWorkActiveSession = z
     workspaceName: z.string(),
     leaseExpiresAt: Timestamp,
     progress: z.string(),
+    progressUpdatedAt: Timestamp.nullable(),
+    createdAt: Timestamp,
+    planSteps: PlanSteps.nullable(),
     stopRequestedAt: Timestamp.nullable(),
     stopReason: z.string().nullable(),
     inputTokens: z.number().int().nonnegative().nullable(),
     outputTokens: z.number().int().nonnegative().nullable(),
     costUsdMicros: z.number().int().nonnegative().nullable(),
+    runnerId: z.string().nullable(),
+    runnerDisplayName: z.string().nullable(),
+    dispatchId: z.string().nullable(),
+    dispatchState: NullableDispatchState,
+    branchName: z.string().nullable(),
+    effort: z.string().nullable(),
+    disconnectedAt: Timestamp.nullable(),
   })
   .meta({ id: "MyWorkActiveSession" });
 export type MyWorkActiveSession = z.infer<typeof MyWorkActiveSession>;
@@ -77,9 +88,11 @@ export const MyWorkQuestion = z
     agentId: z.string(),
     agentName: z.string(),
     question: z.string(),
+    proposedFallback: z.string(),
     status: QuestionStatus,
     responseDeadlineAt: Timestamp,
     createdAt: Timestamp,
+    canAnswer: z.boolean(),
   })
   .meta({ id: "MyWorkQuestion" });
 export type MyWorkQuestion = z.infer<typeof MyWorkQuestion>;

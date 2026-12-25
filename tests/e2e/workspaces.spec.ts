@@ -669,7 +669,7 @@ test("accepts a workspace invitation through sign-in, then an owner appoints", a
   await expect(joined).toContainText("Owner");
 
   await expect(
-    page.locator("main li[data-workspace-id]").filter({ hasText: "Personal" }),
+    page.locator('[role="main"] li[data-workspace-id]').filter({ hasText: "Personal" }),
   ).toHaveCount(1);
 
   for (const cookie of await page.context().cookies()) await recordSecret(cookie.value);

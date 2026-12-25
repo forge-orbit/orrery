@@ -1,10 +1,13 @@
 import { AlertDialog } from "@astryxdesign/core/AlertDialog";
 import { Button } from "@astryxdesign/core/Button";
+import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
-import { Section } from "@astryxdesign/core/Section";
 import { Stack } from "@astryxdesign/core/Stack";
+import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
+import { Token } from "@astryxdesign/core/Token";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Pencil, Trash2 } from "lucide-react";
@@ -12,16 +15,18 @@ import { useState } from "react";
 import {
   deleteKnowledgeEntry,
   issuesQuery,
-  MentionMarkdown,
   knowledgeEntriesQuery,
   knowledgeEntryQuery,
+  KnowledgeTagsInput,
   knowledgeTrashQuery,
+  MentionMarkdown,
   projectActivityQuery,
   projectQuery,
   ResourceLoadError,
   TitleBodyForm,
   updateKnowledgeEntry,
 } from "../features/projects/index.ts";
+import { PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 import { formatFullDateTime, relativeTime } from "../lib/time.ts";
@@ -44,9 +49,15 @@ function KnowledgePage() {
   const toast = useToast();
   const navigate = useNavigate();
   const [isEditing, setIsEditing] = useState(false);
+  const [draftTags, setDraftTags] = useState<string[]>(entry.tags);
   const [confirmTrashOpen, setConfirmTrashOpen] = useState(false);
   const [trashing, setTrashing] = useState(false);
   const canContribute = project.accessLevel !== "read";
+
+  function openEditor() {
+    setDraftTags(entry.tags);
+    setIsEditing(true);
+  }
 
   async function onDelete() {
     if (trashing) return;
@@ -86,7 +97,7 @@ function KnowledgePage() {
   }
 
   return (
-    <Stack gap={5} maxWidth="56rem" width="100%">
+    <PageFrame width="detail">
       <PageHeader
         breadcrumbs={[
           <Link
@@ -96,18 +107,27 @@ function KnowledgePage() {
             color="secondary"
             weight="medium"
           >
-            Back to project
+            {project.name}
+          </Link>,
+          <Link
+            key="knowledge"
+            to="/projects/$projectId"
+            params={{ projectId: entry.projectId }}
+            search={{ tab: "knowledge" }}
+            color="secondary"
+            weight="medium"
+          >
+            Knowledge
           </Link>,
         ]}
         title={entry.title}
-        badge="Knowledge"
         subtitle={
           <>
-            Created by {entry.createdBy.displayName} · last edited{" "}
+            Updated{" "}
             <time dateTime={entry.updatedAt} title={formatFullDateTime(entry.updatedAt)}>
               {relativeTime(entry.updatedAt)}
             </time>{" "}
-            by {entry.updatedBy.displayName}
+            by {entry.updatedBy.displayName} · Indexed for agent retrieval
           </>
         }
         actions={
@@ -121,13 +141,13 @@ function KnowledgePage() {
                   label="Edit"
                   icon={<Icon icon={Pencil} />}
                   data-knowledge-edit=""
-                  onClick={() => setIsEditing(true)}
+                  onClick={openEditor}
                 />
               )}
               <Button
                 type="button"
                 size="sm"
-                variant="secondary"
+                variant="destructive"
                 label="Move to Trash"
                 icon={<Icon icon={Trash2} />}
                 data-knowledge-trash=""
@@ -137,75 +157,139 @@ function KnowledgePage() {
           ) : undefined
         }
       />
-      {isEditing ? (
-        <Section padding={4}>
-          <Stack gap={2} data-knowledge-editor="">
-            <TitleBodyForm
-              key={entry.updatedAt}
-              idPrefix="edit-knowledge"
-              titleLabel="Title"
-              bodyLabel="Markdown"
-              bodyRows={15}
-              submitLabel="Save knowledge"
-              fallbackError="Could not save the entry."
-              initialTitle={entry.title}
-              initialBody={entry.body}
-              mentionIssues={projectIssues}
-              projectId={entry.projectId}
-              secondaryAction={
-                <Button
-                  type="button"
-                  variant="secondary"
-                  label="Cancel"
-                  onClick={() => setIsEditing(false)}
-                />
+
+      <Stack data-knowledge-detail-grid="">
+        <Stack padding={4} data-direction-panel="">
+          {isEditing ? (
+            <Stack gap={2} data-knowledge-editor="">
+              <TitleBodyForm
+                key={entry.updatedAt}
+                idPrefix="edit-knowledge"
+                titleLabel="Title"
+                bodyLabel="Markdown content"
+                bodyRows={15}
+                submitLabel="Save knowledge"
+                fallbackError="Could not save the entry."
+                initialTitle={entry.title}
+                initialBody={entry.body}
+                mentionIssues={projectIssues}
+                projectId={entry.projectId}
+                extraFields={
+                  <KnowledgeTagsInput
+                    id="edit-knowledge-tags"
+                    tags={draftTags}
+                    onChange={setDraftTags}
+                  />
+                }
+                secondaryAction={
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    label="Cancel"
+                    onClick={() => setIsEditing(false)}
+                  />
+                }
+                onSubmit={async ({ title, body }) => {
+                  const updated = await updateKnowledgeEntry(entry.id, {
+                    title,
+                    body,
+                    tags: draftTags,
+                  });
+                  queryClient.setQueryData(knowledgeEntryQuery(entry.id).queryKey, updated);
+                  await Promise.all([
+                    queryClient.invalidateQueries({
+                      queryKey: knowledgeEntriesQuery(entry.projectId).queryKey,
+                    }),
+                    queryClient.invalidateQueries({
+                      queryKey: projectActivityQuery(entry.projectId).queryKey,
+                    }),
+                  ]);
+                  setIsEditing(false);
+                  toast({ body: "Knowledge document saved." });
+                }}
+              />
+            </Stack>
+          ) : entry.body === "" ? (
+            <EmptyState
+              title="No content yet"
+              description="Add architecture notes, runbooks, or project decisions in Markdown."
+              isCompact
+              headingLevel={2}
+              actions={
+                canContribute ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    label="Add content"
+                    onClick={openEditor}
+                  />
+                ) : undefined
               }
-              onSubmit={async ({ title, body }) => {
-                const updated = await updateKnowledgeEntry(entry.id, { title, body });
-                queryClient.setQueryData(knowledgeEntryQuery(entry.id).queryKey, updated);
-                await Promise.all([
-                  queryClient.invalidateQueries({
-                    queryKey: knowledgeEntriesQuery(entry.projectId).queryKey,
-                  }),
-                  queryClient.invalidateQueries({
-                    queryKey: projectActivityQuery(entry.projectId).queryKey,
-                  }),
-                ]);
-                setIsEditing(false);
-                toast({ body: "Knowledge document saved." });
-              }}
             />
+          ) : (
+            <Stack data-knowledge-body="" maxWidth="68ch">
+              <MentionMarkdown projectId={entry.projectId} issueRefs={projectIssues}>
+                {entry.body}
+              </MentionMarkdown>
+            </Stack>
+          )}
+        </Stack>
+
+        <Stack as="aside" gap={3} padding={4} data-direction-panel="">
+          <Heading level={2} weight="semibold" color="inherit">
+            Document Metadata
+          </Heading>
+          <Stack direction="horizontal" justify="between" align="center" gap={2}>
+            <Text type="supporting" color="secondary">
+              Author
+            </Text>
+            <Token label={entry.createdBy.displayName} color="gray" size="sm" />
           </Stack>
-        </Section>
-      ) : entry.body === "" ? (
-        <Section padding={4}>
-          <EmptyState
-            title="No content yet"
-            description="Add architecture notes, runbooks, or project decisions in Markdown."
-            isCompact
-            headingLevel={2}
-            actions={
-              canContribute ? (
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  label="Add content"
-                  onClick={() => setIsEditing(true)}
-                />
-              ) : undefined
-            }
-          />
-        </Section>
-      ) : (
-        <Section variant="transparent" padding={0}>
-          <Stack data-knowledge-body="" maxWidth="68ch">
-            <MentionMarkdown projectId={entry.projectId} issueRefs={projectIssues}>
-              {entry.body}
-            </MentionMarkdown>
+          <Divider />
+          <Stack direction="horizontal" justify="between" align="center" gap={2}>
+            <Text type="supporting" color="secondary">
+              Updated
+            </Text>
+            <Text type="supporting" color="primary">
+              <time dateTime={entry.updatedAt} title={formatFullDateTime(entry.updatedAt)}>
+                {relativeTime(entry.updatedAt)}
+              </time>
+            </Text>
           </Stack>
-        </Section>
-      )}
+          <Divider />
+          <Stack direction="horizontal" justify="between" align="center" gap={2}>
+            <Text type="supporting" color="secondary">
+              FTS Status
+            </Text>
+            <Token label="Indexed" color="green" size="sm" />
+          </Stack>
+          <Divider />
+          <Stack gap={2}>
+            <Text type="supporting" weight="medium" color="primary">
+              Tags
+            </Text>
+            {entry.tags.length === 0 ? (
+              <Text type="supporting" size="xsm" color="secondary">
+                No tags yet.
+              </Text>
+            ) : (
+              <Stack direction="horizontal" gap={1.5} wrap="wrap">
+                {entry.tags.map((tag) => (
+                  <Token
+                    key={tag}
+                    label={tag}
+                    color="gray"
+                    size="sm"
+                    href={`/projects/${entry.projectId}?tab=knowledge&tag=${encodeURIComponent(tag)}`}
+                    data-knowledge-detail-tag={tag}
+                  />
+                ))}
+              </Stack>
+            )}
+          </Stack>
+        </Stack>
+      </Stack>
 
       {canContribute && (
         <AlertDialog
@@ -219,6 +303,6 @@ function KnowledgePage() {
           onAction={() => void onDelete()}
         />
       )}
-    </Stack>
+    </PageFrame>
   );
 }

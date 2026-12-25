@@ -1,4 +1,4 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import {
   CreateWebhookRequest,
@@ -8,6 +8,8 @@ import {
   WebhookDelivery,
   WebhooksResponse,
   WebhookWithSecret,
+  WebhookParams,
+  WorkspaceParams,
 } from "@orrery/contract";
 import {
   problemContent as problem,
@@ -23,9 +25,6 @@ import {
 } from "../agents/index.ts";
 import type { WorkActor } from "../projects/index.ts";
 import { WebhooksError, type WebhooksErrorKind, type WebhooksService } from "./service.ts";
-
-const workspaceParams = z.object({ workspaceId: z.string().min(1).max(200) });
-const webhookParams = workspaceParams.extend({ webhookId: z.string().min(1).max(200) });
 
 const baseErrors = {
   400: problem("The request parameters or payload are invalid"),
@@ -43,7 +42,7 @@ const listWebhooks = createRoute({
   path: "/api/workspaces/{workspaceId}/webhooks",
   summary: "List a workspace's outgoing webhooks",
   description: "Workspace owners only. Agents and non-owners are rejected; outsiders see 404.",
-  request: { params: workspaceParams },
+  request: { params: WorkspaceParams },
   responses: {
     200: {
       description: "The workspace's webhooks",
@@ -60,7 +59,7 @@ const createWebhook = createRoute({
   description:
     "Requires ORRERY_ENCRYPTION_KEY. The signing secret is returned once here and is never stored in plaintext or returned again.",
   request: {
-    params: workspaceParams,
+    params: WorkspaceParams,
     body: { content: { "application/json": { schema: CreateWebhookRequest } }, required: true },
   },
   responses: {
@@ -80,7 +79,7 @@ const updateWebhook = createRoute({
   description:
     "Re-enabling clears disabledAt, disabledReason, and the consecutive failure count. Disabling records a reason.",
   request: {
-    params: webhookParams,
+    params: WebhookParams,
     body: { content: { "application/json": { schema: UpdateWebhookRequest } }, required: true },
   },
   responses: {
@@ -97,7 +96,7 @@ const rotateWebhookSecret = createRoute({
   path: "/api/workspaces/{workspaceId}/webhooks/{webhookId}/rotate-secret",
   summary: "Rotate a webhook signing secret",
   description: "The new signing secret is returned once here. Requires ORRERY_ENCRYPTION_KEY.",
-  request: { params: webhookParams },
+  request: { params: WebhookParams },
   responses: {
     200: {
       description: "The webhook and its new one-time signing secret",
@@ -112,7 +111,7 @@ const deleteWebhook = createRoute({
   method: "delete",
   path: "/api/workspaces/{workspaceId}/webhooks/{webhookId}",
   summary: "Delete an outgoing webhook",
-  request: { params: webhookParams },
+  request: { params: WebhookParams },
   responses: {
     204: { description: "The webhook and its deliveries are deleted" },
     ...baseErrors,
@@ -124,7 +123,7 @@ const testWebhook = createRoute({
   path: "/api/workspaces/{workspaceId}/webhooks/{webhookId}/test",
   summary: "Enqueue a synthetic webhook.test delivery",
   description: "A test delivery never increments the consecutive failure count.",
-  request: { params: webhookParams },
+  request: { params: WebhookParams },
   responses: {
     201: {
       description: "The enqueued test delivery",
@@ -138,7 +137,7 @@ const listWebhookDeliveries = createRoute({
   method: "get",
   path: "/api/workspaces/{workspaceId}/webhooks/{webhookId}/deliveries",
   summary: "List a webhook's latest 50 delivery attempts",
-  request: { params: webhookParams },
+  request: { params: WebhookParams },
   responses: {
     200: {
       description: "The latest deliveries, newest first",

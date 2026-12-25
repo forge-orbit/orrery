@@ -71,26 +71,26 @@ test("navigates to a dedicated knowledge page with Create more", async ({ page }
   await page.locator("[data-new-knowledge]").first().click();
 
   await expect(page).toHaveURL(/\/knowledge\/new$/);
-  await expect(page.getByRole("heading", { name: "New knowledge document" })).toBeVisible();
-  await expect(page.getByRole("dialog", { name: "New knowledge document" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "New knowledge entry" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "New knowledge entry" })).toHaveCount(0);
   await expect(page.locator("#new-knowledge-body")).toHaveAttribute("rows", "15");
   await expect(page.locator("#new-knowledge-body")).toHaveCSS("resize", "vertical");
   await expect(page.getByLabel("Create more")).not.toBeChecked();
 
-  await page.getByLabel("Knowledge title").fill("Created from the page");
-  await page.getByLabel("Markdown").fill("# A full-width document");
+  await page.getByLabel("Title").fill("Created from the page");
+  await page.getByLabel("Markdown content").fill("# A full-width document");
   await page.getByLabel("Create more").check();
-  await page.getByRole("button", { name: "Create knowledge" }).click();
+  await page.getByRole("button", { name: "Publish entry" }).click();
 
   await expect(page).toHaveURL(/\/knowledge\/new$/);
-  await expect(page.getByLabel("Knowledge title")).toHaveValue("");
-  await expect(page.getByLabel("Markdown")).toHaveValue("");
+  await expect(page.getByLabel("Title")).toHaveValue("");
+  await expect(page.getByLabel("Markdown content")).toHaveValue("");
   await expect(page.getByLabel("Create more")).toBeChecked();
   const toast = page.getByRole("region", { name: "Notifications" });
-  await expect(toast).toContainText("Knowledge document created.");
-  await expect(toast.getByRole("button", { name: "View knowledge" })).toBeVisible();
+  await expect(toast).toContainText("Knowledge entry published.");
+  await expect(toast.getByRole("button", { name: "View entry" })).toBeVisible();
 
-  await toast.getByRole("button", { name: "View knowledge" }).click();
+  await toast.getByRole("button", { name: "View entry" }).click();
   await expect(page.getByRole("heading", { name: "Created from the page" })).toBeVisible();
   await expect(page.locator("[data-knowledge-body]")).toContainText("A full-width document");
 
@@ -106,7 +106,7 @@ test("edits an issue inline without a drawer", async ({ page }) => {
   await expect(page.getByRole("dialog", { name: "Edit issue" })).toHaveCount(0);
   await expect(page.locator("[data-issue-editor]")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page.locator("[data-issue-editor]")).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Edit issue" })).toHaveCount(0);
   await expect(page.locator("#edit-issue-body")).toHaveAttribute("rows", "15");
@@ -115,7 +115,7 @@ test("edits an issue inline without a drawer", async ({ page }) => {
   await expect(page.locator("[data-issue-editor]")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Original title" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByLabel("Title").fill("Inline edited title");
   await page.getByLabel("Body").fill("Inline edited body");
   await page.getByRole("button", { name: "Save issue" }).click();
@@ -139,7 +139,7 @@ test("edits knowledge inline without a drawer", async ({ page }) => {
   await expect(page.getByRole("dialog", { name: "Edit knowledge" })).toHaveCount(0);
   await expect(page.locator("[data-knowledge-editor]")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page.locator("[data-knowledge-editor]")).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Edit knowledge" })).toHaveCount(0);
   await expect(page.locator("#edit-knowledge-body")).toHaveAttribute("rows", "15");
@@ -148,7 +148,7 @@ test("edits knowledge inline without a drawer", async ({ page }) => {
   await expect(page.locator("[data-knowledge-editor]")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Original document" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByLabel("Title").fill("Inline edited document");
   await page.getByLabel("Markdown").fill("## Inline edited content");
   await page.getByRole("button", { name: "Save knowledge" }).click();

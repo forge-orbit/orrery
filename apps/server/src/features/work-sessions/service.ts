@@ -12,6 +12,7 @@ import {
   type ResumeWorkSessionInput,
   type ResumeWorkSessionResult,
   type LogSessionActivityInput,
+  type PlanSteps,
   type SessionActivity,
   type SessionTelemetry,
   type StopOutcome,
@@ -26,6 +27,7 @@ import {
   exists,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lte,
   notExists,
@@ -37,6 +39,7 @@ import { alias, type PgInsertValue } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DbTransaction } from "../../platform/db.ts";
 import type { Logger } from "../../platform/log.ts";
+import { lockRows } from "../../platform/locks.ts";
 import {
   agents,
   humans,
@@ -46,6 +49,8 @@ import {
   projectActivity,
   projectLabels,
   projects,
+  runnerDispatches,
+  runners,
   runs,
   workSessionActivities,
   workSessions,
@@ -156,6 +161,7 @@ export interface SessionsService {
     summary: string,
     sessionId?: string,
     telemetry?: SessionTelemetry,
+    planSteps?: PlanSteps,
   ): Promise<WorkSession>;
 
   stop(
@@ -216,6 +222,9 @@ const sessionColumns = {
   leaseExpiresAt: workSessions.leaseExpiresAt,
   progress: workSessions.progress,
   progressUpdatedAt: workSessions.progressUpdatedAt,
+  planSteps: workSessions.planSteps,
+  planStepsSeq: workSessions.planStepsSeq,
+  planStepsSource: workSessions.planStepsSource,
   stopRequestedAt: workSessions.stopRequestedAt,
   stopRequestedByHumanId: workSessions.stopRequestedByHumanId,
   stopReason: workSessions.stopReason,
@@ -251,6 +260,7 @@ export function toSession(row: SessionView): WorkSession {
     leaseExpiresAt: row.leaseExpiresAt.toISOString(),
     progress: row.progress,
     progressUpdatedAt: iso(row.progressUpdatedAt),
+    planSteps: row.planSteps ?? null,
 
     stopRequested: row.stopRequestedAt !== null,
     stopRequestedAt: iso(row.stopRequestedAt),
@@ -364,18 +374,26 @@ async function humanStillHasWorkspaceAccess(
 }
 
 async function lockAgentWorkspaceAccess(tx: DbTransaction, identity: AgentIdentity): Promise<void> {
-  const [owner] = await tx
-    .select({ id: humans.id })
-    .from(humans)
-    .where(and(eq(humans.id, identity.humanId), isNull(humans.deactivatedAt)))
-    .for("key share");
+  const [owner] = await lockRows(
+    tx,
+    tx
+      .select({ id: humans.id })
+      .from(humans)
+      .where(and(eq(humans.id, identity.humanId), isNull(humans.deactivatedAt))),
+    humans,
+    { strength: "key share" },
+  );
   if (owner === undefined) throw new SessionsError("insufficient_access");
 
-  const [agent] = await tx
-    .select({ id: agents.id })
-    .from(agents)
-    .where(and(eq(agents.id, identity.agentId), isNull(agents.deletedAt)))
-    .for("key share");
+  const [agent] = await lockRows(
+    tx,
+    tx
+      .select({ id: agents.id })
+      .from(agents)
+      .where(and(eq(agents.id, identity.agentId), isNull(agents.deletedAt))),
+    agents,
+    { strength: "key share" },
+  );
   if (agent === undefined) throw new SessionsError("insufficient_access");
 
   const [workspace] = await tx
@@ -385,17 +403,21 @@ async function lockAgentWorkspaceAccess(tx: DbTransaction, identity: AgentIdenti
     .limit(1);
   if (workspace === undefined) throw new SessionsError("insufficient_access");
   if (workspace.personalOwnerHumanId === identity.humanId) return;
-  const [membership] = await tx
-    .select({ id: workspaceMemberships.id })
-    .from(workspaceMemberships)
-    .where(
-      and(
-        eq(workspaceMemberships.workspaceId, identity.workspaceId),
-        eq(workspaceMemberships.humanId, identity.humanId),
-        isNull(workspaceMemberships.suspendedAt),
+  const [membership] = await lockRows(
+    tx,
+    tx
+      .select({ id: workspaceMemberships.id })
+      .from(workspaceMemberships)
+      .where(
+        and(
+          eq(workspaceMemberships.workspaceId, identity.workspaceId),
+          eq(workspaceMemberships.humanId, identity.humanId),
+          isNull(workspaceMemberships.suspendedAt),
+        ),
       ),
-    )
-    .for("key share");
+    workspaceMemberships,
+    { strength: "key share" },
+  );
   if (membership === undefined) throw new SessionsError("insufficient_access");
 }
 
@@ -418,12 +440,12 @@ export async function releaseMemberWorkSessions(
   if (claims.length === 0) return;
 
   const issueIds = [...new Set(claims.map((claim) => claim.issueId))].toSorted();
-  await tx
-    .select({ id: issues.id })
-    .from(issues)
-    .where(inArray(issues.id, issueIds))
-    .orderBy(issues.id)
-    .for("update");
+  await lockRows(
+    tx,
+    tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
+    issues,
+    { strength: "update" },
+  );
 
   const claimIds = claims.map((claim) => claim.id);
 
@@ -515,27 +537,35 @@ async function lockIssue(tx: DbTransaction, issueId: string) {
     .limit(1);
   if (issueProject === undefined) throw new SessionsError("issue_not_found");
 
-  const [project] = await tx
-    .select({ id: projects.id })
-    .from(projects)
-    .where(and(eq(projects.id, issueProject.projectId), isNull(projects.deletedAt)))
-    .for("no key update")
-    .limit(1);
+  const [project] = await lockRows(
+    tx,
+    tx
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.id, issueProject.projectId), isNull(projects.deletedAt)))
+      .limit(1),
+    projects,
+    { strength: "no key update" },
+  );
   if (project === undefined) throw new SessionsError("issue_not_found");
 
-  const [row] = await tx
-    .select({
-      id: issues.id,
-      projectId: issues.projectId,
-      status: issues.status,
-      needsInput: issues.needsInput,
-      assigneeHumanId: issues.assigneeHumanId,
-    })
-    .from(issues)
-    .innerJoin(projects, eq(issues.projectId, projects.id))
-    .where(and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)))
-    .limit(1)
-    .for("update", { of: issues });
+  const [row] = await lockRows(
+    tx,
+    tx
+      .select({
+        id: issues.id,
+        projectId: issues.projectId,
+        status: issues.status,
+        needsInput: issues.needsInput,
+        assigneeHumanId: issues.assigneeHumanId,
+      })
+      .from(issues)
+      .innerJoin(projects, eq(issues.projectId, projects.id))
+      .where(and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)))
+      .limit(1),
+    issues,
+    { strength: "update" },
+  );
   if (row === undefined) throw new SessionsError("issue_not_found");
   return row;
 }
@@ -765,11 +795,15 @@ async function requireHumanStopAccess(
     .limit(1);
   if (projectRef === undefined) throw new SessionsError("issue_not_found");
 
-  const [caller] = await tx
-    .select({ id: humans.id })
-    .from(humans)
-    .where(and(eq(humans.id, humanId), isNull(humans.deactivatedAt)))
-    .for("key share");
+  const [caller] = await lockRows(
+    tx,
+    tx
+      .select({ id: humans.id })
+      .from(humans)
+      .where(and(eq(humans.id, humanId), isNull(humans.deactivatedAt))),
+    humans,
+    { strength: "key share" },
+  );
   if (caller === undefined) throw new SessionsError("issue_not_found");
 
   const [workspace] = await tx
@@ -779,17 +813,21 @@ async function requireHumanStopAccess(
     .limit(1);
   if (workspace === undefined) throw new SessionsError("issue_not_found");
   if (workspace.personalOwnerHumanId !== humanId) {
-    const [membership] = await tx
-      .select({ id: workspaceMemberships.id })
-      .from(workspaceMemberships)
-      .where(
-        and(
-          eq(workspaceMemberships.workspaceId, projectRef.workspaceId),
-          eq(workspaceMemberships.humanId, humanId),
-          isNull(workspaceMemberships.suspendedAt),
+    const [membership] = await lockRows(
+      tx,
+      tx
+        .select({ id: workspaceMemberships.id })
+        .from(workspaceMemberships)
+        .where(
+          and(
+            eq(workspaceMemberships.workspaceId, projectRef.workspaceId),
+            eq(workspaceMemberships.humanId, humanId),
+            isNull(workspaceMemberships.suspendedAt),
+          ),
         ),
-      )
-      .for("key share");
+      workspaceMemberships,
+      { strength: "key share" },
+    );
     if (membership === undefined) throw new SessionsError("issue_not_found");
   }
 
@@ -1000,12 +1038,12 @@ export function createSessionsService({
     });
     if (deadline === null) return;
     await db.transaction(async (tx) => {
-      const [row] = await tx
-        .select({ id: issues.id })
-        .from(issues)
-        .where(eq(issues.id, issueId))
-        .limit(1)
-        .for("update");
+      const [row] = await lockRows(
+        tx,
+        tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId)).limit(1),
+        issues,
+        { strength: "update" },
+      );
       if (row === undefined) return;
       await checkDeadline(tx, issueId);
     });
@@ -1026,12 +1064,12 @@ export function createSessionsService({
         );
       const issueIds = [...new Set(stale.map((row) => row.issueId))].toSorted();
       if (issueIds.length === 0) return;
-      await tx
-        .select({ id: issues.id })
-        .from(issues)
-        .where(inArray(issues.id, issueIds))
-        .orderBy(issues.id)
-        .for("update");
+      await lockRows(
+        tx,
+        tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
+        issues,
+        { strength: "update" },
+      );
 
       for (const issueId of issueIds) {
         await expireStale(tx, issueId, notifyActivity, onActivity, projectId, trackExpired);
@@ -1133,7 +1171,7 @@ export function createSessionsService({
       });
     },
 
-    async progress(actor, issueId, summary, sessionId, telemetry) {
+    async progress(actor, issueId, summary, sessionId, telemetry, planSteps) {
       return withLiveSession(actor, issueId, sessionId, async (tx, session) => {
         const [updated] = await tx
           .update(workSessions)
@@ -1141,6 +1179,7 @@ export function createSessionsService({
             progress: summary,
             progressUpdatedAt: sql`statement_timestamp()`,
             updatedAt: sql`statement_timestamp()`,
+            ...(planSteps === undefined ? {} : { planSteps, planStepsSource: "mcp" as const }),
             ...telemetryUpdate(telemetry),
           })
           .where(
@@ -1388,11 +1427,43 @@ export function createSessionsService({
               .map((row) => row.id);
           }
           if (projectIds.length === 0) return [];
+          const latestDispatch = tx
+            .selectDistinctOn([runnerDispatches.workSessionId], {
+              workSessionId: runnerDispatches.workSessionId,
+              dispatchId: runnerDispatches.id,
+              runnerId: runnerDispatches.runnerId,
+              runnerDisplayName: runners.displayName,
+              dispatchState: runnerDispatches.state,
+              branchName: runnerDispatches.branchName,
+              effort: runnerDispatches.effort,
+              disconnectedAt: runnerDispatches.disconnectedAt,
+            })
+            .from(runnerDispatches)
+            .innerJoin(runners, eq(runners.id, runnerDispatches.runnerId))
+            .where(isNotNull(runnerDispatches.workSessionId))
+            .orderBy(
+              runnerDispatches.workSessionId,
+              sql`case when ${runnerDispatches.state} = 'ended' then 1 else 0 end`,
+              desc(runnerDispatches.createdAt),
+              desc(runnerDispatches.id),
+            )
+            .as("latest_dispatch");
           const rows = await tx
-            .select({ ...sessionColumns, projectId: issues.projectId })
+            .select({
+              ...sessionColumns,
+              projectId: issues.projectId,
+              dispatchId: latestDispatch.dispatchId,
+              runnerId: latestDispatch.runnerId,
+              runnerDisplayName: latestDispatch.runnerDisplayName,
+              dispatchState: latestDispatch.dispatchState,
+              branchName: latestDispatch.branchName,
+              effort: latestDispatch.effort,
+              disconnectedAt: latestDispatch.disconnectedAt,
+            })
             .from(workSessions)
             .innerJoin(issues, eq(workSessions.issueId, issues.id))
             .innerJoin(projects, eq(issues.projectId, projects.id))
+            .leftJoin(latestDispatch, eq(latestDispatch.workSessionId, workSessions.id))
             .where(
               and(
                 eq(workSessions.workspaceId, workspaceId),
@@ -1403,7 +1474,18 @@ export function createSessionsService({
               ),
             )
             .orderBy(desc(workSessions.createdAt));
-          return rows.map((row) => Object.assign(toSession(row), { projectId: row.projectId }));
+          return rows.map((row) =>
+            Object.assign(toSession(row), {
+              projectId: row.projectId,
+              runnerId: row.runnerId,
+              runnerDisplayName: row.runnerDisplayName,
+              dispatchId: row.dispatchId,
+              dispatchState: row.dispatchState,
+              branchName: row.branchName,
+              effort: row.effort,
+              disconnectedAt: iso(row.disconnectedAt),
+            }),
+          );
         },
         { accessMode: "read only" },
       );

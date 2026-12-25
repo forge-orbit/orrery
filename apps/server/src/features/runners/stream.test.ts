@@ -19,6 +19,7 @@ import {
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createTrace } from "vitest-spock";
 import {
   agents,
   browserSessions,
@@ -247,6 +248,55 @@ async function acceptedFixture(): Promise<Fixture> {
   };
 }
 
+async function pendingDispatch() {
+  const host = await enrollHost(adminCookie);
+  const runner = await registerRunner(host.credential);
+  const issue = await createIssue(`dispatch-trace-${randomUUID()}`);
+  const created = await request(`/api/issues/${issue.id}/dispatches`, {
+    method: "POST",
+    body: { runnerId: runner.id },
+    cookie: adminCookie,
+  });
+  expect(created.status).toBe(201);
+  return { host, runner, issue, dispatch: Dispatch.parse(await created.json()) };
+}
+
+type DispatchTraceState = {
+  dispatch_state: "Pending" | "Active" | "Uncertain" | "Ended";
+  accepted_at: boolean;
+  ended_at: boolean;
+  token: "NoToken" | "ActiveToken" | "RevokedToken";
+};
+
+async function observeDispatch(dispatchId: string): Promise<DispatchTraceState> {
+  const [row] = await database.db
+    .select()
+    .from(runnerDispatches)
+    .where(eq(runnerDispatches.id, dispatchId));
+  if (row === undefined) throw new Error("the dispatch row was not found");
+  const tokens = await database.db
+    .select({ revokedAt: dispatchTokens.revokedAt })
+    .from(dispatchTokens)
+    .where(eq(dispatchTokens.dispatchId, dispatchId));
+  const states: Record<string, DispatchTraceState["dispatch_state"]> = {
+    pending: "Pending",
+    active: "Active",
+    uncertain: "Uncertain",
+    ended: "Ended",
+  };
+  return {
+    dispatch_state: states[row.state] ?? "Ended",
+    accepted_at: row.acceptedAt !== null,
+    ended_at: row.endedAt !== null,
+    token:
+      tokens.length === 0
+        ? "NoToken"
+        : tokens.some((token) => token.revokedAt === null)
+          ? "ActiveToken"
+          : "RevokedToken",
+  };
+}
+
 const chunk = (
   seq: number,
   summary: string,
@@ -287,6 +337,26 @@ async function hotCount(sessionId = fixture.sessionId) {
       .from(workSessionStreamChunks)
       .where(eq(workSessionStreamChunks.workSessionId, sessionId))
   ).length;
+}
+
+const planChunk = (seq: number, planSteps: unknown) => ({
+  seq,
+  kind: "event" as const,
+  eventType: "plan",
+  data: { planSteps },
+});
+
+async function planState() {
+  const [row] = await database.db
+    .select({
+      planSteps: workSessions.planSteps,
+      planStepsSeq: workSessions.planStepsSeq,
+      progressUpdatedAt: workSessions.progressUpdatedAt,
+    })
+    .from(workSessions)
+    .where(eq(workSessions.id, fixture.sessionId));
+  if (row === undefined) throw new Error("missing work session");
+  return row;
 }
 
 async function endSession() {
@@ -395,6 +465,221 @@ afterAll(async () => {
 });
 
 describe("structured stream ingestion and ObjectStore rollup (#199)", () => {
+  it("advances plan snapshots monotonically and ignores malformed or older plan batches", async () => {
+    expect(await planState()).toMatchObject({
+      planSteps: null,
+      planStepsSeq: 0,
+      progressUpdatedAt: null,
+    });
+
+    const first = await postBatch([planChunk(1, [{ title: "First", status: "now" }])], 1, 1);
+    expect(first.status).toBe(200);
+    const afterFirst = await planState();
+    expect(afterFirst.planSteps).toEqual([{ title: "First", status: "now" }]);
+    expect(afterFirst.planStepsSeq).toBe(1);
+    expect(afterFirst.progressUpdatedAt).not.toBeNull();
+
+    // A malformed higher-seq plan in the same batch is ignored; the highest
+    // valid plan chunk still advances the snapshot.
+    const second = await postBatch(
+      [
+        planChunk(2, [
+          { title: "First", status: "done" },
+          { title: "Second", status: "now" },
+        ]),
+        planChunk(3, [{ title: "Malformed", status: "pending" }]),
+      ],
+      2,
+      3,
+    );
+    expect(second.status).toBe(200);
+    const two = await planState();
+    expect(two.planSteps).toEqual([
+      { title: "First", status: "done" },
+      { title: "Second", status: "now" },
+    ]);
+    expect(two.planStepsSeq).toBe(2);
+
+    await database.db
+      .update(workSessions)
+      .set({ progressUpdatedAt: sql`'2020-01-01T00:00:00Z'::timestamptz` })
+      .where(eq(workSessions.id, fixture.sessionId));
+
+    const older = await postBatch([planChunk(1, [{ title: "Stale", status: "now" }])], 1, 1);
+    expect(older.status).toBe(200);
+    const afterOlder = await planState();
+    expect(afterOlder.planSteps).toEqual(two.planSteps);
+    expect(afterOlder.planStepsSeq).toBe(2);
+    expect(afterOlder.progressUpdatedAt?.toISOString()).toBe("2020-01-01T00:00:00.000Z");
+
+    const malformed = await postBatch(
+      [
+        {
+          seq: 4,
+          kind: "event",
+          eventType: "plan",
+          data: { planSteps: [{ title: "", status: "done" }] },
+        },
+        { seq: 5, kind: "event", eventType: "plan", data: {} },
+      ],
+      4,
+      5,
+    );
+    expect(malformed.status).toBe(200);
+    const afterMalformed = await planState();
+    expect(afterMalformed.planSteps).toEqual(two.planSteps);
+    expect(afterMalformed.planStepsSeq).toBe(2);
+    expect(afterMalformed.progressUpdatedAt?.toISOString()).toBe("2020-01-01T00:00:00.000Z");
+
+    const newer = await postBatch([planChunk(6, [{ title: "Latest", status: "next" }])], 6, 6);
+    expect(newer.status).toBe(200);
+    const afterNewer = await planState();
+    expect(afterNewer.planSteps).toEqual([{ title: "Latest", status: "next" }]);
+    expect(afterNewer.planStepsSeq).toBe(6);
+    expect(afterNewer.progressUpdatedAt?.toISOString()).not.toBe("2020-01-01T00:00:00.000Z");
+  });
+
+  it("never mutates planSteps or progressUpdatedAt after completion, release, or lease expiry", async () => {
+    const baseline = [{ title: "Baseline", status: "now" as const }];
+    await database.db
+      .update(workSessions)
+      .set({
+        planSteps: baseline,
+        planStepsSeq: 1,
+        progressUpdatedAt: sql`'2020-01-01T00:00:00Z'::timestamptz`,
+      })
+      .where(eq(workSessions.id, fixture.sessionId));
+    const assertBaseline = async () => {
+      const row = await planState();
+      expect(row.planSteps).toEqual(baseline);
+      expect(row.planStepsSeq).toBe(1);
+      expect(row.progressUpdatedAt?.toISOString()).toBe("2020-01-01T00:00:00.000Z");
+    };
+
+    await database.db
+      .update(workSessions)
+      .set({ status: "completed", endedAt: sql`statement_timestamp()` })
+      .where(eq(workSessions.id, fixture.sessionId));
+    const completed = await postBatch(
+      [planChunk(2, [{ title: "After completion", status: "done" }])],
+      2,
+      2,
+    );
+    expect(completed.status).toBe(200);
+    await assertBaseline();
+
+    await database.db
+      .update(workSessions)
+      .set({
+        status: "released",
+        endedAt: sql`statement_timestamp()`,
+        leaseExpiresAt: sql`statement_timestamp() + interval '5 minutes'`,
+      })
+      .where(eq(workSessions.id, fixture.sessionId));
+    const released = await postBatch(
+      [planChunk(3, [{ title: "After release", status: "next" }])],
+      3,
+      3,
+    );
+    expect(released.status).toBe(200);
+    await assertBaseline();
+
+    await database.db
+      .update(workSessions)
+      .set({
+        status: "active",
+        endedAt: null,
+        leaseExpiresAt: sql`statement_timestamp() - interval '1 second'`,
+      })
+      .where(eq(workSessions.id, fixture.sessionId));
+    const expired = await postBatch(
+      [planChunk(4, [{ title: "After expiry", status: "now" }])],
+      4,
+      4,
+    );
+    expect(expired.status).toBe(200);
+    await assertBaseline();
+  });
+
+  it("enforces plan step shape, bounds and sequence CHECK constraints in Postgres", async () => {
+    const tooMany = Array.from({ length: 51 }, (_, index) => ({
+      title: `Step ${index}`,
+      status: "next",
+    }));
+    const invalid = [
+      { title: "not an array" },
+      [{ title: "Bad status", status: "pending" }],
+      [{ title: "", status: "now" }],
+      [{ title: "x".repeat(501), status: "now" }],
+      [null],
+      tooMany,
+    ];
+    for (const planSteps of invalid) {
+      const payload = JSON.stringify(planSteps);
+      await expect(
+        database.db.execute(
+          sql`update work_sessions set plan_steps = ${payload}::jsonb where id = ${fixture.sessionId}`,
+        ),
+      ).rejects.toThrow(/Failed query: update work_sessions set plan_steps/);
+    }
+    await expect(
+      database.db.execute(
+        sql`update work_sessions set plan_steps_seq = -1 where id = ${fixture.sessionId}`,
+      ),
+    ).rejects.toThrow(/Failed query: update work_sessions set plan_steps_seq/);
+    const updated = await database.db
+      .update(workSessions)
+      .set({ planSteps: [{ title: "Read", status: "now" }] })
+      .where(eq(workSessions.id, fixture.sessionId))
+      .returning({ id: workSessions.id });
+    expect(updated).toHaveLength(1);
+    const boundary = Array.from({ length: 50 }, () => ({
+      title: "x".repeat(500),
+      status: "next" as const,
+    }));
+    const atBoundary = await database.db
+      .update(workSessions)
+      .set({ planSteps: boundary })
+      .where(eq(workSessions.id, fixture.sessionId))
+      .returning({ id: workSessions.id });
+    expect(atBoundary).toHaveLength(1);
+    await expect(
+      database.db.execute(
+        sql`update work_sessions set plan_steps_source = 'bogus' where id = ${fixture.sessionId}`,
+      ),
+    ).rejects.toThrow(/Failed query: update work_sessions set plan_steps_source/);
+  });
+
+  it("fences runner stream plan chunks after an explicit MCP progress plan", async () => {
+    const mcpPlan = [{ title: "Authoritative MCP plan", status: "now" as const }];
+    const reported = await request(`/api/issues/${fixture.issue.id}/work-sessions/progress`, {
+      method: "POST",
+      token: fixture.acceptance.dispatchToken,
+      body: {
+        summary: "Updated plan via MCP",
+        sessionId: fixture.sessionId,
+        planSteps: mcpPlan,
+      },
+    });
+    expect(reported.status).toBe(200);
+    const before = await planState();
+    expect(before.planSteps).toEqual(mcpPlan);
+    expect(before.planStepsSeq).toBe(0);
+
+    const late = await postBatch(
+      [
+        planChunk(1, [{ title: "Older stream plan", status: "next" }]),
+        planChunk(2, [{ title: "Newer stream plan", status: "done" }]),
+      ],
+      1,
+      2,
+    );
+    expect(late.status).toBe(200);
+    const after = await planState();
+    expect(after).toEqual(before);
+    expect(await hotCount()).toBe(2);
+  });
+
   it("acks idempotent fromSeq..toSeq replays and partial overlaps", async () => {
     const first = await postBatch([chunk(1, "one"), chunk(2, "two")], 1, 2);
     expect(first.status).toBe(200);
@@ -962,6 +1247,96 @@ describe("structured stream ingestion and ObjectStore rollup (#199)", () => {
       cookie: outsiderCookie,
     });
     await expectProblem(resolved, 404, "dispatch_not_found");
+  });
+
+  it("conforms to runner dispatch accept, disconnect, reconnect and resolve trace (spock trace)", async () => {
+    const { host, runner, dispatch } = await pendingDispatch();
+    const trace = createTrace(await observeDispatch(dispatch.id));
+
+    const accepted = await request(`/api/runners/${runner.id}/dispatches/${dispatch.id}/accept`, {
+      method: "POST",
+      token: host.credential,
+    });
+    expect(accepted.status).toBe(200);
+    trace.step("accept", await observeDispatch(dispatch.id));
+
+    await database.db
+      .update(runners)
+      .set({ lastSeenAt: sql`statement_timestamp() - interval '31 seconds'` })
+      .where(eq(runners.id, runner.id));
+    expect(await service.markDisconnectedDispatches()).toBeGreaterThanOrEqual(1);
+    trace.step("disconnect", await observeDispatch(dispatch.id));
+
+    const reconnected = await request(`/api/runners/${runner.id}/reconnect`, {
+      method: "POST",
+      token: host.credential,
+      body: {
+        activeAttempts: [{ dispatchAttemptId: dispatch.dispatchAttemptId, lastSeq: 0 }],
+      },
+    });
+    expect(reconnected.status).toBe(200);
+    trace.step("reconnect", await observeDispatch(dispatch.id));
+
+    await database.db
+      .update(runners)
+      .set({ lastSeenAt: sql`statement_timestamp() - interval '31 seconds'` })
+      .where(eq(runners.id, runner.id));
+    expect(await service.markDisconnectedDispatches()).toBeGreaterThanOrEqual(1);
+    trace.step("disconnect", await observeDispatch(dispatch.id));
+
+    const resolved = await request(`/api/runners/dispatches/${dispatch.id}/resolve`, {
+      method: "POST",
+      body: { outcome: "released" },
+      cookie: adminCookie,
+    });
+    expect(resolved.status).toBe(200);
+    trace.step("resolve_uncertain", await observeDispatch(dispatch.id));
+
+    await expect(trace).toConformTo("spec/runner_dispatch.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("conforms to runner dispatch cancel_pending trace (spock trace)", async () => {
+    const { host, dispatch } = await pendingDispatch();
+    const trace = createTrace(await observeDispatch(dispatch.id));
+
+    const revoked = await request(`/api/runner-hosts/${host.hostId}/revoke`, {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    expect(revoked.status).toBe(200);
+    trace.step("cancel_pending", await observeDispatch(dispatch.id));
+
+    await expect(trace).toConformTo("spec/runner_dispatch.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("conforms to runner dispatch cancel_active trace (spock trace)", async () => {
+    const { host, runner, dispatch } = await pendingDispatch();
+    const trace = createTrace(await observeDispatch(dispatch.id));
+
+    const accepted = await request(`/api/runners/${runner.id}/dispatches/${dispatch.id}/accept`, {
+      method: "POST",
+      token: host.credential,
+    });
+    expect(accepted.status).toBe(200);
+    trace.step("accept", await observeDispatch(dispatch.id));
+
+    const revoked = await request(`/api/runner-hosts/${host.hostId}/revoke`, {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    expect(revoked.status).toBe(200);
+    trace.step("cancel_active", await observeDispatch(dispatch.id));
+
+    await expect(trace).toConformTo("spec/runner_dispatch.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
   });
 
   it("guards double-start and clears background ticks on stop", async () => {

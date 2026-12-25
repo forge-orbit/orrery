@@ -1,8 +1,10 @@
-import { Banner } from "@astryxdesign/core/Banner";
 import { Stack } from "@astryxdesign/core/Stack";
+import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { HistoryList, installationHistoryQuery } from "../features/history/index.ts";
+import { FeedbackBanner } from "../lib/FeedbackBanner.tsx";
+import { PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 
@@ -15,21 +17,39 @@ export const Route = createFileRoute("/history/installation")({
 
 function InstallationHistoryPage() {
   const { data: events } = useSuspenseQuery(installationHistoryQuery);
+  const navigate = useNavigate();
 
   return (
-    <Stack gap={5}>
+    <PageFrame width="detail">
       <PageHeader
         breadcrumbs={[
           <Link key="home" to="/" color="secondary" weight="medium">
-            Back to your workspaces
+            Instance Admin
           </Link>,
         ]}
-        title="Installation history"
+        title="Instance admin"
+        subtitle="Immutable installation-wide security and lifecycle audit log."
       />
+
+      <Stack data-tab-bar-scroll="">
+        <TabList
+          value="history"
+          onChange={(value) => {
+            if (value === "smtp") void navigate({ to: "/settings/smtp" });
+          }}
+          role="tablist"
+          aria-label="Instance admin sections"
+          size="sm"
+          hasDivider
+        >
+          <Tab value="smtp" label="SMTP & Email" />
+          <Tab value="history" label="Installation History" />
+        </TabList>
+      </Stack>
+
       {events === null ? (
-        <Banner
+        <FeedbackBanner
           status="error"
-          role="alert"
           title="Administrator access required"
           description="Installation history is available to system administrators only."
         />
@@ -39,6 +59,6 @@ function InstallationHistoryPage() {
           emptyMessage="No installation access events have been recorded yet."
         />
       )}
-    </Stack>
+    </PageFrame>
   );
 }

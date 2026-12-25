@@ -32,9 +32,11 @@ import {
   knowledgeEntries,
   projectActivity,
   projects,
+  runs,
   workspaceEvents,
   workspaceMemberships,
   workspaces,
+  workSessions,
 } from "../../db/schema.ts";
 import { createDb, type Database } from "../../platform/db.ts";
 import { rootCause } from "../../platform/errors.ts";
@@ -171,6 +173,41 @@ async function activityFor(app: Hono, cookie: string, projectId: string) {
   return ProjectActivityResponse.parse(await res.json());
 }
 
+async function createAgentRun(workspaceId: string, humanId: string) {
+  const agentId = randomUUID();
+  await currentDatabase()
+    .db.insert(agents)
+    .values({
+      id: agentId,
+      humanId,
+      name: `project-count-agent-${agentId}`,
+    });
+  const runId = randomUUID();
+  await currentDatabase().db.insert(runs).values({
+    id: runId,
+    agentId,
+    workspaceId,
+    status: "active",
+  });
+  return { agentId, runId };
+}
+
+async function insertWorkSession(input: {
+  agentId: string;
+  runId: string;
+  workspaceId: string;
+  issueId: string;
+  status: "active" | "completed" | "released" | "expired";
+  leaseExpiresAt: Date;
+}) {
+  await currentDatabase()
+    .db.insert(workSessions)
+    .values({
+      id: randomUUID(),
+      ...input,
+    });
+}
+
 describe("projects", () => {
   let pg: StartedPostgreSqlContainer;
   let database: Database;
@@ -190,6 +227,8 @@ describe("projects", () => {
 
   afterEach(async () => {
     await database.db.transaction(async (tx) => {
+      await tx.execute(sql`delete from work_sessions`);
+      await tx.execute(sql`delete from runs`);
       await tx.execute(sql`delete from project_activity`);
       await tx.execute(sql`delete from agent_api_keys`);
       await tx.execute(sql`delete from agents`);
@@ -290,7 +329,7 @@ describe("projects", () => {
 
     const visible = await getJson(app, `/api/workspaces/${workspaceId}/projects`, adminCookie);
     expect(visible.status).toBe(200);
-    expect(ProjectsResponse.parse(await visible.json())).toEqual([project]);
+    expect(ProjectsResponse.parse(await visible.json())).toEqual([{ ...project, openCount: 1 }]);
   });
 
   it("supports an optional project description on create and update", async () => {
@@ -1590,5 +1629,161 @@ describe("projects", () => {
     );
     expect(reusedKey.status).toBe(201);
     expect(Project.parse(await reusedKey.json()).key).toBe(project.key);
+  });
+
+  it("includes project summary counts with status, trash, and lease exclusions (#318)", async () => {
+    const { app, admin, adminCookie, workspaceId } = await readyApp();
+    const project = await createProject(app, adminCookie, workspaceId, "Counts Project");
+    expect(project).toMatchObject({
+      openCount: 0,
+      inReviewCount: 0,
+      activeAgentCount: 0,
+    });
+
+    const liveIssue = await createIssue(app, adminCookie, project.id, {
+      title: "Live work",
+      status: "todo",
+    });
+    const reviewIssue = await createIssue(app, adminCookie, project.id, {
+      title: "In review",
+      status: "review",
+    });
+    const doneIssue = await createIssue(app, adminCookie, project.id, {
+      title: "Done issue",
+      status: "done",
+    });
+    const cancelledIssue = await createIssue(app, adminCookie, project.id, {
+      title: "Cancelled issue",
+      status: "cancelled",
+    });
+    const completedSessionIssue = await createIssue(app, adminCookie, project.id, {
+      title: "Completed session issue",
+      status: "todo",
+    });
+    const trashedIssue = await createIssue(app, adminCookie, project.id, {
+      title: "Trashed issue",
+      status: "todo",
+    });
+
+    await database.db
+      .update(issues)
+      .set({ deletedAt: sql`statement_timestamp()`, deletedByHumanId: admin.id })
+      .where(eq(issues.id, trashedIssue.id));
+
+    const { agentId, runId } = await createAgentRun(workspaceId, admin.id);
+    const future = new Date(Date.now() + 5 * 60 * 1000);
+    const past = new Date(Date.now() - 60 * 1000);
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId,
+      issueId: liveIssue.id,
+      status: "active",
+      leaseExpiresAt: future,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId,
+      issueId: reviewIssue.id,
+      status: "active",
+      leaseExpiresAt: future,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId,
+      issueId: doneIssue.id,
+      status: "active",
+      leaseExpiresAt: past,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId,
+      issueId: cancelledIssue.id,
+      status: "released",
+      leaseExpiresAt: future,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId,
+      issueId: completedSessionIssue.id,
+      status: "completed",
+      leaseExpiresAt: future,
+    });
+    await insertWorkSession({
+      agentId,
+      runId,
+      workspaceId,
+      issueId: trashedIssue.id,
+      status: "active",
+      leaseExpiresAt: future,
+    });
+
+    const fetched = await getJson(app, `/api/projects/${project.id}`, adminCookie);
+    expect(fetched.status).toBe(200);
+    expect(Project.parse(await fetched.json())).toMatchObject({
+      id: project.id,
+      openCount: 3,
+      inReviewCount: 1,
+      activeAgentCount: 2,
+    });
+
+    const listed = await getJson(app, `/api/workspaces/${workspaceId}/projects`, adminCookie);
+    expect(listed.status).toBe(200);
+    expect(ProjectsResponse.parse(await listed.json())).toMatchObject([
+      {
+        id: project.id,
+        openCount: 3,
+        inReviewCount: 1,
+        activeAgentCount: 2,
+      },
+    ]);
+
+    const renamed = await patchJson(
+      app,
+      `/api/projects/${project.id}`,
+      { name: "Renamed Counts Project" },
+      adminCookie,
+    );
+    expect(renamed.status).toBe(200);
+    expect(Project.parse(await renamed.json())).toMatchObject({
+      id: project.id,
+      openCount: 3,
+      inReviewCount: 1,
+      activeAgentCount: 2,
+    });
+
+    const fallback = await patchJson(
+      app,
+      `/api/projects/${project.id}/fallback-policy`,
+      { fallbackPolicy: "fallback_allowed" },
+      adminCookie,
+    );
+    expect(fallback.status).toBe(200);
+    expect(Project.parse(await fallback.json())).toMatchObject({
+      id: project.id,
+      openCount: 3,
+      inReviewCount: 1,
+      activeAgentCount: 2,
+    });
+
+    const restorable = await createProject(app, adminCookie, workspaceId, "Restorable Counts");
+    await createIssue(app, adminCookie, restorable.id, {
+      title: "Open in restored project",
+      status: "todo",
+    });
+    const deleted = await deleteRequest(app, `/api/projects/${restorable.id}`, adminCookie);
+    expect(deleted.status).toBe(204);
+    const restored = await postJson(app, `/api/projects/${restorable.id}/restore`, {}, adminCookie);
+    expect(restored.status).toBe(200);
+    expect(Project.parse(await restored.json())).toMatchObject({
+      id: restorable.id,
+      openCount: 1,
+      inReviewCount: 0,
+      activeAgentCount: 0,
+    });
   });
 });

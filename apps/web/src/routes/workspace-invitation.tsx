@@ -22,6 +22,7 @@ import {
   toSession,
   type Session,
 } from "../features/accounts/index.ts";
+import { formatWorkspaceCounts } from "../features/shell/index.ts";
 import {
   acceptWorkspaceInvitation,
   declineWorkspaceInvitation,
@@ -33,10 +34,15 @@ import {
 import { ApiProblemError } from "../lib/api.ts";
 import { TextField } from "../lib/fields.tsx";
 import { Link } from "../lib/Link.tsx";
+import { StatusPill } from "../lib/StatusPill.tsx";
 import { formatDateTime, formatFullDateTime, relativeCountdown } from "../lib/time.ts";
 
 export const Route = createFileRoute("/workspace-invitation")({
-  staticData: { accessPage: true },
+  staticData: {
+    accessPage: true,
+    accessCoverHeading: "You've been invited to a workspace.",
+    accessCoverBody: "Collaborate on issues, review agent work, and share project knowledge.",
+  },
   validateSearch: (search: Record<string, unknown>) => ({
     token: typeof search.token === "string" ? search.token : "",
   }),
@@ -138,20 +144,38 @@ function WorkspaceInvitationPage() {
 
 function InvitationHeader({ preview }: { preview: WorkspaceInvitationPreview }) {
   return (
-    <Stack as="header" gap={2}>
-      <Stack direction="horizontal" gap={1.5} vAlign="center">
-        <Avatar name={preview.workspaceName} shape="rounded" size="sm" tooltip={false} />
-        <Text as="span" type="supporting" weight="semibold" color="secondary">
-          Workspace invitation
+    <Stack as="header" gap={3}>
+      <Stack gap={1.5}>
+        <Stack direction="horizontal" align="center" gap={1.5} wrap="wrap">
+          <StatusPill status="active_agent" label="Workspace invite" size="sm" hasIcon={false} />
+          <StatusPill status="backlog" label="Member role" size="sm" hasIcon={false} />
+        </Stack>
+        <Heading level={1} color="inherit">
+          Join {preview.workspaceName}
+        </Heading>
+        <Text as="p" display="block" type="supporting" color="secondary">
+          {preview.invitedByEmail} invited <strong>{preview.email}</strong> to join the{" "}
+          <strong>{preview.workspaceName}</strong> shared workspace.
         </Text>
       </Stack>
-      <Heading level={1} color="inherit">
-        Join {preview.workspaceName}
-      </Heading>
-      <Text as="p" display="block" type="supporting" color="secondary">
-        {preview.invitedByEmail} invited <strong>{preview.email}</strong> to{" "}
-        <strong>{preview.workspaceName}</strong>.
-      </Text>
+
+      <Stack
+        direction="horizontal"
+        gap={3}
+        vAlign="center"
+        padding={3}
+        data-invitation-workspace-card=""
+      >
+        <Avatar name={preview.workspaceName} shape="rounded" size="md" tooltip={false} />
+        <Stack gap={0.5}>
+          <Text as="span" type="body" weight="semibold" color="primary" maxLines={1}>
+            {preview.workspaceName}
+          </Text>
+          <Text as="span" type="supporting" color="secondary" data-invitation-workspace-counts="">
+            {formatWorkspaceCounts(preview)}
+          </Text>
+        </Stack>
+      </Stack>
     </Stack>
   );
 }

@@ -136,7 +136,7 @@ test("board, badges, labels, subtasks, trash and restore work in the browser", a
   await page.getByRole("button", { name: `Restore ${identifier}` }).click();
   await expect(page.locator(`[data-trashed-issue-id="${parentId}"]`)).toHaveCount(0);
 
-  await page.getByRole("link", { name: "Back to project" }).click();
+  await page.locator("[data-page-header]").getByRole("link").first().click();
   await page.locator("[data-board-link]").click();
   await expect(page.locator("[data-board-column]")).toHaveCount(6);
   await expect(page.getByRole("heading", { name: "Backlog", level: 4 })).toContainText("Backlog");

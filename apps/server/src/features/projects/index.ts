@@ -17,6 +17,7 @@ export { routes as projectsRoutes };
 export {
   createProjectsService,
   issueBoardOrder,
+  loadProjectSummaryCounts,
   projectAccessAtLeast,
   projectAccessCeilingInTransaction,
 } from "./service.ts";
@@ -26,6 +27,7 @@ export type {
   IssueSessionGate,
   ProjectsErrorKind,
   ProjectsService,
+  ProjectSummaryCounts,
   ReleaseIssueWorkSessions,
   WorkActor,
   WorkSessionGate,

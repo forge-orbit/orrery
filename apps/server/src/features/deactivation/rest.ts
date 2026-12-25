@@ -1,6 +1,6 @@
-import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import { OpenAPIHono, createRoute } from "@hono/zod-openapi";
 import type { Context } from "hono";
-import { AccountStatus } from "@orrery/contract";
+import { AccountStatus, HumanParams } from "@orrery/contract";
 import {
   problemContent as problem,
   problemResponse,
@@ -13,15 +13,13 @@ import {
   type DeactivationService,
 } from "./service.ts";
 
-const accountParams = z.object({ humanId: z.string().min(1).max(200) });
-
 const deactivate = createRoute({
   method: "post",
   path: "/api/admin/accounts/{humanId}/deactivate",
   summary: "Deactivate a human account across the installation",
   description:
     "System administrators only. In one transaction: stop browser sessions, revoke the account's agents' keys in every workspace, release their active claims, revoke their shared project grants, suspend their shared memberships while keeping ownership history, and record a secret-free event. The last active administrator cannot be deactivated. Authorship and personal work are preserved.",
-  request: { params: accountParams },
+  request: { params: HumanParams },
   responses: {
     200: {
       description: "The account is deactivated",
@@ -41,7 +39,7 @@ const reactivate = createRoute({
   summary: "Reactivate a deactivated human account",
   description:
     "System administrators only. Clears the account's deactivated mark and records a secret-free event. Personal work is immediately available again; shared memberships stay suspended, old project grants and agent keys stay revoked, and ownership is never restored automatically. A fresh invitation and new keys are required for shared access.",
-  request: { params: accountParams },
+  request: { params: HumanParams },
   responses: {
     200: {
       description: "The account is active again",

@@ -1,4 +1,4 @@
-import { NotificationsResponse } from "@orrery/contract";
+import { NotificationPreferences, NotificationsResponse } from "@orrery/contract";
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { ApiProblemError, getJson } from "../../lib/api.ts";
 
@@ -32,4 +32,12 @@ export const notificationUnreadCountQuery = queryOptions({
       return false;
     return failureCount < 3;
   },
+});
+
+export const notificationPreferencesQuery = queryOptions({
+  queryKey: [...notificationsQueryKey, "preferences"] as const,
+  queryFn: () =>
+    getJson("/api/account/notification-preferences", (value) =>
+      NotificationPreferences.parse(value),
+    ),
 });

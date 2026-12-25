@@ -2,19 +2,17 @@ import { AlertDialog } from "@astryxdesign/core/AlertDialog";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
-import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
 import { List, ListItem } from "@astryxdesign/core/List";
-import { Section } from "@astryxdesign/core/Section";
+import { NumberInput } from "@astryxdesign/core/NumberInput";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
@@ -49,12 +47,14 @@ import { AgentsSection, agentKeysQuery, agentsQuery } from "../features/agents/i
 import { InvitationList } from "../features/invitations/index.ts";
 import {
   createProject,
+  emptyWorkspaceProjectTrash,
   issuesQuery,
   knowledgeEntriesQuery,
   projectActivityQuery,
   projectLabelsQuery,
   projectQuery,
   projectsQuery,
+  purgeProject,
   restoreProject,
   workspaceTrashProjectsQuery,
 } from "../features/projects/index.ts";
@@ -83,10 +83,42 @@ import {
 } from "../features/workspaces/index.ts";
 import { ApiProblemError } from "../lib/api.ts";
 import { HumanAvatar } from "../lib/avatar.tsx";
+import { FeedbackBanner } from "../lib/FeedbackBanner.tsx";
 import { TextAreaField, TextField } from "../lib/fields.tsx";
+import { OverlayDialog, PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
+import { StatusPill } from "../lib/StatusPill.tsx";
 import { formatFullDateTime } from "../lib/time.ts";
+
+function formatDeadlineMinutes(minutes: number): string {
+  if (minutes % 1440 === 0) {
+    const days = minutes / 1440;
+    return `${days} ${days === 1 ? "day" : "days"}`;
+  }
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return `${hours} ${hours === 1 ? "hour" : "hours"}`;
+  }
+  return `${minutes} minutes`;
+}
+
+const DEFAULT_HARNESS_OPTIONS = [
+  { value: "", label: "No default harness" },
+  { value: "claude-code", label: "Claude Code" },
+  { value: "codex", label: "Codex" },
+  { value: "gemini", label: "Gemini CLI" },
+  { value: "opencode", label: "OpenCode" },
+  { value: "custom", label: "Custom" },
+] as const;
+
+const DEFAULT_EFFORT_OPTIONS = [
+  { value: "", label: "No default effort" },
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "xhigh", label: "Extra high" },
+] as const;
 
 const capabilityLabels: Record<WorkspaceCapability, string> = {
   canCreateProjects: "Create projects",
@@ -223,8 +255,10 @@ function WorkspacePage() {
       ? "projects"
       : requestedTab;
 
+  const countSummary = `${workspace.projectCount} ${workspace.projectCount === 1 ? "project" : "projects"} · ${workspace.memberCount} ${workspace.memberCount === 1 ? "member" : "members"} · ${workspace.activeAgentCount} active ${workspace.activeAgentCount === 1 ? "agent" : "agents"}`;
+
   return (
-    <Stack gap={5}>
+    <PageFrame width="detail">
       <PageHeader
         breadcrumbs={[
           <Link key="workspaces" to="/" color="secondary" weight="medium">
@@ -237,6 +271,7 @@ function WorkspacePage() {
             ? "Personal workspace"
             : `Shared workspace · ${workspace.isOwner ? "Owner" : "Member"}`
         }
+        subtitle={countSummary}
         actions={
           <>
             {(workspace.isOwner || workspace.canManageMemberPermissions) && (
@@ -277,67 +312,69 @@ function WorkspacePage() {
         }
       />
 
-      <TabList
-        value={activeTab}
-        onChange={(value) => {
-          if (isWorkspaceTab(value)) {
-            void navigate({
-              search: value === "projects" ? {} : { tab: value },
-              replace: true,
-            });
-          }
-        }}
-        role="tablist"
-        aria-label="Workspace sections"
-        size="sm"
-        hasDivider
-      >
-        <Tab
-          value="projects"
-          label="Projects"
-          panelId="panel-projects"
-          endContent={<Badge label={projects.length} />}
-        />
-        {workspace.isOwner && <Tab value="trash" label="Trash" panelId="panel-trash" />}
-        <Tab
-          value="agents"
-          label="Agents"
-          panelId="panel-agents"
-          endContent={<Badge label={agents.length} />}
-        />
-        <Tab
-          value="runs"
-          label="Runs"
-          panelId="panel-runs"
-          endContent={<Badge label={runs.length} />}
-        />
-        <Tab value="runners" label="Runners" panelId="panel-runners" />
-        {showMembersTab && (
-          <Tab
-            value="members"
-            label="Members"
-            panelId="panel-members"
-            endContent={
-              membersQuery.data !== undefined ? (
-                <Badge label={membersQuery.data.length} />
-              ) : undefined
+      <Stack data-tab-bar-scroll="">
+        <TabList
+          value={activeTab}
+          onChange={(value) => {
+            if (isWorkspaceTab(value)) {
+              void navigate({
+                search: value === "projects" ? {} : { tab: value },
+                replace: true,
+              });
             }
-          />
-        )}
-        {showWebhooksTab && (
+          }}
+          role="tablist"
+          aria-label="Workspace sections"
+          size="sm"
+          hasDivider
+        >
           <Tab
-            value="webhooks"
-            label="Webhooks"
-            panelId="panel-webhooks"
-            endContent={
-              webhooksQuery.data !== undefined ? (
-                <Badge label={webhooksQuery.data.items.length} />
-              ) : undefined
-            }
+            value="projects"
+            label="Projects"
+            panelId="panel-projects"
+            endContent={<Badge label={projects.length} />}
           />
-        )}
-        {showSettingsTab && <Tab value="settings" label="Settings" panelId="panel-settings" />}
-      </TabList>
+          {workspace.isOwner && <Tab value="trash" label="Trash" panelId="panel-trash" />}
+          <Tab
+            value="agents"
+            label="Agents"
+            panelId="panel-agents"
+            endContent={<Badge label={agents.length} />}
+          />
+          <Tab
+            value="runs"
+            label="Runs"
+            panelId="panel-runs"
+            endContent={<Badge label={runs.length} />}
+          />
+          <Tab value="runners" label="Runners" panelId="panel-runners" />
+          {showMembersTab && (
+            <Tab
+              value="members"
+              label="Members"
+              panelId="panel-members"
+              endContent={
+                membersQuery.data !== undefined ? (
+                  <Badge label={membersQuery.data.length} />
+                ) : undefined
+              }
+            />
+          )}
+          {showWebhooksTab && (
+            <Tab
+              value="webhooks"
+              label="Webhooks"
+              panelId="panel-webhooks"
+              endContent={
+                webhooksQuery.data !== undefined ? (
+                  <Badge label={webhooksQuery.data.items.length} />
+                ) : undefined
+              }
+            />
+          )}
+          {showSettingsTab && <Tab value="settings" label="Settings" panelId="panel-settings" />}
+        </TabList>
+      </Stack>
 
       {activeTab === "projects" && (
         <Stack as="section" id="panel-projects" role="tabpanel" gap={4}>
@@ -449,7 +486,7 @@ function WorkspacePage() {
           </Layout>
         </Drawer>
       )}
-    </Stack>
+    </PageFrame>
   );
 }
 
@@ -459,23 +496,37 @@ function WorkspaceTrash({ workspaceId }: { workspaceId: string }) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const [error, setError] = useState<string>();
-  const [restoringProjectId, setRestoringProjectId] = useState<string>();
+  const [busyProjectId, setBusyProjectId] = useState<string>();
+  const [confirmPurgeProject, setConfirmPurgeProject] = useState<{
+    id: string;
+    name: string;
+  }>();
+  const [confirmEmptyOpen, setConfirmEmptyOpen] = useState(false);
+  const [emptying, setEmptying] = useState(false);
+
+  async function refreshTrash() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: projectsQuery(workspaceId).queryKey }),
+      queryClient.invalidateQueries({
+        queryKey: workspaceTrashProjectsQuery(workspaceId).queryKey,
+      }),
+      queryClient.invalidateQueries({ queryKey: workspaceQuery(workspaceId).queryKey }),
+      queryClient.invalidateQueries({ queryKey: workspacesQuery.queryKey }),
+      queryClient.invalidateQueries({
+        queryKey: workspaceHistoryQuery(workspaceId).queryKey,
+      }),
+    ]);
+  }
 
   async function onRestore(projectId: string, projectName: string) {
-    if (restoringProjectId !== undefined) return;
-    setRestoringProjectId(projectId);
+    if (busyProjectId !== undefined || emptying) return;
+    setBusyProjectId(projectId);
     setError(undefined);
     try {
       const restored = await restoreProject(projectId);
       queryClient.setQueryData(projectQuery(restored.id).queryKey, restored);
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: projectsQuery(workspaceId).queryKey }),
-        queryClient.invalidateQueries({
-          queryKey: workspaceTrashProjectsQuery(workspaceId).queryKey,
-        }),
-        queryClient.invalidateQueries({
-          queryKey: workspaceHistoryQuery(workspaceId).queryKey,
-        }),
+        refreshTrash(),
         queryClient.invalidateQueries({
           queryKey: projectActivityQuery(restored.id).queryKey,
         }),
@@ -489,101 +540,247 @@ function WorkspaceTrash({ workspaceId }: { workspaceId: string }) {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not restore the project.");
     } finally {
-      setRestoringProjectId(undefined);
+      setBusyProjectId(undefined);
+    }
+  }
+
+  async function onPurgeProject(projectId: string, projectName: string) {
+    if (busyProjectId !== undefined || emptying) return;
+    setBusyProjectId(projectId);
+    setError(undefined);
+    try {
+      await purgeProject(projectId);
+      setConfirmPurgeProject(undefined);
+      await refreshTrash();
+      toast({ body: `Permanently purged "${projectName}".` });
+    } catch (cause) {
+      setConfirmPurgeProject(undefined);
+      setError(cause instanceof Error ? cause.message : "Could not purge the project.");
+    } finally {
+      setBusyProjectId(undefined);
+    }
+  }
+
+  async function onEmptyTrash() {
+    if (emptying || busyProjectId !== undefined) return;
+    setEmptying(true);
+    setError(undefined);
+    try {
+      const result = await emptyWorkspaceProjectTrash(workspaceId);
+      setConfirmEmptyOpen(false);
+      await refreshTrash();
+      toast({
+        body: `Emptied workspace trash (${result.purgedProjects} ${result.purgedProjects === 1 ? "project" : "projects"} purged).`,
+      });
+    } catch (cause) {
+      setConfirmEmptyOpen(false);
+      setError(cause instanceof Error ? cause.message : "Could not empty workspace trash.");
+    } finally {
+      setEmptying(false);
     }
   }
 
   return (
-    <Section padding={4}>
-      <Stack gap={3}>
-        <Stack gap={1}>
+    <Stack gap={3}>
+      <Stack direction="horizontal" justify="between" align="center" gap={2} wrap="wrap">
+        <Stack gap={0.5}>
           <Heading level={2} color="inherit">
             Workspace Trash
           </Heading>
           <Text as="p" type="supporting" color="secondary">
-            Trashed projects can be restored for 30 days after deletion. Projects are then purged
-            automatically.
+            Recover soft-deleted projects before their 30-day retention window expires.
           </Text>
         </Stack>
-        {error !== undefined && (
-          <Banner
-            status="error"
-            role="alert"
-            title="Could not restore project"
-            description={error}
-            collapsible={false}
+        {projects.length > 0 && (
+          <Button
+            type="button"
+            label="Empty trash"
+            icon={<Icon icon={Trash2} />}
+            variant="destructive"
+            size="sm"
+            isDisabled={busyProjectId !== undefined || emptying}
+            data-empty-workspace-trash=""
+            onClick={() => setConfirmEmptyOpen(true)}
           />
         )}
-        {projects.length === 0 ? (
+      </Stack>
+
+      <FeedbackBanner
+        status="warning"
+        title="30-day retention policy"
+        description="Soft-deleted projects keep all issues, knowledge docs, and attachments until purged."
+      />
+
+      {error !== undefined && (
+        <FeedbackBanner status="error" title="Trash action failed" description={error} />
+      )}
+
+      {projects.length === 0 ? (
+        <Stack padding={4} data-direction-panel="">
           <EmptyState
             title="Trash is empty"
             description="Projects moved to Trash will appear here for 30 days."
             isCompact
             headingLevel={3}
           />
-        ) : (
-          <Table aria-label="Trashed projects">
-            <TableHeader>
-              <TableRow>
-                <TableHeaderCell>Project</TableHeaderCell>
-                <TableHeaderCell>Moved to Trash</TableHeaderCell>
-                <TableHeaderCell>Recovery time left</TableHeaderCell>
-                <TableHeaderCell>Actions</TableHeaderCell>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {projects.map((project) => {
-                const daysRemaining = Math.max(
-                  1,
-                  Math.ceil(
-                    (Date.parse(project.deletedAt) + 30 * 24 * 60 * 60 * 1000 - trash.fetchedAt) /
-                      (24 * 60 * 60 * 1000),
-                  ),
-                );
-                return (
-                  <TableRow key={project.id} data-trashed-project-id={project.id}>
-                    <TableCell>
-                      <Stack gap={0.5}>
-                        <Text type="label">{project.name}</Text>
-                        <Text type="supporting" color="secondary">
-                          {project.key}
-                        </Text>
-                      </Stack>
-                    </TableCell>
-                    <TableCell>
-                      <Text type="supporting" color="secondary">
-                        <time
-                          dateTime={project.deletedAt}
-                          title={formatFullDateTime(project.deletedAt)}
-                        >
-                          {formatFullDateTime(project.deletedAt)}
-                        </time>
-                      </Text>
-                    </TableCell>
-                    <TableCell>
-                      <Text type="supporting" color="secondary">
-                        {daysRemaining} {daysRemaining === 1 ? "day" : "days"} remaining
-                      </Text>
-                    </TableCell>
-                    <TableCell>
-                      <Button
-                        type="button"
-                        label="Restore"
-                        variant="secondary"
-                        size="sm"
-                        isLoading={restoringProjectId === project.id}
-                        isDisabled={restoringProjectId !== undefined}
-                        onClick={() => void onRestore(project.id, project.name)}
-                      />
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        )}
-      </Stack>
-    </Section>
+        </Stack>
+      ) : (
+        <Stack data-direction-panel="">
+          <Stack padding={3}>
+            <Text type="label" color="primary">
+              Deleted projects · {projects.length}
+            </Text>
+          </Stack>
+          <Divider />
+          <Stack role="list" aria-label="Trashed projects" data-row-list="">
+            {projects.map((project) => {
+              const daysRemaining = Math.max(
+                1,
+                Math.ceil(
+                  (Date.parse(project.deletedAt) + 30 * 24 * 60 * 60 * 1000 - trash.fetchedAt) /
+                    (24 * 60 * 60 * 1000),
+                ),
+              );
+              return (
+                <Stack
+                  key={project.id}
+                  role="listitem"
+                  direction="horizontal"
+                  justify="between"
+                  align="center"
+                  gap={3}
+                  padding={4}
+                  data-row-item=""
+                  data-wrap-mobile="true"
+                  data-trashed-project-id={project.id}
+                >
+                  <Stack gap={0.5} data-row-body="">
+                    <Text type="label" color="primary">
+                      {project.name} ({project.key})
+                    </Text>
+                    <Text as="p" type="supporting" size="xsm" color="secondary">
+                      Moved to Trash{" "}
+                      <time
+                        dateTime={project.deletedAt}
+                        title={formatFullDateTime(project.deletedAt)}
+                      >
+                        {formatFullDateTime(project.deletedAt)}
+                      </time>{" "}
+                      · {daysRemaining} {daysRemaining === 1 ? "day" : "days"} remaining
+                    </Text>
+                  </Stack>
+                  <Stack
+                    direction="horizontal"
+                    gap={2}
+                    align="center"
+                    wrap="wrap"
+                    data-row-actions=""
+                  >
+                    <Button
+                      type="button"
+                      label="Restore"
+                      variant="secondary"
+                      size="sm"
+                      isLoading={busyProjectId === project.id && confirmPurgeProject === undefined}
+                      isDisabled={busyProjectId !== undefined || emptying}
+                      onClick={() => void onRestore(project.id, project.name)}
+                    />
+                    <Button
+                      type="button"
+                      label="Purge permanently"
+                      variant="destructive"
+                      size="sm"
+                      isDisabled={busyProjectId !== undefined || emptying}
+                      data-purge-project-button={project.id}
+                      onClick={() => setConfirmPurgeProject({ id: project.id, name: project.name })}
+                    />
+                  </Stack>
+                </Stack>
+              );
+            })}
+          </Stack>
+        </Stack>
+      )}
+
+      <OverlayDialog
+        isOpen={confirmPurgeProject !== undefined}
+        onOpenChange={(open) => {
+          if (!open && busyProjectId === undefined) setConfirmPurgeProject(undefined);
+        }}
+        title={
+          confirmPurgeProject === undefined
+            ? "Purge project?"
+            : `Purge "${confirmPurgeProject.name}" permanently?`
+        }
+        subtitle="This action cannot be undone."
+        purpose={busyProjectId !== undefined ? "required" : "form"}
+        footer={
+          <Stack direction="horizontal" justify="end" gap={2} wrap="wrap">
+            <Button
+              type="button"
+              variant="secondary"
+              label="Cancel"
+              isDisabled={busyProjectId !== undefined}
+              onClick={() => setConfirmPurgeProject(undefined)}
+            />
+            <Button
+              type="button"
+              variant="destructive"
+              label="Purge permanently"
+              isLoading={
+                confirmPurgeProject !== undefined && busyProjectId === confirmPurgeProject.id
+              }
+              isDisabled={busyProjectId !== undefined}
+              onClick={() => {
+                if (confirmPurgeProject !== undefined) {
+                  void onPurgeProject(confirmPurgeProject.id, confirmPurgeProject.name);
+                }
+              }}
+            />
+          </Stack>
+        }
+      >
+        <Text as="p" color="secondary">
+          All issues, knowledge entries, comments, and attachments belonging to{" "}
+          {confirmPurgeProject?.name ?? "this project"} will be permanently erased without waiting
+          for the 30-day retention window.
+        </Text>
+      </OverlayDialog>
+
+      <OverlayDialog
+        isOpen={confirmEmptyOpen}
+        onOpenChange={(open) => {
+          if (!open && !emptying) setConfirmEmptyOpen(false);
+        }}
+        title="Empty workspace project trash?"
+        subtitle={`Permanently deletes ${projects.length} trashed ${projects.length === 1 ? "project" : "projects"}.`}
+        purpose={emptying ? "required" : "form"}
+        footer={
+          <Stack direction="horizontal" justify="end" gap={2} wrap="wrap">
+            <Button
+              type="button"
+              variant="secondary"
+              label="Cancel"
+              isDisabled={emptying}
+              onClick={() => setConfirmEmptyOpen(false)}
+            />
+            <Button
+              type="button"
+              variant="destructive"
+              label="Empty trash"
+              isLoading={emptying}
+              isDisabled={emptying}
+              onClick={() => void onEmptyTrash()}
+            />
+          </Stack>
+        }
+      >
+        <Text as="p" color="secondary">
+          Every trashed project in this workspace—and all of their issues, knowledge docs, and
+          attachments—will be permanently deleted. This cannot be undone.
+        </Text>
+      </OverlayDialog>
+    </Stack>
   );
 }
 
@@ -626,12 +823,24 @@ function Projects({
   }
 
   return (
-    <Grid columns={{ minWidth: 300, max: 3 }} gap={3}>
+    <Stack data-workspace-projects-grid="">
       {projects.map((project) => (
-        <Card key={project.id} data-project-id={project.id} padding={4} height="100%">
-          <Stack gap={3} height="100%" justify="between">
-            <Stack gap={1.5}>
-              <Stack direction="horizontal" gap={2} justify="between" align="center">
+        <Stack
+          key={project.id}
+          data-project-id={project.id}
+          data-direction-panel=""
+          padding={4}
+          gap={3}
+          justify="between"
+        >
+          <Stack gap={2}>
+            <Stack direction="horizontal" gap={2} justify="between" align="center">
+              <Stack direction="horizontal" gap={2} align="center" data-row-body="">
+                <Stack as="span" data-project-key-chip="">
+                  <Text as="span" size="2xs" weight="semibold" color="inherit">
+                    {project.key.slice(0, 2)}
+                  </Text>
+                </Stack>
                 <Heading level={3} color="inherit" maxLines={1}>
                   <Link
                     to="/projects/$projectId"
@@ -642,62 +851,51 @@ function Projects({
                     {project.name}
                   </Link>
                 </Heading>
-                <Token label={project.key} color="gray" size="sm" />
               </Stack>
-              {project.description !== "" && (
-                <Text
-                  as="p"
-                  type="supporting"
-                  color="secondary"
-                  maxLines={2}
-                  data-project-description=""
-                >
-                  {project.description}
-                </Text>
+              {project.activeAgentCount > 0 ? (
+                <StatusPill
+                  status="active_agent"
+                  label={`${project.activeAgentCount} ${project.activeAgentCount === 1 ? "agent" : "agents"} working`}
+                />
+              ) : (
+                <Token label="Idle" color="gray" size="sm" />
               )}
             </Stack>
-            <Stack gap={3}>
-              <Divider />
-              <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
-                <Text
-                  type="supporting"
-                  color="secondary"
-                  data-project-access-level={project.accessLevel}
-                >
-                  Access:{" "}
-                  {project.accessLevel === "manage"
-                    ? "Manage"
-                    : project.accessLevel === "contribute"
-                      ? "Contribute"
-                      : "Read"}
-                </Text>
-                <Stack direction="horizontal" gap={2} wrap="wrap" align="center">
-                  <Link
-                    to="/board/$projectId"
-                    params={{ projectId: project.id }}
-                    weight="medium"
-                    isStandalone
-                  >
-                    <Stack as="span" direction="horizontal" gap={1} vAlign="center">
-                      <Icon icon="viewColumns" size="xsm" aria-hidden="true" />
-                      Board
-                    </Stack>
-                  </Link>
-                  <Link
-                    to="/projects/$projectId"
-                    params={{ projectId: project.id }}
-                    weight="medium"
-                    isStandalone
-                  >
-                    Issues
-                  </Link>
-                </Stack>
-              </Stack>
+            {project.description !== "" && (
+              <Text
+                as="p"
+                type="supporting"
+                color="secondary"
+                maxLines={2}
+                data-project-description=""
+              >
+                {project.description}
+              </Text>
+            )}
+          </Stack>
+
+          <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
+            <Text
+              type="supporting"
+              size="xsm"
+              color="secondary"
+              data-project-access-level={project.accessLevel}
+            >
+              {project.openCount} open · {project.inReviewCount} in review
+            </Text>
+            <Stack direction="horizontal" gap={2} align="center">
+              <Button variant="secondary" size="sm" label="Board" href={`/board/${project.id}`} />
+              <Button
+                variant="secondary"
+                size="sm"
+                label="Issues"
+                href={`/projects/${project.id}`}
+              />
             </Stack>
           </Stack>
-        </Card>
+        </Stack>
       ))}
-    </Grid>
+    </Stack>
   );
 }
 
@@ -894,120 +1092,129 @@ function WorkspaceMembers({
   }
 
   return (
-    <Section padding={3}>
+    <Stack padding={4} gap={3} data-direction-panel="">
       <Stack gap={3}>
-        <Heading level={2} color="inherit">
-          Members
-        </Heading>
+        <Stack gap={0.5}>
+          <Heading level={2} color="inherit">
+            Active members · {members.length}
+          </Heading>
+          <Text as="p" type="supporting" color="secondary">
+            Owners hold full control; members receive granular workspace capabilities.
+          </Text>
+        </Stack>
         {error !== undefined && (
-          <Banner status="error" role="alert" title="Could not update member" description={error} />
+          <FeedbackBanner status="error" title="Could not update member" description={error} />
         )}
-        <Table aria-label="Workspace members">
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>Member</TableHeaderCell>
-              <TableHeaderCell>Role</TableHeaderCell>
-              <TableHeaderCell>Permissions</TableHeaderCell>
-              <TableHeaderCell>Actions</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {members.map((member) => {
-              const isSelf = member.email === ownEmail;
-              const editableCaps = changeableCapabilities(workspace, member, ownEmail);
-              const grantedCaps = workspaceCapabilities.filter((capability) => member[capability]);
-              const canAppoint = !member.isOwner && workspace.isOwner;
-              const canRemove = mayRemove(workspace, member, ownEmail);
-              const hasActions = editableCaps.length > 0 || canAppoint || canRemove;
+        <Stack data-table-scroll="">
+          <Table aria-label="Workspace members">
+            <TableHeader>
+              <TableRow>
+                <TableHeaderCell>Member</TableHeaderCell>
+                <TableHeaderCell>Role</TableHeaderCell>
+                <TableHeaderCell>Permissions</TableHeaderCell>
+                <TableHeaderCell>Actions</TableHeaderCell>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {members.map((member) => {
+                const isSelf = member.email === ownEmail;
+                const editableCaps = changeableCapabilities(workspace, member, ownEmail);
+                const grantedCaps = workspaceCapabilities.filter(
+                  (capability) => member[capability],
+                );
+                const canAppoint = !member.isOwner && workspace.isOwner;
+                const canRemove = mayRemove(workspace, member, ownEmail);
+                const hasActions = editableCaps.length > 0 || canAppoint || canRemove;
 
-              return (
-                <TableRow key={member.humanId} data-member-id={member.humanId}>
-                  <TableCell>
-                    <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-                      <HumanAvatar name={member.email} avatarUrl={member.avatarUrl} size="sm" />
-                      <Text type="body" weight="semibold" color="primary">
-                        {member.email}
-                      </Text>
-                      {isSelf && <Token label="You" color="gray" size="sm" />}
-                    </Stack>
-                  </TableCell>
-                  <TableCell>
-                    <Token
-                      label={member.isOwner ? "Owner" : "Member"}
-                      color={member.isOwner ? "orange" : "blue"}
-                      size="sm"
-                    />
-                  </TableCell>
-                  <TableCell>
-                    {member.isOwner ? (
-                      <Text type="supporting" color="secondary">
-                        All workspace permissions
-                      </Text>
-                    ) : grantedCaps.length === 0 ? (
-                      <Text type="supporting" color="secondary">
-                        Standard member
-                      </Text>
-                    ) : (
-                      <Stack direction="horizontal" gap={1} wrap="wrap">
-                        {grantedCaps.map((capability) => (
-                          <Token
-                            key={capability}
-                            label={capabilityLabels[capability]}
-                            color="gray"
-                            size="sm"
-                            data-capability={capability}
-                            data-enabled="true"
-                          />
-                        ))}
+                return (
+                  <TableRow key={member.humanId} data-member-id={member.humanId}>
+                    <TableCell>
+                      <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
+                        <HumanAvatar name={member.email} avatarUrl={member.avatarUrl} size="sm" />
+                        <Text type="body" weight="semibold" color="primary">
+                          {member.email}
+                        </Text>
+                        {isSelf && <Token label="You" color="gray" size="sm" />}
                       </Stack>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    {hasActions ? (
-                      <Stack direction="horizontal" gap={1} wrap="wrap">
-                        {editableCaps.length > 0 && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            label="Permissions"
-                            isDisabled={updating !== undefined}
-                            onClick={() => openPermissions(member)}
-                          />
-                        )}
-                        {canAppoint && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            label="Make owner"
-                            isDisabled={updating !== undefined}
-                            onClick={() => setConfirmAppoint(member)}
-                          />
-                        )}
-                        {canRemove && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="destructive"
-                            data-action="remove-member"
-                            label="Remove"
-                            isDisabled={updating !== undefined}
-                            onClick={() => setConfirmRemove(member)}
-                          />
-                        )}
-                      </Stack>
-                    ) : (
-                      <Text type="supporting" color="secondary">
-                        —
-                      </Text>
-                    )}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
+                    </TableCell>
+                    <TableCell>
+                      <Token
+                        label={member.isOwner ? "Owner" : "Member"}
+                        color={member.isOwner ? "orange" : "blue"}
+                        size="sm"
+                      />
+                    </TableCell>
+                    <TableCell>
+                      {member.isOwner ? (
+                        <Text type="supporting" color="secondary">
+                          All workspace permissions
+                        </Text>
+                      ) : grantedCaps.length === 0 ? (
+                        <Text type="supporting" color="secondary">
+                          Standard member
+                        </Text>
+                      ) : (
+                        <Stack direction="horizontal" gap={1} wrap="wrap">
+                          {grantedCaps.map((capability) => (
+                            <Token
+                              key={capability}
+                              label={capabilityLabels[capability]}
+                              color="gray"
+                              size="sm"
+                              data-capability={capability}
+                              data-enabled="true"
+                            />
+                          ))}
+                        </Stack>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {hasActions ? (
+                        <Stack direction="horizontal" gap={1} wrap="wrap">
+                          {editableCaps.length > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              label="Permissions"
+                              isDisabled={updating !== undefined}
+                              onClick={() => openPermissions(member)}
+                            />
+                          )}
+                          {canAppoint && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              label="Make owner"
+                              isDisabled={updating !== undefined}
+                              onClick={() => setConfirmAppoint(member)}
+                            />
+                          )}
+                          {canRemove && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              data-action="remove-member"
+                              label="Remove"
+                              isDisabled={updating !== undefined}
+                              onClick={() => setConfirmRemove(member)}
+                            />
+                          )}
+                        </Stack>
+                      ) : (
+                        <Text type="supporting" color="secondary">
+                          —
+                        </Text>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </Stack>
       </Stack>
 
       <Drawer
@@ -1135,7 +1342,7 @@ function WorkspaceMembers({
           if (confirmRemove !== undefined) void onRemove(confirmRemove);
         }}
       />
-    </Section>
+    </Stack>
   );
 }
 
@@ -1352,36 +1559,93 @@ function WorkspaceSettings({ workspace }: { workspace: Workspace }) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const inputRef = useRef<HTMLInputElement>(null);
-  const [savedName, setSavedName] = useState(workspace.name);
+  const [savedSnapshot, setSavedSnapshot] = useState({
+    name: workspace.name,
+    defaultHarness: workspace.defaultHarness,
+    defaultEffort: workspace.defaultEffort,
+    questionDeadlineMinutes: workspace.questionDeadlineMinutes,
+  });
   const [name, setName] = useState(workspace.name);
+  const [defaultHarness, setDefaultHarness] = useState(workspace.defaultHarness ?? "");
+  const [defaultEffort, setDefaultEffort] = useState(workspace.defaultEffort ?? "");
+  const [questionDeadlineMinutes, setQuestionDeadlineMinutes] = useState<number | null>(
+    workspace.questionDeadlineMinutes,
+  );
+  const [invalidDeadline, setInvalidDeadline] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [statusMessage, setStatusMessage] = useState<string>();
 
-  // Sync draft when the workspace name updates externally, without useEffect.
-  if (workspace.name !== savedName) {
-    setSavedName(workspace.name);
-    if (!dirty) setName(workspace.name);
+  // Sync draft when the workspace updates externally, without useEffect.
+  if (
+    workspace.name !== savedSnapshot.name ||
+    workspace.defaultHarness !== savedSnapshot.defaultHarness ||
+    workspace.defaultEffort !== savedSnapshot.defaultEffort ||
+    workspace.questionDeadlineMinutes !== savedSnapshot.questionDeadlineMinutes
+  ) {
+    setSavedSnapshot({
+      name: workspace.name,
+      defaultHarness: workspace.defaultHarness,
+      defaultEffort: workspace.defaultEffort,
+      questionDeadlineMinutes: workspace.questionDeadlineMinutes,
+    });
+    if (!dirty) {
+      setName(workspace.name);
+      setDefaultHarness(workspace.defaultHarness ?? "");
+      setDefaultEffort(workspace.defaultEffort ?? "");
+      setQuestionDeadlineMinutes(workspace.questionDeadlineMinutes);
+    }
   }
 
-  const parsed = UpdateWorkspaceRequest.safeParse({ name });
+  const normalizedHarness = defaultHarness.trim() === "" ? null : defaultHarness.trim();
+  const normalizedEffort = defaultEffort.trim() === "" ? null : defaultEffort.trim();
+  const parsed = UpdateWorkspaceRequest.safeParse({
+    name,
+    defaultHarness: normalizedHarness,
+    defaultEffort: normalizedEffort,
+    questionDeadlineMinutes: questionDeadlineMinutes ?? undefined,
+  });
   const inlineError = dirty && !parsed.success ? parsed.error.issues[0]?.message : undefined;
-  const trimmed = name.trim();
-  const isUnchanged = trimmed === workspace.name;
-  const canSave = !saving && !isUnchanged && parsed.success;
+  const deadlineError =
+    invalidDeadline ||
+    questionDeadlineMinutes === null ||
+    questionDeadlineMinutes < 5 ||
+    questionDeadlineMinutes > 10080
+      ? "Enter a deadline between 5 and 10,080 minutes (7 days)."
+      : undefined;
+  const isUnchanged =
+    name.trim() === workspace.name &&
+    normalizedHarness === workspace.defaultHarness &&
+    normalizedEffort === workspace.defaultEffort &&
+    questionDeadlineMinutes === workspace.questionDeadlineMinutes;
+  const canSave = !saving && !isUnchanged && parsed.success && deadlineError === undefined;
+
+  const harnessOptions =
+    defaultHarness !== "" &&
+    !DEFAULT_HARNESS_OPTIONS.some((option) => option.value === defaultHarness)
+      ? [...DEFAULT_HARNESS_OPTIONS, { value: defaultHarness, label: defaultHarness }]
+      : DEFAULT_HARNESS_OPTIONS;
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setDirty(true);
-    if (!parsed.success || isUnchanged || saving) return;
+    if (!parsed.success || isUnchanged || saving || deadlineError !== undefined) return;
     setSaving(true);
     setError(undefined);
     setStatusMessage(undefined);
     try {
       const updated = await updateWorkspace(workspace.id, parsed.data);
-      setSavedName(updated.name);
+      setSavedSnapshot({
+        name: updated.name,
+        defaultHarness: updated.defaultHarness,
+        defaultEffort: updated.defaultEffort,
+        questionDeadlineMinutes: updated.questionDeadlineMinutes,
+      });
       setName(updated.name);
+      setDefaultHarness(updated.defaultHarness ?? "");
+      setDefaultEffort(updated.defaultEffort ?? "");
+      setQuestionDeadlineMinutes(updated.questionDeadlineMinutes);
       setDirty(false);
       queryClient.setQueryData(workspaceQuery(workspace.id).queryKey, updated);
       queryClient.setQueryData<Workspace[]>(workspacesQuery.queryKey, (current) =>
@@ -1392,12 +1656,15 @@ function WorkspaceSettings({ workspace }: { workspace: Workspace }) {
         queryClient.invalidateQueries({ queryKey: workspaceQuery(workspace.id).queryKey }),
         queryClient.invalidateQueries({ queryKey: workspaceHistoryQuery(workspace.id).queryKey }),
       ]);
-      const message = `Workspace renamed to "${updated.name}".`;
+      const renamed = updated.name !== workspace.name;
+      const message = renamed
+        ? `Workspace renamed to "${updated.name}".`
+        : "Workspace settings saved.";
       setStatusMessage(message);
       toast({ body: message });
       inputRef.current?.focus();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not rename the workspace.");
+      setError(cause instanceof Error ? cause.message : "Could not update the workspace.");
     } finally {
       setSaving(false);
     }
@@ -1405,61 +1672,116 @@ function WorkspaceSettings({ workspace }: { workspace: Workspace }) {
 
   return (
     <Stack gap={3}>
-      <Section padding={4}>
-        <Stack gap={3}>
-          <Stack gap={1}>
-            <Heading level={2} color="inherit">
-              General
-            </Heading>
-            <Text as="p" display="block" type="supporting">
-              Update this shared workspace&apos;s name across the sidebar, header, and breadcrumbs.
-            </Text>
-          </Stack>
-          <form onSubmit={(event) => void onSubmit(event)} noValidate>
-            <Stack gap={3} hAlign="start">
-              <TextField
-                ref={inputRef}
-                label="Workspace name"
-                id="workspace-rename"
-                htmlName="name"
-                value={name}
+      <Stack padding={4} gap={3} data-direction-panel="">
+        <Stack gap={0.5}>
+          <Heading level={2} color="inherit">
+            Identity &amp; Agent Defaults
+          </Heading>
+          <Text as="p" display="block" type="supporting" color="secondary">
+            Configure this shared workspace&apos;s name, default runner harness, effort level, and
+            question Plan B deadline.
+          </Text>
+        </Stack>
+        <form onSubmit={(event) => void onSubmit(event)} noValidate>
+          <Stack gap={3} hAlign="start">
+            <TextField
+              ref={inputRef}
+              label="Workspace name"
+              id="workspace-rename"
+              htmlName="name"
+              value={name}
+              onChange={(value) => {
+                setName(value);
+                setDirty(true);
+                setError(undefined);
+                setStatusMessage(undefined);
+              }}
+              required
+              maxLength={120}
+              {...(inlineError !== undefined
+                ? { status: { type: "error" as const, message: inlineError } }
+                : {})}
+              width="min(100%, 28rem)"
+            />
+
+            <Stack direction="horizontal" gap={3} wrap="wrap" width="100%">
+              <Selector
+                label="Default harness"
+                id="workspace-default-harness"
+                htmlName="defaultHarness"
+                value={defaultHarness}
                 onChange={(value) => {
-                  setName(value);
+                  setDefaultHarness(value);
                   setDirty(true);
                   setError(undefined);
                   setStatusMessage(undefined);
                 }}
-                required
-                maxLength={120}
-                {...(inlineError !== undefined
-                  ? { status: { type: "error" as const, message: inlineError } }
-                  : {})}
-                width="min(100%, 28rem)"
+                options={[...harnessOptions]}
+                width="min(100%, 16rem)"
               />
-              {error !== undefined && (
-                <Banner
-                  status="error"
-                  role="alert"
-                  title="Could not rename workspace"
-                  description={error}
-                />
-              )}
-              {statusMessage !== undefined && (
-                <Text as="p" display="block" type="supporting" role="status">
-                  {statusMessage}
-                </Text>
-              )}
-              <Button
-                type="submit"
-                isDisabled={!canSave}
-                isLoading={saving}
-                label="Save"
-                variant="primary"
+              <Selector
+                label="Default effort"
+                id="workspace-default-effort"
+                htmlName="defaultEffort"
+                value={defaultEffort}
+                onChange={(value) => {
+                  setDefaultEffort(value);
+                  setDirty(true);
+                  setError(undefined);
+                  setStatusMessage(undefined);
+                }}
+                options={[...DEFAULT_EFFORT_OPTIONS]}
+                width="min(100%, 14rem)"
               />
             </Stack>
-          </form>
-        </Stack>
-      </Section>
+
+            <NumberInput
+              label="Plan B deadline (minutes)"
+              id="workspace-question-deadline"
+              htmlName="questionDeadlineMinutes"
+              value={questionDeadlineMinutes}
+              onChange={(value) => {
+                setQuestionDeadlineMinutes(value);
+                setDirty(true);
+                setError(undefined);
+                setStatusMessage(undefined);
+              }}
+              onEntryErrorChange={(entry) => setInvalidDeadline(entry !== null)}
+              isIntegerOnly
+              isRequired
+              description={
+                questionDeadlineMinutes !== null && deadlineError === undefined
+                  ? `${formatDeadlineMinutes(questionDeadlineMinutes)}, then apply fallback policy.`
+                  : "5 to 10,080 minutes (up to 7 days)."
+              }
+              {...(deadlineError !== undefined
+                ? { status: { type: "error" as const, message: deadlineError } }
+                : {})}
+              width="min(100%, 20rem)"
+            />
+
+            {error !== undefined && (
+              <FeedbackBanner
+                status="error"
+                title="Could not save workspace settings"
+                description={error}
+              />
+            )}
+            {statusMessage !== undefined && (
+              <Text as="p" display="block" type="supporting" role="status">
+                {statusMessage}
+              </Text>
+            )}
+            <Button
+              type="submit"
+              isDisabled={!canSave}
+              isLoading={saving}
+              label="Save"
+              variant="primary"
+            />
+          </Stack>
+        </form>
+      </Stack>
 
       <WorkspaceDangerZone workspace={workspace} />
     </Stack>
@@ -1537,27 +1859,29 @@ function WorkspaceDangerZone({ workspace }: { workspace: Workspace }) {
 
   return (
     <>
-      <Section padding={4}>
-        <Stack gap={3}>
-          <Heading level={2} color="inherit">
-            Danger Zone
-          </Heading>
-          <Text as="p" color="secondary">
-            Permanently delete this shared workspace and all of its projects, issues, knowledge,
-            invitations, API keys, webhooks, runs, and runners. This action cannot be undone.
-            Members keep their accounts and personal workspaces.
-          </Text>
-          <Stack direction="horizontal" hAlign="start">
-            <Button
-              type="button"
-              label="Delete workspace"
-              icon={<Icon icon={Trash2} />}
-              variant="destructive"
-              onClick={() => setDialogOpen(true)}
-            />
+      <Stack padding={4} gap={3} data-danger-panel="">
+        <Heading level={2} color="inherit" data-danger-heading="">
+          Danger Zone
+        </Heading>
+        <Stack direction="horizontal" justify="between" align="center" gap={3} wrap="wrap">
+          <Stack gap={0.5} data-row-body="">
+            <Text type="label" color="primary">
+              Hard-delete workspace
+            </Text>
+            <Text as="p" type="supporting" color="secondary">
+              Permanently deletes all projects, issues, knowledge, invitations, API keys, webhooks,
+              runs, and runners. Members keep their accounts and personal workspaces.
+            </Text>
           </Stack>
+          <Button
+            type="button"
+            label="Delete workspace"
+            icon={<Icon icon={Trash2} />}
+            variant="destructive"
+            onClick={() => setDialogOpen(true)}
+          />
         </Stack>
-      </Section>
+      </Stack>
 
       <Dialog
         isOpen={isOpen}

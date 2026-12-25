@@ -20,7 +20,7 @@ test("keeps the current password empty and locked until the user interacts", asy
   await expect(current).toHaveAttribute("readonly", "");
 
   // Keyboard tabbing focuses the field and unlocks it for normal input.
-  await page.getByRole("button", { name: "Save profile" }).focus();
+  await page.locator("#account-digest-hour").focus();
   await page.keyboard.press("Tab");
   await expect(current).toBeFocused();
   await expect(current).not.toHaveAttribute("readonly", "");
