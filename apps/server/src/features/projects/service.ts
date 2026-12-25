@@ -2426,7 +2426,7 @@ export function createProjectsService({
             updatedAt: sql`statement_timestamp()`,
           })
           .where(eq(issues.id, issueId));
-        const activityId = await recordActivity(tx, {
+        await recordActivity(tx, {
           projectId: issue.projectId,
           type: "issue_commented",
           actor,
@@ -2434,7 +2434,7 @@ export function createProjectsService({
           summary: issue.title,
           mentionHandles: extractMentionHandles(body),
         });
-        await recordActivity(tx, {
+        const editActivityId = await recordActivity(tx, {
           projectId: issue.projectId,
           type: "issue_edited",
           actor,
@@ -2447,7 +2447,7 @@ export function createProjectsService({
         });
         if (issue.assigneeHumanId !== null && issue.assigneeHumanId !== humanId) {
           await notifyActivity(tx, {
-            activityId,
+            activityId: editActivityId,
             projectId: issue.projectId,
             issueId,
             kind: "handoff",

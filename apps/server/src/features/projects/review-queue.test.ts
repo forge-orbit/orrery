@@ -974,6 +974,9 @@ describe("atomic send-back", () => {
     const forAssignee = notes.find((note) => note.humanId === assignee.id);
     expect(forAssignee).toBeDefined();
     expect(forAssignee?.summary).toBe("Work sent back for changes");
+    expect(forAssignee?.activityId).toBe(
+      activities.find((activity) => activity.type === "issue_edited")?.id,
+    );
     expect(notes.some((note) => note.humanId === actor.id)).toBe(false);
 
     const deliveries = await database.db.select().from(webhookDeliveries);
@@ -999,8 +1002,9 @@ describe("atomic send-back", () => {
       .where(eq(notifications.issueId, ownIssue.id));
     expect(ownNotes.some((note) => note.humanId === actor.id)).toBe(false);
 
-    // When the assignee is also @mentioned, the duplicate notification insert
-    // on the same comment activity is a no-op rather than a constraint error.
+    // When the assignee is also @mentioned, the mention notification stays on
+    // the comment activity while the assignee notification uses the edit
+    // activity, so both rows coexist without colliding on the unique index.
     const mentionedAssigneeIssue = await insertIssue(project, owner, {
       title: "Mentioned assignee handoff",
       status: "review",
@@ -1017,8 +1021,25 @@ describe("atomic send-back", () => {
       .from(notifications)
       .where(eq(notifications.issueId, mentionedAssigneeIssue.id));
     const assigneeNotes = mentionedNotes.filter((note) => note.humanId === assignee.id);
-    expect(assigneeNotes).toHaveLength(1);
-    expect(assigneeNotes[0]?.kind).toBe("issue_mentioned");
+    expect(assigneeNotes).toHaveLength(2);
+    expect(sortedStrings(assigneeNotes.map((note) => note.kind))).toEqual([
+      "handoff",
+      "issue_mentioned",
+    ]);
+    const mentionedActivities = await database.db
+      .select()
+      .from(projectActivity)
+      .where(eq(projectActivity.issueId, mentionedAssigneeIssue.id));
+    const commentActivity = mentionedActivities.find(
+      (activity) => activity.type === "issue_commented",
+    );
+    const editActivity = mentionedActivities.find((activity) => activity.type === "issue_edited");
+    expect(assigneeNotes.find((note) => note.kind === "issue_mentioned")?.activityId).toBe(
+      commentActivity?.id,
+    );
+    expect(assigneeNotes.find((note) => note.kind === "handoff")?.activityId).toBe(
+      editActivity?.id,
+    );
   });
 
   it("rejects invalid send-backs without partial writes", async () => {
