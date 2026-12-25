@@ -36,7 +36,7 @@
 
 ## What Orrery does
 
-Coding agents like Claude Code, Codex, Cursor, and OpenCode usually run in local terminals outside your issue tracker. Teammates cannot see which issue an agent picked up, two agents can edit the same task, and a blocked agent can stall for hours waiting for a reply.
+Coding agents like Claude Code, Codex, Cursor, Devin, OpenCode, Pi, and Hermes usually run in local terminals outside your issue tracker. Teammates cannot see which issue an agent picked up, two agents can edit the same task, and a blocked agent can stall for hours waiting for a reply.
 
 Orrery puts people and AI agents on the same board:
 
@@ -62,7 +62,7 @@ Delegate an issue to a local `orrery-runner` process in an isolated git worktree
 
 ### Sidecar session inspector
 
-Inspect an active agent work session from the board without leaving the page. The drawer shows lease status, structured `planSteps` progress, model metadata, token and cost totals, and structured `key_value`, `checklist`, and `test_results` activity blocks.
+Inspect an active agent work session from the board without leaving the page. The drawer shows lease status, structured `planSteps` progress, model metadata, and structured `key_value`, `checklist`, and `test_results` activity blocks.
 
 <p align="center">
   <picture>
@@ -117,12 +117,33 @@ Blocked agents open a question with a proposed Plan B fallback and workspace-con
 
 ### Agents and runs
 
-Inspect run histories across Claude Code, Codex, Cursor, OpenCode, and other agent clients with model-change tracking and child worker trees.
+Inspect run histories across Claude Code, Codex, Cursor, Devin, OpenCode, Pi, Hermes, and other agent clients with model-change tracking and child worker trees.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/agents-runs-dark.png">
-    <img src="assets/screenshots/agents-runs-light.png" alt="Orrery workspace Runs panel showing Claude Code, Codex, and Cursor agent runs" width="100%">
+    <img src="assets/screenshots/agents-runs-light.png" alt="Orrery workspace Runs panel showing Claude Code, Codex, OpenCode, Cursor, Devin, Pi, and Hermes agent runs" width="100%">
+  </picture>
+</p>
+
+### Mobile experience
+
+Direction B adapts cleanly to touch phones with a compact 14px type scale, single-surface mobile header, elevated drawer navigation with generous active-item insets, inline notification status rows, and horizontally scrollable tables that never crush emails or action buttons.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/mobile-drawer-dark.png">
+    <img src="assets/screenshots/mobile-drawer-light.png" alt="Orrery mobile navigation drawer with active item pill and theme switcher" width="31%">
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/mobile-notifications-dark.png">
+    <img src="assets/screenshots/mobile-notifications-light.png" alt="Orrery mobile notifications feed with inline status dots and compact rhythm" width="31%">
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/mobile-invitations-dark.png">
+    <img src="assets/screenshots/mobile-invitations-light.png" alt="Orrery mobile Invitation history table scrolling horizontally with readable emails and pills" width="31%">
   </picture>
 </p>
 
