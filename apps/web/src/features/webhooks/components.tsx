@@ -345,7 +345,7 @@ export function WebhooksSection({
   return (
     <Stack gap={3}>
       {revealedSecret !== undefined && (
-        <Section padding={3}>
+        <Section padding={4}>
           <Stack role="status" data-webhook-secret-banner="" gap={2}>
             <Banner
               status="warning"
@@ -410,7 +410,7 @@ export function WebhooksSection({
         />
       )}
 
-      <Section padding={3}>
+      <Section padding={4}>
         <Stack gap={3}>
           <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
             <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">

@@ -279,7 +279,7 @@ function ProjectTrashPage() {
         <Stack gap={4}>
           {showIssues && (
             <Stack data-direction-panel="">
-              <Stack padding={3}>
+              <Stack paddingInline={4} paddingBlock={3}>
                 <Heading level={2} weight="semibold" color="inherit">
                   Trashed Issues · {trashed.length}
                 </Heading>
@@ -327,7 +327,8 @@ function ProjectTrashPage() {
                       justify="between"
                       align="center"
                       gap={3}
-                      padding={4}
+                      paddingInline={4}
+                      paddingBlock={3}
                       data-row-item=""
                       data-wrap-mobile="true"
                       data-trashed-issue-id={issue.id}
@@ -403,7 +404,7 @@ function ProjectTrashPage() {
 
           {showKnowledge && (
             <Stack data-direction-panel="">
-              <Stack padding={3}>
+              <Stack paddingInline={4} paddingBlock={3}>
                 <Heading level={2} weight="semibold" color="inherit">
                   Trashed Knowledge Docs · {trashedKnowledge.length}
                 </Heading>
@@ -451,7 +452,8 @@ function ProjectTrashPage() {
                       justify="between"
                       align="center"
                       gap={3}
-                      padding={4}
+                      paddingInline={4}
+                      paddingBlock={3}
                       data-row-item=""
                       data-wrap-mobile="true"
                       data-trashed-knowledge-id={entry.id}

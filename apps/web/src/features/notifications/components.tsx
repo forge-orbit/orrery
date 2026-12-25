@@ -134,7 +134,7 @@ export function NotificationRow({
                 >
                   {notification.issue.identifier}
                 </Text>
-                {` · ${notification.issue.title} · ${notification.project.name} · ${unread ? "Unread" : "Read"}`}
+                {` · ${notification.issue.title} · ${notification.project.name}`}
               </Text>
             </Stack>
           </Stack>

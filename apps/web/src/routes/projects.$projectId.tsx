@@ -287,6 +287,7 @@ function ProjectPage() {
         ]}
         title={project.name}
         badge={project.key}
+        hasDivider={false}
         statusToken={
           <Token
             label={
@@ -392,19 +393,19 @@ function ProjectPage() {
             value="issues"
             label="Issues"
             panelId="panel-issues"
-            endContent={<Badge label={issues.length} />}
+            {...(issues.length > 0 ? { endContent: <Badge label={issues.length} /> } : {})}
           />
           <Tab
             value="knowledge"
             label="Knowledge"
             panelId="panel-knowledge"
-            endContent={<Badge label={knowledge.length} />}
+            {...(knowledge.length > 0 ? { endContent: <Badge label={knowledge.length} /> } : {})}
           />
           <Tab
             value="labels"
             label="Labels"
             panelId="panel-labels"
-            endContent={<Badge label={labels.length} />}
+            {...(labels.length > 0 ? { endContent: <Badge label={labels.length} /> } : {})}
           />
           <Tab value="activity" label="Activity" panelId="panel-activity" />
           {canSeeSettings && <Tab value="settings" label="Settings" panelId="panel-settings" />}
@@ -489,11 +490,26 @@ function ProjectPage() {
                           justify="between"
                           gap={3}
                           paddingBlock={3}
-                          paddingInline={3}
+                          paddingInline={4}
                           data-row-item=""
                           data-interactive="true"
+                          data-row-clickable=""
                           data-wrap-mobile="true"
                           data-issue-id={issue.id}
+                          onClick={(event) => {
+                            if (
+                              event.target instanceof Element &&
+                              event.target.closest(
+                                'a, button, select, input, [role="combobox"], [role="listbox"]',
+                              )
+                            ) {
+                              return;
+                            }
+                            const link = event.currentTarget.querySelector<HTMLAnchorElement>(
+                              `a[href="/issues/${issue.id}"]`,
+                            );
+                            link?.click();
+                          }}
                         >
                           <Stack
                             direction="horizontal"
@@ -708,11 +724,25 @@ function ProjectPage() {
                         align="start"
                         justify="between"
                         gap={3}
-                        padding={4}
+                        paddingInline={4}
+                        paddingBlock={3}
                         data-row-item=""
                         data-interactive="true"
+                        data-row-clickable=""
                         data-wrap-mobile="true"
                         data-knowledge-id={entry.id}
+                        onClick={(event) => {
+                          if (
+                            event.target instanceof Element &&
+                            event.target.closest("a, button")
+                          ) {
+                            return;
+                          }
+                          const link = event.currentTarget.querySelector<HTMLAnchorElement>(
+                            `a[href="/knowledge/${entry.id}"]`,
+                          );
+                          link?.click();
+                        }}
                       >
                         <Stack gap={1.5} data-row-body="">
                           <Link
@@ -1227,19 +1257,13 @@ function ProjectAccess({ projectId }: { projectId: string }) {
                     </Text>
                   </TableCell>
                   <TableCell data-nowrap="">
-                    <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="nowrap">
-                      <Token
-                        label={grant.level}
-                        color={
-                          grant.level === "manage"
-                            ? "orange"
-                            : grant.level === "contribute"
-                              ? "blue"
-                              : "gray"
-                        }
-                        size="sm"
-                        data-access-level={grant.level}
-                      />
+                    <Stack
+                      direction="horizontal"
+                      gap={1.5}
+                      vAlign="center"
+                      wrap="nowrap"
+                      data-access-level={grant.level}
+                    >
                       <Selector
                         label={`Permission for ${grant.email}`}
                         isLabelHidden
@@ -1388,56 +1412,61 @@ function Activity({ projectId }: { projectId: string }) {
     );
   }
   return (
-    <Section padding={3}>
-      <Table aria-label="Project activity">
-        <TableHeader>
-          <TableRow>
-            <TableHeaderCell>Activity</TableHeaderCell>
-            <TableHeaderCell>When</TableHeaderCell>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {activity.map((event) => {
-            const target =
-              event.issueId !== null ? (
-                <Link to="/issues/$issueId" params={{ issueId: event.issueId }}>
-                  {event.summary}
-                </Link>
-              ) : event.knowledgeEntryId !== null ? (
-                <Link to="/knowledge/$entryId" params={{ entryId: event.knowledgeEntryId }}>
-                  {event.summary}
-                </Link>
-              ) : (
-                <>“{event.summary}”</>
-              );
+    <Section padding={4}>
+      <Stack gap={3}>
+        <Heading level={2} color="inherit">
+          Project activity
+        </Heading>
+        <Table aria-label="Project activity">
+          <TableHeader>
+            <TableRow>
+              <TableHeaderCell>Activity</TableHeaderCell>
+              <TableHeaderCell>When</TableHeaderCell>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {activity.map((event) => {
+              const target =
+                event.issueId !== null ? (
+                  <Link to="/issues/$issueId" params={{ issueId: event.issueId }}>
+                    {event.summary}
+                  </Link>
+                ) : event.knowledgeEntryId !== null ? (
+                  <Link to="/knowledge/$entryId" params={{ entryId: event.knowledgeEntryId }}>
+                    {event.summary}
+                  </Link>
+                ) : (
+                  <>“{event.summary}”</>
+                );
 
-            return (
-              <TableRow key={event.id} data-activity-type={event.type}>
-                <TableCell>
-                  <Stack direction="horizontal" gap={1.5} vAlign="center">
-                    <HumanAvatar
-                      name={event.actor.displayName}
-                      avatarUrl={event.actor.avatarUrl}
-                      size="sm"
-                    />
-                    <Text type="body" color="primary">
-                      <strong>{event.actor.displayName}</strong> {activityLabels[event.type]}{" "}
-                      {target}
+              return (
+                <TableRow key={event.id} data-activity-type={event.type}>
+                  <TableCell>
+                    <Stack direction="horizontal" gap={1.5} vAlign="center">
+                      <HumanAvatar
+                        name={event.actor.displayName}
+                        avatarUrl={event.actor.avatarUrl}
+                        size="sm"
+                      />
+                      <Text type="body" color="primary">
+                        <strong>{event.actor.displayName}</strong> {activityLabels[event.type]}{" "}
+                        {target}
+                      </Text>
+                    </Stack>
+                  </TableCell>
+                  <TableCell>
+                    <Text type="supporting" color="secondary">
+                      <time dateTime={event.createdAt} title={formatFullDateTime(event.createdAt)}>
+                        {relativeTime(event.createdAt)}
+                      </time>
                     </Text>
-                  </Stack>
-                </TableCell>
-                <TableCell>
-                  <Text type="supporting" color="secondary">
-                    <time dateTime={event.createdAt} title={formatFullDateTime(event.createdAt)}>
-                      {relativeTime(event.createdAt)}
-                    </time>
-                  </Text>
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </Stack>
     </Section>
   );
 }

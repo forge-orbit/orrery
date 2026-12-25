@@ -37,7 +37,7 @@ export const Route = createFileRoute("/review")({
 
 function ReviewRedirectEmptyPage() {
   return (
-    <PageFrame width="detail" paddingBlock={4}>
+    <PageFrame width="detail">
       <Stack gap={5} data-review-no-workspace="">
         <PageHeader title="Review queue" hasDivider={false} />
         <Card padding={6}>

@@ -8,7 +8,6 @@ import { Section } from "@astryxdesign/core/Section";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
-import { Token } from "@astryxdesign/core/Token";
 import type { InvitationSummary } from "@orrery/contract";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
@@ -127,11 +126,6 @@ function Home() {
                         >
                           {workspace.name}
                         </Link>
-                        <Token
-                          label={workspace.kind === "personal" ? "Personal" : "Shared"}
-                          color={workspace.kind === "personal" ? "gray" : "teal"}
-                          size="sm"
-                        />
                       </Stack>
                     </StackItem>
                     <StackItem size="static">
@@ -168,15 +162,8 @@ function Home() {
                     wrap="wrap"
                   >
                     <Text as="span" type="supporting" color="secondary" data-workspace-counts="">
-                      {formatWorkspaceCounts(workspace)}
+                      {`${workspace.kind === "personal" ? "Personal" : workspace.isOwner ? "Shared · Owner" : "Shared"} · ${formatWorkspaceCounts(workspace)}`}
                     </Text>
-                    {workspace.kind === "shared" && (
-                      <Token
-                        label={workspace.isOwner ? "Owner" : "Member"}
-                        color={workspace.isOwner ? "orange" : "blue"}
-                        size="sm"
-                      />
-                    )}
                   </Stack>
                 </Stack>
               );
