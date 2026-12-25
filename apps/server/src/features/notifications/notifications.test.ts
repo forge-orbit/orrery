@@ -462,7 +462,7 @@ describe("notifications", () => {
     const owner = await notificationsService.list(humanActor(f.owner));
     expect(kinds(owner.items)).toEqual(["needs_input", "needs_input"]);
     expect(
-      owner.items.some((item) => item.summary.includes("paused at the one-hour deadline")),
+      owner.items.some((item) => item.summary.includes("paused at the response deadline")),
     ).toBe(true);
   });
 
@@ -760,7 +760,7 @@ describe("notifications", () => {
     const note = (await notificationsService.list(humanActor(f.owner))).items.find(
       (item) => item.kind === "needs_input",
     );
-    expect(note?.summary).toContain("paused at the one-hour deadline");
+    expect(note?.summary).toContain("paused at the response deadline");
   });
 
   it("refuses read and read-all after access, membership, identity, workspace or issue changes", async () => {

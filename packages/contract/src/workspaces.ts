@@ -36,6 +36,9 @@ export const Workspace = z
     canInviteMembers: z.boolean(),
     canRemoveMembers: z.boolean(),
     canManageMemberPermissions: z.boolean(),
+    defaultHarness: z.string().nullable(),
+    defaultEffort: z.string().nullable(),
+    questionDeadlineMinutes: z.int().min(5).max(10080),
   })
   .meta({ id: "Workspace" });
 export type Workspace = z.infer<typeof Workspace>;
@@ -43,17 +46,29 @@ export type Workspace = z.infer<typeof Workspace>;
 export const WorkspacesResponse = z.array(Workspace).meta({ id: "WorkspacesResponse" });
 export type WorkspacesResponse = z.infer<typeof WorkspacesResponse>;
 
+const WorkspaceDefaultHarnessInput = z.string().trim().min(1).max(64);
+const WorkspaceDefaultEffortInput = z.string().trim().min(1).max(64);
+const WorkspaceQuestionDeadlineMinutesInput = z.int().min(5).max(10080);
 
 export const CreateWorkspaceRequest = z
   .object({
     name: z.string().trim().min(1, "Name the workspace.").max(120),
+    defaultHarness: WorkspaceDefaultHarnessInput.nullable().optional(),
+    defaultEffort: WorkspaceDefaultEffortInput.nullable().optional(),
+    questionDeadlineMinutes: WorkspaceQuestionDeadlineMinutesInput.optional(),
   })
   .meta({ id: "CreateWorkspaceRequest" });
 export type CreateWorkspaceRequest = z.infer<typeof CreateWorkspaceRequest>;
 
 export const UpdateWorkspaceRequest = z
   .object({
-    name: z.string().trim().min(1, "Name the workspace.").max(120),
+    name: z.string().trim().min(1, "Name the workspace.").max(120).optional(),
+    defaultHarness: WorkspaceDefaultHarnessInput.nullable().optional(),
+    defaultEffort: WorkspaceDefaultEffortInput.nullable().optional(),
+    questionDeadlineMinutes: WorkspaceQuestionDeadlineMinutesInput.optional(),
+  })
+  .refine((input) => Object.values(input).some((value) => value !== undefined), {
+    message: "Provide at least one workspace setting to update.",
   })
   .meta({ id: "UpdateWorkspaceRequest" });
 export type UpdateWorkspaceRequest = z.infer<typeof UpdateWorkspaceRequest>;

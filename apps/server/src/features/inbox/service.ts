@@ -422,7 +422,7 @@ const evaluateDeadline = async (
         projectId: used.projectId,
         issueId,
         type: "issue_question_fallback_used",
-        summary: `Authorized fallback used at the one-hour deadline: ${used.question}`,
+        summary: `Authorized fallback used at the response deadline: ${used.question}`,
         agentId: used.agentId,
       },
       notify,
@@ -489,7 +489,7 @@ const evaluateDeadline = async (
       projectId: paused.projectId,
       issueId,
       type: "issue_question_paused",
-      summary: `Question paused at the one-hour deadline: ${paused.question}`,
+      summary: `Question paused at the response deadline: ${paused.question}`,
       agentId: paused.agentId,
     },
     notify,
@@ -573,6 +573,12 @@ export function createInboxService(deps: InboxDeps): InboxService {
           )
           .limit(1);
         if (existing !== undefined) throw new InboxError("question_open");
+        const [workspaceSettings] = await tx
+          .select({ questionDeadlineMinutes: workspaces.questionDeadlineMinutes })
+          .from(workspaces)
+          .where(eq(workspaces.id, access.project.workspaceId))
+          .limit(1);
+        const questionDeadlineMinutes = workspaceSettings?.questionDeadlineMinutes ?? 60;
         const [created] = await tx
           .insert(questions)
           .values({
@@ -586,7 +592,7 @@ export function createInboxService(deps: InboxDeps): InboxService {
             question: input.question,
             proposedFallback: input.proposedFallback,
             status: "open",
-            responseDeadlineAt: sql`statement_timestamp() + interval '1 hour'`,
+            responseDeadlineAt: sql`statement_timestamp() + make_interval(mins => ${questionDeadlineMinutes})`,
             createdAt: sql`statement_timestamp()`,
           })
           .returning();

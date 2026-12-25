@@ -477,6 +477,13 @@
       "when": 1798186992567,
       "tag": "0067_lonely_adam_warlock",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1798188228246,
+      "tag": "0068_sloppy_sunspot",
+      "breakpoints": true
     }
   ]
 }

@@ -250,7 +250,7 @@ export function PausedNeedsInput({
           </Stack>
         )}
         <Text type="supporting" color="secondary">
-          The one-hour deadline passed without an answer. The work session claim was released and
+          The response deadline passed without an answer. The work session claim was released and
           the Runner preserved its local worktree. Answer the question and explicitly confirm a
           fresh dispatch to resume work.
         </Text>

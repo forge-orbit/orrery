@@ -130,6 +130,9 @@ export const workspaces = pgTable(
     kind: text("kind").$type<WorkspaceKind>().notNull(),
     name: text("name").notNull(),
     personalOwnerHumanId: text("personal_owner_human_id").references(() => humans.id),
+    defaultHarness: text("default_harness"),
+    defaultEffort: text("default_effort"),
+    questionDeadlineMinutes: integer("question_deadline_minutes").notNull().default(60),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -138,6 +141,18 @@ export const workspaces = pgTable(
     check(
       "workspace_owner_matches_kind",
       sql`(${t.kind} = ${personalKindSql}) = (${t.personalOwnerHumanId} is not null)`,
+    ),
+    check(
+      "workspaces_default_harness_valid",
+      sql`${t.defaultHarness} is null or char_length(${t.defaultHarness}) between 1 and 64`,
+    ),
+    check(
+      "workspaces_default_effort_valid",
+      sql`${t.defaultEffort} is null or char_length(${t.defaultEffort}) between 1 and 64`,
+    ),
+    check(
+      "workspaces_question_deadline_minutes_valid",
+      sql`${t.questionDeadlineMinutes} between 5 and 10080`,
     ),
 
     uniqueIndex("one_personal_workspace_per_human")

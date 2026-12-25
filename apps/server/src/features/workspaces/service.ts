@@ -211,7 +211,14 @@ async function readSharedWorkspace(
   missingKind: "workspace_not_found" | "invitation_invalid" = "workspace_not_found",
 ) {
   const [workspace] = await tx
-    .select({ id: workspaces.id, kind: workspaces.kind, name: workspaces.name })
+    .select({
+      id: workspaces.id,
+      kind: workspaces.kind,
+      name: workspaces.name,
+      defaultHarness: workspaces.defaultHarness,
+      defaultEffort: workspaces.defaultEffort,
+      questionDeadlineMinutes: workspaces.questionDeadlineMinutes,
+    })
     .from(workspaces)
     .where(eq(workspaces.id, workspaceId))
     .limit(1);
@@ -423,6 +430,9 @@ function toWorkspace(row: {
   id: string;
   kind: Workspace["kind"];
   name: string;
+  defaultHarness: string | null;
+  defaultEffort: string | null;
+  questionDeadlineMinutes: number;
   membershipIsOwner: boolean | null;
   membershipCanCreateProjects: boolean | null;
   membershipCanInviteMembers: boolean | null;
@@ -439,6 +449,9 @@ function toWorkspace(row: {
     canInviteMembers: isOwner || row.membershipCanInviteMembers === true,
     canRemoveMembers: isOwner || row.membershipCanRemoveMembers === true,
     canManageMemberPermissions: isOwner || row.membershipCanManageMemberPermissions === true,
+    defaultHarness: row.defaultHarness,
+    defaultEffort: row.defaultEffort,
+    questionDeadlineMinutes: row.questionDeadlineMinutes,
   };
 }
 
@@ -952,6 +965,9 @@ export function createWorkspacesService({
           id: workspaces.id,
           kind: workspaces.kind,
           name: workspaces.name,
+          defaultHarness: workspaces.defaultHarness,
+          defaultEffort: workspaces.defaultEffort,
+          questionDeadlineMinutes: workspaces.questionDeadlineMinutes,
           membershipIsOwner: workspaceMemberships.isOwner,
           membershipCanCreateProjects: workspaceMemberships.canCreateProjects,
           membershipCanInviteMembers: workspaceMemberships.canInviteMembers,
@@ -987,6 +1003,9 @@ export function createWorkspacesService({
           id: workspaces.id,
           kind: workspaces.kind,
           name: workspaces.name,
+          defaultHarness: workspaces.defaultHarness,
+          defaultEffort: workspaces.defaultEffort,
+          questionDeadlineMinutes: workspaces.questionDeadlineMinutes,
           membershipIsOwner: workspaceMemberships.isOwner,
           membershipCanCreateProjects: workspaceMemberships.canCreateProjects,
           membershipCanInviteMembers: workspaceMemberships.canInviteMembers,
@@ -1149,6 +1168,9 @@ export function createWorkspacesService({
     async create(account, input) {
       const actor = requireAccount(account);
       const id = randomUUID();
+      const defaultHarness = input.defaultHarness ?? null;
+      const defaultEffort = input.defaultEffort ?? null;
+      const questionDeadlineMinutes = input.questionDeadlineMinutes ?? 60;
       await db.transaction(async (tx) => {
         await lockOwnershipWrites(tx);
         const [activeActor] = await tx
@@ -1161,6 +1183,9 @@ export function createWorkspacesService({
           id,
           kind: WorkspaceKind.enum.shared,
           name: input.name,
+          defaultHarness,
+          defaultEffort,
+          questionDeadlineMinutes,
         });
         await tx.insert(workspaceMemberships).values({
           id: randomUUID(),
@@ -1179,6 +1204,9 @@ export function createWorkspacesService({
         canInviteMembers: true,
         canRemoveMembers: true,
         canManageMemberPermissions: true,
+        defaultHarness,
+        defaultEffort,
+        questionDeadlineMinutes,
       };
     },
 
@@ -1201,6 +1229,9 @@ export function createWorkspacesService({
               kind: workspaces.kind,
               name: workspaces.name,
               personalOwnerHumanId: workspaces.personalOwnerHumanId,
+              defaultHarness: workspaces.defaultHarness,
+              defaultEffort: workspaces.defaultEffort,
+              questionDeadlineMinutes: workspaces.questionDeadlineMinutes,
             })
             .from(workspaces)
             .where(eq(workspaces.id, workspaceId))
@@ -1213,28 +1244,52 @@ export function createWorkspacesService({
           if (workspace.personalOwnerHumanId !== actor.humanId) {
             throw new WorkspacesError("workspace_not_found");
           }
-          throw new WorkspacesError("personal_workspace_cannot_be_renamed");
+          if (input.name !== undefined && input.name !== workspace.name) {
+            throw new WorkspacesError("personal_workspace_cannot_be_renamed");
+          }
+        } else {
+          await requireOwner(tx, workspaceId, actor.humanId);
         }
 
-        await requireOwner(tx, workspaceId, actor.humanId);
-
-        if (workspace.name !== input.name) {
-          await tx
-            .update(workspaces)
-            .set({ name: input.name })
-            .where(eq(workspaces.id, workspaceId));
+        const next = {
+          name: input.name ?? workspace.name,
+          defaultHarness:
+            input.defaultHarness !== undefined ? input.defaultHarness : workspace.defaultHarness,
+          defaultEffort:
+            input.defaultEffort !== undefined ? input.defaultEffort : workspace.defaultEffort,
+          questionDeadlineMinutes:
+            input.questionDeadlineMinutes ?? workspace.questionDeadlineMinutes,
+        };
+        const updates: Partial<typeof workspaces.$inferInsert> = {};
+        if (next.name !== workspace.name) updates.name = next.name;
+        if (next.defaultHarness !== workspace.defaultHarness) {
+          updates.defaultHarness = next.defaultHarness;
+        }
+        if (next.defaultEffort !== workspace.defaultEffort) {
+          updates.defaultEffort = next.defaultEffort;
+        }
+        if (next.questionDeadlineMinutes !== workspace.questionDeadlineMinutes) {
+          updates.questionDeadlineMinutes = next.questionDeadlineMinutes;
+        }
+        if (Object.keys(updates).length > 0) {
+          await tx.update(workspaces).set(updates).where(eq(workspaces.id, workspaceId));
+        }
+        if (updates.name !== undefined) {
           await recordEvent(tx, "workspace_renamed", workspaceId, actor.humanId, actor.humanId);
         }
 
         return {
           id: workspace.id,
-          kind: WorkspaceKind.enum.shared,
-          name: input.name,
+          kind: workspace.kind,
+          name: next.name,
           isOwner: true,
           canCreateProjects: true,
           canInviteMembers: true,
           canRemoveMembers: true,
           canManageMemberPermissions: true,
+          defaultHarness: next.defaultHarness,
+          defaultEffort: next.defaultEffort,
+          questionDeadlineMinutes: next.questionDeadlineMinutes,
         };
       });
     },
