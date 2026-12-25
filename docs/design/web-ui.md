@@ -96,9 +96,29 @@ setting and updates when it changes. The browser saves an explicit choice on tha
   a centered `OverlayDialog` with a dirty-form discard guard that calls
   `POST /api/issues/{issueId}/send-back` (`#310`) and moves the issue back to **Todo**
   (`ADR-0005`). Keep session progress, run metadata, and activity distinct from issue comments.
-- **Inbox** groups questions into **Needs an answer** and **Resolved**. The question shows its
-  issue, the agent when known, the deadline, the proposed fallback, and the recorded resolution.
-  The same question in an issue's session inspector leads back to the filtered Inbox.
+- **Inbox** uses `PageFrame width="reading"` with `N open` and `M resolved` header pills, grouping
+  questions into **Needs an answer** and **Resolved**. Open questions lead with the agent callout,
+  duration-neutral deadline pill (`formatDeadlineStatus`, `#313`), issue link, question text, warm
+  attention **Plan B** box (`proposedFallback`), and inline answer composer (plus **Go with
+  Plan B**) when `canAnswer` is true (`#309`). Resolved questions display the recorded answer,
+  fallback outcome, and timestamp.
+- **Notifications** uses `PageFrame width="reading"` with `Unread` / `All` filters, **Mark all
+  read**, and day-grouped rounded cards (**Today**, **Earlier**) containing hairline-divided rows
+  with semantic status dots (`needs_input`, `handoff`, `session_expired`, `issue_mentioned`),
+  relative timestamps, and **Mark read** actions. Delivery copy reflects in-app and SMTP email
+  only (no push alerts), linking to Account notification preferences (`#314`).
+- **Live session** (`/live/$runnerId/$dispatchId`) uses `PageFrame width="wide"` with a 2-column
+  layout (stacking on tablet and mobile). The main column renders structured `planSteps` (`#312`)
+  with `PlanStepsList` above the **Live Activity & Stream** card (with filters, owner-gated raw
+  output toggle, diagnostics, and inline Needs Input composer); the right rail shows a **Session
+  Metadata** card (Agent, Model, Effort, Runner, Worktree branch, Lease) and stream-derived context.
+  Unbacked controls (pause/resume, token/cost/duration telemetry, session `filesChanged`, and runner
+  `version`/`spoolPath`) are omitted.
+- **New issue** (`/projects/$projectId/issues/new`) uses `PageFrame width="reading"` with top-right
+  `Cancel` and `Create issue` actions and a 2-column card grid (Title and Markdown/attachments
+  Description on the left; human-only Assignee, Status, Priority, Labels, Parent issue, and `Create
+  more` in **Properties** on the right, stacking on tablet and mobile). Unbacked delegate-on-create
+  and batch subtask checklists are omitted.
 - **Review queue** (`/workspaces/$workspaceId/review`, with `/review` redirecting to the active
   workspace) groups non-trashed issues in `review` into two cards: **Waiting on you · N** (teal
   `--orrery-agent` heading) and **Everyone else · N · oldest first** (muted heading). Selection is
