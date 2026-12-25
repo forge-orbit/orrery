@@ -1,4 +1,4 @@
-import { AppShell } from "@astryxdesign/core/AppShell";
+import { AppShell, useAppShellMobile } from "@astryxdesign/core/AppShell";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Card } from "@astryxdesign/core/Card";
 import { Divider } from "@astryxdesign/core/Divider";
@@ -372,6 +372,7 @@ function BrandHome({ forceDark = false }: { forceDark?: boolean }) {
 }
 
 function SidebarHeader() {
+  const { closeMobileNav } = useAppShellMobile();
   const renderMode = useSideNavRenderMode();
   const { data: session } = useQuery(sessionQuery);
   const { data: workspaces = [] } = useQuery({
@@ -414,7 +415,11 @@ function SidebarHeader() {
 
   return (
     <Stack gap={2} paddingInline={0} width="100%">
-      <WorkspaceSwitcher workspaces={workspaces} activeWorkspace={activeWorkspace} />
+      <WorkspaceSwitcher
+        workspaces={workspaces}
+        activeWorkspace={activeWorkspace}
+        onNavigate={closeMobileNav}
+      />
     </Stack>
   );
 }
