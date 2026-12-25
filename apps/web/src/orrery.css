@@ -562,6 +562,28 @@ a[data-color="primary"]:hover {
   --color-border-success: var(--orrery-success);
 }
 
+/* Issue detail Live Studio action (Direction B agent accent) */
+[data-live-studio-cta] {
+  --color-accent: var(--orrery-agent);
+  --color-on-accent: var(--orrery-on-accent);
+}
+
+[data-issue-property-row-stack] {
+  min-inline-size: 0;
+}
+
+[data-attachment-pill] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1-5);
+  padding-block: var(--spacing-1);
+  padding-inline: var(--spacing-2);
+  border: 1px solid var(--orrery-border);
+  border-radius: var(--radius-full);
+  background: var(--orrery-canvas);
+  min-inline-size: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-dense-row] {
     transition: none;

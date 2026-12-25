@@ -18,6 +18,7 @@ export {
   restoreIssue,
   restoreKnowledgeEntry,
   restoreProject,
+  sendBackIssue,
   setProjectAccess,
   setProjectFallbackPolicy,
   updateIssue,
@@ -53,6 +54,11 @@ export { MentionMarkdown } from "./MentionMarkdown.tsx";
 export { ResourceLoadError } from "./LoadError.tsx";
 export { ProjectLabels } from "./ProjectLabels.tsx";
 export { completedSubtaskCount, Subtasks, subtasksOf } from "./Subtasks.tsx";
+export {
+  SendBackDialog,
+  sendBackDialogSubtitle,
+  type SendBackDialogProps,
+} from "./SendBackDialog.tsx";
 export { TitleBodyForm } from "./TitleBodyForm.tsx";
 export { buildTimeline, groupLabelEvents, type TimelineEntry } from "./timeline.ts";
 export {

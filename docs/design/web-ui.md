@@ -41,10 +41,17 @@ setting and updates when it changes. The browser saves an explicit choice on tha
   to claim. "New issue" opens the dedicated `/projects/$projectId/issues/new` page while the
   session inspector stays in its board drawer. An open question links directly to the Inbox.
   On narrow screens the board scrolls horizontally within the page.
-- **Issue detail** places the description and discussion in the main column and the session
-  inspector alongside them. On narrow screens the inspector stacks below the issue content so
-  the description is immediately visible and destructive actions stay at the bottom of the page.
-  Keep session progress, run metadata, and activity distinct from issue comments.
+- **Issue detail** places the description and subtasks card, dependencies/links, and comments &
+  timeline card in the main column (`PageFrame width="detail"`) and the Properties & Active session
+  inspector cards in the right rail on desktop. On tablet and narrow screens the inspector stacks
+  below the issue content so the description is immediately visible and destructive actions stay at
+  the bottom of the page. Assignee is human-only (`ADR-0013`) and rendered distinctly from the
+  active agent claim / "Held by" (`AgentBadge`). The session inspector renders structured
+  `planSteps` (`#312`) with `PlanStepsList` and omits unbacked controls (session pause/resume,
+  token/cost/duration telemetry, `filesChanged`). When an issue is in `review`, **Send back** opens
+  a centered `OverlayDialog` with a dirty-form discard guard that calls
+  `POST /api/issues/{issueId}/send-back` (`#310`) and moves the issue back to **Todo**
+  (`ADR-0005`). Keep session progress, run metadata, and activity distinct from issue comments.
 - **Inbox** groups questions into **Needs an answer** and **Resolved**. The question shows its
   issue, the agent when known, the deadline, the proposed fallback, and the recorded resolution.
   The same question in an issue's session inspector leads back to the filtered Inbox.

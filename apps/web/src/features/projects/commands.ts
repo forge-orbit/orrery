@@ -13,6 +13,7 @@ import {
   type CreateKnowledgeEntryRequest,
   type CreateProjectLabelRequest,
   type CreateProjectRequest,
+  type SendBackIssueRequest,
   type SetProjectAccessRequest,
   type SetProjectFallbackPolicyRequest,
   type UpdateIssueRequest,
@@ -88,6 +89,12 @@ export function deleteIssue(issueId: string): Promise<void> {
 
 export function restoreIssue(issueId: string): Promise<Issue> {
   return postJson(`/api/issues/${encodeURIComponent(issueId)}/restore`, {}, (value) =>
+    Issue.parse(value),
+  );
+}
+
+export function sendBackIssue(issueId: string, input: SendBackIssueRequest): Promise<Issue> {
+  return postJson(`/api/issues/${encodeURIComponent(issueId)}/send-back`, input, (value) =>
     Issue.parse(value),
   );
 }
