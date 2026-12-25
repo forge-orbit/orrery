@@ -1411,6 +1411,18 @@
             "type": "integer",
             "minimum": 5,
             "maximum": 10080
+          },
+          "projectCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "memberCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "activeAgentCount": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [
@@ -1424,7 +1436,10 @@
           "canManageMemberPermissions",
           "defaultHarness",
           "defaultEffort",
-          "questionDeadlineMinutes"
+          "questionDeadlineMinutes",
+          "projectCount",
+          "memberCount",
+          "activeAgentCount"
         ]
       },
       "WorkspaceKind": {
@@ -1680,6 +1695,18 @@
           "expiresAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "projectCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "memberCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "activeAgentCount": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [
@@ -1689,7 +1716,10 @@
           "invitedByEmail",
           "accountExists",
           "grants",
-          "expiresAt"
+          "expiresAt",
+          "projectCount",
+          "memberCount",
+          "activeAgentCount"
         ]
       },
       "AcceptWorkspaceInvitationRequest": {
@@ -2225,6 +2255,18 @@
           },
           "fallbackPolicy": {
             "$ref": "#/components/schemas/FallbackPolicy"
+          },
+          "openCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "inReviewCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "activeAgentCount": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [
@@ -2237,7 +2279,10 @@
           "createdBy",
           "workspaceKind",
           "accessLevel",
-          "fallbackPolicy"
+          "fallbackPolicy",
+          "openCount",
+          "inReviewCount",
+          "activeAgentCount"
         ]
       },
       "ProjectKey": {
@@ -2347,6 +2392,18 @@
           "fallbackPolicy": {
             "$ref": "#/components/schemas/FallbackPolicy"
           },
+          "openCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "inReviewCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "activeAgentCount": {
+            "type": "integer",
+            "minimum": 0
+          },
           "deletedAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -2365,6 +2422,9 @@
           "workspaceKind",
           "accessLevel",
           "fallbackPolicy",
+          "openCount",
+          "inReviewCount",
+          "activeAgentCount",
           "deletedAt",
           "deletedByHumanId"
         ]

@@ -39,6 +39,9 @@ export const Workspace = z
     defaultHarness: z.string().nullable(),
     defaultEffort: z.string().nullable(),
     questionDeadlineMinutes: z.int().min(5).max(10080),
+    projectCount: z.int().nonnegative(),
+    memberCount: z.int().nonnegative(),
+    activeAgentCount: z.int().nonnegative(),
   })
   .meta({ id: "Workspace" });
 export type Workspace = z.infer<typeof Workspace>;
@@ -174,6 +177,9 @@ export const WorkspaceInvitationPreview = z
     accountExists: z.boolean(),
     grants: z.array(InvitationGrant),
     expiresAt: z.iso.datetime(),
+    projectCount: z.int().nonnegative(),
+    memberCount: z.int().nonnegative(),
+    activeAgentCount: z.int().nonnegative(),
   })
   .meta({ id: "WorkspaceInvitationPreview" });
 export type WorkspaceInvitationPreview = z.infer<typeof WorkspaceInvitationPreview>;

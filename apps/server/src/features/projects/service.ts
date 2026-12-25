@@ -693,6 +693,67 @@ type ProjectRow = {
   fallbackPolicy: FallbackPolicy;
 };
 
+export interface ProjectSummaryCounts {
+  openCount: number;
+  inReviewCount: number;
+  activeAgentCount: number;
+}
+
+const zeroProjectSummaryCounts: ProjectSummaryCounts = {
+  openCount: 0,
+  inReviewCount: 0,
+  activeAgentCount: 0,
+};
+
+export async function loadProjectSummaryCounts(
+  db: PostgresJsDatabase | DbTransaction,
+  projectIds: readonly string[],
+): Promise<Map<string, ProjectSummaryCounts>> {
+  const counts = new Map<string, ProjectSummaryCounts>();
+  const ids = [...new Set(projectIds)];
+  if (ids.length === 0) return counts;
+  for (const id of ids) counts.set(id, { ...zeroProjectSummaryCounts });
+
+  const issueRows = await db
+    .select({
+      projectId: issues.projectId,
+      openCount: sql<number>`(count(*) filter (where ${issues.status} not in ('done', 'cancelled')))::int`,
+      inReviewCount: sql<number>`(count(*) filter (where ${issues.status} = 'review'))::int`,
+    })
+    .from(issues)
+    .where(and(inArray(issues.projectId, ids), isNull(issues.deletedAt)))
+    .groupBy(issues.projectId);
+  for (const row of issueRows) {
+    const entry = counts.get(row.projectId);
+    if (entry === undefined) continue;
+    entry.openCount = row.openCount;
+    entry.inReviewCount = row.inReviewCount;
+  }
+
+  const sessionRows = await db
+    .select({
+      projectId: issues.projectId,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(workSessions)
+    .innerJoin(issues, eq(issues.id, workSessions.issueId))
+    .where(
+      and(
+        inArray(issues.projectId, ids),
+        isNull(issues.deletedAt),
+        eq(workSessions.status, "active"),
+        gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+      ),
+    )
+    .groupBy(issues.projectId);
+  for (const row of sessionRows) {
+    const entry = counts.get(row.projectId);
+    if (entry !== undefined) entry.activeAgentCount = row.count;
+  }
+
+  return counts;
+}
+
 type ProjectGrantRow = {
   humanId: string;
   email: string;
@@ -843,7 +904,7 @@ type ActivityRow = {
   actorAgentOwnerEmail?: string | null;
 };
 
-function toProject(row: ProjectRow): Project {
+function toProject(row: ProjectRow, counts: ProjectSummaryCounts): Project {
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -863,6 +924,9 @@ function toProject(row: ProjectRow): Project {
     workspaceKind: row.workspaceKind,
     accessLevel: row.accessLevel,
     fallbackPolicy: row.fallbackPolicy,
+    openCount: counts.openCount,
+    inReviewCount: counts.inReviewCount,
+    activeAgentCount: counts.activeAgentCount,
   };
 }
 
@@ -2840,11 +2904,18 @@ export function createProjectsService({
             )
             .orderBy(projects.createdAt, projects.id);
 
-          return rows.flatMap((row) => {
+          const visible = rows.flatMap((row) => {
             const facts = { ...row, projectId: row.id, workspaceId: row.workspaceId };
             const accessLevel = actorAccessLevel(facts, actor);
-            return accessLevel === null ? [] : [toProject({ ...row, accessLevel })];
+            return accessLevel === null ? [] : [{ ...row, accessLevel }];
           });
+          const counts = await loadProjectSummaryCounts(
+            tx,
+            visible.map((row) => row.id),
+          );
+          return visible.map((row) =>
+            toProject(row, counts.get(row.id) ?? zeroProjectSummaryCounts),
+          );
         },
         { accessMode: "read only" },
       );
@@ -2853,8 +2924,11 @@ export function createProjectsService({
     async getProject(actorArg, projectId) {
       const actor = requireActor(actorArg);
       return db.transaction(
-        async (tx) =>
-          toProject(await requireProject(tx, projectId, actor, ProjectAccessLevel.enum.read)),
+        async (tx) => {
+          const project = await requireProject(tx, projectId, actor, ProjectAccessLevel.enum.read);
+          const counts = await loadProjectSummaryCounts(tx, [projectId]);
+          return toProject(project, counts.get(projectId) ?? zeroProjectSummaryCounts);
+        },
         { accessMode: "read only" },
       );
     },
@@ -3022,6 +3096,8 @@ export function createProjectsService({
         });
         return toProject(
           await requireProject(tx, projectId, actor, ProjectAccessLevel.enum.manage),
+          (await loadProjectSummaryCounts(tx, [projectId])).get(projectId) ??
+            zeroProjectSummaryCounts,
         );
       });
     },
@@ -3186,12 +3262,19 @@ export function createProjectsService({
               ),
             )
             .orderBy(projects.deletedAt, projects.id);
+          const counts = await loadProjectSummaryCounts(
+            tx,
+            rows.map((row) => row.id),
+          );
           return rows.map((row) => {
             if (row.deletedAt === null || row.deletedByHumanId === null) {
               throw new Error("project trash row violated its deletion constraints");
             }
             return Object.assign(
-              toProject({ ...row, accessLevel: ProjectAccessLevel.enum.manage }),
+              toProject(
+                { ...row, accessLevel: ProjectAccessLevel.enum.manage },
+                counts.get(row.id) ?? zeroProjectSummaryCounts,
+              ),
               {
                 deletedAt: row.deletedAt.toISOString(),
                 deletedByHumanId: row.deletedByHumanId,
@@ -3298,6 +3381,7 @@ export function createProjectsService({
           workspaceKind: workspace.kind,
           accessLevel: ProjectAccessLevel.enum.manage,
           fallbackPolicy: FallbackPolicy.enum.require_human,
+          ...zeroProjectSummaryCounts,
         };
       });
     },
@@ -3320,7 +3404,10 @@ export function createProjectsService({
         const nextDescription = input.description ?? current.description;
         const nameChanged = input.name !== current.name;
         const descriptionChanged = nextDescription !== current.description;
-        if (!nameChanged && !descriptionChanged) return toProject(current);
+        if (!nameChanged && !descriptionChanged) {
+          const counts = await loadProjectSummaryCounts(tx, [projectId]);
+          return toProject(current, counts.get(projectId) ?? zeroProjectSummaryCounts);
+        }
         const [updated] = await tx
           .update(projects)
           .set({ name: input.name, description: nextDescription })
@@ -3339,7 +3426,11 @@ export function createProjectsService({
             summary: updated.name,
           });
         }
-        return toProject({ ...current, name: updated.name, description: updated.description });
+        return toProject(
+          { ...current, name: updated.name, description: updated.description },
+          (await loadProjectSummaryCounts(tx, [projectId])).get(projectId) ??
+            zeroProjectSummaryCounts,
+        );
       });
     },
 
@@ -3373,7 +3464,10 @@ export function createProjectsService({
           due.map((row) => row.issueId),
           evaluateQuestionDeadline,
         );
-        if (current.fallbackPolicy === input.fallbackPolicy) return toProject(current);
+        const counts = await loadProjectSummaryCounts(tx, [projectId]);
+        if (current.fallbackPolicy === input.fallbackPolicy) {
+          return toProject(current, counts.get(projectId) ?? zeroProjectSummaryCounts);
+        }
         const [updated] = await tx
           .update(projects)
           .set({ fallbackPolicy: input.fallbackPolicy })
@@ -3404,7 +3498,10 @@ export function createProjectsService({
           actor: workActor,
           summary: `Fallback policy changed to ${updated.fallbackPolicy}`,
         });
-        return toProject({ ...current, fallbackPolicy: updated.fallbackPolicy });
+        return toProject(
+          { ...current, fallbackPolicy: updated.fallbackPolicy },
+          counts.get(projectId) ?? zeroProjectSummaryCounts,
+        );
       });
     },
 

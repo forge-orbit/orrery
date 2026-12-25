@@ -68,6 +68,21 @@
             },
             "fallbackPolicy": {
               "$ref": "#/$defs/FallbackPolicy"
+            },
+            "openCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "inReviewCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "activeAgentCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "required": [
@@ -80,7 +95,10 @@
             "createdBy",
             "workspaceKind",
             "accessLevel",
-            "fallbackPolicy"
+            "fallbackPolicy",
+            "openCount",
+            "inReviewCount",
+            "activeAgentCount"
           ],
           "additionalProperties": false
         },
@@ -269,6 +287,21 @@
             },
             "fallbackPolicy": {
               "$ref": "#/$defs/FallbackPolicy"
+            },
+            "openCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "inReviewCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "activeAgentCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "required": [
@@ -281,7 +314,10 @@
             "createdBy",
             "workspaceKind",
             "accessLevel",
-            "fallbackPolicy"
+            "fallbackPolicy",
+            "openCount",
+            "inReviewCount",
+            "activeAgentCount"
           ],
           "additionalProperties": false
         },

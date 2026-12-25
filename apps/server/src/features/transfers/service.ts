@@ -39,6 +39,7 @@ import type { DbTransaction } from "../../platform/db.ts";
 import { tokenHash as hashToken } from "../../platform/tokens.ts";
 import type { SessionAccount } from "../accounts/index.ts";
 import { revokeProjectRunners } from "../runners/index.ts";
+import { loadProjectSummaryCounts, type ProjectSummaryCounts } from "../projects/index.ts";
 import { transferAuthorizationMachine } from "./state-machine.ts";
 
 export type TransfersErrorKind =
@@ -440,6 +441,7 @@ function toProject(
     fallbackPolicy: Project["fallbackPolicy"];
   },
   accessLevel: ProjectAccessLevel,
+  counts: ProjectSummaryCounts,
 ): Project {
   return {
     id: row.id,
@@ -460,6 +462,9 @@ function toProject(
     workspaceKind: row.kind,
     accessLevel,
     fallbackPolicy: row.fallbackPolicy,
+    openCount: counts.openCount,
+    inReviewCount: counts.inReviewCount,
+    activeAgentCount: counts.activeAgentCount,
   };
 }
 
@@ -488,7 +493,16 @@ async function readProjectView(
     .where(eq(projects.id, projectId))
     .limit(1);
   if (row === undefined) throw new TransfersError("project_not_found");
-  return toProject(row, accessLevel);
+  const counts = await loadProjectSummaryCounts(tx, [projectId]);
+  return toProject(
+    row,
+    accessLevel,
+    counts.get(projectId) ?? {
+      openCount: 0,
+      inReviewCount: 0,
+      activeAgentCount: 0,
+    },
+  );
 }
 
 function workspaceEvent(
