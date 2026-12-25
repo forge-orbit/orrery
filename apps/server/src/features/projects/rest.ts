@@ -8,6 +8,7 @@ import {
   CreateKnowledgeEntryRequest,
   CreateProjectLabelRequest,
   CreateProjectRequest,
+  EmptyProjectTrashRequest,
   Issue,
   IssueComment,
   IssueCommentsResponse,
@@ -27,6 +28,7 @@ import {
   ProjectLabel,
   ProjectLabelsResponse,
   ProjectsResponse,
+  PurgeResult,
   TrashedProjectsResponse,
   SetIssueFallbackPolicyRequest,
   SetProjectAccessRequest,
@@ -182,6 +184,45 @@ const listWorkspaceProjectTrash = createRoute({
     400: problem("The workspace id is invalid"),
     401: problem("Not signed in as a human"),
     403: problem("Only a Workspace owner can view project Trash"),
+    404: problem("No workspace with this id is accessible to the caller"),
+  },
+});
+
+const purgeProject = createRoute({
+  method: "post",
+  path: "/api/projects/{projectId}/purge",
+  summary: "Permanently purge a trashed project",
+  description:
+    "Only a human Workspace owner can permanently purge a project from Trash without waiting for the 30-day sweep. The project must be trashed and not already purged: a live project answers 404 and an already purged project answers 410. Scrubbing locks and removes descendants, attachments and released stored objects in the same canonical order as the sweep.",
+  request: { params: ProjectParams },
+  responses: {
+    200: {
+      description: "The purge result",
+      content: { "application/json": { schema: PurgeResult } },
+    },
+    400: problem("The project id is invalid"),
+    401: problem("Not signed in as a human"),
+    403: problem("Only a Workspace owner can purge a project; agents cannot purge projects"),
+    404: problem("No trashed project with this id is accessible to the caller"),
+    410: problem("The project has already been purged"),
+  },
+});
+
+const emptyWorkspaceProjectTrash = createRoute({
+  method: "post",
+  path: "/api/workspaces/{workspaceId}/trash/projects/empty",
+  summary: "Permanently purge every trashed project in a workspace",
+  description:
+    "Only a human Workspace owner can empty workspace project Trash. Every trashed project in the workspace that has not already been purged is scrubbed in one transaction using the same lock order and attachment cleanup as the 30-day sweep.",
+  request: { params: WorkspaceParams },
+  responses: {
+    200: {
+      description: "The purge result",
+      content: { "application/json": { schema: PurgeResult } },
+    },
+    400: problem("The workspace id is invalid"),
+    401: problem("Not signed in as a human"),
+    403: problem("Only a Workspace owner can empty project Trash; agents cannot purge projects"),
     404: problem("No workspace with this id is accessible to the caller"),
   },
 });
@@ -458,6 +499,26 @@ const restoreIssue = createRoute({
   },
 });
 
+const purgeIssue = createRoute({
+  method: "post",
+  path: "/api/issues/{issueId}/purge",
+  summary: "Permanently purge a trashed issue",
+  description:
+    "Human Manage (Project manager) only. Permanently scrubs a trashed issue, its comments, links, labels, dependencies and attachments without waiting for the 30-day sweep. A live issue answers 404 and an already purged issue answers 409; agents and members below Manage answer 403, and non-members answer 404.",
+  request: { params: IssueParams },
+  responses: {
+    200: {
+      description: "The purge result",
+      content: { "application/json": { schema: PurgeResult } },
+    },
+    400: problem("The issue id is invalid"),
+    401: problem("Not signed in as a human"),
+    403: problem("Only a Project manager can purge a trashed issue"),
+    404: problem("No trashed issue with this id is accessible to the caller"),
+    409: problem("The issue has already been purged"),
+  },
+});
+
 const listTrash = createRoute({
   method: "get",
   path: "/api/projects/{projectId}/trash",
@@ -473,6 +534,31 @@ const listTrash = createRoute({
     400: problem("The project id is invalid"),
     401: problem("Not signed in"),
     403: problem("Only a Project manager can read the trash"),
+    404: problem("No project with this id is accessible to the caller"),
+  },
+});
+
+const emptyProjectTrash = createRoute({
+  method: "post",
+  path: "/api/projects/{projectId}/trash/empty",
+  summary: "Permanently purge trashed issues and knowledge entries in a project",
+  description:
+    "Human Manage (Project manager) only. Permanently scrubs every trashed, unpurged issue and/or knowledge entry in the project without waiting for the 30-day sweep. The optional scope selects `all` (the default), `issues`, or `knowledge`. Live and already purged rows are left untouched.",
+  request: {
+    params: ProjectParams,
+    body: {
+      required: false,
+      content: { "application/json": { schema: EmptyProjectTrashRequest } },
+    },
+  },
+  responses: {
+    200: {
+      description: "The purge result",
+      content: { "application/json": { schema: PurgeResult } },
+    },
+    400: problem("The project id or request body is invalid"),
+    401: problem("Not signed in as a human"),
+    403: problem("Only a Project manager can empty project Trash"),
     404: problem("No project with this id is accessible to the caller"),
   },
 });
@@ -1027,6 +1113,26 @@ const restoreKnowledge = createRoute({
   },
 });
 
+const purgeKnowledge = createRoute({
+  method: "post",
+  path: "/api/knowledge/{entryId}/purge",
+  summary: "Permanently purge a trashed knowledge entry",
+  description:
+    "Human Manage (Project manager) only. Permanently scrubs a trashed knowledge entry and releases its attachment references without waiting for the 30-day sweep. A live entry answers 404 and an already purged entry answers 409; agents and members below Manage answer 403, and non-members answer 404.",
+  request: { params: KnowledgeEntryParams },
+  responses: {
+    200: {
+      description: "The purge result",
+      content: { "application/json": { schema: PurgeResult } },
+    },
+    400: problem("The entry id is invalid"),
+    401: problem("Not signed in as a human"),
+    403: problem("Only a Project manager can purge a trashed knowledge entry"),
+    404: problem("No trashed knowledge entry with this id is accessible to the caller"),
+    409: problem("The knowledge entry has already been purged"),
+  },
+});
+
 const listKnowledgeTrash = createRoute({
   method: "get",
   path: "/api/projects/{projectId}/knowledge/trash",
@@ -1053,7 +1159,9 @@ export const routes = [
   updateProject,
   deleteProject,
   restoreProject,
+  purgeProject,
   listWorkspaceProjectTrash,
+  emptyWorkspaceProjectTrash,
   setProjectFallbackPolicy,
   listProjectAccess,
   listProjectAccessCandidates,
@@ -1066,7 +1174,9 @@ export const routes = [
   getIssue,
   deleteIssue,
   restoreIssue,
+  purgeIssue,
   listTrash,
+  emptyProjectTrash,
   updateIssue,
   listLabels,
   createLabel,
@@ -1091,6 +1201,7 @@ export const routes = [
   updateKnowledge,
   deleteKnowledge,
   restoreKnowledge,
+  purgeKnowledge,
   listKnowledgeTrash,
 ];
 
@@ -1370,11 +1481,32 @@ export function createProjectsRest(
     }
   });
 
+  app.openapi(purgeProject, async (c) => {
+    try {
+      const { projectId } = c.req.valid("param");
+      return c.json(await service.purgeProject(await projectLifecycleActor(c), projectId), 200);
+    } catch (error) {
+      return failure(c, error, projectRestoreKinds);
+    }
+  });
+
   app.openapi(listWorkspaceProjectTrash, async (c) => {
     try {
       const { workspaceId } = c.req.valid("param");
       return c.json(
         await service.listWorkspaceProjectTrash(await projectLifecycleActor(c), workspaceId),
+        200,
+      );
+    } catch (error) {
+      return failure(c, error, workspaceProjectTrashKinds);
+    }
+  });
+
+  app.openapi(emptyWorkspaceProjectTrash, async (c) => {
+    try {
+      const { workspaceId } = c.req.valid("param");
+      return c.json(
+        await service.emptyWorkspaceProjectTrash(await projectLifecycleActor(c), workspaceId),
         200,
       );
     } catch (error) {
@@ -1508,10 +1640,31 @@ export function createProjectsRest(
     }
   });
 
+  app.openapi(purgeIssue, async (c) => {
+    try {
+      const { issueId } = c.req.valid("param");
+      return c.json(await service.purgeIssue(await workActor(c), issueId), 200);
+    } catch (error) {
+      return failure(c, error, issueRestoreKinds);
+    }
+  });
+
   app.openapi(listTrash, async (c) => {
     try {
       const { projectId } = c.req.valid("param");
       return c.json(await service.listTrash(await workActor(c), projectId), 200);
+    } catch (error) {
+      return failure(c, error, trashListKinds);
+    }
+  });
+
+  app.openapi(emptyProjectTrash, async (c) => {
+    try {
+      const { projectId } = c.req.valid("param");
+      return c.json(
+        await service.emptyProjectTrash(await workActor(c), projectId, c.req.valid("json")),
+        200,
+      );
     } catch (error) {
       return failure(c, error, trashListKinds);
     }
@@ -1776,6 +1929,17 @@ export function createProjectsRest(
       const actor = await workActor(c);
       await fenceKnowledgeEntry(actor, entryId);
       return c.json(await service.restoreKnowledge(actor, entryId), 200);
+    } catch (error) {
+      return failure(c, error, knowledgeRestoreKinds);
+    }
+  });
+
+  app.openapi(purgeKnowledge, async (c) => {
+    try {
+      const { entryId } = c.req.valid("param");
+      const actor = await workActor(c);
+      await fenceKnowledgeEntry(actor, entryId);
+      return c.json(await service.purgeKnowledge(actor, entryId), 200);
     } catch (error) {
       return failure(c, error, knowledgeRestoreKinds);
     }
