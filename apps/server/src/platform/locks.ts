@@ -35,6 +35,7 @@ export const LOCK_ORDER = [
   "instance_setup",
   "instance_settings",
   "humans",
+  "human_notification_preferences",
   "browser_sessions",
   "email_verification_tokens",
   "password_reset_tokens",
