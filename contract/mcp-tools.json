@@ -5506,7 +5506,7 @@
   },
   {
     "name": "list_knowledge",
-    "description": "List the knowledge entries in an in-scope project.",
+    "description": "List the knowledge entries in an in-scope project. Optional `q` ranks entries by Postgres full-text relevance across title and body (blank or whitespace-only queries are ignored); optional `tag` (or `tags`) filters keep only entries carrying every requested normalized free-form tag. Trashed entries are always excluded.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -5515,12 +5515,35 @@
           "type": "string",
           "minLength": 1,
           "description": "The project id"
+        },
+        "q": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "tags": {
+          "$ref": "#/$defs/KnowledgeTagFilter"
+        },
+        "tag": {
+          "$ref": "#/$defs/KnowledgeTagFilter"
         }
       },
       "required": [
         "projectId"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "$defs": {
+        "KnowledgeTagFilter": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+        }
+      }
     },
     "outputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -5556,6 +5579,9 @@
             "body": {
               "type": "string"
             },
+            "tags": {
+              "$ref": "#/$defs/KnowledgeTags"
+            },
             "createdAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -5580,6 +5606,7 @@
             "projectId",
             "title",
             "body",
+            "tags",
             "createdAt",
             "updatedAt",
             "createdBy",
@@ -5587,6 +5614,17 @@
             "attachments"
           ],
           "additionalProperties": false
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         },
         "Timestamp": {
           "type": "string",
@@ -5760,6 +5798,9 @@
             "body": {
               "type": "string"
             },
+            "tags": {
+              "$ref": "#/$defs/KnowledgeTags"
+            },
             "createdAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -5784,6 +5825,7 @@
             "projectId",
             "title",
             "body",
+            "tags",
             "createdAt",
             "updatedAt",
             "createdBy",
@@ -5791,6 +5833,17 @@
             "attachments"
           ],
           "additionalProperties": false
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         },
         "Timestamp": {
           "type": "string",
@@ -5920,7 +5973,7 @@
   },
   {
     "name": "create_knowledge",
-    "description": "Create a knowledge entry in an in-scope project. Requires Contribute access.",
+    "description": "Create a knowledge entry in an in-scope project, optionally with normalized lowercase slug free-form tags (at most 10, distinct). Requires Contribute access.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -5932,6 +5985,9 @@
         },
         "body": {
           "$ref": "#/$defs/KnowledgeBody"
+        },
+        "tags": {
+          "$ref": "#/$defs/KnowledgeTags"
         },
         "projectId": {
           "type": "string",
@@ -5948,6 +6004,17 @@
         "KnowledgeBody": {
           "type": "string",
           "maxLength": 100000
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         }
       }
     },
@@ -5979,6 +6046,9 @@
             "body": {
               "type": "string"
             },
+            "tags": {
+              "$ref": "#/$defs/KnowledgeTags"
+            },
             "createdAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -6003,6 +6073,7 @@
             "projectId",
             "title",
             "body",
+            "tags",
             "createdAt",
             "updatedAt",
             "createdBy",
@@ -6010,6 +6081,17 @@
             "attachments"
           ],
           "additionalProperties": false
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         },
         "Timestamp": {
           "type": "string",
@@ -6139,7 +6221,7 @@
   },
   {
     "name": "update_knowledge",
-    "description": "Edit a knowledge entry in an in-scope project. Requires Contribute access.",
+    "description": "Edit a knowledge entry's title, body, or normalized lowercase slug tags in an in-scope project; omitted fields stay unchanged. Requires Contribute access.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -6151,6 +6233,9 @@
         },
         "body": {
           "$ref": "#/$defs/KnowledgeBody"
+        },
+        "tags": {
+          "$ref": "#/$defs/KnowledgeTags"
         },
         "entryId": {
           "type": "string",
@@ -6166,6 +6251,17 @@
         "KnowledgeBody": {
           "type": "string",
           "maxLength": 100000
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         }
       }
     },
@@ -6197,6 +6293,9 @@
             "body": {
               "type": "string"
             },
+            "tags": {
+              "$ref": "#/$defs/KnowledgeTags"
+            },
             "createdAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -6221,6 +6320,7 @@
             "projectId",
             "title",
             "body",
+            "tags",
             "createdAt",
             "updatedAt",
             "createdBy",
@@ -6228,6 +6328,17 @@
             "attachments"
           ],
           "additionalProperties": false
+        },
+        "KnowledgeTags": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeTag"
+          }
+        },
+        "KnowledgeTag": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         },
         "Timestamp": {
           "type": "string",

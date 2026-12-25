@@ -5,6 +5,8 @@ import {
   IssuePriority,
   IssueStatus,
   IssueSortOrder,
+  KnowledgeTagFilter,
+  KnowledgeTags,
   projectTools,
 } from "@orrery/contract";
 import type { ToolRegistrar } from "../../platform/feature.ts";
@@ -36,6 +38,12 @@ const labelIds = (value: unknown): string[] | undefined =>
 
 const parentIssueId = (value: unknown): string | null | undefined =>
   value === undefined ? undefined : value === null ? null : str(value, "parentIssueId");
+
+const knowledgeTags = (value: unknown): string[] | undefined =>
+  value === undefined ? undefined : KnowledgeTags.parse(value);
+
+const knowledgeTagFilter = (value: unknown): string[] | undefined =>
+  value === undefined ? undefined : KnowledgeTagFilter.parse(value);
 
 export function createProjectsMcp(service: ProjectsService, authenticate: AgentAuthenticator) {
   const strategies: Record<string, Strategy> = {
@@ -152,9 +160,20 @@ export function createProjectsMcp(service: ProjectsService, authenticate: AgentA
     list_activity: async (actor, args) => ({
       activity: await service.listActivity(actor, str(args.projectId, "projectId")),
     }),
-    list_knowledge: async (actor, args) => ({
-      entries: await service.listKnowledge(actor, str(args.projectId, "projectId")),
-    }),
+    list_knowledge: async (actor, args) => {
+      const tags = [
+        ...new Set([
+          ...(knowledgeTagFilter(args.tag) ?? []),
+          ...(knowledgeTagFilter(args.tags) ?? []),
+        ]),
+      ];
+      return {
+        entries: await service.listKnowledge(actor, str(args.projectId, "projectId"), {
+          q: args.q === undefined ? undefined : str(args.q, "q"),
+          tags,
+        }),
+      };
+    },
     get_knowledge: async (actor, args) => ({
       entry: await service.getKnowledge(actor, str(args.entryId, "entryId")),
     }),
@@ -162,12 +181,14 @@ export function createProjectsMcp(service: ProjectsService, authenticate: AgentA
       entry: await service.createKnowledge(actor, str(args.projectId, "projectId"), {
         title: str(args.title, "title"),
         body: args.body === undefined ? undefined : str(args.body, "body"),
+        tags: knowledgeTags(args.tags),
       }),
     }),
     update_knowledge: async (actor, args) => ({
       entry: await service.updateKnowledge(actor, str(args.entryId, "entryId"), {
         title: args.title === undefined ? undefined : str(args.title, "title"),
         body: args.body === undefined ? undefined : str(args.body, "body"),
+        tags: knowledgeTags(args.tags),
       }),
     }),
   };

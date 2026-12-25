@@ -34,6 +34,7 @@ import {
   type AnyPgColumn,
   boolean,
   check,
+  customType,
   doublePrecision,
   index,
   integer,
@@ -44,6 +45,12 @@ import {
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+
+const tsvector = customType<{ data: string }>({
+  dataType() {
+    return "tsvector";
+  },
+});
 
 export const storedObjects = pgTable(
   "stored_objects",
@@ -1189,6 +1196,13 @@ export const knowledgeEntries = pgTable(
       .references(() => projects.id),
     title: text("title").notNull(),
     body: text("body").notNull().default(""),
+    tags: text("tags")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    searchVector: tsvector("search_vector").generatedAlwaysAs(
+      sql`setweight(to_tsvector('english', coalesce("title", '')), 'A') || setweight(to_tsvector('english', coalesce("body", '')), 'B')`,
+    ),
     createdByHumanId: text("created_by_human_id").references(() => humans.id),
     createdByAgentId: text("created_by_agent_id").references(() => agents.id),
     updatedByHumanId: text("updated_by_human_id").references(() => humans.id),
@@ -1217,7 +1231,22 @@ export const knowledgeEntries = pgTable(
       "knowledge_entries_purged_requires_deleted",
       sql`${t.purgedAt} is null or ${t.deletedAt} is not null`,
     ),
+    check("knowledge_entries_tags_limit", sql`cardinality(${t.tags}) <= 10`),
+    check(
+      "knowledge_entries_tags_format",
+      sql`cardinality(${t.tags}) = 0 or (
+        array_position(${t.tags}, null) is null
+        and array_to_string(${t.tags}, ',') ~ '^[a-z0-9][a-z0-9-]{0,47}(,[a-z0-9][a-z0-9-]{0,47})*$'
+        and length(array_to_string(${t.tags}, ',')) - length(replace(array_to_string(${t.tags}, ','), ',', '')) = cardinality(${t.tags}) - 1
+      )`,
+    ),
+    check(
+      "knowledge_entries_tags_unique",
+      sql`cardinality(${t.tags}) <= 1 or array_to_string(${t.tags}, ',') !~ '(^|,)([^,]+),(.*,)?\\2(,|$)'`,
+    ),
     index("knowledge_entries_project_created").on(t.projectId, t.createdAt),
+    index("knowledge_entries_tags_gin").using("gin", t.tags),
+    index("knowledge_entries_search_vector_gin").using("gin", t.searchVector),
   ],
 );
 

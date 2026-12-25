@@ -3233,6 +3233,9 @@
           "body": {
             "type": "string"
           },
+          "tags": {
+            "$ref": "#/components/schemas/KnowledgeTags"
+          },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -3257,12 +3260,31 @@
           "projectId",
           "title",
           "body",
+          "tags",
           "createdAt",
           "updatedAt",
           "createdBy",
           "updatedBy",
           "attachments"
         ]
+      },
+      "KnowledgeTags": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/KnowledgeTag"
+        },
+        "maxItems": 10
+      },
+      "KnowledgeTag": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+      },
+      "KnowledgeTagFilter": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/KnowledgeTag"
+        },
+        "maxItems": 10
       },
       "CreateKnowledgeEntryRequest": {
         "type": "object",
@@ -3274,6 +3296,9 @@
           },
           "body": {
             "$ref": "#/components/schemas/KnowledgeBody"
+          },
+          "tags": {
+            "$ref": "#/components/schemas/KnowledgeTags"
           }
         },
         "required": [
@@ -3294,6 +3319,9 @@
           },
           "body": {
             "$ref": "#/components/schemas/KnowledgeBody"
+          },
+          "tags": {
+            "$ref": "#/components/schemas/KnowledgeTags"
           }
         }
       },
@@ -14633,7 +14661,7 @@
     "/api/projects/{projectId}/knowledge": {
       "get": {
         "summary": "The basic Markdown knowledge entries in a project",
-        "description": "A title and a Markdown body per entry, with who created and last edited it. This is the basic entry from #26, not the full vault editor (#6). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+        "description": "A title and a Markdown body per entry, with who created and last edited it. Optional `q` ranks entries by Postgres full-text relevance across title (weight A) and body (weight B), ignoring blank or whitespace-only queries. Optional repeatable `tag` parameters keep only entries carrying every requested tag (AND containment). Trashed entries are always excluded. This is the basic entry from #26, not the full vault editor (#6). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
         "parameters": [
           {
             "schema": {
@@ -14644,6 +14672,23 @@
             "required": true,
             "name": "projectId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "required": false,
+            "name": "q",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/KnowledgeTagFilter"
+            },
+            "required": false,
+            "name": "tag",
+            "in": "query"
           }
         ],
         "responses": {
@@ -14658,7 +14703,7 @@
             }
           },
           "400": {
-            "description": "The project id is invalid",
+            "description": "The project id or query is invalid",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14701,7 +14746,7 @@
       },
       "post": {
         "summary": "Create a basic Markdown knowledge entry",
-        "description": "Contribute or Manage. Stores the title and Markdown body as written, records the creator, and adds a creation event to the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+        "description": "Contribute or Manage. Stores the title, Markdown body and optional normalized free-form tags as written, records the creator, and adds a creation event to the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
         "parameters": [
           {
             "schema": {

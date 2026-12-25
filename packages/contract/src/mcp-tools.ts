@@ -14,6 +14,7 @@ import {
   IssueCommentsResponse,
   KnowledgeEntriesResponse,
   KnowledgeEntry,
+  KnowledgeTagFilter,
   Project,
   ProjectLabelsResponse,
   ProjectsResponse,
@@ -236,8 +237,14 @@ const listActivity = {
 
 const listKnowledge = {
   name: "list_knowledge",
-  description: "List the knowledge entries in an in-scope project.",
-  input: z.object({ projectId: id("The project id") }),
+  description:
+    "List the knowledge entries in an in-scope project. Optional `q` ranks entries by Postgres full-text relevance across title and body (blank or whitespace-only queries are ignored); optional `tag` (or `tags`) filters keep only entries carrying every requested normalized free-form tag. Trashed entries are always excluded.",
+  input: z.object({
+    projectId: id("The project id"),
+    q: z.string().max(500).optional(),
+    tags: KnowledgeTagFilter.optional(),
+    tag: KnowledgeTagFilter.optional(),
+  }),
   output: z.object({ entries: KnowledgeEntriesResponse }),
 };
 
@@ -250,14 +257,16 @@ const getKnowledge = {
 
 const createKnowledge = {
   name: "create_knowledge",
-  description: "Create a knowledge entry in an in-scope project. Requires Contribute access.",
+  description:
+    "Create a knowledge entry in an in-scope project, optionally with normalized lowercase slug free-form tags (at most 10, distinct). Requires Contribute access.",
   input: CreateKnowledgeEntryRequest.extend({ projectId: id("The project id") }),
   output: z.object({ entry: KnowledgeEntry }),
 };
 
 const updateKnowledge = {
   name: "update_knowledge",
-  description: "Edit a knowledge entry in an in-scope project. Requires Contribute access.",
+  description:
+    "Edit a knowledge entry's title, body, or normalized lowercase slug tags in an in-scope project; omitted fields stay unchanged. Requires Contribute access.",
   input: UpdateKnowledgeEntryRequest.extend({ entryId: id("The knowledge entry id") }),
   output: z.object({ entry: KnowledgeEntry }),
 };
