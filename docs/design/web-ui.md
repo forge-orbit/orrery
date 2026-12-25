@@ -30,10 +30,38 @@ setting and updates when it changes. The browser saves an explicit choice on tha
 - **Setup, sign-in, invitations, and password recovery** share the account layout. Use a single
   column for each form and show the error beside the action. Setup asks for the server's setup
   secret and the first administrator's credentials. Email configuration happens after sign-in.
-- **Home and workspaces** show the workspaces and projects the current human can access. Group
-  member management, invitations, agents, API keys, and runs under their own headings. Keep the
-  distinction between installation authority and workspace permissions visible. Creation and
-  invitation forms on Home open in centered dialogs (`OverlayDialog`).
+- **App shell and sidebar** use a `256px` (`16rem`) warm stone / near-black rail grouped into
+  three visually distinct scopes:
+  1. **Header & search:** `WorkspaceSwitcher` at the top (showing workspace kind and `#318`
+     counts `projectCount`, `memberCount`, and `activeAgentCount`) and the `Search or jump to`
+     trigger (`Cmd+K` / `Ctrl+K`) wired to `GET /api/workspaces/{workspaceId}/search` (`#315`).
+  2. **Human-global:** `My work`, `Inbox`, `Review queue`, and `Notifications` with live count
+     pills when non-zero (never silently filtered when switching workspaces).
+  3. **Active workspace:** `AGENTS` (`Hub →` shortcut + live sessions from `/api/my-work` with
+     `AgentLogo` and `working` / `stopping` / `stuck` pills), `PROJECTS` expandable tree (`Board`,
+     `Issues`, `Knowledge`, and `Settings` for managers/owners), and `Workspace settings` /
+     `Workspace overview`.
+  4. **Installation admin:** `SMTP settings` and `Installation history` under a separated
+     `ADMIN` heading (`System administrator` only).
+  Active workspace resolution derives from the current route's owning workspace
+  (workspace/project/board/issue/knowledge/trash/history routes), falling back to the
+  last-selected workspace in `localStorage` and then the personal/first accessible workspace.
+  The footer keeps the appearance picker, account profile link, and sign-out action reachable on
+  desktop and in the mobile drawer. Content regions use responsive `--gutter` inline padding and
+  drop the outer padding when a route wraps itself in `PageFrame`.
+- **Home and workspaces** (`/`) render inside `PageFrame width="detail"` as a responsive
+  2-column card grid (1 column below `48rem`). The active workspace card carries the ink border
+  and teal `Active` pill; inactive cards show a `Switch` action. Each card displays `#318`
+  summary counts (`projectCount`, `memberCount`, `activeAgentCount`), workspace kind
+  (`Shared` / `Personal`), and role token (`Owner` / `Member` for shared workspaces), omitting
+  workspace description text because the backend schema does not store one. Installation
+  administration remains separated below for system administrators. Creation and invitation
+  forms on Home open in centered dialogs (`OverlayDialog`).
+- **Command palette (`Cmd+K` / `Ctrl+K`)** opens inside `OverlayDialog` with debounced
+  access-filtered workspace search (`GET /api/workspaces/{workspaceId}/search`, zero client
+  fan-out), instant quick actions and workspace/project jump targets when the query is empty,
+  grouped results for projects, issues, knowledge entries, and workspace agents, arrow-key +
+  `Enter` navigation (ignoring IME composition), and inline loading/empty/retryable-error states.
 - **Projects** show issues and knowledge beneath the project heading. Keep the Board and history
   links at the same level. Show settings and access controls according to the user's project level.
 - **Board** uses a simple page heading with workspace and project links in the breadcrumb. Keep

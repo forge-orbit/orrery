@@ -4,9 +4,8 @@ import { Button } from "@astryxdesign/core/Button";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
-import { List, ListItem } from "@astryxdesign/core/List";
 import { Section } from "@astryxdesign/core/Section";
-import { Stack } from "@astryxdesign/core/Stack";
+import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
@@ -24,12 +23,18 @@ import {
   resendInstallationInvitation,
   revokeInstallationInvitation,
 } from "../features/invitations/index.ts";
+import {
+  formatWorkspaceCounts,
+  useActiveWorkspace,
+  writeLastWorkspaceId,
+} from "../features/shell/index.ts";
 import { readinessQuery } from "../features/system/index.ts";
 import { createWorkspace, workspaceQuery, workspacesQuery } from "../features/workspaces/index.ts";
 import { TextField } from "../lib/fields.tsx";
-import { OverlayDialog, OverlayDialogActions } from "../lib/index.ts";
+import { OverlayDialog, OverlayDialogActions, PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
+import { StatusPill } from "../lib/StatusPill.tsx";
 
 export const Route = createFileRoute("/")({
   loader: async ({ context }) => {
@@ -48,13 +53,13 @@ export const Route = createFileRoute("/")({
   },
   component: Home,
   errorComponent: () => (
-    <Stack gap={5}>
+    <PageFrame width="detail">
       <Banner
         status="error"
         title="Server: unreachable"
         description="Could not reach the Orrery server. Check your connection and try reloading."
       />
-    </Stack>
+    </PageFrame>
   ),
 });
 
@@ -62,15 +67,17 @@ function Home() {
   useSuspenseQuery(readinessQuery);
   const { data: session } = useSuspenseQuery(sessionQuery);
   const { data: workspaces } = useSuspenseQuery(workspacesQuery);
+  const activeWorkspace = useActiveWorkspace(workspaces);
+  const navigate = useNavigate();
   const [createOpen, setCreateOpen] = useState(false);
 
   if (!session.signedIn) return null;
 
   return (
-    <Stack gap={5}>
+    <PageFrame width="detail">
       <PageHeader
         title="Workspaces"
-        subtitle={`Signed in as ${session.email}.`}
+        subtitle="Switch active workspace or create a new shared team space."
         actions={
           <Button
             type="button"
@@ -93,53 +100,95 @@ function Home() {
               {workspaces.length} {workspaces.length === 1 ? "workspace" : "workspaces"}
             </Text>
           </Stack>
-          <List hasDividers aria-label="Your workspaces">
-            {workspaces.map((workspace) => (
-              <ListItem
-                key={workspace.id}
-                itemKey={workspace.id}
-                data-workspace-id={workspace.id}
-                startContent={
-                  <Avatar name={workspace.name} shape="rounded" size="sm" tooltip={false} />
-                }
-                label={
-                  <Link
-                    to="/workspaces/$workspaceId"
-                    params={{ workspaceId: workspace.id }}
-                    weight="semibold"
-                    color="primary"
+          <Stack as="ul" gap={0} aria-label="Your workspaces" data-workspace-grid="">
+            {workspaces.map((workspace) => {
+              const isActive = workspace.id === activeWorkspace?.id;
+              return (
+                <Stack
+                  as="li"
+                  key={workspace.id}
+                  data-workspace-id={workspace.id}
+                  data-workspace-active={isActive ? "true" : "false"}
+                  data-workspace-card=""
+                  padding={4}
+                  gap={3}
+                  justify="between"
+                >
+                  <Stack direction="horizontal" align="center" justify="between" gap={2}>
+                    <StackItem size="fill">
+                      <Stack direction="horizontal" align="center" gap={2} wrap="wrap">
+                        <Avatar name={workspace.name} shape="rounded" size="sm" tooltip={false} />
+                        <Link
+                          to="/workspaces/$workspaceId"
+                          params={{ workspaceId: workspace.id }}
+                          weight="semibold"
+                          color="primary"
+                          onClick={() => writeLastWorkspaceId(workspace.id)}
+                        >
+                          {workspace.name}
+                        </Link>
+                        <Token
+                          label={workspace.kind === "personal" ? "Personal" : "Shared"}
+                          color={workspace.kind === "personal" ? "gray" : "teal"}
+                          size="sm"
+                        />
+                      </Stack>
+                    </StackItem>
+                    <StackItem size="static">
+                      {isActive ? (
+                        <StatusPill
+                          status="active_agent"
+                          label="Active"
+                          size="sm"
+                          hasIcon={false}
+                        />
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          label="Switch"
+                          onClick={() => {
+                            writeLastWorkspaceId(workspace.id);
+                            void navigate({
+                              to: "/workspaces/$workspaceId",
+                              params: { workspaceId: workspace.id },
+                            });
+                          }}
+                        />
+                      )}
+                    </StackItem>
+                  </Stack>
+
+                  <Stack
+                    direction="horizontal"
+                    align="center"
+                    justify="between"
+                    gap={2}
+                    wrap="wrap"
                   >
-                    {workspace.name}
-                  </Link>
-                }
-                description={
-                  workspace.kind === "personal" ? "Private workspace" : "Shared team workspace"
-                }
-                endContent={
-                  <Token
-                    label={
-                      workspace.kind === "personal"
-                        ? "Personal"
-                        : workspace.isOwner
-                          ? "Owner"
-                          : "Member"
-                    }
-                    color={
-                      workspace.kind === "personal" ? "gray" : workspace.isOwner ? "orange" : "blue"
-                    }
-                    size="sm"
-                  />
-                }
-              />
-            ))}
-          </List>
+                    <Text as="span" type="supporting" color="secondary" data-workspace-counts="">
+                      {formatWorkspaceCounts(workspace)}
+                    </Text>
+                    {workspace.kind === "shared" && (
+                      <Token
+                        label={workspace.isOwner ? "Owner" : "Member"}
+                        color={workspace.isOwner ? "orange" : "blue"}
+                        size="sm"
+                      />
+                    )}
+                  </Stack>
+                </Stack>
+              );
+            })}
+          </Stack>
         </Stack>
       </Section>
 
       <InstallationInvitations />
 
       <CreateWorkspaceDialog isOpen={createOpen} onOpenChange={setCreateOpen} />
-    </Stack>
+    </PageFrame>
   );
 }
 
@@ -172,6 +221,7 @@ function CreateWorkspaceDialog({
     setError(undefined);
     try {
       const workspace = await createWorkspace({ name });
+      writeLastWorkspaceId(workspace.id);
       await queryClient.ensureQueryData(workspaceQuery(workspace.id));
       await queryClient.invalidateQueries({ queryKey: workspacesQuery.queryKey });
       setName("");
