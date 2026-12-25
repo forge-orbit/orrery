@@ -1101,9 +1101,10 @@ function createStreamHelpers(deps: RunnersDeps) {
         await tx.insert(workSessionStreamChunks).values(chunkRows).onConflictDoNothing();
       }
 
-      // A structured plan snapshot only advances while the session is live and
-      // only for a strictly newer stream seq; replays and late terminal chunks
-      // leave the stored plan and progress timestamp untouched.
+      // A structured plan snapshot only advances while the session is live,
+      // only for a strictly newer stream seq, and never overwrites an explicit
+      // MCP progress plan; replays and late terminal chunks leave the stored
+      // plan and progress timestamp untouched.
       const plan = latestPlanSnapshot(input.chunks);
       if (plan !== undefined) {
         await tx
@@ -1111,6 +1112,7 @@ function createStreamHelpers(deps: RunnersDeps) {
           .set({
             planSteps: plan.planSteps,
             planStepsSeq: plan.seq,
+            planStepsSource: "stream",
             progressUpdatedAt: sql`statement_timestamp()`,
           })
           .where(
@@ -1119,6 +1121,7 @@ function createStreamHelpers(deps: RunnersDeps) {
               eq(workSessions.status, WorkSessionStatus.enum.active),
               gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
               lt(workSessions.planStepsSeq, plan.seq),
+              sql`${workSessions.planStepsSource} is distinct from 'mcp'`,
             ),
           );
       }

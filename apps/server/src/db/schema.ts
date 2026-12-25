@@ -1041,6 +1041,8 @@ export const workSessions = pgTable(
     planSteps: jsonb("plan_steps").$type<PlanSteps | null>(),
     /** Highest stream seq that produced the current plan snapshot; 0 = none. */
     planStepsSeq: integer("plan_steps_seq").notNull().default(0),
+    /** Origin of the current plan snapshot: explicit MCP progress fences later stream writes. */
+    planStepsSource: text("plan_steps_source").$type<"stream" | "mcp">(),
 
     stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
     stopRequestedByHumanId: text("stop_requested_by_human_id").references(() => humans.id),
@@ -1107,6 +1109,10 @@ export const workSessions = pgTable(
       )`,
     ),
     check("work_sessions_plan_steps_seq_nonnegative", sql`${t.planStepsSeq} >= 0`),
+    check(
+      "work_sessions_plan_steps_source_valid",
+      sql`${t.planStepsSource} is null or ${t.planStepsSource} in ('stream', 'mcp')`,
+    ),
 
     uniqueIndex("one_active_work_session_per_issue")
       .on(t.issueId)

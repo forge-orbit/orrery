@@ -643,6 +643,41 @@ describe("structured stream ingestion and ObjectStore rollup (#199)", () => {
       .where(eq(workSessions.id, fixture.sessionId))
       .returning({ id: workSessions.id });
     expect(atBoundary).toHaveLength(1);
+    await expect(
+      database.db.execute(
+        sql`update work_sessions set plan_steps_source = 'bogus' where id = ${fixture.sessionId}`,
+      ),
+    ).rejects.toThrow(/Failed query: update work_sessions set plan_steps_source/);
+  });
+
+  it("fences runner stream plan chunks after an explicit MCP progress plan", async () => {
+    const mcpPlan = [{ title: "Authoritative MCP plan", status: "now" as const }];
+    const reported = await request(`/api/issues/${fixture.issue.id}/work-sessions/progress`, {
+      method: "POST",
+      token: fixture.acceptance.dispatchToken,
+      body: {
+        summary: "Updated plan via MCP",
+        sessionId: fixture.sessionId,
+        planSteps: mcpPlan,
+      },
+    });
+    expect(reported.status).toBe(200);
+    const before = await planState();
+    expect(before.planSteps).toEqual(mcpPlan);
+    expect(before.planStepsSeq).toBe(0);
+
+    const late = await postBatch(
+      [
+        planChunk(1, [{ title: "Older stream plan", status: "next" }]),
+        planChunk(2, [{ title: "Newer stream plan", status: "done" }]),
+      ],
+      1,
+      2,
+    );
+    expect(late.status).toBe(200);
+    const after = await planState();
+    expect(after).toEqual(before);
+    expect(await hotCount()).toBe(2);
   });
 
   it("acks idempotent fromSeq..toSeq replays and partial overlaps", async () => {

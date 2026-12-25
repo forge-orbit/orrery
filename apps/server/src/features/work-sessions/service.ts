@@ -224,6 +224,7 @@ const sessionColumns = {
   progressUpdatedAt: workSessions.progressUpdatedAt,
   planSteps: workSessions.planSteps,
   planStepsSeq: workSessions.planStepsSeq,
+  planStepsSource: workSessions.planStepsSource,
   stopRequestedAt: workSessions.stopRequestedAt,
   stopRequestedByHumanId: workSessions.stopRequestedByHumanId,
   stopReason: workSessions.stopReason,
@@ -1178,7 +1179,7 @@ export function createSessionsService({
             progress: summary,
             progressUpdatedAt: sql`statement_timestamp()`,
             updatedAt: sql`statement_timestamp()`,
-            ...(planSteps === undefined ? {} : { planSteps }),
+            ...(planSteps === undefined ? {} : { planSteps, planStepsSource: "mcp" as const }),
             ...telemetryUpdate(telemetry),
           })
           .where(
