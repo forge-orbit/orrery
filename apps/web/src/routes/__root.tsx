@@ -8,7 +8,12 @@ import { IconButton } from "@astryxdesign/core/IconButton";
 import { Item } from "@astryxdesign/core/Item";
 import { Layout } from "@astryxdesign/core/Layout";
 import { Link as AstryxLink, LinkProvider } from "@astryxdesign/core/Link";
-import { SideNav, SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
+import {
+  SideNav,
+  SideNavItem,
+  SideNavSection,
+  useSideNavRenderMode,
+} from "@astryxdesign/core/SideNav";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
@@ -367,6 +372,7 @@ function BrandHome({ forceDark = false }: { forceDark?: boolean }) {
 }
 
 function SidebarHeader() {
+  const renderMode = useSideNavRenderMode();
   const { data: session } = useQuery(sessionQuery);
   const { data: workspaces = [] } = useQuery({
     ...workspacesQuery,
@@ -374,22 +380,47 @@ function SidebarHeader() {
   });
   const activeWorkspace = useActiveWorkspace(workspaces);
 
+  if (renderMode === "topbar") {
+    return (
+      <Stack direction="horizontal" align="center" gap={2} data-mobile-header-brand="">
+        <BrandHome />
+        {session?.signedIn === true && activeWorkspace !== null && (
+          <>
+            <Text
+              as="span"
+              type="supporting"
+              color="secondary"
+              aria-hidden="true"
+              data-mobile-header-sep=""
+            >
+              /
+            </Text>
+            <Text as="span" type="body" size="sm" weight="medium" color="secondary" maxLines={1}>
+              {activeWorkspace.name}
+            </Text>
+          </>
+        )}
+      </Stack>
+    );
+  }
+
   if (session?.signedIn !== true) {
     return (
-      <Stack paddingInline={2}>
+      <Stack paddingInline={renderMode === "drawer" ? 0 : 2}>
         <BrandHome />
       </Stack>
     );
   }
 
   return (
-    <Stack gap={2} paddingInline={2}>
+    <Stack gap={2} paddingInline={renderMode === "drawer" ? 0 : 2} width="100%">
       <WorkspaceSwitcher workspaces={workspaces} activeWorkspace={activeWorkspace} />
     </Stack>
   );
 }
 
 function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
+  const renderMode = useSideNavRenderMode();
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const { data: session } = useQuery(sessionQuery);
   const signedIn = session?.signedIn === true;
@@ -438,7 +469,7 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <Stack gap={3} data-sidebar-scopes="">
       {signedIn && (
-        <Stack paddingInline={2}>
+        <Stack paddingInline={renderMode === "drawer" ? 0 : 2}>
           <SearchPalette
             workspaces={workspaces}
             activeWorkspace={activeWorkspace}

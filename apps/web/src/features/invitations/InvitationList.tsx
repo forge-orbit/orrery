@@ -190,7 +190,7 @@ export function InvitationList({
                 >
                   <TableCell>
                     <Stack gap={0.5}>
-                      <Text type="body" weight="semibold" color="primary">
+                      <Text type="body" weight="semibold" color="primary" data-nowrap="">
                         {invitation.email}
                       </Text>
                       <Text type="supporting" color="secondary">
@@ -201,10 +201,10 @@ export function InvitationList({
                       </Text>
                     </Stack>
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-nowrap="">
                     <Token label={status.label} color={status.color} size="sm" />
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-nowrap="">
                     <Stack gap={0.5} hAlign="start">
                       <Token label={delivery.label} color={delivery.color} size="sm" />
                       {invitation.delivery.attemptedAt !== null && (
@@ -219,7 +219,7 @@ export function InvitationList({
                       )}
                     </Stack>
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-nowrap="">
                     <Stack gap={0.5}>
                       <Text type="supporting" color="secondary">
                         Created{" "}
@@ -251,9 +251,9 @@ export function InvitationList({
                     </Stack>
                   </TableCell>
                   {showActions && (
-                    <TableCell>
+                    <TableCell data-nowrap="">
                       {canResend || canRevoke ? (
-                        <Stack direction="horizontal" gap={1} wrap="wrap">
+                        <Stack direction="horizontal" gap={1.5} wrap="nowrap">
                           {canResend && (
                             <Button
                               type="button"

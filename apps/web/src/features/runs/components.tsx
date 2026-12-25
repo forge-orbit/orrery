@@ -380,10 +380,10 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
                     data-harness={run.harness ?? "unknown"}
                     data-model={run.model ?? "unknown"}
                   >
-                    <TableCell>
+                    <TableCell data-nowrap="">
                       <Stack gap={0}>
-                        <Stack direction="horizontal" gap={1} vAlign="center" wrap="wrap">
-                          <Text type="label" color="primary" data-agent-name="">
+                        <Stack direction="horizontal" gap={1} vAlign="center" wrap="nowrap">
+                          <Text type="label" color="primary" data-agent-name="" data-nowrap="">
                             {run.agentName}
                           </Text>
                           {run.agentDeleted === true && (
@@ -395,11 +395,11 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
                         </Text>
                       </Stack>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-nowrap="">
                       <Token size="sm" color={status.color} label={status.label} />
                     </TableCell>
-                    <TableCell>
-                      <Text type="supporting" color="primary">
+                    <TableCell data-nowrap="">
+                      <Text type="supporting" color="primary" data-nowrap="">
                         <HarnessBadge
                           harness={run.harness}
                           version={run.harnessVersion}
@@ -407,17 +407,17 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
                         />
                       </Text>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-nowrap="">
                       {run.model !== null ? (
-                        <code>{run.model}</code>
+                        <code data-nowrap="">{run.model}</code>
                       ) : (
                         <Text type="supporting">Unknown</Text>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-nowrap="">
                       <Text type="supporting">{formatActivityCounts(run)}</Text>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-nowrap="">
                       <Stack gap={0}>
                         <Text type="supporting" color="primary">
                           <time

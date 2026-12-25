@@ -2,24 +2,32 @@ import antigravityLogo from "../../assets/agent-logos/antigravity-color.svg";
 import claudeLogo from "../../assets/agent-logos/claude-color.svg";
 import claudecodeLogo from "../../assets/agent-logos/claudecode-color.svg";
 import codexLogo from "../../assets/agent-logos/codex-color.svg";
+import cursorLogo from "../../assets/agent-logos/cursor.svg";
 import deepseekLogo from "../../assets/agent-logos/deepseek-color.svg";
+import devinLogo from "../../assets/agent-logos/devin-color.svg";
 import geminiLogo from "../../assets/agent-logos/gemini-color.svg";
+import hermesLogo from "../../assets/agent-logos/hermes.svg";
 import openaiLogo from "../../assets/agent-logos/openai.svg";
 import opencodeLogo from "../../assets/agent-logos/opencode.svg";
+import piLogo from "../../assets/agent-logos/pi.svg";
 import zhipuLogo from "../../assets/agent-logos/zhipu-color.svg";
 
 /**
- * Canonical keys for the 9 bundled static agent/harness SVG logos.
+ * Canonical keys for the 13 bundled static agent/harness SVG logos.
  */
 export type AgentLogoKey =
   | "antigravity"
   | "claudecode"
   | "claude"
   | "codex"
+  | "cursor"
   | "deepseek"
+  | "devin"
   | "gemini"
+  | "hermes"
   | "openai"
   | "opencode"
+  | "pi"
   | "zhipu";
 
 export const agentLogoAssets: Readonly<Record<AgentLogoKey, string>> = {
@@ -27,10 +35,14 @@ export const agentLogoAssets: Readonly<Record<AgentLogoKey, string>> = {
   claudecode: claudecodeLogo,
   claude: claudeLogo,
   codex: codexLogo,
+  cursor: cursorLogo,
   deepseek: deepseekLogo,
+  devin: devinLogo,
   gemini: geminiLogo,
+  hermes: hermesLogo,
   openai: openaiLogo,
   opencode: opencodeLogo,
+  pi: piLogo,
   zhipu: zhipuLogo,
 };
 
@@ -39,16 +51,20 @@ export const agentLogoLabels: Readonly<Record<AgentLogoKey, string>> = {
   claudecode: "Claude Code",
   claude: "Claude",
   codex: "Codex",
+  cursor: "Cursor",
   deepseek: "DeepSeek",
+  devin: "Devin",
   gemini: "Gemini",
+  hermes: "Hermes",
   openai: "OpenAI",
   opencode: "opencode",
+  pi: "Pi",
   zhipu: "Zhipu",
 };
 
 /**
  * Maps a raw harness identifier (including common CLI/ACP/provider aliases) to
- * one of the 9 bundled SVG logo keys, or `null` when unknown.
+ * one of the 13 bundled SVG logo keys, or `null` when unknown.
  */
 export function resolveAgentLogoKey(harness: string | null | undefined): AgentLogoKey | null {
   if (harness === null || harness === undefined) return null;
@@ -124,6 +140,40 @@ export function resolveAgentLogoKey(harness: string | null | undefined): AgentLo
     /^(?:google[-_\s]?)?gemini(?:[-_/\s]|$)/.test(normalized)
   ) {
     return "gemini";
+  }
+
+  if (
+    normalized === "cursor" ||
+    normalized === "grok-build" ||
+    normalized === "grok_build" ||
+    normalized === "grok build" ||
+    /^cursor(?:[-_/\s]|$)/.test(normalized)
+  ) {
+    return "cursor";
+  }
+
+  if (
+    normalized === "devin" ||
+    normalized === "devin-cloud" ||
+    normalized === "devin-local" ||
+    normalized === "windsurf" ||
+    /^devin(?:[-_/\s]|$)/.test(normalized) ||
+    /^windsurf(?:[-_/\s]|$)/.test(normalized)
+  ) {
+    return "devin";
+  }
+
+  if (
+    normalized === "hermes" ||
+    normalized === "hermes-agent" ||
+    normalized === "hermes_agent" ||
+    /^hermes(?:[-_/\s]|$)/.test(normalized)
+  ) {
+    return "hermes";
+  }
+
+  if (normalized === "pi" || /^pi(?:[-_/\s]|$)/.test(normalized)) {
+    return "pi";
   }
 
   if (

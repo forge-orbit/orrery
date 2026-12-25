@@ -486,7 +486,27 @@ function ReviewQueueRow({
     </Stack>
   );
 
-  const mainInfo = (
+  const mainInfo = isStacked ? (
+    <Stack gap={1} data-review-row-main="">
+      <Stack direction="horizontal" align="center" gap={2} wrap="wrap">
+        <Text as="span" type="code" size="xsm" color="secondary" textWrap="nowrap">
+          {item.identifier}
+        </Text>
+        <PriorityBadge priority={item.priority} size="sm" />
+        {item.needsInput && <StatusPill status="needs_input" size="sm" />}
+      </Stack>
+      <Link to="/issues/$issueId" params={{ issueId: item.id }} color="primary" weight="medium">
+        {item.title}
+      </Link>
+      {item.labels.length > 0 && (
+        <Stack direction="horizontal" align="center" gap={1.5} wrap="wrap">
+          {item.labels.map((label) => (
+            <LabelPill key={label.id} label={label} />
+          ))}
+        </Stack>
+      )}
+    </Stack>
+  ) : (
     <Stack direction="horizontal" align="center" gap={2} wrap="wrap" data-review-row-main="">
       <Text as="span" type="code" size="xsm" color="secondary" textWrap="nowrap">
         {item.identifier}

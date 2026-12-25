@@ -233,6 +233,14 @@ export const directionBTheme = defineTheme({
         backgroundColor: "var(--orrery-sidebar)",
         paddingBlock: "var(--spacing-5)",
       },
+      "mode:topbar": {
+        backgroundColor: "transparent",
+        paddingBlock: "var(--spacing-2)",
+        paddingInline: "var(--spacing-3)",
+        minBlockSize: "3.25rem",
+        flex: "1 1 auto",
+        minInlineSize: "0",
+      },
     },
     "side-nav-item": {
       base: {
@@ -401,13 +409,28 @@ export const directionBTheme = defineTheme({
     },
     table: {
       base: {
-        minInlineSize: "0",
+        inlineSize: "100%",
+        minInlineSize: "46rem",
+        tableLayout: "auto",
       },
     },
     "table-scroll-wrapper": {
       base: {
+        inlineSize: "100%",
         maxInlineSize: "100%",
         overflowX: "auto",
+        WebkitOverflowScrolling: "touch",
+        scrollbarWidth: "thin",
+      },
+    },
+    "table-header-cell": {
+      base: {
+        whiteSpace: "nowrap",
+      },
+    },
+    "table-cell": {
+      base: {
+        verticalAlign: "middle",
       },
     },
     "progress-bar-track": {
@@ -423,7 +446,7 @@ export const directionBTheme = defineTheme({
     },
     "app-shell-header": {
       base: {
-        backgroundColor: "var(--orrery-canvas)",
+        backgroundColor: "var(--orrery-sidebar)",
         borderBlockEnd: "1px solid var(--orrery-border)",
       },
     },
