@@ -76,6 +76,15 @@ setting and updates when it changes. The browser saves an explicit choice on tha
 - **Inbox** groups questions into **Needs an answer** and **Resolved**. The question shows its
   issue, the agent when known, the deadline, the proposed fallback, and the recorded resolution.
   The same question in an issue's session inspector leads back to the filtered Inbox.
+- **Review queue** (`/workspaces/$workspaceId/review`, with `/review` redirecting to the active
+  workspace) groups non-trashed issues in `review` into two cards: **Waiting on you · N** (teal
+  `--orrery-agent` heading) and **Everyone else · N · oldest first** (muted heading). Selection is
+  manual multi-select for the header **Accept selected (k)** all-or-nothing bulk accept action (no
+  `"Accept all passing"` or `"CI passed"` badges). Each row includes a selection checkbox, issue
+  key, priority badge, title link, labels, hand-off actor and assignee metadata with relative time,
+  **Send back**, and single-row **Accept**. **Send back** opens a centered `OverlayDialog` with a
+  dirty-form discard guard and required feedback comment that atomically comments and moves the
+  issue back to **Todo** (`ADR-0005`), never "In Progress".
 - **Overlays and dialogs** use centered `OverlayDialog` surfaces (`--radius-page` / `24px`,
   `--orrery-shadow-overlay`) for focused creation and action forms, and edge-anchored
   `OverlayDrawer` panels (`--radius-container` / `16px`, `--orrery-shadow-overlay`) for
