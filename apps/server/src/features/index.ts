@@ -215,6 +215,9 @@ export function createFeatures(
     db: database.db,
     sessionReader: accounts.sessionReader,
     authenticate: agentAuthenticator,
+    isSmtpConfigured: () => settings.smtpConfigured(),
+    deliver: settings.deliver,
+    publicUrl: config.PUBLIC_URL,
     log,
   });
   wiredNotifyActivity = notifications.notifyActivity;
