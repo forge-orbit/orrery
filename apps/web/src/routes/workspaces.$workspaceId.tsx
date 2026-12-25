@@ -1128,10 +1128,10 @@ function WorkspaceMembers({
 
                 return (
                   <TableRow key={member.humanId} data-member-id={member.humanId}>
-                    <TableCell>
-                      <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
+                    <TableCell data-nowrap="">
+                      <Stack direction="horizontal" gap={2} vAlign="center" wrap="nowrap">
                         <HumanAvatar name={member.email} avatarUrl={member.avatarUrl} size="sm" />
-                        <Text type="body" weight="semibold" color="primary">
+                        <Text type="body" weight="semibold" color="primary" data-nowrap="">
                           {member.email}
                         </Text>
                         {isSelf && <Token label="You" color="gray" size="sm" />}

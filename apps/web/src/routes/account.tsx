@@ -4,7 +4,7 @@ import { FileInput } from "@astryxdesign/core/FileInput";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Selector } from "@astryxdesign/core/Selector";
-import { Stack } from "@astryxdesign/core/Stack";
+import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Switch } from "@astryxdesign/core/Switch";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
@@ -426,40 +426,76 @@ function NotificationsAndAppearanceSection() {
             />
           )}
 
-          <Switch
-            label="Tell me when an agent needs a call"
-            description="In-app and SMTP email alerts with the question and Plan B deadline."
-            labelPosition="start"
-            labelSpacing="spread"
-            value={prefs.notifyOnQuestion}
-            isDisabled={mutation.isPending}
-            onChange={(checked) => mutation.mutate({ notifyOnQuestion: checked })}
-          />
+          <Stack direction="horizontal" justify="between" align="start" gap={3}>
+            <StackItem size="fill">
+              <Stack gap={0.5}>
+                <Text as="span" type="body" size="sm" weight="medium" color="primary">
+                  Tell me when an agent needs a call
+                </Text>
+                <Text as="p" display="block" type="supporting" color="secondary">
+                  In-app and SMTP email alerts with the question and Plan B deadline.
+                </Text>
+              </Stack>
+            </StackItem>
+            <StackItem size="static">
+              <Switch
+                label="Tell me when an agent needs a call"
+                isLabelHidden
+                value={prefs.notifyOnQuestion}
+                isDisabled={mutation.isPending}
+                onChange={(checked) => mutation.mutate({ notifyOnQuestion: checked })}
+              />
+            </StackItem>
+          </Stack>
 
           <Divider />
 
-          <Switch
-            label="Tell me when work is ready to review"
-            description="In-app and SMTP email alerts when issues are handed off for review."
-            labelPosition="start"
-            labelSpacing="spread"
-            value={prefs.notifyOnHandoff}
-            isDisabled={mutation.isPending}
-            onChange={(checked) => mutation.mutate({ notifyOnHandoff: checked })}
-          />
+          <Stack direction="horizontal" justify="between" align="start" gap={3}>
+            <StackItem size="fill">
+              <Stack gap={0.5}>
+                <Text as="span" type="body" size="sm" weight="medium" color="primary">
+                  Tell me when work is ready to review
+                </Text>
+                <Text as="p" display="block" type="supporting" color="secondary">
+                  In-app and SMTP email alerts when issues are handed off for review.
+                </Text>
+              </Stack>
+            </StackItem>
+            <StackItem size="static">
+              <Switch
+                label="Tell me when work is ready to review"
+                isLabelHidden
+                value={prefs.notifyOnHandoff}
+                isDisabled={mutation.isPending}
+                onChange={(checked) => mutation.mutate({ notifyOnHandoff: checked })}
+              />
+            </StackItem>
+          </Stack>
 
           <Divider />
 
           <Stack gap={3}>
-            <Switch
-              label="Send a daily summary"
-              description="A short SMTP email digest once a day at your chosen UTC hour."
-              labelPosition="start"
-              labelSpacing="spread"
-              value={prefs.dailyDigestEnabled}
-              isDisabled={mutation.isPending}
-              onChange={(checked) => mutation.mutate({ dailyDigestEnabled: checked })}
-            />
+            <Stack direction="horizontal" justify="between" align="start" gap={3}>
+              <StackItem size="fill">
+                <Stack gap={0.5}>
+                  <Text as="span" type="body" size="sm" weight="medium" color="primary">
+                    Send a daily summary
+                  </Text>
+                  <Text as="p" display="block" type="supporting" color="secondary">
+                    A short SMTP email digest once a day at your chosen UTC hour.
+                  </Text>
+                </Stack>
+              </StackItem>
+              <StackItem size="static">
+                <Switch
+                  label="Send a daily summary"
+                  isLabelHidden
+                  value={prefs.dailyDigestEnabled}
+                  isDisabled={mutation.isPending}
+                  onChange={(checked) => mutation.mutate({ dailyDigestEnabled: checked })}
+                />
+              </StackItem>
+            </Stack>
             <Stack direction="horizontal" align="end" justify="between" gap={3} wrap="wrap">
               <Selector
                 label="Digest delivery hour (UTC)"
