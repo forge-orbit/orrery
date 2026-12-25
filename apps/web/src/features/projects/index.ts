@@ -12,6 +12,11 @@ export {
   deleteProject,
   deleteProjectLabel,
   detachIssueLabel,
+  emptyProjectTrash,
+  emptyWorkspaceProjectTrash,
+  purgeIssue,
+  purgeKnowledgeEntry,
+  purgeProject,
   removeBlockedBy,
   removeIssueLink,
   removeProjectAccess,
@@ -47,6 +52,7 @@ export {
 } from "./issue-filter.ts";
 export { IssueFilterBar } from "./IssueFilterBar.tsx";
 export { IssueLabels } from "./IssueLabels.tsx";
+export { KnowledgeTagsInput, parseKnowledgeTagTokens } from "./KnowledgeTagsInput.tsx";
 export { IssueMentionTextArea } from "./IssueMentionTextArea.tsx";
 export { IssuePriorityControls, PRIORITY_LABELS, PriorityBadge } from "./IssuePriority.tsx";
 export { LabelPill } from "./LabelPill.tsx";
@@ -72,6 +78,7 @@ export {
   knowledgeEntriesQuery,
   knowledgeEntryQuery,
   knowledgeTrashQuery,
+  type KnowledgeFilter,
   projectAccessCandidatesQuery,
   projectAccessHumanIdsQuery,
   projectAccessQuery,

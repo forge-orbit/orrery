@@ -2,6 +2,7 @@ export {
   changePassword,
   createFirstAdministrator,
   removeAvatar,
+  revokeOtherSessions,
   signIn,
   signOut,
   updateProfile,

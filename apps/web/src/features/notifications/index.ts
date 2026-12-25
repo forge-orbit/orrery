@@ -1,9 +1,14 @@
 export {
+  notificationPreferencesQuery,
   notificationUnreadCountQuery,
   notificationsPageQuery,
   notificationsQueryKey,
 } from "./queries.ts";
-export { markAllNotificationsRead, markNotificationRead } from "./commands.ts";
+export {
+  markAllNotificationsRead,
+  markNotificationRead,
+  updateNotificationPreferences,
+} from "./commands.ts";
 export {
   NotificationsEmptyState,
   NotificationsErrorState,

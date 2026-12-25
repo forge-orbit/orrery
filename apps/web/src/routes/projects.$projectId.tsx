@@ -68,6 +68,7 @@ import {
 import { workspaceHistoryQuery } from "../features/history/index.ts";
 import { workspaceRunsQuery } from "../features/runs/index.ts";
 import { activeSessionsQuery } from "../features/work-sessions/index.ts";
+import { PageFrame } from "../lib/index.ts";
 import { ApiProblemError } from "../lib/api.ts";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { TextAreaField, TextField } from "../lib/fields.tsx";
@@ -76,6 +77,27 @@ import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 import { formatFullDateTime, relativeTime } from "../lib/time.ts";
 import { workspacesQuery } from "../features/workspaces/index.ts";
+
+function formatDeadlineMinutes(minutes: number): string {
+  if (minutes % 1440 === 0) {
+    const days = minutes / 1440;
+    return `${days} ${days === 1 ? "day" : "days"}`;
+  }
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return `${hours} ${hours === 1 ? "hour" : "hours"}`;
+  }
+  return `${minutes} minutes`;
+}
+
+function summarizeKnowledgeBody(body: string): string {
+  const firstLine = body
+    .split("\n")
+    .map((line) => line.replace(/^#+\s*/, "").trim())
+    .find((line) => line.length > 0 && !line.startsWith("```"));
+  if (firstLine === undefined) return "";
+  return firstLine.length > 140 ? `${firstLine.slice(0, 140)}…` : firstLine;
+}
 
 export const Route = createFileRoute("/projects/$projectId")({
   loader: async ({ context, params }) => {
@@ -94,9 +116,16 @@ export const Route = createFileRoute("/projects/$projectId")({
         : []),
     ]);
   },
-  validateSearch: (search: Record<string, unknown>): { tab?: ProjectTab } => {
-    const tab = search.tab;
-    return typeof tab === "string" && isProjectTab(tab) ? { tab } : {};
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { tab?: ProjectTab; q?: string; tag?: string } => {
+    const result: { tab?: ProjectTab; q?: string; tag?: string } = {};
+    if (typeof search.tab === "string" && isProjectTab(search.tab)) result.tab = search.tab;
+    if (typeof search.q === "string" && search.q.trim().length > 0) result.q = search.q;
+    if (typeof search.tag === "string" && search.tag.trim().length > 0) {
+      result.tag = search.tag.trim().toLowerCase();
+    }
+    return result;
   },
   component: ProjectPage,
   errorComponent: ({ error }) => <ResourceLoadError resource="project" error={error} />,
@@ -186,6 +215,7 @@ function ProjectPage() {
   const isWorkspaceOwner = workspaces.some(
     (workspace) => workspace.id === project.workspaceId && workspace.isOwner,
   );
+  const owningWorkspace = workspaces.find((workspace) => workspace.id === project.workspaceId);
   const canSeeSettings = canManage || isWorkspaceOwner;
   const navigate = useNavigate();
   const search = Route.useSearch();
@@ -193,8 +223,23 @@ function ProjectPage() {
   const [issueScope, setIssueScope] = useState<IssueStatusScope>("all");
   const [issueFilters, setIssueFilters] = useState<PowerSearchFilter[]>([]);
   const [issueSort, setIssueSort] = useState<IssueSortKey>("priority");
-  const [knowledgeFilter, setKnowledgeFilter] = useState("");
+  const [knowledgeQueryText, setKnowledgeQueryText] = useState(search.q ?? "");
+  const [knowledgeTag, setKnowledgeTag] = useState<string | undefined>(search.tag);
   const activeTab: ProjectTab = tab === "settings" && !canSeeSettings ? "issues" : tab;
+  const activeKnowledgeFilter =
+    knowledgeQueryText.trim().length > 0 || knowledgeTag !== undefined
+      ? {
+          q: knowledgeQueryText.trim() || undefined,
+          tags: knowledgeTag === undefined ? undefined : [knowledgeTag],
+        }
+      : undefined;
+  const filteredKnowledgeQuery = useQuery({
+    ...knowledgeEntriesQuery(project.id, activeKnowledgeFilter),
+    enabled: activeTab === "knowledge" && activeKnowledgeFilter !== undefined,
+  });
+  const allKnowledgeTags = Array.from(new Set(knowledge.flatMap((entry) => entry.tags))).toSorted();
+  const visibleKnowledge =
+    activeKnowledgeFilter === undefined ? knowledge : (filteredKnowledgeQuery.data ?? []);
   const activeSessionIssueIds = new Set(sessionsByIssue.keys());
   const issueScopeCounts = countIssueScopes(issues);
   const visibleIssues = filterAndSortIssues({
@@ -209,18 +254,25 @@ function ProjectPage() {
     setIssueFilters([]);
     setIssueSort("priority");
   }
-  const knowledgeNeedle = knowledgeFilter.trim().toLowerCase();
-  const visibleKnowledge =
-    knowledgeNeedle === ""
-      ? knowledge
-      : knowledge.filter(
-          (entry) =>
-            entry.title.toLowerCase().includes(knowledgeNeedle) ||
-            entry.body.toLowerCase().includes(knowledgeNeedle),
-        );
+  function updateKnowledgeSearch(nextQ: string, nextTag: string | undefined) {
+    setKnowledgeQueryText(nextQ);
+    setKnowledgeTag(nextTag);
+    void navigate({
+      to: "/projects/$projectId",
+      params: { projectId: project.id },
+      search: {
+        tab: "knowledge",
+        ...(nextQ.trim().length > 0 ? { q: nextQ.trim() } : {}),
+        ...(nextTag !== undefined ? { tag: nextTag } : {}),
+      },
+      replace: true,
+    });
+  }
+
+  const countSummary = `${project.openCount} open · ${project.inReviewCount} in review · ${project.activeAgentCount} active ${project.activeAgentCount === 1 ? "agent" : "agents"}`;
 
   return (
-    <Stack gap={5}>
+    <PageFrame width="detail">
       <PageHeader
         breadcrumbs={[
           <Link
@@ -230,7 +282,7 @@ function ProjectPage() {
             color="secondary"
             weight="medium"
           >
-            Back to workspace
+            {owningWorkspace?.name ?? "Back to workspace"}
           </Link>,
         ]}
         title={project.name}
@@ -251,8 +303,8 @@ function ProjectPage() {
         }
         subtitle={
           project.description !== ""
-            ? `${project.description} · Created by ${project.createdBy.displayName}`
-            : `Created by ${project.createdBy.displayName}`
+            ? `${project.description} · ${countSummary}`
+            : `${countSummary} · Created by ${project.createdBy.displayName}`
         }
         actions={
           <>
@@ -317,45 +369,47 @@ function ProjectPage() {
         }
       />
 
-      <TabList
-        value={activeTab}
-        onChange={(value) => {
-          if (
-            value === "issues" ||
-            value === "knowledge" ||
-            value === "labels" ||
-            value === "activity" ||
-            value === "settings"
-          ) {
-            setTab(value);
-          }
-        }}
-        role="tablist"
-        aria-label="Project sections"
-        size="sm"
-        hasDivider
-      >
-        <Tab
-          value="issues"
-          label="Issues"
-          panelId="panel-issues"
-          endContent={<Badge label={issues.length} />}
-        />
-        <Tab
-          value="knowledge"
-          label="Knowledge"
-          panelId="panel-knowledge"
-          endContent={<Badge label={knowledge.length} />}
-        />
-        <Tab
-          value="labels"
-          label="Labels"
-          panelId="panel-labels"
-          endContent={<Badge label={labels.length} />}
-        />
-        <Tab value="activity" label="Activity" panelId="panel-activity" />
-        {canSeeSettings && <Tab value="settings" label="Settings" panelId="panel-settings" />}
-      </TabList>
+      <Stack data-tab-bar-scroll="">
+        <TabList
+          value={activeTab}
+          onChange={(value) => {
+            if (isProjectTab(value)) {
+              setTab(value);
+              void navigate({
+                to: "/projects/$projectId",
+                params: { projectId: project.id },
+                search: value === "issues" ? {} : { tab: value },
+                replace: true,
+              });
+            }
+          }}
+          role="tablist"
+          aria-label="Project sections"
+          size="sm"
+          hasDivider
+        >
+          <Tab
+            value="issues"
+            label="Issues"
+            panelId="panel-issues"
+            endContent={<Badge label={issues.length} />}
+          />
+          <Tab
+            value="knowledge"
+            label="Knowledge"
+            panelId="panel-knowledge"
+            endContent={<Badge label={knowledge.length} />}
+          />
+          <Tab
+            value="labels"
+            label="Labels"
+            panelId="panel-labels"
+            endContent={<Badge label={labels.length} />}
+          />
+          <Tab value="activity" label="Activity" panelId="panel-activity" />
+          {canSeeSettings && <Tab value="settings" label="Settings" panelId="panel-settings" />}
+        </TabList>
+      </Stack>
 
       {activeTab === "issues" && (
         <section id="panel-issues" role="tabpanel">
@@ -416,119 +470,114 @@ function ProjectPage() {
                   />
                 </Stack>
               ) : (
-                <Section variant="transparent" padding={0}>
-                  <Table density="compact" hasHover dividers="rows" aria-label="Project issues">
-                    <TableHeader>
-                      <TableRow>
-                        <TableHeaderCell>Key</TableHeaderCell>
-                        <TableHeaderCell>Issue</TableHeaderCell>
-                        <TableHeaderCell>Status</TableHeaderCell>
-                        <TableHeaderCell>Assignee</TableHeaderCell>
-                        <TableHeaderCell>Priority</TableHeaderCell>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {visibleIssues.map((issue) => {
-                        const session = sessionsByIssue.get(issue.id);
-                        const run = session === undefined ? undefined : runsById.get(session.runId);
-                        const assignee = issue.assignee;
-                        // The assignee is always a human now, so a live session
-                        // always shows the Agent that is executing.
-                        const showWorkingAgent = session !== undefined && run !== undefined;
+                <Stack data-direction-panel="">
+                  <Stack role="list" aria-label="Project issues" data-row-list="">
+                    {visibleIssues.map((issue) => {
+                      const session = sessionsByIssue.get(issue.id);
+                      const run = session === undefined ? undefined : runsById.get(session.runId);
+                      const assignee = issue.assignee;
+                      // The assignee is always a human now, so a live session
+                      // always shows the Agent that is executing.
+                      const showWorkingAgent = session !== undefined && run !== undefined;
 
-                        return (
-                          <TableRow key={issue.id} data-issue-id={issue.id}>
-                            <TableCell>
-                              <Text
-                                as="span"
-                                type="supporting"
-                                color="secondary"
-                                data-issue-identifier={issue.identifier}
-                              >
-                                {issue.identifier}
-                              </Text>
-                            </TableCell>
-                            <TableCell>
-                              <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-                                <Link
-                                  to="/issues/$issueId"
-                                  params={{ issueId: issue.id }}
-                                  color="primary"
-                                  weight="medium"
-                                >
-                                  {issue.title}
-                                </Link>
-                                {issue.labels.map((label) => (
-                                  <LabelPill key={label.id} label={label} />
-                                ))}
-                              </Stack>
-                            </TableCell>
-                            <TableCell>
-                              <Token
-                                label={issueStatusLabels[issue.status]}
-                                color={statusTokenColors[issue.status]}
-                                size="sm"
-                                data-issue-status={issue.status}
+                      return (
+                        <Stack
+                          key={issue.id}
+                          role="listitem"
+                          direction="horizontal"
+                          align="center"
+                          justify="between"
+                          gap={3}
+                          paddingBlock={3}
+                          paddingInline={3}
+                          data-row-item=""
+                          data-interactive="true"
+                          data-wrap-mobile="true"
+                          data-issue-id={issue.id}
+                        >
+                          <Stack
+                            direction="horizontal"
+                            gap={2}
+                            align="center"
+                            wrap="wrap"
+                            data-row-body=""
+                          >
+                            <Text
+                              as="span"
+                              type="supporting"
+                              size="xsm"
+                              color="secondary"
+                              data-issue-identifier={issue.identifier}
+                            >
+                              {issue.identifier}
+                            </Text>
+                            <Token
+                              label={issueStatusLabels[issue.status]}
+                              color={statusTokenColors[issue.status]}
+                              size="sm"
+                              data-issue-status={issue.status}
+                            />
+                            <Link
+                              to="/issues/$issueId"
+                              params={{ issueId: issue.id }}
+                              color="primary"
+                              weight="medium"
+                            >
+                              {issue.title}
+                            </Link>
+                            {issue.labels.map((label) => (
+                              <LabelPill key={label.id} label={label} />
+                            ))}
+                          </Stack>
+                          <Stack
+                            direction="horizontal"
+                            gap={2}
+                            align="center"
+                            wrap="wrap"
+                            data-row-actions=""
+                          >
+                            {canContribute ? (
+                              <IssuePriorityControls
+                                issue={issue}
+                                issues={issues}
+                                projectId={project.id}
+                                compact
                               />
-                            </TableCell>
-                            <TableCell>
-                              {assignee === null && !showWorkingAgent ? (
-                                <Text as="span" type="supporting" color="secondary">
-                                  —
-                                </Text>
-                              ) : (
-                                <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-                                  {assignee !== null && (
-                                    <Stack
-                                      as="span"
-                                      direction="horizontal"
-                                      vAlign="center"
-                                      data-issue-assignee=""
-                                    >
-                                      <HumanAvatar
-                                        name={assignee.displayName}
-                                        avatarUrl={assignee.avatarUrl}
-                                        size="xsm"
-                                      />
-                                      <VisuallyHidden>{assignee.displayName}</VisuallyHidden>
-                                    </Stack>
-                                  )}
-                                  {showWorkingAgent && (
-                                    <Stack
-                                      as="span"
-                                      direction="horizontal"
-                                      vAlign="center"
-                                      data-working-agent=""
-                                    >
-                                      <AgentAvatar
-                                        name={run.agentName}
-                                        harness={run.harness}
-                                        size={18}
-                                      />
-                                      <VisuallyHidden>{run.agentName}</VisuallyHidden>
-                                    </Stack>
-                                  )}
-                                </Stack>
-                              )}
-                            </TableCell>
-                            <TableCell>
-                              {canContribute ? (
-                                <IssuePriorityControls
-                                  issue={issue}
-                                  issues={issues}
-                                  projectId={project.id}
-                                  compact
+                            ) : (
+                              <PriorityBadge priority={issue.priority} />
+                            )}
+                            {assignee !== null && (
+                              <Stack
+                                as="span"
+                                direction="horizontal"
+                                vAlign="center"
+                                data-issue-assignee=""
+                              >
+                                <HumanAvatar
+                                  name={assignee.displayName}
+                                  avatarUrl={assignee.avatarUrl}
+                                  size="xsm"
                                 />
-                              ) : (
-                                <PriorityBadge priority={issue.priority} />
-                              )}
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
-                </Section>
+                                <VisuallyHidden>{assignee.displayName}</VisuallyHidden>
+                              </Stack>
+                            )}
+                            {showWorkingAgent && (
+                              <Stack
+                                as="span"
+                                direction="horizontal"
+                                vAlign="center"
+                                data-working-agent=""
+                              >
+                                <AgentAvatar name={run.agentName} harness={run.harness} size={18} />
+                                <VisuallyHidden>{run.agentName}</VisuallyHidden>
+                              </Stack>
+                            )}
+                          </Stack>
+                        </Stack>
+                      );
+                    })}
+                  </Stack>
+                </Stack>
               )}
             </Stack>
           )}
@@ -537,35 +586,73 @@ function ProjectPage() {
 
       {activeTab === "knowledge" && (
         <section id="panel-knowledge" role="tabpanel">
-          <Section padding={4}>
-            <Stack gap={3}>
-              <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
+          <Stack gap={3}>
+            <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
+              <Stack gap={0.5}>
                 <Heading level={2} color="inherit">
                   Knowledge
                 </Heading>
-                {canContribute && knowledge.length > 0 && (
-                  <Button
-                    type="button"
-                    label="New document"
-                    icon={<Icon icon={Plus} />}
-                    variant="primary"
-                    size="sm"
-                    href={`/projects/${project.id}/knowledge/new`}
-                    data-new-knowledge=""
-                  />
-                )}
+                <Text as="p" type="supporting" color="secondary">
+                  Project memory indexed with Postgres full-text search for humans and agents.
+                </Text>
               </Stack>
-              {knowledge.length > 0 && (
-                <TextField
-                  label="Search knowledge"
-                  id="knowledge-search"
-                  value={knowledgeFilter}
-                  onChange={setKnowledgeFilter}
-                  placeholder="Filter by title or body"
-                  width="min(100%, 28rem)"
+              {canContribute && knowledge.length > 0 && (
+                <Button
+                  type="button"
+                  label="New entry"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  size="sm"
+                  href={`/projects/${project.id}/knowledge/new`}
+                  data-new-knowledge=""
                 />
               )}
-              {knowledge.length === 0 ? (
+            </Stack>
+
+            {knowledge.length > 0 && (
+              <Stack direction="horizontal" gap={2} justify="between" align="end" wrap="wrap">
+                <TextField
+                  label="Search knowledge"
+                  isLabelHidden
+                  id="knowledge-search"
+                  value={knowledgeQueryText}
+                  onChange={(value) => updateKnowledgeSearch(value, knowledgeTag)}
+                  placeholder="Full-text search knowledge docs (FTS)…"
+                  hasClear
+                  width="min(100%, 24rem)"
+                />
+                {allKnowledgeTags.length > 0 && (
+                  <Stack direction="horizontal" gap={1.5} wrap="wrap" align="center">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={knowledgeTag === undefined ? "primary" : "secondary"}
+                      label={`All (${knowledge.length})`}
+                      onClick={() => updateKnowledgeSearch(knowledgeQueryText, undefined)}
+                    />
+                    {allKnowledgeTags.map((tag) => (
+                      <Button
+                        key={tag}
+                        type="button"
+                        size="sm"
+                        variant={knowledgeTag === tag ? "primary" : "secondary"}
+                        label={tag}
+                        data-knowledge-filter-tag={tag}
+                        onClick={() =>
+                          updateKnowledgeSearch(
+                            knowledgeQueryText,
+                            knowledgeTag === tag ? undefined : tag,
+                          )
+                        }
+                      />
+                    ))}
+                  </Stack>
+                )}
+              </Stack>
+            )}
+
+            {knowledge.length === 0 ? (
+              <Stack padding={4} data-direction-panel="">
                 <EmptyState
                   title="No knowledge entries yet"
                   description="Capture architecture notes and decisions for humans and agents."
@@ -574,7 +661,7 @@ function ProjectPage() {
                   actions={
                     canContribute ? (
                       <Button
-                        label="New document"
+                        label="New entry"
                         icon={<Icon icon={Plus} />}
                         variant="primary"
                         href={`/projects/${project.id}/knowledge/new`}
@@ -583,42 +670,93 @@ function ProjectPage() {
                     ) : undefined
                   }
                 />
-              ) : visibleKnowledge.length === 0 ? (
+              </Stack>
+            ) : filteredKnowledgeQuery.isPending && activeKnowledgeFilter !== undefined ? (
+              <Stack padding={4} data-direction-panel="">
+                <Text as="p" display="block" type="supporting" role="status">
+                  Searching knowledge…
+                </Text>
+              </Stack>
+            ) : visibleKnowledge.length === 0 ? (
+              <Stack padding={4} data-direction-panel="">
                 <EmptyState
                   title="No matching documents"
-                  description={`Nothing matches “${knowledgeFilter.trim()}”.`}
+                  description="Try adjusting or clearing your search query or tag filter."
                   isCompact
                   headingLevel={3}
+                  actions={
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      label="Clear filters"
+                      onClick={() => updateKnowledgeSearch("", undefined)}
+                    />
+                  }
                 />
-              ) : (
-                <Table aria-label="Knowledge documents">
-                  <TableHeader>
-                    <TableRow>
-                      <TableHeaderCell>Document</TableHeaderCell>
-                      <TableHeaderCell>Updated by</TableHeaderCell>
-                      <TableHeaderCell>Last updated</TableHeaderCell>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {visibleKnowledge.map((entry) => (
-                      <TableRow key={entry.id} data-knowledge-id={entry.id}>
-                        <TableCell>
+              </Stack>
+            ) : (
+              <Stack data-direction-panel="">
+                <Stack role="list" aria-label="Knowledge documents" data-row-list="">
+                  {visibleKnowledge.map((entry) => {
+                    const excerpt = summarizeKnowledgeBody(entry.body);
+                    return (
+                      <Stack
+                        key={entry.id}
+                        role="listitem"
+                        direction="horizontal"
+                        align="start"
+                        justify="between"
+                        gap={3}
+                        padding={4}
+                        data-row-item=""
+                        data-interactive="true"
+                        data-wrap-mobile="true"
+                        data-knowledge-id={entry.id}
+                      >
+                        <Stack gap={1.5} data-row-body="">
                           <Link
                             to="/knowledge/$entryId"
                             params={{ entryId: entry.id }}
                             color="primary"
-                            weight="medium"
+                            weight="semibold"
                           >
                             {entry.title}
                           </Link>
-                        </TableCell>
-                        <TableCell>
-                          <Text type="supporting" color="secondary">
-                            {entry.updatedBy.displayName}
-                          </Text>
-                        </TableCell>
-                        <TableCell>
-                          <Text type="supporting" color="secondary">
+                          {excerpt !== "" && (
+                            <Text
+                              as="p"
+                              type="supporting"
+                              size="xsm"
+                              color="secondary"
+                              maxLines={2}
+                            >
+                              {excerpt}
+                            </Text>
+                          )}
+                          {entry.tags.length > 0 && (
+                            <Stack direction="horizontal" gap={1} wrap="wrap">
+                              {entry.tags.map((tag) => (
+                                <Token
+                                  key={tag}
+                                  label={tag}
+                                  color="gray"
+                                  size="sm"
+                                  onClick={() => updateKnowledgeSearch(knowledgeQueryText, tag)}
+                                />
+                              ))}
+                            </Stack>
+                          )}
+                        </Stack>
+                        <Stack
+                          direction="horizontal"
+                          gap={2}
+                          align="center"
+                          wrap="wrap"
+                          data-row-actions=""
+                        >
+                          <Text as="span" type="supporting" size="xsm" color="secondary">
+                            {entry.updatedBy.displayName} ·{" "}
                             <time
                               dateTime={entry.updatedAt}
                               title={formatFullDateTime(entry.updatedAt)}
@@ -626,14 +764,20 @@ function ProjectPage() {
                               {relativeTime(entry.updatedAt)}
                             </time>
                           </Text>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </Stack>
-          </Section>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            label="Read"
+                            href={`/knowledge/${entry.id}`}
+                          />
+                        </Stack>
+                      </Stack>
+                    );
+                  })}
+                </Stack>
+              </Stack>
+            )}
+          </Stack>
         </section>
       )}
 
@@ -656,6 +800,7 @@ function ProjectPage() {
               <ProjectSettings
                 key={`${project.name}:${project.description}:${project.fallbackPolicy}`}
                 project={project}
+                questionDeadlineMinutes={owningWorkspace?.questionDeadlineMinutes}
               />
             )}
             {canManage && project.workspaceKind === "shared" && (
@@ -665,7 +810,7 @@ function ProjectPage() {
           </Stack>
         </section>
       )}
-    </Stack>
+    </PageFrame>
   );
 }
 
@@ -728,25 +873,43 @@ function ProjectDangerZone({ project }: { project: Project }) {
 
   return (
     <>
-      <Section padding={4}>
-        <Stack gap={3}>
-          <Heading level={2} color="inherit">
-            Danger Zone
-          </Heading>
-          <Text as="p" color="secondary">
-            Move this project and its contents to Workspace Trash. You can restore it for 30 days.
-          </Text>
-          <Stack direction="horizontal" hAlign="start">
-            <Button
-              type="button"
-              label="Move to Trash"
-              icon={<Icon icon={Trash2} />}
-              variant="destructive"
-              onClick={() => setDialogOpen(true)}
-            />
+      <Stack padding={4} gap={3} data-danger-panel="">
+        <Heading level={2} color="inherit" data-danger-heading="">
+          Transfer &amp; Danger Zone
+        </Heading>
+        <Stack direction="horizontal" justify="between" align="center" gap={3} wrap="wrap">
+          <Stack gap={0.5} data-row-body="">
+            <Text type="label" color="primary">
+              Transfer project
+            </Text>
+            <Text as="p" type="supporting" color="secondary">
+              Two-phase transfer supports moving {project.name} to another workspace you own or to
+              another owner&apos;s workspace once authorized.
+            </Text>
           </Stack>
+          <Text type="supporting" size="xsm" color="secondary">
+            Via API / owner transfer
+          </Text>
         </Stack>
-      </Section>
+        <Divider />
+        <Stack direction="horizontal" justify="between" align="center" gap={3} wrap="wrap">
+          <Stack gap={0.5} data-row-body="">
+            <Text type="label" color="primary">
+              Move project to trash
+            </Text>
+            <Text as="p" type="supporting" color="secondary">
+              Soft-deletes the project and its contents for 30 days before permanent removal.
+            </Text>
+          </Stack>
+          <Button
+            type="button"
+            label="Move to Trash"
+            icon={<Icon icon={Trash2} />}
+            variant="destructive"
+            onClick={() => setDialogOpen(true)}
+          />
+        </Stack>
+      </Stack>
 
       <Dialog isOpen={isOpen} onOpenChange={setDialogOpen} purpose="form" width="30rem" padding={4}>
         <Stack gap={4}>
@@ -803,7 +966,13 @@ function ProjectDangerZone({ project }: { project: Project }) {
   );
 }
 
-function ProjectSettings({ project }: { project: Project }) {
+function ProjectSettings({
+  project,
+  questionDeadlineMinutes,
+}: {
+  project: Project;
+  questionDeadlineMinutes: number | undefined;
+}) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const [name, setName] = useState(project.name);
@@ -911,8 +1080,11 @@ function ProjectSettings({ project }: { project: Project }) {
             Agent question fallback policy
           </Heading>
           <Text as="p" display="block" type="supporting">
-            Controls what happens when an agent question reaches its 1-hour response deadline
-            without a human answer.
+            Controls what happens when an agent question reaches the workspace&apos;s{" "}
+            {questionDeadlineMinutes !== undefined
+              ? `${formatDeadlineMinutes(questionDeadlineMinutes)} `
+              : ""}
+            response deadline without a human answer.
           </Text>
           <Selector
             label="Default fallback policy"
