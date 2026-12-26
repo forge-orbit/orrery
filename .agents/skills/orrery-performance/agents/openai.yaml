@@ -1,0 +1,4 @@
+interface:
+  display_name: "Orrery Performance"
+  short_description: "Measure Orrery interaction and frame regressions"
+  default_prompt: "Use $orrery-performance to measure the affected interactions and check for regressions."

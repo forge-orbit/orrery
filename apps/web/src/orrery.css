@@ -1229,6 +1229,15 @@ tr[data-row-clickable]:hover > td {
   min-inline-size: 0;
 }
 
+/* Keep measured row sizes when switching tabs, without taking up space
+   or painting the inactive list. */
+#panel-issues[inert] {
+  position: absolute;
+  block-size: 0;
+  overflow: clip;
+  content-visibility: hidden;
+}
+
 [data-row-list] {
   min-inline-size: 0;
 }
