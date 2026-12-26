@@ -764,6 +764,11 @@ export const directionBTheme = defineTheme({
         backgroundColor: "var(--orrery-accent)",
         borderColor: "var(--orrery-accent)",
         color: "var(--orrery-on-accent)",
+        ":hover": {
+          backgroundColor: "var(--orrery-accent-hover)",
+          borderColor: "var(--orrery-accent-hover)",
+          color: "var(--orrery-on-accent)",
+        },
       },
     },
     "segmented-control": {

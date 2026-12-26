@@ -1567,6 +1567,12 @@
     color: var(--orrery-on-accent);
   }
 
+  .astryx-toggle-button[data-is-pressed="true"]:hover:where(:not(:disabled,[aria-disabled="true"])) {
+    background-color: var(--orrery-accent-hover);
+    border-color: var(--orrery-accent-hover);
+    color: var(--orrery-on-accent);
+  }
+
   .astryx-text[data-color="primary"] { color: var(--color-text-primary); }
 
   .astryx-heading[data-color="primary"] { color: var(--color-text-primary); }
