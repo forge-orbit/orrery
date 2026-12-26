@@ -52,13 +52,14 @@ feature-neutral composition in lib. Avoid duplicating an existing primitive for 
   Use the existing display, body and code type roles, panel radii and elevation.
 - Compare standalone buttons, action links, selectors, search and single-line inputs by
   their rendered height. Follow `--orrery-control-size` (2rem fine pointer, 2.25rem coarse).
-  Fine-pointer sidebar rows stay compact (1.75rem min height, 1px gaps, no inter-section dividers)
-  with a bordered footer and square `AppearancePicker` controls; coarse sidebar navigation matches
-  2.25rem (`36px`) while tabs keep a 2.75rem minimum. Keep icon-only buttons square. Treat embedded tools and badges
-  separately. Allow content to grow at high zoom.
+  Sidebar navigation rows keep a relaxed 2.25rem (`36px`) minimum height with natural section
+  gaps across both desktop and touch viewports, paired with a bordered footer and 2rem square
+  `AppearancePicker` controls; tabs keep a 2.75rem coarse minimum. Keep icon-only buttons square.
+  Treat embedded tools and badges separately. Allow content to grow at high zoom.
 - Account for the 16rem sidebar when choosing responsive breakpoints on page content (prefer
-  container queries like Inbox at 46rem and project rows at 42rem, or raise viewport queries
-  like IssueFilterBar at 60rem).
+  container queries like Inbox at 46rem, or raise viewport queries like IssueFilterBar at 60rem).
+  Keep project issue rows in the two-row layout across all widths so multi-label issues wrap
+  below the title instead of compressing it.
 - Mount dialogs triggered from the mobile sidebar drawer (like `SearchPalette`) in `RootLayout`
   and call `closeMobileNav()` before opening so they never render behind the drawer dialog.
   Opt any in-page `<aside>` inspector out of the `[data-app-layout] aside` sidebar width rule.

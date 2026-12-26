@@ -344,24 +344,9 @@ dialog[data-app-sidebar] nav > * {
   }
 }
 
-/* Keep fine-pointer sidebar rhythm tight to match the high-density reference. */
-@media (pointer: fine) {
-  [data-app-sidebar] [data-sidebar-scopes] ul,
-  [data-app-sidebar] [data-sidebar-scopes] nav > div,
-  [data-app-sidebar] [data-project-nav-children] {
-    gap: 1px;
-  }
-
-  [data-app-sidebar] [data-sidebar-scopes] nav a,
-  [data-app-sidebar] [data-sidebar-agent-row],
-  [data-app-sidebar] [data-project-nav] > div > button {
-    min-block-size: 1.75rem;
-    padding-block: 0.1875rem;
-  }
-
-  [data-app-sidebar] [data-sidebar-scopes] section {
-    padding-block: 0;
-  }
+/* Keep desktop sidebar rhythm aligned with tablet spacing (36px rows, relaxed gaps). */
+[data-app-sidebar] :is(a, button:not([role="radio"])) {
+  min-block-size: 2.25rem;
 }
 
 [data-sidebar-footer] {
@@ -370,8 +355,8 @@ dialog[data-app-sidebar] nav > * {
 }
 
 [data-sidebar-footer] [role="radio"] {
-  inline-size: 1.75rem;
-  block-size: 1.75rem;
+  inline-size: 2rem;
+  block-size: 2rem;
   padding: 0;
   justify-content: center;
 }
@@ -379,15 +364,6 @@ dialog[data-app-sidebar] nav > * {
 @media (pointer: coarse) {
   :root {
     --orrery-control-size: 2.25rem;
-  }
-
-  [data-sidebar-footer] [role="radio"] {
-    inline-size: 2rem;
-    block-size: 2rem;
-  }
-
-  [data-app-sidebar] :is(a, button:not([role="radio"])) {
-    min-block-size: var(--orrery-control-size);
   }
 
   [data-tab-bar-scroll] [role="tab"] {
@@ -1499,6 +1475,8 @@ tr[data-row-clickable]:hover > td {
   content-visibility: hidden;
 }
 
+/* Keep project issue rows in the two-row layout across all widths so many
+   labels wrap cleanly below the title instead of compressing it. */
 [data-project-rows] {
   container-type: inline-size;
 }
@@ -1514,62 +1492,11 @@ tr[data-row-clickable]:hover > td {
   grid-column: 1 / -1;
 }
 
-@container (width < 42rem) {
-  [data-project-title] > a {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow: hidden;
-  }
-}
-
-@container (min-width: 42rem) {
-  [data-project-rows] > [data-issue-id] {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    column-gap: var(--spacing-3);
-    padding-block: var(--spacing-1);
-    min-block-size: 2.25rem;
-  }
-
-  @media (pointer: coarse) {
-    [data-project-rows] > [data-issue-id] {
-      min-block-size: 2.75rem;
-    }
-  }
-
-  [data-project-rows] > [data-issue-id] > :first-child {
-    flex-wrap: nowrap;
-    white-space: nowrap;
-  }
-
-  [data-project-title] {
-    grid-column: 2;
-    grid-row: 1;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: nowrap;
-    column-gap: var(--spacing-3);
-    min-inline-size: 0;
-  }
-
-  [data-project-title] > a {
-    display: block;
-    flex: 1 1 auto;
-    min-inline-size: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  [data-project-title] > :not(a) {
-    flex-shrink: 0;
-  }
-
-  [data-project-rows] [data-row-actions] {
-    grid-column: 3;
-    grid-row: 1;
-  }
+[data-project-title] > a {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 
 [data-row-list] {
@@ -1610,10 +1537,8 @@ tr[data-row-clickable]:hover > td {
   flex-shrink: 0;
 }
 
-@container (width < 42rem) {
-  [data-working-agent-slot][data-empty] {
-    display: none;
-  }
+[data-working-agent-slot][data-empty] {
+  display: none;
 }
 
 [data-project-key-chip] {

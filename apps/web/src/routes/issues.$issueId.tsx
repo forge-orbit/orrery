@@ -1113,8 +1113,8 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         }
         content={
           <LayoutContent isScrollable>
-            <PageFrame width="wide">
-              {isNarrow && <Stack paddingBlockStart={5}>{pageHeader}</Stack>}
+            <PageFrame width="wide" paddingBlock={5}>
+              {isNarrow && pageHeader}
               {banners}
               {mainColumn}
               {isNarrow && (
