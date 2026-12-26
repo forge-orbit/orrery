@@ -71,12 +71,11 @@ import {
   TitleBodyForm,
   updateIssue,
 } from "../features/projects/index.ts";
-import { DelegateToRunner, LiveStudioLink } from "../features/runners/index.ts";
+import { DelegateToRunner } from "../features/runners/index.ts";
 import { workspaceRunsQuery } from "../features/runs/index.ts";
 import {
   activeSessionsQuery,
   SessionInspector,
-  sessionsQuery,
   SessionStatus,
 } from "../features/work-sessions/index.ts";
 import { workspaceMembersQuery, workspaceQuery } from "../features/workspaces/index.ts";
@@ -88,7 +87,6 @@ import { PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { quoteReply } from "../lib/markdown-toolbar.ts";
 import { PageHeader } from "../lib/PageHeader.tsx";
-import { PlanStepsList } from "../lib/PlanStepsList.tsx";
 import { PriorityBadge } from "../lib/PriorityBadge.tsx";
 import { StatusPill } from "../lib/StatusPill.tsx";
 import { clockTime, formatFullDateTime, relativeTime } from "../lib/time.ts";
@@ -422,7 +420,6 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const { data: projectIssues } = useSuspenseQuery(issuesQuery(issue.projectId));
   const { data: projectLabels } = useSuspenseQuery(projectLabelsQuery(issue.projectId));
   const { data: sessions } = useSuspenseQuery(activeSessionsQuery(project.workspaceId));
-  const { data: issueSessions = [] } = useQuery(sessionsQuery(issue.id));
   const { data: runs = [] } = useQuery(workspaceRunsQuery(project.workspaceId));
   const canContribute = project.accessLevel !== "read";
   const subtasks = subtasksOf(projectIssues, issue.id);
@@ -430,10 +427,6 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const activeSession = sessions.find(
     (session) => session.issueId === issue.id && session.status === "active",
   );
-  const latestSession =
-    activeSession ??
-    issueSessions.find((session) => session.status === "active") ??
-    issueSessions[0];
   const activeRun =
     activeSession === undefined
       ? undefined
@@ -1003,22 +996,6 @@ function IssuePageContent({ issueId }: { issueId: string }) {
 
           <AssigneeControl issue={issue} candidates={candidates} canContribute={canContribute} />
 
-          {activeSession !== undefined && activeRun !== undefined && (
-            <Stack gap={1} data-held-by-agent="">
-              <Text type="supporting" size="xsm" weight="semibold" color="secondary">
-                Held by
-              </Text>
-              <Stack direction="horizontal" gap={1.5} vAlign="center" justify="between" wrap="wrap">
-                <AgentBadge harness={activeRun.harness} name={activeRun.agentName} size="sm" />
-                <StatusPill
-                  status={activeSession.stopRequested ? "needs_input" : "active_agent"}
-                  label={activeSession.stopRequested ? "Stopping" : "Working"}
-                  size="sm"
-                />
-              </Stack>
-            </Stack>
-          )}
-
           <IssueLabels issue={issue} labels={projectLabels} canContribute={canContribute} />
 
           <Divider />
@@ -1040,23 +1017,42 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       <Card padding={4}>
         <Stack gap={3} aria-label="Session">
           <Heading level={2} color="inherit">
-            {activeSession !== undefined ? "Active session" : "Session"}
+            Session
           </Heading>
-
-          {latestSession !== undefined && (
-            <PlanStepsList steps={latestSession.planSteps} headingLevel={4} variant="plain" />
+          {activeSession && (
+            <SessionStatus
+              key={activeSession.id}
+              session={activeSession}
+              issueId={issue.id}
+              projectId={issue.projectId}
+              canContribute={canContribute}
+              issueView={{ effort: activeSession.effort }}
+              studioLink={
+                activeSession.runnerId && activeSession.dispatchId ? (
+                  <Link
+                    to="/live/$runnerId/$dispatchId"
+                    params={{
+                      runnerId: activeSession.runnerId,
+                      dispatchId: activeSession.dispatchId,
+                    }}
+                    search={{ issueId: issue.id, workspaceId: project.workspaceId }}
+                    data-open-live-studio={activeSession.dispatchId}
+                    color="accent"
+                    weight="semibold"
+                    hasUnderline
+                  >
+                    Open Live Studio
+                  </Link>
+                ) : null
+              }
+              renderAgentBadge={({ name, harness }) => (
+                <AgentBadge name={name} harness={harness} size="sm" maxLines={1} />
+              )}
+            />
           )}
 
-          <SessionStatus
-            issueId={issue.id}
-            projectId={issue.projectId}
-            canContribute={canContribute}
-            renderAgentBadge={({ name, harness }) => (
-              <AgentBadge name={name} harness={harness} size="sm" maxLines={1} />
-            )}
-          />
-
           <DelegateToRunner
+            activeSession={activeSession}
             issueId={issue.id}
             workspaceId={project.workspaceId}
             projectId={issue.projectId}
@@ -1078,11 +1074,6 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             renderAgentBadge={({ name, harness }) => (
               <AgentBadge name={name} harness={harness} size="sm" maxLines={1} />
             )}
-            liveStudioLink={
-              <Stack data-live-studio-cta="">
-                <LiveStudioLink issueId={issue.id} />
-              </Stack>
-            }
           />
         </Stack>
       </Card>

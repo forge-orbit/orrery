@@ -243,7 +243,12 @@ async function seedFixture(): Promise<Fixture> {
       summary: "pnpm build",
       data: { status: "running" },
     },
-    { seq: 5, kind: "raw_output", visibility: "owner_only", summary: "owner-only stdout line" },
+    {
+      seq: 5,
+      kind: "raw_output",
+      visibility: "owner_only",
+      data: { line: "owner-only stdout line" },
+    },
     {
       seq: 6,
       kind: "diagnostic",
@@ -397,10 +402,11 @@ test.describe("Live Session Studio", () => {
       await page.goto(`/issues/${fixture.issueId}?inspector=true`);
       const link = page.locator("[data-open-live-studio]").first();
       await expect(link).toBeVisible();
+      await expect(page.locator("[data-delegate-trigger]")).toHaveCount(0);
       await link.click();
       await expect(page).toHaveURL(/\/live\//);
       await expect(page.locator("[data-live-studio]")).toBeVisible();
-      await expect(page.locator("[data-stream-card]").first()).toBeVisible();
+      await expect(page.locator("[data-stream-row]").first()).toBeVisible();
       await expect(page.locator("[data-context-rail]")).toBeVisible();
 
       await page.goto(`/workspaces/${fixture.workspaceId}`);
@@ -426,27 +432,27 @@ test.describe("Live Session Studio", () => {
     }
   });
 
-  test("stream cards, filters and all eight diagnostic banners render", async ({ browser }) => {
+  test("stream rows, filters and all eight diagnostic banners render", async ({ browser }) => {
     const context = await browser.newContext({ baseURL: baseUrl });
     const page = await context.newPage();
     try {
       await signIn(page, ADMIN_EMAIL, ADMIN_PASSWORD);
       await page.goto(studioUrl());
-      await expect(page.locator("[data-stream-card]")).toHaveCount(12);
-      await expect(page.locator("[data-stream-card][data-stream-category='edit']")).toHaveCount(1);
+      await expect(page.locator("[data-stream-row]")).toHaveCount(12);
+      await expect(page.locator("[data-stream-row][data-stream-category='edit']")).toHaveCount(1);
 
       await page.getByText("Edits", { exact: true }).click();
-      await expect(page.locator("[data-stream-card]")).toHaveCount(1);
-      await expect(page.locator("[data-stream-card][data-stream-category='edit']")).toBeVisible();
+      await expect(page.locator("[data-stream-row]")).toHaveCount(1);
+      await expect(page.locator("[data-stream-row][data-stream-category='edit']")).toBeVisible();
 
       await page.getByText("Commands & Tests", { exact: true }).click();
-      await expect(page.locator("[data-stream-card][data-stream-category='command']")).toHaveCount(
+      await expect(page.locator("[data-stream-row][data-stream-category='command']")).toHaveCount(
         2,
       );
 
       await page.getByText("Diagnostics", { exact: true }).click();
       await expect(
-        page.locator("[data-stream-card][data-stream-category='diagnostic']"),
+        page.locator("[data-stream-row][data-stream-category='diagnostic']"),
       ).toHaveCount(8);
 
       await page.getByText("All", { exact: true }).click();
@@ -466,10 +472,8 @@ test.describe("Live Session Studio", () => {
       await expect(page.locator('[data-stream-seq="3"]')).toContainText("+new");
 
       await page.getByText("Thoughts", { exact: true }).click();
-      await expect(page.locator("[data-stream-card]")).toHaveCount(1);
-      await expect(
-        page.locator("[data-stream-card][data-stream-category='thought']"),
-      ).toBeVisible();
+      await expect(page.locator("[data-stream-row]")).toHaveCount(1);
+      await expect(page.locator("[data-stream-row][data-stream-category='thought']")).toBeVisible();
       await page.getByText("All", { exact: true }).click();
 
       for (const kind of [
@@ -488,7 +492,7 @@ test.describe("Live Session Studio", () => {
       await expect(page.locator("[data-plan-checklist]")).toBeVisible();
       await expect(page.locator("[data-changed-file]")).toHaveCount(1);
       await page.locator("[data-file-jump]").first().click();
-      await expect(page.locator("[data-stream-card]")).toHaveCount(1);
+      await expect(page.locator("[data-stream-row]")).toHaveCount(1);
     } finally {
       await context.close();
     }
@@ -505,8 +509,10 @@ test.describe("Live Session Studio", () => {
       await signIn(page, ADMIN_EMAIL, ADMIN_PASSWORD);
       await page.goto(`/live/${fixture.runnerId}/${fixture.dispatchId}`);
       await expect(page.locator("[data-live-studio]")).toBeVisible();
-      await expect(page.locator("[data-stream-card]").first()).toBeVisible();
-      await expect(page.getByRole("button", { name: "Back to workspaces" })).toBeVisible();
+      await expect(page.locator("[data-stream-row]").first()).toBeVisible();
+      await expect(
+        page.locator("[data-page-header]").getByRole("link", { name: "Workspaces" }),
+      ).toHaveAttribute("href", "/");
       expect(requested.some((url) => url.includes("/api/issues//"))).toBe(false);
       expect(requested.some((url) => url.includes("/api/workspaces//"))).toBe(false);
       expect(
@@ -528,7 +534,11 @@ test.describe("Live Session Studio", () => {
       await expect(owner.locator("[data-raw-toggle]")).toBeVisible();
       await expect(owner.getByText("owner-only stdout line")).toHaveCount(0);
       await owner.locator("[data-raw-toggle]").click();
-      await expect(owner.getByText("owner-only stdout line")).toBeVisible();
+      await expect(owner.locator("[data-raw-console]")).toContainText("owner-only stdout line");
+      await expect(owner.locator("[data-stream-row]")).toHaveCount(0);
+      await owner.locator("[data-raw-toggle]").click();
+      await expect(owner.locator("[data-raw-console]")).toHaveCount(0);
+      await expect(owner.locator("[data-stream-row]")).toHaveCount(12);
     } finally {
       await ownerContext.close();
     }
@@ -638,10 +648,14 @@ test.describe("Live Session Studio", () => {
     const page = await context.newPage();
     try {
       await signIn(page, ADMIN_EMAIL, ADMIN_PASSWORD);
-      await page.goto(studioUrl());
+      await page.goto(`/issues/${fixture.issueId}`);
+      const history = page.getByRole("button", { name: /History · 1/ });
+      await expect(history).toHaveAttribute("aria-expanded", "false");
+      await history.click();
+      await page.getByRole("link", { name: "Replay" }).click();
       await expect(page.locator("[data-studio-replay]")).toHaveText("Archived replay");
-      await expect(page.getByText("Replaying the archived session")).toBeVisible();
-      await expect(page.locator("[data-stream-card]")).toHaveCount(12);
+      await expect(page.getByRole("heading", { name: "Show me the live session" })).toBeVisible();
+      await expect(page.locator("[data-stream-row]")).toHaveCount(12);
     } finally {
       await context.close();
     }

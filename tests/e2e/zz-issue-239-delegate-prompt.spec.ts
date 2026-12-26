@@ -424,12 +424,18 @@ test("a cold open keeps the remembered Runner until the fleet resolves", async (
       },
       [fixture.projectId, fixture.runnerId, fixture.agentId],
     );
+    // The previous issue is held by the uncertain dispatch. Delegate on an idle issue.
+    const idle = await admin.post(`/api/projects/${fixture.projectId}/issues`, {
+      data: { title: "Cold open delegation" },
+    });
+    expect(idle.status()).toBe(201);
+    const idleIssueId = text(field(await idle.json(), "id"), "idle issue id");
     // Hold the owner-only fleet response so the dialog is clicked cold.
     await page.route("**/api/workspaces/*/runners", async (route) => {
       await new Promise((resolve) => setTimeout(resolve, 1200));
       await route.continue();
     });
-    await page.goto(`/issues/${fixture.secondIssueId}`, { waitUntil: "commit" });
+    await page.goto(`/issues/${idleIssueId}`, { waitUntil: "commit" });
     await page.locator("[data-delegate-trigger]").click();
     const dialog = page.getByRole("dialog", { name: "Delegate to Runner" });
     await expect(dialog).toBeVisible();

@@ -1,7 +1,8 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
-import { Heading } from "@astryxdesign/core/Heading";
+import { Collapsible } from "@astryxdesign/core/Collapsible";
+import { Divider } from "@astryxdesign/core/Divider";
 import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Layout, LayoutContent, LayoutFooter } from "@astryxdesign/core/Layout";
@@ -11,11 +12,11 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
-import { Tooltip } from "@astryxdesign/core/Tooltip";
 import {
   MAX_DISPATCH_PROMPT_LENGTH,
   type CatalogProbeRequest,
   type Dispatch,
+  type ActiveWorkSession,
   type HarnessCatalogEntry,
   type IssueAssignee,
 } from "@orrery/contract";
@@ -164,6 +165,7 @@ export function DelegateToRunner({
   projectId,
   agents,
   assignee,
+  activeSession,
   canDelegate = true,
   workspaceDefaultHarness = null,
   workspaceDefaultEffort = null,
@@ -175,6 +177,7 @@ export function DelegateToRunner({
   /** The issue's human assignee; only that human may delegate the issue. */
   assignee: IssueAssignee;
   /** Readers see Recent dispatches but never the owner-only delegation form. */
+  activeSession: ActiveWorkSession | undefined;
   canDelegate?: boolean;
   /** Optional workspace-level default harness (#313) used when no per-project choice is remembered. */
   workspaceDefaultHarness?: string | null;
@@ -195,7 +198,20 @@ export function DelegateToRunner({
     ...workspaceRunnersQuery(workspaceId, isOpen),
     enabled: canDelegate,
   });
-  const { data: dispatchList } = useQuery(issueDispatchesQuery(issueId));
+  const dispatches = useQuery({
+    ...issueDispatchesQuery(issueId),
+    refetchInterval: (query) =>
+      query.state.data?.dispatches.some((item) => item.state !== "ended") ? 4000 : false,
+  });
+  const list = (dispatches.data?.dispatches ?? []).toSorted((a, b) =>
+    b.createdAt.localeCompare(a.createdAt),
+  );
+  const current = list.filter(
+    (item) => item.state !== "ended" && item.id !== activeSession?.dispatchId,
+  );
+  const history = list.filter((item) => item.state === "ended");
+  const idle = !activeSession && current.length === 0;
+
   // Explicit user overrides. Undefined means "no choice yet", so a cold open
   // never clears a remembered choice while the fleet query is still loading.
   const [runnerOverride, setRunnerOverride] = useState<string | undefined>(undefined);
@@ -505,26 +521,34 @@ export function DelegateToRunner({
   // Code points, matching Postgres char_length and the contract refinement.
   const overLimit = Array.from(prompt.trim()).length > MAX_DISPATCH_PROMPT_LENGTH;
 
+  if (
+    activeSession &&
+    !isOpen &&
+    !dispatches.isError &&
+    history.length === 0 &&
+    current.length === 0
+  )
+    return null;
   return (
-    <Stack gap={2}>
-      {canDelegate && (
+    <Stack gap={3}>
+      {dispatches.isError && <Text type="supporting">Could not load runner history.</Text>}
+      {idle && dispatches.isSuccess && (!canDelegate || !assignedToAnotherHuman) && (
+        <Text type="supporting" color="secondary">
+          No active session
+        </Text>
+      )}
+      {!activeSession && canDelegate && (
         <>
-          <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
-            <Heading level={4} accessibilityLevel={3} weight="semibold" color="inherit">
-              Delegate to Runner
-            </Heading>
-            <IconButton
-              type="button"
-              size="sm"
-              variant="secondary"
-              label="Delegate to Runner"
-              tooltip="Delegate to Runner"
-              icon={<Icon icon={Send} />}
-              data-delegate-trigger=""
-              isDisabled={assignedToAnotherHuman}
-              onClick={openDialog}
-            />
-          </Stack>
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            label="Delegate to Runner"
+            icon={<Icon icon={Send} />}
+            data-delegate-trigger=""
+            isDisabled={assignedToAnotherHuman}
+            onClick={openDialog}
+          />
           {assignedToAnotherHuman && (
             <Text type="supporting">
               {`This issue is assigned to ${assignee?.displayName ?? "another human"}; that human can delegate it. Reassign the issue to delegate it yourself.`}
@@ -717,67 +741,73 @@ export function DelegateToRunner({
           />
         </Dialog>
       )}
-      {(dispatchList?.dispatches.length ?? 0) > 0 && (
-        <Stack gap={1.5}>
-          <Text type="supporting" weight="semibold">
-            Recent dispatches
-          </Text>
-          {dispatchList?.dispatches.map((dispatch) => (
-            <Stack key={dispatch.id} gap={1} data-dispatch-options="">
-              <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
-                <HarnessBadge
-                  harness={harnessDisplayName(
-                    allRunners.find((runner) => runner.id === dispatch.runnerId),
-                    dispatch.harness,
-                  )}
-                  empty="Runner default"
-                />
-                {dispatch.acceptedAt !== null ? (
-                  <Tooltip content={formatCompactDateTime(dispatch.acceptedAt)}>
-                    <Token
-                      label={stateLabels[dispatch.state]}
-                      size="sm"
-                      color={stateColors[dispatch.state]}
-                    />
-                  </Tooltip>
-                ) : (
-                  <Token
-                    label={stateLabels[dispatch.state]}
-                    size="sm"
-                    color={stateColors[dispatch.state]}
-                  />
-                )}
-              </Stack>
-              {dispatch.model !== null && (
-                <Text type="supporting" color="secondary">
-                  {dispatch.model}
-                </Text>
-              )}
-              <Stack
-                direction="horizontal"
-                gap={2}
-                vAlign="center"
-                justify={dispatch.effort !== null ? "between" : "end"}
-                wrap="wrap"
-              >
-                {dispatch.effort !== null && (
-                  <Token label={`${dispatch.effort} effort`} size="sm" color="gray" />
-                )}
-                <Link
-                  to="/live/$runnerId/$dispatchId"
-                  params={{ runnerId: dispatch.runnerId, dispatchId: dispatch.id }}
-                  search={{ issueId, workspaceId }}
-                  color="accent"
-                  weight="medium"
-                  hasUnderline
-                >
-                  {dispatch.state === "ended" ? "Replay" : "Open Live Studio"}
-                </Link>
-              </Stack>
+      {current.map(renderDispatch)}
+      {history.length > 0 && (
+        <>
+          <Divider />
+          <Collapsible
+            defaultIsOpen={false}
+            chevronPosition="end"
+            trigger={
+              <Text type="body" size="sm" weight="semibold">
+                History · {history.length}
+              </Text>
+            }
+          >
+            <Stack paddingBlockStart={2} gap={3}>
+              {history.map(renderDispatch)}
             </Stack>
-          ))}
-        </Stack>
+          </Collapsible>
+        </>
       )}
     </Stack>
   );
+
+  function renderDispatch(dispatch: Dispatch) {
+    const ended = dispatch.state === "ended";
+    const metadata = [dispatch.model, dispatch.effort && `${dispatch.effort} effort`]
+      .filter(Boolean)
+      .join(" · ");
+    return (
+      <Stack key={dispatch.id} gap={1} data-dispatch-options="">
+        <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
+          <HarnessBadge
+            harness={harnessDisplayName(
+              allRunners.find((runner) => runner.id === dispatch.runnerId),
+              dispatch.harness,
+            )}
+            empty="Runner default"
+          />
+          {!ended && (
+            <Token
+              label={stateLabels[dispatch.state]}
+              size="sm"
+              color={stateColors[dispatch.state]}
+            />
+          )}
+        </Stack>
+        {metadata && (
+          <Text type="supporting" color="secondary">
+            {metadata}
+          </Text>
+        )}
+        <Stack direction="horizontal" justify="between" gap={2} vAlign="center" wrap="wrap">
+          <Text type="supporting" size="xsm" color="secondary">
+            {formatCompactDateTime(dispatch.acceptedAt ?? dispatch.createdAt)}
+          </Text>
+          <Link
+            to="/live/$runnerId/$dispatchId"
+            params={{ runnerId: dispatch.runnerId, dispatchId: dispatch.id }}
+            search={{ issueId, workspaceId }}
+            color="accent"
+            weight="medium"
+            hasUnderline
+            data-open-live-studio={dispatch.id}
+          >
+            {ended ? "Replay" : "Open Live Studio"}
+          </Link>
+        </Stack>
+      </Stack>
+    );
+  }
 }

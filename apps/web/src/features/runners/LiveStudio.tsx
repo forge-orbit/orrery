@@ -1,6 +1,7 @@
 import { AlertDialog } from "@astryxdesign/core/AlertDialog";
 import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
+import { CodeBlock } from "@astryxdesign/core/CodeBlock";
+import { Heading } from "@astryxdesign/core/Heading";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Divider } from "@astryxdesign/core/Divider";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
@@ -11,21 +12,21 @@ import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
-import { ToggleButton } from "@astryxdesign/core/ToggleButton";
+
 import type { PlanStep, WorkSession } from "@orrery/contract";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { GitBranch, Square, Terminal } from "lucide-react";
+import { GitBranch, List, Square, Terminal } from "lucide-react";
 import { useState } from "react";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { TextField } from "../../lib/fields.tsx";
 import { Link } from "../../lib/Link.tsx";
 import { PageHeader } from "../../lib/PageHeader.tsx";
 import { PlanStepsList } from "../../lib/PlanStepsList.tsx";
-import { StatusPill, type StatusPillKind } from "../../lib/StatusPill.tsx";
+
 import { AgentBadge } from "../agents/index.ts";
 import { issueQuestionsQuery } from "../inbox/index.ts";
-import { projectQuery } from "../projects/index.ts";
+import { issueQuery, projectQuery } from "../projects/index.ts";
 import { workspaceRunsQuery } from "../runs/index.ts";
 import { requestStop, sessionsQuery } from "../work-sessions/index.ts";
 import { resolveUncertainDispatch } from "./commands.ts";
@@ -39,6 +40,7 @@ import {
   workspaceRunnersQuery,
 } from "./queries.ts";
 import {
+  categorizeChunk,
   chunkPath,
   coalesceAcpChunks,
   defaultOpenFor,
@@ -48,11 +50,12 @@ import {
   filterChunks,
   isOwnerOfRunner,
   mergeStreamChunks,
+  rawTranscript,
   studioConnectionBadge,
   type PlanItem,
   type StudioFilter,
 } from "./stream.ts";
-import { ContextRail, DiagnosticBanners, SessionMetadataCard, StreamCard } from "./StudioParts.tsx";
+import { ContextRail, DiagnosticBanners, SessionMetadataCard, StreamRow } from "./StudioParts.tsx";
 
 const FILTERS: ReadonlyArray<{ value: StudioFilter; label: string }> = [
   { value: "all", label: "All" },
@@ -70,12 +73,6 @@ function isFilter(value: string): value is StudioFilter {
 
 function asFilter(value: string | undefined): StudioFilter {
   return value !== undefined && isFilter(value) ? value : "all";
-}
-
-function connectionStatusPill(label: string): StatusPillKind {
-  if (label === "Live" || label === "Connected") return "active_agent";
-  if (label === "Reconnecting") return "needs_input";
-  return "backlog";
 }
 
 function planItemsToSteps(items: readonly PlanItem[]): PlanStep[] {
@@ -201,7 +198,7 @@ export function LiveStudio({
   const streamError = primaryStream.isError;
   const isStreamLoading = useLiveStream ? live.isPending : replay.isPending;
   const rawChunks = mergeStreamChunks(live.data?.chunks ?? [], replay.data?.chunks ?? []);
-  const chunks = coalesceAcpChunks(rawChunks);
+  const chunks = coalesceAcpChunks(rawChunks.filter((chunk) => categorizeChunk(chunk) !== "raw"));
   const rolledUp = live.data?.rolledUp === true || replay.data?.rolledUp === true;
 
   const filter = asFilter(searchFilter);
@@ -220,7 +217,9 @@ export function LiveStudio({
         ? planItemsToSteps(plan)
         : null;
   const files = extractChangedFiles(chunks);
-  const visible = filterChunks(chunks, filter, { showRaw, file: selectedFile });
+  const rawMode = isOwner && showRaw;
+  const output = rawMode ? rawTranscript(rawChunks) : "";
+  const visible = filterChunks(chunks, filter, selectedFile);
 
   const stop = useMutation({
     mutationFn: () => requestStop(issueId, reason),
@@ -276,7 +275,9 @@ export function LiveStudio({
   const rawHarness = dispatch?.harness ?? run?.harness;
   const harnessLabel = harnessDisplayName(runner, rawHarness);
   const agentName = run?.agentName ?? harnessLabel ?? "Agent";
-  const pageTitle = run?.agentName ? `Live session · ${run.agentName}` : "Live Session Studio";
+  const issue = useQuery({ ...issueQuery(issueId), enabled: hasIssue && dispatch !== undefined });
+  const boundIssue = dispatch ? issue.data : undefined;
+  const pageTitle = boundIssue?.title ?? (rolledUp ? "Session replay" : "Live Session Studio");
 
   const breadcrumbs = [
     <Link key="workspaces" to="/" color="secondary" weight="medium">
@@ -304,12 +305,12 @@ export function LiveStudio({
             color="secondary"
             weight="medium"
           >
-            Issue
+            {boundIssue?.identifier ?? "Issue"}
           </Link>,
         ]
       : []),
     <Text key="live" as="span" type="inherit" color="secondary">
-      Live Session
+      Studio
     </Text>,
   ];
 
@@ -351,6 +352,7 @@ export function LiveStudio({
   }
 
   function selectFile(path: string) {
+    setShowRaw(false);
     void navigate({
       search: (previous) => ({ ...previous, filter: "edits", file: path }),
     });
@@ -385,12 +387,14 @@ export function LiveStudio({
       {dispatch?.effort !== null && dispatch?.effort !== undefined && (
         <Token label={`${dispatch.effort} effort`} size="sm" color="gray" />
       )}
-      <Stack as="span" direction="horizontal" gap={1} vAlign="center">
-        <Icon icon={GitBranch} size="xsm" color="secondary" />
-        <Text as="span" type="code" size="xsm" color="secondary" data-studio-branch="">
-          {dispatch?.branchName ?? "branch unknown"}
-        </Text>
-      </Stack>
+      {dispatch?.branchName && (
+        <Stack as="span" direction="horizontal" gap={1} vAlign="center">
+          <Icon icon={GitBranch} size="xsm" color="secondary" />
+          <Text as="span" type="code" size="xsm" color="secondary">
+            {dispatch.branchName}
+          </Text>
+        </Stack>
+      )}
       {dispatch?.dirtyWorktree === true && (
         <Token label="dirty worktree" size="sm" color="orange" />
       )}
@@ -492,122 +496,125 @@ export function LiveStudio({
           )}
         </FeedbackBanner>
       )}
-      {rolledUp && (
-        <FeedbackBanner
-          status="info"
-          title="Replaying the archived session"
-          description="The Runner session has ended. All chunks are replayed from the server's ObjectStore rollup."
-        />
-      )}
-
       {structuredPlanSteps !== null && (
         <PlanStepsList steps={structuredPlanSteps} headingLevel={2} variant="card" />
       )}
 
-      <Card padding={4} data-studio-stream-panel="">
-        <Stack gap={3}>
-          <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
-            <Text type="body" size="sm" weight="semibold" color="primary">
-              Live Activity &amp; Stream
+      <Stack gap={3} data-studio-stream-panel="">
+        <Heading level={2}>Activity</Heading>
+        <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" vAlign="center">
+          {rawMode ? (
+            <Text type="supporting" size="xsm" color="secondary">
+              Owner only
             </Text>
-            <Stack as="span" data-studio-connection-pill="">
-              <StatusPill
-                status={connectionStatusPill(connection.label)}
-                label={connection.label}
-                size="sm"
-                hasIcon={false}
-              />
-            </Stack>
-          </Stack>
-
-          <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" vAlign="center">
-            {isNarrow ? (
-              <Selector
-                label="Stream filter"
-                isLabelHidden
-                id="studio-stream-filter"
-                variant="secondary"
-                size="sm"
-                value={filter}
-                onChange={setFilter}
-                options={FILTERS.map((entry) => ({
-                  value: entry.value,
-                  label: entry.value === "all" ? `Filter: ${entry.label}` : entry.label,
-                }))}
-                data-stream-filter=""
-              />
-            ) : (
-              <SegmentedControl
-                label="Stream filter"
-                value={filter}
-                onChange={setFilter}
-                size="sm"
-                data-stream-filter=""
-              >
-                {FILTERS.map((entry) => (
-                  <SegmentedControlItem key={entry.value} value={entry.value} label={entry.label} />
-                ))}
-              </SegmentedControl>
-            )}
-            {isOwner ? (
-              <ToggleButton
-                label="Raw output"
-                icon={<Icon icon={Terminal} />}
-                elevation="low"
-                isPressed={showRaw}
-                onPressedChange={setShowRaw}
-                size="sm"
-                data-raw-toggle=""
-              >
-                Raw output
-              </ToggleButton>
-            ) : fleet.isPending && workspaceId !== "" ? (
-              <Text type="supporting" size="xsm" color="secondary">
-                Checking Runner host access…
-              </Text>
-            ) : (
-              <Text type="supporting" size="xsm" color="secondary" data-raw-restricted="">
-                Raw output is restricted to the Runner host owner.
-              </Text>
-            )}
-          </Stack>
-
-          {filter === "edits" && selectedFile !== undefined && (
-            <FeedbackBanner
-              status="info"
-              title={`Showing diffs for ${selectedFile}`}
-              description="Only edits to this file are shown."
-              endContent={
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  label="Clear file filter"
-                  onClick={() =>
-                    void navigate({
-                      search: (previous) => ({ ...previous, file: undefined }),
-                    })
-                  }
-                />
-              }
+          ) : isNarrow ? (
+            <Selector
+              label="Stream filter"
+              isLabelHidden
+              id="studio-stream-filter"
+              variant="secondary"
+              size="sm"
+              value={filter}
+              onChange={setFilter}
+              options={FILTERS.map((entry) => ({
+                value: entry.value,
+                label: entry.value === "all" ? `Filter: ${entry.label}` : entry.label,
+              }))}
+              data-stream-filter=""
             />
+          ) : (
+            <SegmentedControl
+              label="Stream filter"
+              value={filter}
+              onChange={setFilter}
+              size="sm"
+              data-stream-filter=""
+            >
+              {FILTERS.map((entry) => (
+                <SegmentedControlItem key={entry.value} value={entry.value} label={entry.label} />
+              ))}
+            </SegmentedControl>
           )}
-
-          {chunks.length === 0 && isStreamLoading && !streamError && (
-            <Text as="p" display="block" type="supporting" role="status">
-              Connecting to the session stream…
+          {isOwner ? (
+            <Button
+              type="button"
+              variant="secondary"
+              label={rawMode ? "Show events" : "Raw output"}
+              icon={<Icon icon={rawMode ? List : Terminal} />}
+              onClick={() => setShowRaw(!rawMode)}
+              size="sm"
+              data-raw-toggle=""
+            />
+          ) : fleet.isPending && workspaceId !== "" ? (
+            <Text type="supporting" size="xsm" color="secondary">
+              Checking Runner host access…
+            </Text>
+          ) : (
+            <Text type="supporting" size="xsm" color="secondary" data-raw-restricted="">
+              Raw output is restricted to the Runner host owner.
             </Text>
           )}
-          {chunks.length === 0 && !isStreamLoading && !streamError && (
-            <Text as="p" display="block" type="supporting" color="secondary">
-              No stream chunks yet.
-            </Text>
-          )}
+        </Stack>
 
-          <Stack gap={2} data-stream-pane="">
-            {visible.map((chunk) => (
-              <Stack key={chunk.seq} id={`stream-seq-${chunk.seq}`}>
-                <StreamCard
+        {rawMode ? (
+          <Stack data-raw-console="">
+            {output ? (
+              <CodeBlock
+                code={output}
+                language="plaintext"
+                container="section"
+                size="sm"
+                maxHeight="60vh"
+              />
+            ) : (
+              <Text type="supporting" color="secondary">
+                No raw output yet.
+              </Text>
+            )}
+          </Stack>
+        ) : (
+          <>
+            {filter === "edits" && selectedFile !== undefined && (
+              <FeedbackBanner
+                status="info"
+                title={`Showing diffs for ${selectedFile}`}
+                description="Only edits to this file are shown."
+                endContent={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    label="Clear file filter"
+                    onClick={() =>
+                      void navigate({
+                        search: (previous) => ({ ...previous, file: undefined }),
+                      })
+                    }
+                  />
+                }
+              />
+            )}
+
+            {chunks.length === 0 && isStreamLoading && !streamError && (
+              <Text as="p" display="block" type="supporting" role="status">
+                Connecting to the session stream…
+              </Text>
+            )}
+            {chunks.length === 0 && !isStreamLoading && !streamError && (
+              <Text as="p" display="block" type="supporting" color="secondary">
+                No stream chunks yet.
+              </Text>
+            )}
+
+            {chunks.length > 0 && visible.length === 0 && (
+              <Text type="supporting" color="secondary">
+                No events match this filter.
+              </Text>
+            )}
+            <Stack data-stream-pane="">
+              {visible.map((chunk) => (
+                <StreamRow
+                  key={chunk.seq}
                   chunk={chunk}
                   isOpen={expanded[chunk.seq] ?? defaultOpenFor(chunk)}
                   highlighted={selectedFile !== undefined && chunkPath(chunk) === selectedFile}
@@ -615,11 +622,11 @@ export function LiveStudio({
                     setExpanded((current) => ({ ...current, [chunk.seq]: open }))
                   }
                 />
-              </Stack>
-            ))}
-          </Stack>
-        </Stack>
-      </Card>
+              ))}
+            </Stack>
+          </>
+        )}
+      </Stack>
     </Stack>
   );
 
@@ -630,14 +637,20 @@ export function LiveStudio({
         title={pageTitle}
         statusToken={
           <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-            <Token
-              label={connection.label}
-              size="sm"
-              color={connection.color}
-              data-studio-connection=""
-            />
+            {!rolledUp && (
+              <Token
+                label={connection.label}
+                size="sm"
+                color={connection.color}
+                data-studio-connection=""
+              />
+            )}
             {sessionStatus !== undefined && (
-              <Token label={sessionStatus} size="sm" color={active ? "orange" : "gray"} />
+              <Token
+                label={sessionStatus.charAt(0).toUpperCase() + sessionStatus.slice(1)}
+                size="sm"
+                color={active ? "orange" : "gray"}
+              />
             )}
             {openQuestion !== undefined && (
               <Token label="Needs input" size="sm" color="orange" data-studio-needs-input="" />
