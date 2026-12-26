@@ -10,7 +10,13 @@ import { type Issue, type IssueDetail, type ProjectLabel } from "@orrery/contrac
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { attachIssueLabel, detachIssueLabel } from "./commands.ts";
-import { issueActivityQuery, issueQuery, issuesQuery, projectActivityQuery } from "./queries.ts";
+import {
+  invalidateReviewQueueForProject,
+  issueActivityQuery,
+  issueQuery,
+  issuesQuery,
+  projectActivityQuery,
+} from "./queries.ts";
 import { LabelPill } from "./LabelPill.tsx";
 
 export function IssueLabels({
@@ -41,6 +47,7 @@ export function IssueLabels({
         queryKey: projectActivityQuery(issue.projectId).queryKey,
       }),
       queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
+      invalidateReviewQueueForProject(queryClient, issue.projectId),
     ]);
   }
 

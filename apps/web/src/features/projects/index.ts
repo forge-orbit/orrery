@@ -87,7 +87,11 @@ export {
   projectQuery,
   projectTrashQuery,
   workspaceTrashProjectsQuery,
+  invalidateProjectReadyWork,
+  invalidateReviewQueueForProject,
+  invalidateWorkspaceReviewQueue,
   readyWorkQuery,
+  readyWorkQueryKeyPrefix,
   projectsQuery,
 } from "./queries.ts";
 export { issueStatusLabels } from "./issue-status.ts";

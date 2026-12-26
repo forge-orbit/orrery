@@ -1420,7 +1420,7 @@ def extract_code_facts() -> dict[str, Any]:
     sess_deadline_fn = slice_between(sess_src, "const deadlineCommitted", "const expireCommittedForProject =")
     q_columns_fn = slice_between(q_src, "const questionColumns = {", "const iso")
     q_require_fn = slice_between(q_src, "async function requireAccess(", "function requireAgent")
-    q_list_fn = slice_between(q_src, "async list(actorArg)", "async issueHistory(actorArg")
+    q_list_fn = slice_between(q_src, "async list(actorArg, filter)", "async issueHistory(actorArg")
     q_history_fn = slice_between(q_src, "async issueHistory(actorArg", "    questionDeadline,")
     m20_lock_order = (
         has_lock(sess_deadline_fn, "issues", "update")
@@ -1431,8 +1431,15 @@ def extract_code_facts() -> dict[str, Any]:
     m20_scoped_list = (
         "workspaceMemberships" in q_list_fn
         and "await Promise.all(" not in q_list_fn
-        and "inArray(questions.projectId" in q_list_fn
-        and ".limit(200)" in q_list_fn
+        and "inArray(questions.workspaceId, workspaceIds)" in q_list_fn
+        and "eq(questions.workspaceId, projects.workspaceId)" in q_list_fn
+        and ".where(scope)" in q_list_fn
+        and "eq(questions.issueId, issueId)" in q_list_fn
+        and 'inArray(questionColumns.effectiveStatus, ["open", "paused"])' in q_list_fn
+        and ".where(and(scope, inArray(questions.projectId, readable), statusFilter))" in q_list_fn
+        and "Math.min(filter?.limit ?? 200, 200)" in q_list_fn
+        and ".limit(limit)" in q_list_fn
+        and ".offset(offset)" in q_list_fn
     )
     m20_db_time_reads = (
         "effectiveStatus:" in q_columns_fn
@@ -3983,7 +3990,7 @@ def extract_code_facts() -> dict[str, Any]:
     history_trash_src = read_text("apps/server/src/features/history/service.ts")
     sessions_trash_src = read_text("apps/server/src/features/work-sessions/service.ts")
     my_work_read_fn = slice_between(my_work_trash_src, "async get(actor)", "  };\n}")
-    inbox_list_fn = slice_between(inbox_trash_src, "async list(actorArg)", "async issueHistory(actorArg")
+    inbox_list_fn = slice_between(inbox_trash_src, "async list(actorArg, filter)", "async issueHistory(actorArg")
     inbox_access_fn = slice_between(inbox_trash_src, "async function requireAccess(", "export function createInboxService(")
     notification_access_fn = slice_between(
         notifications_trash_src,
@@ -4142,6 +4149,7 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m49_inbox_hides_trashed_projects = (
         "isNull(projects.deletedAt)" in inbox_list_fn
+        and ".where(and(scope," in inbox_list_fn
         and "isNull(projects.deletedAt)" in inbox_access_fn
     )
     m49_notifications_hides_trashed_projects = "${projects.deletedAt} is null" in notification_access_fn

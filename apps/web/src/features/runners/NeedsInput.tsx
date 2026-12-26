@@ -12,7 +12,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { TextAreaField } from "../../lib/fields.tsx";
-import { answerQuestion, inboxQuery, issueQuestionsQuery } from "../inbox/index.ts";
+import { answerQuestion, inboxQueryKey, issueQuestionsQuery } from "../inbox/index.ts";
 import { createDispatch } from "./commands.ts";
 import { issueDispatchesQueryKey, studioNowQuery } from "./queries.ts";
 import { formatCountdown } from "./stream.ts";
@@ -57,7 +57,7 @@ export function NeedsInputComposer({ question, issueId }: { question: Question; 
       toast({ body: "Answer sent to the agent." });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: issueQuestionsQuery(issueId).queryKey }),
-        queryClient.invalidateQueries({ queryKey: inboxQuery.queryKey }),
+        queryClient.invalidateQueries({ queryKey: inboxQueryKey }),
       ]);
     },
     onError: (cause: unknown) => {
@@ -207,7 +207,7 @@ export function PausedNeedsInput({
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: issueDispatchesQueryKey(issueId) }),
         queryClient.invalidateQueries({ queryKey: issueQuestionsQuery(issueId).queryKey }),
-        queryClient.invalidateQueries({ queryKey: inboxQuery.queryKey }),
+        queryClient.invalidateQueries({ queryKey: inboxQueryKey }),
       ]);
       void navigate({
         to: "/live/$runnerId/$dispatchId",
@@ -218,7 +218,7 @@ export function PausedNeedsInput({
     onError: async (cause: unknown) => {
       setConfirm(false);
       setError(cause instanceof Error ? cause.message : "Could not re-dispatch this issue.");
-      await queryClient.invalidateQueries({ queryKey: inboxQuery.queryKey });
+      await queryClient.invalidateQueries({ queryKey: inboxQueryKey });
     },
   });
 

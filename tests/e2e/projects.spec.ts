@@ -1,4 +1,4 @@
-import { expect, request, test, type APIRequestContext } from "@playwright/test";
+import { expect, request, test, type APIRequestContext, type Locator } from "@playwright/test";
 import { ADMIN_EMAIL, ADMIN_PASSWORD, recordSecret } from "./admin.ts";
 
 const baseUrl = process.env.ORRERY_URL;
@@ -215,6 +215,14 @@ test("runs the complete cycle in the browser", async ({ page }) => {
   await expect(page.locator("#edit-issue-body")).toHaveAttribute("rows", "15");
   await page.getByLabel("Title").fill("Browser issue edited");
   await page.getByLabel("Body").fill("Edited in the browser.");
+  await page.getByRole("button", { name: "Close issue" }).click();
+  await expect(page.locator("[data-issue-status]")).toHaveAttribute("data-issue-status", "done");
+  await expect(page.getByRole("button", { name: "Reopen issue" })).toBeVisible();
+  await expect(page.getByLabel("Title")).toHaveValue("Browser issue edited");
+  await expect(page.getByLabel("Body")).toHaveValue("Edited in the browser.");
+  await page.getByRole("button", { name: "Reopen issue" }).click();
+  await expect(page.locator("[data-issue-status]")).toHaveAttribute("data-issue-status", "todo");
+  await expect(page.getByRole("button", { name: "Close issue" })).toBeVisible();
   await page.getByRole("button", { name: "Save issue" }).click();
   await expect(page.locator("[data-issue-editor]")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Browser issue edited" })).toBeVisible();
@@ -226,13 +234,6 @@ test("runs the complete cycle in the browser", async ({ page }) => {
   // Scope to the comment list: right after submit the composer textarea can still hold the
   // draft text, which makes an unscoped getByText a strict-mode violation (flaky).
   await expect(page.getByRole("list").getByText("A browser comment.")).toBeVisible();
-
-  await page.getByRole("button", { name: "Close issue" }).click();
-  await expect(page.locator("[data-issue-status]")).toHaveAttribute("data-issue-status", "done");
-  await expect(page.getByRole("button", { name: "Reopen issue" })).toBeVisible();
-  await page.getByRole("button", { name: "Reopen issue" }).click();
-  await expect(page.locator("[data-issue-status]")).toHaveAttribute("data-issue-status", "todo");
-  await expect(page.getByRole("button", { name: "Close issue" })).toBeVisible();
 
   await page.locator("[data-page-header]").getByRole("link", { name: "Browser Project" }).click();
   await page.getByRole("tab", { name: /Knowledge/ }).click();
@@ -352,14 +353,54 @@ test("workspace and project controls fit the available width beside the sidebar"
   const members = page.getByRole("table", { name: "Workspace members" });
   await expect(members.getByRole("cell", { name: "Owner" })).toBeVisible();
   await expect(members.getByRole("columnheader", { name: "Role" })).toHaveCount(1);
-  await expect(members).toBeInViewport({ ratio: 1 });
+  await checkScrollableTable(members);
+
+  const email = "engineering.team.workspace.admin@example.org";
+  const now = new Date().toISOString();
+  await page.route(`**/api/projects/${projectId}/access`, (route) =>
+    route.fulfill({
+      json: [
+        {
+          humanId: "test-member",
+          email,
+          level: "manage",
+          grantedBy: { email: ADMIN_EMAIL, displayName: "Admin", avatarUrl: null },
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    }),
+  );
 
   await page.goto(`/projects/${projectId}?tab=settings`);
   const policy = page.locator("#project-fallback-policy");
   await expect(policy).toBeVisible();
   const bounds = await policy.boundingBox();
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(304);
+  const access = page.getByRole("table", { name: "Project access grants" });
+  await checkScrollableTable(access);
+  await expect(access.getByRole("button", { name: "Revoke access" })).toBeInViewport({ ratio: 1 });
 });
+
+async function checkScrollableTable(table: Locator) {
+  await expect(table).toBeVisible();
+  await expect(table.getByRole("columnheader").first()).toBeVisible();
+  const geometry = await table.evaluate((element) => {
+    const region = element.closest("[data-scroll-axis]");
+    if (!region) throw new Error("Table is missing its scroll region");
+    region.scrollIntoView({ block: "center" });
+    region.scrollLeft = region.scrollWidth;
+    return {
+      scrolled: region.scrollLeft,
+      pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      tableEnd: element.getBoundingClientRect().right,
+      regionEnd: region.getBoundingClientRect().right,
+    };
+  });
+  expect(geometry.scrolled).toBeGreaterThan(0);
+  expect(geometry.pageOverflow).toBe(0);
+  expect(geometry.tableEnd).toBeCloseTo(geometry.regionEnd, 0);
+}
 
 async function personalWorkspaceOf(client: APIRequestContext): Promise<string> {
   const res = await client.get("/api/workspaces");

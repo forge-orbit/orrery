@@ -27,10 +27,9 @@ setting and updates when it changes. The browser saves an explicit choice on tha
 
 ## Responsive tables and navigation
 
-Workspace and project tables marked `data-responsive-table` stack each record below 46rem
-of available panel width. Keep the table headers for assistive technology. Use `data-column`
-on cells that need a visible label in the stacked layout. Keep the record name first and
-actions at the end. Run metadata uses a two-column layout that wraps long identifiers.
+Keep data tables in rows and columns, with headers visible. Let the built-in Astryx
+scroll region handle horizontal overflow inside the panel. Avoid nested scroll wrappers.
+Run metadata uses a two-column layout that wraps long identifiers.
 
 The active project uses the orange mark accent when idle. Teal indicates live agent activity.
 Standalone buttons and single-line form controls share a 32px height on desktop and

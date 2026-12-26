@@ -1,39 +1,5 @@
-import type { ReviewQueueItem, ReviewQueueResponse, Workspace } from "@orrery/contract";
+import type { ReviewQueueItem, ReviewQueueResponse } from "@orrery/contract";
 import { ApiProblemError } from "../../lib/api.ts";
-
-export const ACTIVE_WORKSPACE_STORAGE_KEY = "orrery.activeWorkspace";
-
-export function readStoredWorkspaceId(): string | null {
-  try {
-    const value = window.localStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY)?.trim() ?? "";
-    return value === "" ? null : value;
-  } catch {
-    return null;
-  }
-}
-
-export function writeStoredWorkspaceId(workspaceId: string): void {
-  try {
-    window.localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, workspaceId);
-  } catch {
-    // Ignore storage quota or private-mode access errors.
-  }
-}
-
-/**
- * Resolves the workspace to open from `/review`: prefers the stored active
- * workspace when it is still accessible, otherwise falls back to the first
- * accessible workspace.
- */
-export function resolveActiveWorkspaceId(
-  workspaces: readonly Pick<Workspace, "id">[],
-  storedId: string | null,
-): string | null {
-  if (storedId !== null && workspaces.some((workspace) => workspace.id === storedId)) {
-    return storedId;
-  }
-  return workspaces[0]?.id ?? null;
-}
 
 export function formatReviewQueueSubtitle(
   queue: Pick<ReviewQueueResponse, "waitingOnYouCount" | "totalCount">,

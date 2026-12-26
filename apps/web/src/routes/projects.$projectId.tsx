@@ -1237,7 +1237,7 @@ function ProjectAccess({ projectId }: { projectId: string }) {
             headingLevel={3}
           />
         ) : (
-          <Table data-responsive-table="" aria-label="Project access grants">
+          <Table aria-label="Project access grants">
             <TableHeader>
               <TableRow>
                 <TableHeaderCell>Member</TableHeaderCell>
@@ -1254,7 +1254,7 @@ function ProjectAccess({ projectId }: { projectId: string }) {
                       {grant.email}
                     </Text>
                   </TableCell>
-                  <TableCell data-column="Access level" data-nowrap="">
+                  <TableCell data-nowrap="">
                     <Stack
                       direction="horizontal"
                       gap={1.5}
@@ -1284,7 +1284,7 @@ function ProjectAccess({ projectId }: { projectId: string }) {
                       />
                     </Stack>
                   </TableCell>
-                  <TableCell data-column="Granted by" data-nowrap="">
+                  <TableCell data-nowrap="">
                     <Text type="supporting" color="secondary" data-nowrap="">
                       {grant.grantedBy.email}
                     </Text>
@@ -1415,7 +1415,7 @@ function Activity({ projectId }: { projectId: string }) {
         <Heading level={2} color="inherit">
           Project activity
         </Heading>
-        <Table data-responsive-table="" aria-label="Project activity">
+        <Table aria-label="Project activity">
           <TableHeader>
             <TableRow>
               <TableHeaderCell>Activity</TableHeaderCell>
