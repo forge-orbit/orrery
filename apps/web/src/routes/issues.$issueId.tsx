@@ -40,6 +40,8 @@ import {
   createIssueComment,
   deleteIssue,
   groupLabelEvents,
+  invalidateProjectReadyWork,
+  invalidateWorkspaceReviewQueue,
   issueActivityQuery,
   issueBlockedByQuery,
   issueBlockingQuery,
@@ -59,7 +61,6 @@ import {
   projectLabelsQuery,
   projectQuery,
   projectTrashQuery,
-  readyWorkQuery,
   removeBlockedBy,
   removeIssueLink,
   ResourceLoadError,
@@ -382,7 +383,11 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       : missingProjectAccessHumanIds(membersQuery.data ?? [], accessIds.data);
   const { data: myAgents } = useSuspenseQuery(agentsQuery);
 
-  const [isEditing, setIsEditing] = useState(false);
+  const [editorBase, setEditorBase] = useState<{
+    title: string;
+    body: string;
+  } | null>(null);
+  const [editorRevision, setEditorRevision] = useState(0);
   const [sendBackOpen, setSendBackOpen] = useState(false);
   const [confirmTrashOpen, setConfirmTrashOpen] = useState(false);
   const [statusError, setStatusError] = useState<string>();
@@ -458,6 +463,19 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const isClosed = issue.status === "done" || issue.status === "cancelled";
   const toggleNextStatus: IssueStatus = isClosed ? "todo" : "done";
 
+  function openEditor() {
+    setEditorBase({ title: issue.title, body: issue.body });
+  }
+
+  function closeEditor() {
+    setEditorBase(null);
+  }
+
+  function reloadEditor() {
+    openEditor();
+    setEditorRevision((current) => current + 1);
+  }
+
   async function applyStatus(next: IssueStatus) {
     setStatusSubmitting(true);
     setStatusError(undefined);
@@ -471,7 +489,8 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         queryClient.invalidateQueries({ queryKey: issuesQuery(issue.projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(issue.projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
-        queryClient.invalidateQueries({ queryKey: readyWorkQuery(issue.projectId).queryKey }),
+        invalidateProjectReadyWork(queryClient, issue.projectId),
+        invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
       ]);
       toast({ body: `Moved ${issue.identifier} to ${issueStatusLabels[next]}.` });
     } catch (cause) {
@@ -510,7 +529,8 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: issuesQuery(issue.projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: projectTrashQuery(issue.projectId).queryKey }),
-        queryClient.invalidateQueries({ queryKey: readyWorkQuery(issue.projectId).queryKey }),
+        invalidateProjectReadyWork(queryClient, issue.projectId),
+        invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(issue.projectId).queryKey }),
       ]);
     } catch (cause) {
@@ -624,7 +644,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                   onClick={() => setSendBackOpen(true)}
                 />
               )}
-              {!isEditing && (
+              {editorBase === null && (
                 <Button
                   type="button"
                   size="sm"
@@ -632,7 +652,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                   label="Edit"
                   icon={<Icon icon={Pencil} />}
                   data-issue-edit=""
-                  onClick={() => setIsEditing(true)}
+                  onClick={openEditor}
                 />
               )}
               <Button
@@ -719,30 +739,29 @@ function IssuePageContent({ issueId }: { issueId: string }) {
     <Stack gap={4}>
       <Card padding={4}>
         <Stack gap={4}>
-          {isEditing ? (
+          {editorBase !== null ? (
             <Stack gap={2} data-issue-editor="">
               <Heading level={2} color="inherit">
                 Edit issue
               </Heading>
               <TitleBodyForm
-                key={issue.updatedAt}
+                key={`${issue.id}-${editorRevision}`}
                 idPrefix="edit-issue"
                 titleLabel="Title"
                 bodyLabel="Body"
                 bodyRows={15}
                 submitLabel="Save issue"
                 fallbackError="Could not save the issue."
-                initialTitle={issue.title}
-                initialBody={issue.body}
+                initialTitle={editorBase.title}
+                initialBody={editorBase.body}
+                latestTitle={issue.title}
+                latestBody={issue.body}
+                conflictTitle="This issue was updated while you were editing"
+                onReloadLatest={reloadEditor}
                 mentionIssues={projectIssues}
                 projectId={issue.projectId}
                 secondaryAction={
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    label="Cancel"
-                    onClick={() => setIsEditing(false)}
-                  />
+                  <Button type="button" variant="secondary" label="Cancel" onClick={closeEditor} />
                 }
                 onSubmit={async ({ title, body }) => {
                   const updated = await updateIssue(issue.id, { title, body });
@@ -759,8 +778,9 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                     queryClient.invalidateQueries({
                       queryKey: issueActivityQuery(issue.id).queryKey,
                     }),
+                    invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
                   ]);
-                  setIsEditing(false);
+                  closeEditor();
                   toast({ body: "Issue updated." });
                 }}
               />
@@ -777,7 +797,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                     size="sm"
                     variant="ghost"
                     label="Add description"
-                    onClick={() => setIsEditing(true)}
+                    onClick={openEditor}
                   />
                 )}
               </Stack>
@@ -1210,6 +1230,7 @@ function Blockers({
       queryClient.invalidateQueries({ queryKey: projectActivityQuery(projectId).queryKey }),
       queryClient.invalidateQueries({ queryKey: issueActivityQuery(issueId).queryKey }),
       queryClient.invalidateQueries({ queryKey: issuesQuery(projectId).queryKey }),
+      invalidateProjectReadyWork(queryClient, projectId),
     ]);
 
   async function onAdd(event: FormEvent<HTMLFormElement>) {

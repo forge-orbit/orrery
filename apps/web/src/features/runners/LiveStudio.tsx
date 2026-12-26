@@ -461,10 +461,11 @@ export function LiveStudio({
     <Stack gap={4} data-studio-main="">
       <DiagnosticBanners entries={activeDiagnostics} />
       {openQuestion !== undefined && (
-        <NeedsInputComposer question={openQuestion} issueId={issueId} />
+        <NeedsInputComposer key={openQuestion.id} question={openQuestion} issueId={issueId} />
       )}
       {pausedQuestion !== undefined && (
         <PausedNeedsInput
+          key={pausedQuestion.id}
           question={pausedQuestion}
           issueId={issueId}
           runnerId={runnerId}

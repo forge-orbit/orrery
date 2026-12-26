@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { MyWorkSections } from "./components.tsx";
+import { MyWorkSections, resolveNeedsInputFocusState } from "./components.tsx";
 
 const NOW = "2026-12-25T15:00:00.000Z";
 const SOON = "2026-12-25T15:45:00.000Z";
@@ -270,5 +270,53 @@ describe("MyWorkSections", () => {
     expect(html).toContain("No questions need your input");
     expect(html).toContain("Nothing assigned to you");
     expect(html).toContain("No active agent sessions");
+  });
+});
+
+describe("resolveNeedsInputFocusState", () => {
+  const questionA = {
+    ...baseWork.needsInputQuestions[0]!,
+    id: "q-a",
+    question: "Question A",
+    responseDeadlineAt: "2026-12-25T16:00:00.000Z",
+  };
+  const questionB = {
+    ...baseWork.needsInputQuestions[0]!,
+    id: "q-b",
+    question: "Question B",
+    responseDeadlineAt: "2026-12-25T15:30:00.000Z",
+  };
+
+  it("keeps the pinned question focused even when a question with an earlier deadline arrives", () => {
+    const state = resolveNeedsInputFocusState([questionA, questionB], questionA, {});
+
+    expect(state.focusQuestion?.id).toBe("q-a");
+    expect(state.isFocusResolved).toBe(false);
+    expect(state.remainingQuestions.map((q) => q.id)).toEqual(["q-b"]);
+  });
+
+  it("uses live updates for a pinned question that is still open", () => {
+    const pausedA = { ...questionA, status: "paused" as const };
+    const state = resolveNeedsInputFocusState([pausedA, questionB], questionA, {});
+
+    expect(state.focusQuestion?.id).toBe("q-a");
+    expect(state.focusQuestion?.status).toBe("paused");
+    expect(state.isFocusResolved).toBe(false);
+  });
+
+  it("keeps a pinned question visible and marked resolved when it disappears on refresh", () => {
+    const state = resolveNeedsInputFocusState([questionB], questionA, {});
+
+    expect(state.focusQuestion?.id).toBe("q-a");
+    expect(state.isFocusResolved).toBe(true);
+    expect(state.remainingQuestions.map((q) => q.id)).toEqual(["q-b"]);
+  });
+
+  it("marks a question resolved immediately when the server reports question_resolved", () => {
+    const state = resolveNeedsInputFocusState([questionA, questionB], questionA, { "q-a": true });
+
+    expect(state.focusQuestion?.id).toBe("q-a");
+    expect(state.isFocusResolved).toBe(true);
+    expect(state.remainingQuestions.map((q) => q.id)).toEqual(["q-b"]);
   });
 });

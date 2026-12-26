@@ -13,6 +13,8 @@ Exhaustive finite-state model checking for Orrery's highest-stakes concurrency, 
 
 ## Sync Commit & Coverage Record
 
+- Inbox review against `2d00fe9` plus the pagination change covers M20 and M49. Both queries share workspace, issue and trash predicates. M20 also checks the readable-project filter, effective pending statuses and the 200-row ceiling. The Postgres inbox test exercises deadline ordering and page boundaries. The model does not simulate rows moving between separate HTTP requests.
+
 - **Last verified commit:** `74e91ec` (all M1–M50 checks verified in sync across `6285539..74e91ec`: `c8d210e` deduplicated `runners/rest.ts` problem responses while keeping `Cache-Control: no-store` at the top of `listTargets`, and replaced literal cap bounds in `packages/contract/src/runners.ts` with `RUNNER_TARGETS_MAX_*` plus `MAX_RUNNER_HOST_DISPLAY_NAME_LENGTH`; `83a1241`, `0f6212c`, `beeef05`, and `74e91ec` touched only web/runner client code outside covered server invariants. Earlier markers: `6285539`, `74f4117`, `8eb86ce`, `434ce5a`, `e8b80e8`, `3c0a76c`, `06dc7e7`, `4ad6ac6`, `ff4ebf3`)
 - **M36 coverage (committed):** M36 models the avatar upload / shared platform orphan-sweep claim-first lifecycle (38 models M1–M38). All 5 extracted M36 guards are proven sensitive by single-guard mutation in `verify.py`, which passes at the baseline above.
 - **M37 coverage (committed):** M37 models #175 atomic issue creation with optional assignee and labels validated inside one transaction, with REST/MCP RFC 9457 denials. All 6 extracted M37 guards are proven sensitive by single-guard mutation in `verify.py`.

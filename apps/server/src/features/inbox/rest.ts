@@ -3,6 +3,7 @@ import type { Context } from "hono";
 import {
   AnswerQuestionInput,
   AskForInputInput,
+  InboxQuery,
   InboxResponse,
   IssueQuestionParams,
   Question,
@@ -51,7 +52,10 @@ const inbox = createRoute({
   path: "/api/inbox",
   summary: "The human input inbox",
   description:
-    "Open, paused and resolved questions for projects the signed-in human can read, newest first. Agent keys are refused: only humans use the inbox, and only Contribute or Manage may answer.",
+    "Lists questions in readable projects for signed-in humans. Filters by issueId and status before pagination. Pending questions (open or paused) are ordered by earliest deadline. Resolved and unfiltered questions are newest first. Pages default to 200 rows. Only Contribute or Manage may answer.",
+  request: {
+    query: InboxQuery,
+  },
   responses: {
     200: {
       description: "The questions",
@@ -211,7 +215,7 @@ export function createInboxRest(
 
   app.openapi(inbox, async (c) => {
     try {
-      return c.json(await service.list(await workActor(c)), 200);
+      return c.json(await service.list(await workActor(c), c.req.valid("query")), 200);
     } catch (error) {
       return failure(c, error, inboxKinds);
     }

@@ -21,6 +21,8 @@ import { useState } from "react";
 import {
   type AssigneeCandidate,
   createIssue,
+  invalidateProjectReadyWork,
+  invalidateWorkspaceReviewQueue,
   IssueMentionTextArea,
   issueQuery,
   issuesQuery,
@@ -31,7 +33,6 @@ import {
   projectActivityQuery,
   projectLabelsQuery,
   projectQuery,
-  readyWorkQuery,
   ResourceLoadError,
 } from "../features/projects/index.ts";
 import { workspaceMembersQuery, workspaceQuery } from "../features/workspaces/index.ts";
@@ -157,7 +158,8 @@ function NewIssuePage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: issuesQuery(projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(projectId).queryKey }),
-        queryClient.invalidateQueries({ queryKey: readyWorkQuery(projectId).queryKey }),
+        invalidateProjectReadyWork(queryClient, projectId),
+        invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
       ]);
       queryClient.setQueryData<IssueDetail>(issueQuery(created.id).queryKey, {
         ...created,

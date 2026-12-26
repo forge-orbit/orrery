@@ -59,7 +59,7 @@ import {
   workspaceTrashProjectsQuery,
 } from "../features/projects/index.ts";
 import { workspaceHistoryQuery } from "../features/history/index.ts";
-import { inboxQuery } from "../features/inbox/index.ts";
+import { inboxQueryKey } from "../features/inbox/index.ts";
 import { myWorkQuery } from "../features/my-work/index.ts";
 import { notificationsQueryKey } from "../features/notifications/index.ts";
 import { RunnersSection } from "../features/runners/index.ts";
@@ -1072,118 +1072,114 @@ function WorkspaceMembers({
         {error !== undefined && (
           <FeedbackBanner status="error" title="Could not update member" description={error} />
         )}
-        <Stack data-table-scroll="">
-          <Table data-responsive-table="" aria-label="Workspace members">
-            <TableHeader>
-              <TableRow>
-                <TableHeaderCell>Member</TableHeaderCell>
-                <TableHeaderCell>Role</TableHeaderCell>
-                <TableHeaderCell>Permissions</TableHeaderCell>
-                <TableHeaderCell>Actions</TableHeaderCell>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {members.map((member) => {
-                const isSelf = member.email === ownEmail;
-                const editableCaps = changeableCapabilities(workspace, member, ownEmail);
-                const grantedCaps = workspaceCapabilities.filter(
-                  (capability) => member[capability],
-                );
-                const canAppoint = !member.isOwner && workspace.isOwner;
-                const canRemove = mayRemove(workspace, member, ownEmail);
-                const hasActions = editableCaps.length > 0 || canAppoint || canRemove;
+        <Table aria-label="Workspace members">
+          <TableHeader>
+            <TableRow>
+              <TableHeaderCell>Member</TableHeaderCell>
+              <TableHeaderCell>Role</TableHeaderCell>
+              <TableHeaderCell>Permissions</TableHeaderCell>
+              <TableHeaderCell>Actions</TableHeaderCell>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {members.map((member) => {
+              const isSelf = member.email === ownEmail;
+              const editableCaps = changeableCapabilities(workspace, member, ownEmail);
+              const grantedCaps = workspaceCapabilities.filter((capability) => member[capability]);
+              const canAppoint = !member.isOwner && workspace.isOwner;
+              const canRemove = mayRemove(workspace, member, ownEmail);
+              const hasActions = editableCaps.length > 0 || canAppoint || canRemove;
 
-                return (
-                  <TableRow key={member.humanId} data-member-id={member.humanId}>
-                    <TableCell data-nowrap="">
-                      <Stack direction="horizontal" gap={2} vAlign="center" wrap="nowrap">
-                        <HumanAvatar name={member.email} avatarUrl={member.avatarUrl} size="sm" />
-                        <Text type="body" weight="semibold" color="primary" data-nowrap="">
-                          {member.email}
-                        </Text>
-                        {isSelf && <Token label="You" color="gray" size="sm" />}
+              return (
+                <TableRow key={member.humanId} data-member-id={member.humanId}>
+                  <TableCell data-nowrap="">
+                    <Stack direction="horizontal" gap={2} vAlign="center" wrap="nowrap">
+                      <HumanAvatar name={member.email} avatarUrl={member.avatarUrl} size="sm" />
+                      <Text type="body" weight="semibold" color="primary" data-nowrap="">
+                        {member.email}
+                      </Text>
+                      {isSelf && <Token label="You" color="gray" size="sm" />}
+                    </Stack>
+                  </TableCell>
+                  <TableCell>
+                    {member.isOwner ? (
+                      <Token label="Owner" color="orange" size="sm" />
+                    ) : (
+                      <Text type="supporting" color="secondary">
+                        Member
+                      </Text>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    {member.isOwner ? (
+                      <Text type="supporting" color="secondary">
+                        All workspace permissions
+                      </Text>
+                    ) : grantedCaps.length === 0 ? (
+                      <Text type="supporting" color="secondary">
+                        Standard member
+                      </Text>
+                    ) : (
+                      <Stack direction="horizontal" gap={1} wrap="wrap">
+                        {grantedCaps.map((capability) => (
+                          <Token
+                            key={capability}
+                            label={capabilityLabels[capability]}
+                            color="gray"
+                            size="sm"
+                            data-capability={capability}
+                            data-enabled="true"
+                          />
+                        ))}
                       </Stack>
-                    </TableCell>
-                    <TableCell data-column="Role">
-                      {member.isOwner ? (
-                        <Token label="Owner" color="orange" size="sm" />
-                      ) : (
-                        <Text type="supporting" color="secondary">
-                          Member
-                        </Text>
-                      )}
-                    </TableCell>
-                    <TableCell data-column="Permissions">
-                      {member.isOwner ? (
-                        <Text type="supporting" color="secondary">
-                          All workspace permissions
-                        </Text>
-                      ) : grantedCaps.length === 0 ? (
-                        <Text type="supporting" color="secondary">
-                          Standard member
-                        </Text>
-                      ) : (
-                        <Stack direction="horizontal" gap={1} wrap="wrap">
-                          {grantedCaps.map((capability) => (
-                            <Token
-                              key={capability}
-                              label={capabilityLabels[capability]}
-                              color="gray"
-                              size="sm"
-                              data-capability={capability}
-                              data-enabled="true"
-                            />
-                          ))}
-                        </Stack>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {hasActions ? (
-                        <Stack direction="horizontal" gap={1} wrap="wrap">
-                          {editableCaps.length > 0 && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="secondary"
-                              label="Permissions"
-                              isDisabled={updating !== undefined}
-                              onClick={() => openPermissions(member)}
-                            />
-                          )}
-                          {canAppoint && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="secondary"
-                              label="Make owner"
-                              isDisabled={updating !== undefined}
-                              onClick={() => setConfirmAppoint(member)}
-                            />
-                          )}
-                          {canRemove && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="destructive"
-                              data-action="remove-member"
-                              label="Remove"
-                              isDisabled={updating !== undefined}
-                              onClick={() => setConfirmRemove(member)}
-                            />
-                          )}
-                        </Stack>
-                      ) : (
-                        <Text type="supporting" color="secondary">
-                          —
-                        </Text>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        </Stack>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    {hasActions ? (
+                      <Stack direction="horizontal" gap={1} wrap="wrap">
+                        {editableCaps.length > 0 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            label="Permissions"
+                            isDisabled={updating !== undefined}
+                            onClick={() => openPermissions(member)}
+                          />
+                        )}
+                        {canAppoint && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            label="Make owner"
+                            isDisabled={updating !== undefined}
+                            onClick={() => setConfirmAppoint(member)}
+                          />
+                        )}
+                        {canRemove && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            data-action="remove-member"
+                            label="Remove"
+                            isDisabled={updating !== undefined}
+                            onClick={() => setConfirmRemove(member)}
+                          />
+                        )}
+                      </Stack>
+                    ) : (
+                      <Text type="supporting" color="secondary">
+                        —
+                      </Text>
+                    )}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
       </Stack>
 
       <Drawer
@@ -1824,7 +1820,7 @@ function WorkspaceDangerZone({ workspace }: { workspace: Workspace }) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: myWorkQuery.queryKey }),
         queryClient.invalidateQueries({ queryKey: notificationsQueryKey }),
-        queryClient.invalidateQueries({ queryKey: inboxQuery.queryKey }),
+        queryClient.invalidateQueries({ queryKey: inboxQueryKey }),
       ]);
       toast({ body: `Deleted workspace "${workspace.name}".` });
     } catch (cause) {

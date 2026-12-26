@@ -4,12 +4,8 @@ import { Stack } from "@astryxdesign/core/Stack";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { FolderKanban } from "lucide-react";
 import { sessionQuery } from "../features/accounts/index.ts";
-import {
-  readStoredWorkspaceId,
-  resolveActiveWorkspaceId,
-  ReviewQueueErrorState,
-  ReviewQueueLoadingState,
-} from "../features/review-queue/index.ts";
+import { ReviewQueueErrorState, ReviewQueueLoadingState } from "../features/review-queue/index.ts";
+import { readLastWorkspaceId, resolveActiveWorkspace } from "../features/shell/index.ts";
 import { workspacesQuery } from "../features/workspaces/index.ts";
 import { EmptyState } from "../lib/EmptyState.tsx";
 import { Link } from "../lib/Link.tsx";
@@ -22,11 +18,15 @@ export const Route = createFileRoute("/review")({
     if (!session.signedIn) throw redirect({ to: "/signin" });
 
     const workspaces = await context.queryClient.fetchQuery(workspacesQuery);
-    const activeWorkspaceId = resolveActiveWorkspaceId(workspaces, readStoredWorkspaceId());
-    if (activeWorkspaceId !== null) {
+    const activeWorkspace = resolveActiveWorkspace({
+      workspaces,
+      routeWorkspaceId: undefined,
+      lastWorkspaceId: readLastWorkspaceId(),
+    });
+    if (activeWorkspace !== null) {
       throw redirect({
         to: "/workspaces/$workspaceId/review",
-        params: { workspaceId: activeWorkspaceId },
+        params: { workspaceId: activeWorkspace.id },
       });
     }
   },

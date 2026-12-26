@@ -16,7 +16,12 @@ import { TextField } from "../../lib/fields.tsx";
 import { Link } from "../../lib/Link.tsx";
 import { createIssue } from "./commands.ts";
 import { issueStatusLabels } from "./issue-status.ts";
-import { issueQuery, issuesQuery, projectActivityQuery, readyWorkQuery } from "./queries.ts";
+import {
+  invalidateProjectReadyWork,
+  issueQuery,
+  issuesQuery,
+  projectActivityQuery,
+} from "./queries.ts";
 
 export function subtasksOf(issues: Issue[], parentId: string): Issue[] {
   return issues.filter((issue) => issue.parentIssueId === parentId);
@@ -56,7 +61,7 @@ export function Subtasks({
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: issuesQuery(issue.projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
-        queryClient.invalidateQueries({ queryKey: readyWorkQuery(issue.projectId).queryKey }),
+        invalidateProjectReadyWork(queryClient, issue.projectId),
         queryClient.invalidateQueries({
           queryKey: projectActivityQuery(issue.projectId).queryKey,
         }),

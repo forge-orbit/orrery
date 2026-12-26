@@ -9,7 +9,6 @@ export {
   type SendBackDialogProps,
 } from "./components.tsx";
 export {
-  ACTIVE_WORKSPACE_STORAGE_KEY,
   formatBulkAcceptLabel,
   formatEveryoneElseHeading,
   formatReviewQueueProblem,
@@ -19,10 +18,7 @@ export {
   getGroupSelectionValue,
   getSelectableItemIds,
   pruneSelectedIds,
-  readStoredWorkspaceId,
-  resolveActiveWorkspaceId,
   toggleGroupSelectedIds,
   toggleSelectedId,
-  writeStoredWorkspaceId,
 } from "./model.ts";
 export { reviewQueueQuery } from "./queries.ts";

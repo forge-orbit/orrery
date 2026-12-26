@@ -29,6 +29,8 @@ import {
   compareBoardIssues,
   completedSubtaskCount,
   computeBoardDropPlacement,
+  invalidateProjectReadyWork,
+  invalidateWorkspaceReviewQueue,
   issueQuery,
   issuesQuery,
   issueStatusLabels,
@@ -243,7 +245,8 @@ function BoardPage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: issuesQuery(projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
-        queryClient.invalidateQueries({ queryKey: readyWorkQuery(projectId).queryKey }),
+        invalidateProjectReadyWork(queryClient, projectId),
+        invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(projectId).queryKey }),
       ]);
       toast({

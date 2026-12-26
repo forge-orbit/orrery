@@ -213,7 +213,7 @@ export function RunnersSection({ workspaceId }: { workspaceId: string }) {
             headingLevel={3}
           />
         ) : (
-          <Table data-responsive-table="" aria-label="Workspace Runners Fleet">
+          <Table aria-label="Workspace Runners Fleet">
             <TableHeader>
               <TableRow>
                 <TableHeaderCell>Runner host</TableHeaderCell>
@@ -233,10 +233,10 @@ export function RunnersSection({ workspaceId }: { workspaceId: string }) {
                         <Text type="supporting">Runner host</Text>
                       </Stack>
                     </TableCell>
-                    <TableCell data-column="Platform">
+                    <TableCell>
                       <Token label={host.host.platform} color="gray" size="sm" />
                     </TableCell>
-                    <TableCell data-column="Presence">
+                    <TableCell>
                       <Token
                         label={presenceLabels[host.presence]}
                         color={presenceColors[host.presence]}
@@ -244,7 +244,7 @@ export function RunnersSection({ workspaceId }: { workspaceId: string }) {
                         data-host-presence={host.presence}
                       />
                     </TableCell>
-                    <TableCell data-column="Project runners">
+                    <TableCell>
                       <Text type="supporting">
                         {host.runners.length} runner{host.runners.length === 1 ? "" : "s"}
                       </Text>
@@ -275,10 +275,10 @@ export function RunnersSection({ workspaceId }: { workspaceId: string }) {
                           <HarnessCatalogCell runner={runner} />
                         </Stack>
                       </TableCell>
-                      <TableCell data-column="Repository">
+                      <TableCell>
                         <Text type="supporting">{runner.repoFingerprint.slice(0, 12)}</Text>
                       </TableCell>
-                      <TableCell data-column="Presence">
+                      <TableCell>
                         <Token
                           label={presenceLabels[runner.presence]}
                           color={presenceColors[runner.presence]}
@@ -286,7 +286,7 @@ export function RunnersSection({ workspaceId }: { workspaceId: string }) {
                           data-runner-presence={runner.presence}
                         />
                       </TableCell>
-                      <TableCell data-column="Slots">
+                      <TableCell>
                         <Text type="supporting">
                           {runner.activeSlotCount} / {runner.maxConcurrency} slots
                         </Text>
