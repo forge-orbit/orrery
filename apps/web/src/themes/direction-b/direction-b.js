@@ -1410,7 +1410,12 @@ export const directionBTheme = {
       "isPressed:true": {
         "backgroundColor": "var(--orrery-accent)",
         "borderColor": "var(--orrery-accent)",
-        "color": "var(--orrery-on-accent)"
+        "color": "var(--orrery-on-accent)",
+        ":hover": {
+          "backgroundColor": "var(--orrery-accent-hover)",
+          "borderColor": "var(--orrery-accent-hover)",
+          "color": "var(--orrery-on-accent)"
+        }
       }
     }
   },
