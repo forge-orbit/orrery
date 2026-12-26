@@ -358,6 +358,10 @@ dialog[data-app-sidebar] nav > * {
     min-inline-size: 2.75rem;
   }
 
+  [data-app-sidebar] [data-align="center"] > a {
+    justify-content: center;
+  }
+
   [data-sidebar-projects-add] {
     min-inline-size: 2.75rem;
     margin-inline-end: calc(-1 * var(--spacing-3));

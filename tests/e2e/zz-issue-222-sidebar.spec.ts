@@ -105,5 +105,15 @@ test.describe("touch mobile drawer controls", () => {
     const signOutBox = await drawer.getByRole("button", { name: "Sign out" }).boundingBox();
     expect(signOutBox).not.toBeNull();
     expect(Math.abs(signOutBox!.width - signOutBox!.height)).toBeLessThanOrEqual(2);
+
+    const avatarBox = await drawer
+      .locator("[data-sidebar-account-link] [data-avatar-state]")
+      .boundingBox();
+    const accountNameBox = await drawer.locator("[data-sidebar-account-name]").boundingBox();
+    expect(avatarBox).not.toBeNull();
+    expect(accountNameBox).not.toBeNull();
+    const avatarCenterY = avatarBox!.y + avatarBox!.height / 2;
+    const accountNameCenterY = accountNameBox!.y + accountNameBox!.height / 2;
+    expect(Math.abs(avatarCenterY - accountNameCenterY)).toBeLessThanOrEqual(3);
   });
 });
