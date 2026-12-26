@@ -432,6 +432,9 @@ export const directionBTheme = {
         }
       },
       "base": {
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
         "borderRadius": "var(--orrery-radius)",
         "--button-focus-offset": "2px"
       },
@@ -880,8 +883,18 @@ export const directionBTheme = {
         "color": "var(--orrery-success)"
       }
     },
+    "power-search": {
+      "base": {
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)"
+      }
+    },
     "text-input": {
       "base": {
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
         "borderRadius": "var(--orrery-radius)",
         "backgroundColor": "var(--orrery-canvas)",
         "borderWidth": "1px",
@@ -944,6 +957,9 @@ export const directionBTheme = {
     },
     "text-area": {
       "base": {
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
         "borderRadius": "var(--orrery-radius)",
         "backgroundColor": "var(--orrery-canvas)",
         "borderWidth": "1px",
@@ -1016,6 +1032,9 @@ export const directionBTheme = {
     },
     "number-input": {
       "base": {
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
         "borderRadius": "var(--orrery-radius)",
         "backgroundColor": "var(--orrery-canvas)",
         "borderWidth": "1px",
@@ -1078,9 +1097,15 @@ export const directionBTheme = {
     },
     "selector": {
       "base": {
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
         "borderRadius": "var(--orrery-radius)"
       },
       "variant:input": {
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
         "borderRadius": "var(--orrery-radius)",
         "backgroundColor": "var(--orrery-canvas)",
         "borderWidth": "1px",
@@ -1200,9 +1225,15 @@ export const directionBTheme = {
     },
     "multi-selector": {
       "base": {
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
         "borderRadius": "var(--orrery-radius)"
       },
       "variant:input": {
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
         "borderRadius": "var(--orrery-radius)",
         "backgroundColor": "var(--orrery-canvas)",
         "borderWidth": "1px",

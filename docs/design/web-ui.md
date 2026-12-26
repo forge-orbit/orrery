@@ -33,7 +33,8 @@ on cells that need a visible label in the stacked layout. Keep the record name f
 actions at the end. Run metadata uses a two-column layout that wraps long identifiers.
 
 The active project uses the orange mark accent when idle. Teal indicates live agent activity.
-Touch navigation and dialog actions have a minimum height of 44px. Navigation transitions
+Standalone buttons and single-line form controls share a 32px height on desktop and
+44px on coarse pointers. Touch navigation also has a 44px minimum height. Navigation transitions
 respect the reduced motion preference.
 
 ## Page layouts
