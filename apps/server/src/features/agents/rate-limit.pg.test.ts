@@ -135,7 +135,8 @@ function makeApp(limits?: ApiKeyRateLimits, observe?: OutcomeObserver): Hono {
     const base = agentsFeature.apiKeyInterceptor;
     const interceptor: ApiKeyInterceptor = {
       resolve: (token) => base.resolve(token),
-      consume: (keyId, lane) => base.consume(keyId, lane),
+      classify: (request) => base.classify(request),
+      consume: (keyId, lane, cost) => base.consume(keyId, lane, cost),
       onRequestComplete: (context, outcome) => observe(context, outcome),
     };
     agentsForApp = { ...agentsFeature, apiKeyInterceptor: interceptor };
@@ -328,6 +329,40 @@ async function mcpTool(app: Hono, secret: string, name: string, args: Record<str
   return { response: responseCopy, text, payload };
 }
 
+async function mcpBatch(app: Hono, secret: string, messages: readonly unknown[]) {
+  const response = await app.request("/mcp", {
+    method: "POST",
+    headers: {
+      host: "localhost",
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${secret}`,
+    },
+    body: JSON.stringify(messages),
+  });
+  const responseCopy = response.clone();
+  const text = await response.text();
+  const payloads: unknown[] = [];
+  if (response.headers.get("content-type")?.startsWith("application/json")) {
+    if (text.trim() !== "") {
+      const parsed: unknown = JSON.parse(text);
+      if (Array.isArray(parsed)) payloads.push(...parsed);
+      else payloads.push(parsed);
+    }
+  } else {
+    for (const line of text.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("data: ")) {
+        const data = trimmed.slice(6).trim();
+        if (data !== "") payloads.push(JSON.parse(data));
+      } else if (trimmed.startsWith("{")) {
+        payloads.push(JSON.parse(trimmed));
+      }
+    }
+  }
+  return { response: responseCopy, text, payloads };
+}
+
 async function windowRow(keyId: string, lane: "general" | "session_safety") {
   const [row] = await database.db
     .select()
@@ -417,7 +452,8 @@ describe("per-API-key rate limits on Postgres", () => {
       await expectProblem(res, 429, "api_key_rate_limited");
     }
     const row = await windowRow(f.keyId, "general");
-    expect(row?.requestCount).toBe(20);
+    // Rejections clamp the window at limit + 1 instead of growing without bound.
+    expect(row?.requestCount).toBe(8);
     expect(row?.lastThrottledAt).not.toBeNull();
   });
 
@@ -549,6 +585,93 @@ describe("per-API-key rate limits on Postgres", () => {
 
     expect((await windowRow(f.keyId, "general"))?.requestCount).toBe(4);
     expect((await windowRow(f.keyId, "session_safety"))?.requestCount).toBe(3);
+  });
+
+  it("charges mixed MCP batch lanes independently and throttles only the exhausted lane's items", async () => {
+    const f = await fixture({ generalPerMinute: 3, safetyPerMinute: 5 });
+    const issue = await createIssue(f.app, "Mixed batch lanes");
+    const runId = await createRun(f.agentId);
+    const claimed = await postJson(
+      f.app,
+      `/api/issues/${issue.id}/work-sessions`,
+      { runId },
+      { bearer: f.secret },
+    );
+    expect(claimed.status).toBe(201);
+    // The claim consumed one general token; use two more to exhaust general.
+    expect((await getJson(f.app, "/api/agents/me", { bearer: f.secret })).status).toBe(200);
+    expect((await getJson(f.app, "/api/agents/me", { bearer: f.secret })).status).toBe(200);
+
+    const safetyId = "safety-renew";
+    const generalId = "general-list";
+    const batch = await mcpBatch(f.app, f.secret, [
+      {
+        jsonrpc: "2.0",
+        id: safetyId,
+        method: "tools/call",
+        params: { name: "renew_claim", arguments: { issueId: issue.id } },
+      },
+      {
+        jsonrpc: "2.0",
+        id: generalId,
+        method: "tools/call",
+        params: { name: "list_work_sessions", arguments: { issueId: issue.id } },
+      },
+    ]);
+    expect(batch.response.status).toBe(200);
+    expect(batch.response.headers.get("content-type")).toMatch(
+      /text\/event-stream|application\/json/,
+    );
+
+    const byId = new Map<string, unknown>();
+    for (const payload of batch.payloads) {
+      const id = field(payload, "id");
+      if (typeof id === "string") byId.set(id, payload);
+    }
+    const renewed = byId.get(safetyId);
+    expect(renewed).toBeDefined();
+    expect(field(field(renewed, "result"), "isError")).not.toBe(true);
+    expect(field(renewed, "error")).toBeUndefined();
+
+    const throttled = byId.get(generalId);
+    expect(throttled).toBeDefined();
+    const error = field(throttled, "error");
+    expect(field(error, "code")).toBe(-32029);
+    expect(field(error, "message")).toBe("Rate limit exceeded");
+    const data = field(error, "data");
+    expect(field(data, "code")).toBe("api_key_rate_limited");
+    expect(field(data, "lane")).toBe("general");
+    expect(Number(field(data, "retryAfter"))).toBeGreaterThanOrEqual(1);
+
+    expect((await windowRow(f.keyId, "general"))?.requestCount).toBe(4);
+    expect((await windowRow(f.keyId, "session_safety"))?.requestCount).toBe(1);
+  });
+
+  it("charges every message in a safety-only MCP batch against the safety lane", async () => {
+    const f = await fixture({ generalPerMinute: 10, safetyPerMinute: 5 });
+    const issue = await createIssue(f.app, "Safety batch accounting");
+    const ids = ["safety-1", "safety-2", "safety-3"];
+    const batch = await mcpBatch(
+      f.app,
+      f.secret,
+      ids.map((id) => ({
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: { name: "renew_claim", arguments: { issueId: issue.id } },
+      })),
+    );
+    expect(batch.response.status).toBe(200);
+    expect(batch.payloads).toHaveLength(3);
+    expect((await windowRow(f.keyId, "session_safety"))?.requestCount).toBe(3);
+    expect(await windowRow(f.keyId, "general")).toBeUndefined();
+  });
+
+  it("does not crash on an empty JSON-RPC batch", async () => {
+    const f = await fixture({ generalPerMinute: 2, safetyPerMinute: 2 });
+    const batch = await mcpBatch(f.app, f.secret, []);
+    expect(batch.response.status).toBe(202);
+    expect(batch.payloads).toEqual([]);
   });
 
   it("deletes rate windows with their API key via FK cascade", async () => {

@@ -49,11 +49,10 @@ export interface ApiKeyRequestLog {
 const Cursor = z.object({ createdAt: z.iso.datetime(), id: z.string().min(1) });
 type Cursor = z.infer<typeof Cursor>;
 
-function encodeCursor(row: { createdAt: Date; id: string }): string {
-  return Buffer.from(
-    JSON.stringify({ createdAt: row.createdAt.toISOString(), id: row.id }),
-    "utf8",
-  ).toString("base64url");
+function encodeCursor(row: { createdAt: string; id: string }): string {
+  return Buffer.from(JSON.stringify({ createdAt: row.createdAt, id: row.id }), "utf8").toString(
+    "base64url",
+  );
 }
 
 function decodeCursor(value: string): Cursor {
@@ -153,6 +152,10 @@ export function createApiKeyRequestLog({
           errorCode: agentApiKeyRequests.errorCode,
           durationMs: agentApiKeyRequests.durationMs,
           createdAt: agentApiKeyRequests.createdAt,
+          // Postgres timestamptz keeps microseconds, while JS Date only keeps
+          // milliseconds. Carry the exact microsecond value in the cursor so a
+          // page boundary inside one millisecond never skips rows.
+          createdAtCursor: sql<string>`to_char(${agentApiKeyRequests.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
         })
         .from(agentApiKeyRequests)
         .where(and(...conditions))
@@ -174,7 +177,10 @@ export function createApiKeyRequestLog({
           durationMs: row.durationMs,
           createdAt: row.createdAt.toISOString(),
         })),
-        nextCursor: rows.length > input.limit && last !== undefined ? encodeCursor(last) : null,
+        nextCursor:
+          rows.length > input.limit && last !== undefined
+            ? encodeCursor({ createdAt: last.createdAtCursor, id: last.id })
+            : null,
       };
     },
 

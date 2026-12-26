@@ -2,11 +2,13 @@ import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agentApiKeyRateWindows } from "../../db/schema.ts";
 import type {
+  ApiKeyClassification,
   ApiKeyInterceptor,
   ApiKeyLane,
   ApiKeyPrincipal,
   ApiKeyRateDecision,
   ApiKeyRateLimits,
+  ApiKeyRequestPayload,
 } from "../../platform/api-key.ts";
 import { AgentsError } from "./service.ts";
 
@@ -15,13 +17,15 @@ export { DEFAULT_API_KEY_RATE_LIMITS, type ApiKeyRateLimits } from "../../platfo
 const WINDOW_SECONDS = 60;
 
 export interface ApiKeyRateLimiter {
-  consume(keyId: string, lane: ApiKeyLane): Promise<ApiKeyRateDecision>;
+  consume(keyId: string, lane: ApiKeyLane, cost: number): Promise<ApiKeyRateDecision>;
 }
 
 /**
  * Postgres-only 60-second fixed window per `(key_id, lane)`. The single upsert
  * evaluates the window in database time with `statement_timestamp()`, so
- * concurrent replicas and restarts share one authoritative counter.
+ * concurrent replicas and restarts share one authoritative counter. A batch of
+ * `cost` requests moves the counter by that many and clamps at `limit + 1`
+ * once over the cap so rejected traffic cannot grow the counter unboundedly.
  */
 export function createApiKeyRateLimiter({
   db,
@@ -31,8 +35,9 @@ export function createApiKeyRateLimiter({
   limits: ApiKeyRateLimits;
 }): ApiKeyRateLimiter {
   return {
-    async consume(keyId, lane) {
+    async consume(keyId, lane, cost) {
       const limit = lane === "session_safety" ? limits.safetyPerMinute : limits.generalPerMinute;
+      const cap = limit + 1;
       const expired = sql`${agentApiKeyRateWindows.windowStartedAt} + interval '60 seconds' <= statement_timestamp()`;
       const [row] = await db
         .insert(agentApiKeyRateWindows)
@@ -40,16 +45,19 @@ export function createApiKeyRateLimiter({
           keyId,
           lane,
           windowStartedAt: sql`statement_timestamp()`,
-          requestCount: 1,
+          requestCount: sql`least(${cost}::integer, ${cap}::integer)`,
         })
         .onConflictDoUpdate({
           target: [agentApiKeyRateWindows.keyId, agentApiKeyRateWindows.lane],
           set: {
             windowStartedAt: sql`case when ${expired} then statement_timestamp() else ${agentApiKeyRateWindows.windowStartedAt} end`,
-            requestCount: sql`case when ${expired} then 1 else ${agentApiKeyRateWindows.requestCount} + 1 end`,
+            requestCount: sql`case
+              when ${expired} then least(${cost}::integer, ${cap}::integer)
+              else least(${agentApiKeyRateWindows.requestCount} + ${cost}::integer, ${cap}::integer)
+            end`,
             lastThrottledAt: sql`case
-              when ${expired} then ${agentApiKeyRateWindows.lastThrottledAt}
-              when ${agentApiKeyRateWindows.requestCount} + 1 > ${limit} then statement_timestamp()
+              when (case when ${expired} then ${cost}::integer else ${agentApiKeyRateWindows.requestCount} + ${cost}::integer end) > ${limit}::integer
+                then statement_timestamp()
               else ${agentApiKeyRateWindows.lastThrottledAt}
             end`,
           },
@@ -75,10 +83,12 @@ export function createApiKeyRateLimiter({
 
 export function createApiKeyInterceptor({
   authenticate,
+  classify,
   limiter,
   onRequestComplete,
 }: {
   authenticate: (token: string) => Promise<ApiKeyPrincipal>;
+  classify: (request: ApiKeyRequestPayload) => ApiKeyClassification;
   limiter: ApiKeyRateLimiter;
   onRequestComplete?: ApiKeyInterceptor["onRequestComplete"];
 }): ApiKeyInterceptor {
@@ -91,7 +101,8 @@ export function createApiKeyInterceptor({
         throw error;
       }
     },
-    consume: (keyId, lane) => limiter.consume(keyId, lane),
+    classify: (request) => classify(request),
+    consume: (keyId, lane, cost) => limiter.consume(keyId, lane, cost),
     ...(onRequestComplete === undefined ? {} : { onRequestComplete }),
   };
 }

@@ -1227,28 +1227,33 @@ export function createAgentsService({
 
     async keyRequests(account, keyId, query) {
       const actor = requireAccount(account);
-      const [owned] = await db
-        .select({ id: agentApiKeys.id })
-        .from(agentApiKeys)
-        .innerJoin(agents, eq(agents.id, agentApiKeys.agentId))
-        .where(and(eq(agentApiKeys.id, keyId), eq(agents.humanId, actor.humanId)))
-        .limit(1);
-      if (owned === undefined) throw new AgentsError("key_not_found");
+      const accessible = await db.transaction(async (tx) => {
+        const [owned] = await tx
+          .select({ id: agentApiKeys.id, workspaceId: agentApiKeys.workspaceId })
+          .from(agentApiKeys)
+          .innerJoin(agents, eq(agents.id, agentApiKeys.agentId))
+          .where(and(eq(agentApiKeys.id, keyId), eq(agents.humanId, actor.humanId)))
+          .limit(1);
+        if (owned === undefined) return false;
+        return humanCanUseWorkspace(tx, owned.workspaceId, actor.humanId);
+      });
+      if (!accessible) throw new AgentsError("key_not_found");
       return requestLogResponse(requestLog, keyId, query);
     },
 
     async workspaceKeyRequests(account, workspaceId, keyId, query) {
       const actor = requireAccount(account);
-      return db.transaction(async (tx) => {
+      const accessible = await db.transaction(async (tx) => {
         await requireWorkspaceOwner(tx, workspaceId, actor.humanId);
         const [found] = await tx
           .select({ id: agentApiKeys.id })
           .from(agentApiKeys)
           .where(and(eq(agentApiKeys.id, keyId), eq(agentApiKeys.workspaceId, workspaceId)))
           .limit(1);
-        if (found === undefined) throw new AgentsError("key_not_found");
-        return requestLogResponse(requestLog, keyId, query);
+        return found !== undefined;
       });
+      if (!accessible) throw new AgentsError("key_not_found");
+      return requestLogResponse(requestLog, keyId, query);
     },
 
     async sweepApiKeyRequests() {

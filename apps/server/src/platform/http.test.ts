@@ -2,6 +2,7 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { HTTPException } from "hono/http-exception";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createDb } from "./db.ts";
+import type { ApiKeyInterceptor } from "./api-key.ts";
 import type { Feature } from "./feature.ts";
 import { createApp } from "./http.ts";
 import { createLogger, type Logger } from "./log.ts";
@@ -266,5 +267,113 @@ describe("a request body that is not JSON", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+const failingHook = async () => {
+  throw new Error("observer failed");
+};
+
+describe("API key request hook isolation", () => {
+  const hookOk = createRoute({
+    method: "get",
+    path: "/hook-ok",
+    responses: { 200: { description: "OK" } },
+  });
+  const hookSse = createRoute({
+    method: "get",
+    path: "/hook-sse",
+    responses: { 200: { description: "Stream" } },
+  });
+
+  const feature = (
+    onRequestComplete: NonNullable<ApiKeyInterceptor["onRequestComplete"]>,
+    allowed = true,
+  ): Feature => ({
+    name: "apiKeyHook",
+    rest: new OpenAPIHono()
+      .openapi(hookOk, (c) => c.json({ ok: true }, 200))
+      .openapi(hookSse, (c) =>
+        c.body(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("data: one\n\n"));
+              controller.close();
+            },
+          }),
+          200,
+          { "content-type": "text/event-stream" },
+        ),
+      ),
+    apiKeyInterceptor: {
+      resolve: async () => ({ keyId: "key-1", agentId: "agent-1", workspaceId: "ws-1" }),
+      classify: () => ({
+        descriptor: {
+          transport: "rest",
+          operation: "GET /hook-ok",
+          kind: "read",
+          lane: "general",
+        },
+      }),
+      consume: async (_keyId, lane) => ({
+        lane,
+        limit: 10,
+        remaining: allowed ? 9 : 0,
+        resetAt: 1,
+        allowed,
+        retryAfterSeconds: allowed ? null : 30,
+      }),
+      onRequestComplete,
+    },
+  });
+
+  it("keeps a normal response when onRequestComplete throws and logs a warning", async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.join(" "));
+    });
+    try {
+      const app = createApp({
+        features: [feature(failingHook)],
+        publicUrl: "http://orrery.test",
+        log: createLogger("info"),
+      });
+      const res = await app.request("/hook-ok", {
+        headers: { authorization: "Bearer orr_ak_secret" },
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+      expect(lines.some((line) => line.includes("api key request completion hook failed"))).toBe(
+        true,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps a throttled 429 when onRequestComplete throws", async () => {
+    const app = createApp({
+      features: [feature(failingHook, false)],
+      publicUrl: "http://orrery.test",
+      log: createLogger("error"),
+    });
+    const res = await app.request("/hook-ok", {
+      headers: { authorization: "Bearer orr_ak_secret" },
+    });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ code: "api_key_rate_limited" });
+  });
+
+  it("does not error an SSE stream when onRequestComplete throws", async () => {
+    const app = createApp({
+      features: [feature(failingHook)],
+      publicUrl: "http://orrery.test",
+      log: createLogger("error"),
+    });
+    const res = await app.request("/hook-sse", {
+      headers: { authorization: "Bearer orr_ak_secret" },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("data: one\n\n");
   });
 });
