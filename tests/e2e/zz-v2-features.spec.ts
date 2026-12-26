@@ -72,6 +72,11 @@ test("V2 flows: Review queue accept/send-back, Cmd+K search, Knowledge FTS/tags,
   await expect(rowA).toBeVisible();
   await expect(rowB).toBeVisible();
 
+  await expect(page.locator(`[data-review-inspector-content="${issueAId}"]`)).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(page.locator(`[data-review-inspector-content="${issueBId}"]`)).toBeVisible();
+  await page.keyboard.press("k");
+  await expect(rowA).toHaveAttribute("data-active", "true");
   await rowA.getByRole("checkbox", { name: `Select ${issueAIdent}` }).click();
   await page.getByRole("button", { name: "Accept selected (1)" }).click();
   await expect(rowA).toHaveCount(0);
@@ -96,6 +101,18 @@ test("V2 flows: Review queue accept/send-back, Cmd+K search, Knowledge FTS/tags,
   await searchInput.fill(`zephyr-${suffix}`);
   await expect(page.locator("[data-search-results]")).toContainText(`Runbook ${suffix}`);
   await page.keyboard.press("Escape");
+
+  await page.goto(`/issues/${issueBId}`);
+  await page.locator("[data-sidebar-search]").click();
+  await page.locator(`[data-search-result-id="ctx-issue-priority-${issueBId}"]`).click();
+  await page.locator('[data-search-result-id="sub-priority-high"]').click();
+  await expect(searchInput).toBeHidden();
+  expect(field(await (await page.request.get(`/api/issues/${issueBId}`)).json(), "priority")).toBe(
+    "high",
+  );
+  await page.keyboard.press("c");
+  await expect(page).toHaveURL(`/projects/${projectId}/issues/new`);
+  await expect(page.getByLabel("Issue title")).toBeFocused();
 
   // 3. Project Knowledge tab FTS + tag filtering.
   await page.goto(`/projects/${projectId}?tab=knowledge`);

@@ -1,31 +1,70 @@
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Divider } from "@astryxdesign/core/Divider";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Item } from "@astryxdesign/core/Item";
 import { Kbd } from "@astryxdesign/core/Kbd";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
-import type { Project, Workspace, WorkspaceSearchResponse } from "@orrery/contract";
-import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useToast } from "@astryxdesign/core/Toast";
+import { Token } from "@astryxdesign/core/Token";
 import {
+  type Issue,
+  type IssueDetail,
+  IssuePriority,
+  IssueStatus,
+  type Project,
+  type Workspace,
+  type WorkspaceSearchResponse,
+} from "@orrery/contract";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMatches, useNavigate } from "@tanstack/react-router";
+import {
+  Activity,
+  ArrowLeft,
   Bell,
   BookOpen,
   Building2,
+  ChevronRight,
   CircleCheck,
+  CircleDot,
+  Clock,
+  Copy,
+  Flag,
   FolderKanban,
   Inbox,
   LayoutGrid,
   ListChecks,
+  ListPlus,
   Plus,
+  RotateCcw,
   Search,
+  Settings,
+  Tag,
+  Trash2,
+  Undo2,
   User,
 } from "lucide-react";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent } from "react";
 import { useRef, useState } from "react";
 import { AgentLogo } from "../agents/index.ts";
+import {
+  completedSubtaskCount,
+  invalidateProjectReadyWork,
+  invalidateReviewQueueForProject,
+  issueActivityQuery,
+  issueQuery,
+  issuesQuery,
+  issueStatusLabels,
+  PRIORITY_LABELS,
+  projectActivityQuery,
+  projectQuery,
+  SendBackDialog,
+  subtasksOf,
+  updateIssue,
+} from "../projects/index.ts";
 import { EmptyState } from "../../lib/EmptyState.tsx";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { LoadingRows } from "../../lib/LoadingRows.tsx";
@@ -33,27 +72,353 @@ import { OverlayDialog } from "../../lib/Overlay.tsx";
 import { PriorityBadge } from "../../lib/PriorityBadge.tsx";
 import { useAppShortcuts } from "../../lib/shortcuts.ts";
 import { StatusPill } from "../../lib/StatusPill.tsx";
+import {
+  canContributeToProject,
+  canManageProject,
+  canSeeProjectSettings,
+  filterPaletteItems,
+  formatPalettePlaceholder,
+  formatPaletteSubtitle,
+  getAvailablePriorityTargets,
+  getAvailableStatusTargets,
+  getIssueToggleTargetStatus,
+  isIssueClosedStatus,
+  mergePaletteItems,
+  type PaletteView,
+  pickQuickCreateProject,
+  type SearchPaletteCounts,
+  type SearchPaletteItem,
+} from "./palette-actions.ts";
 import { workspaceSearchQuery } from "./queries.ts";
 import { formatProjectSummary, formatWorkspaceCounts } from "./workspace-format.ts";
-import { writeLastWorkspaceId } from "./workspace-resolution.ts";
+import { extractRouteWorkspaceParams, writeLastWorkspaceId } from "./workspace-resolution.ts";
 
 export const SEARCH_DEBOUNCE_MS = 180;
 
-export interface SearchPaletteItem {
-  id: string;
-  group: string;
-  label: ReactNode;
-  description?: string;
-  href: string;
-  startContent?: ReactNode;
-  endContent?: ReactNode;
-  workspaceIdToPersist?: string;
+export function buildIssueContextItems({
+  issue,
+  project,
+  isCoarsePointer = false,
+  isBusy = false,
+}: {
+  issue: IssueDetail;
+  project: Project | null;
+  isCoarsePointer?: boolean;
+  isBusy?: boolean;
+}): SearchPaletteItem[] {
+  const group = `This issue · ${issue.identifier}`;
+  const canContribute = canContributeToProject(project);
+  const toggleStatus = getIssueToggleTargetStatus(issue.status);
+  const isClosed = isIssueClosedStatus(issue.status);
+  const items: SearchPaletteItem[] = [];
+
+  items.push({
+    id: `ctx-issue-copy-${issue.id}`,
+    group,
+    label: `Copy link to ${issue.identifier}`,
+    description: "Copy direct issue URL to clipboard",
+    keywords: ["copy", "link", "url", "share", issue.identifier],
+    startContent: <Icon icon={Copy} size="sm" color="secondary" aria-hidden="true" />,
+    command: { kind: "issue-copy-link" },
+  });
+
+  if (canContribute) {
+    items.push({
+      id: `ctx-issue-toggle-${issue.id}`,
+      group,
+      label: isClosed ? "Reopen issue" : "Close issue",
+      description: `Move ${issue.identifier} to ${issueStatusLabels[toggleStatus]}`,
+      keywords: isClosed
+        ? ["reopen", "open", "todo", "status", issue.identifier]
+        : ["close", "done", "complete", "resolve", "status", issue.identifier],
+      startContent: (
+        <Icon
+          icon={isClosed ? RotateCcw : CircleCheck}
+          size="sm"
+          color="secondary"
+          aria-hidden="true"
+        />
+      ),
+      endContent: <StatusPill status={toggleStatus} size="sm" hasIcon={false} />,
+      isDisabled: isBusy,
+      command: { kind: "issue-status", status: toggleStatus },
+    });
+
+    if (issue.status === "review") {
+      items.push({
+        id: `ctx-issue-send-back-${issue.id}`,
+        group,
+        label: "Send back for changes",
+        description: `Add feedback comment and move ${issue.identifier} back to Todo`,
+        keywords: [
+          "send back",
+          "reject",
+          "changes",
+          "feedback",
+          "review",
+          "todo",
+          issue.identifier,
+        ],
+        startContent: <Icon icon={Undo2} size="sm" color="secondary" aria-hidden="true" />,
+        isDisabled: isBusy,
+        command: { kind: "issue-send-back" },
+      });
+    }
+
+    items.push(
+      {
+        id: `ctx-issue-status-${issue.id}`,
+        group,
+        label: "Move to status…",
+        description: `Currently ${issueStatusLabels[issue.status]}`,
+        keywords: ["status", "move", "transition", "column", issue.identifier],
+        startContent: <Icon icon={CircleDot} size="sm" color="secondary" aria-hidden="true" />,
+        endContent: (
+          <Stack direction="horizontal" align="center" gap={1.5}>
+            <StatusPill status={issue.status} size="sm" hasIcon={false} />
+            <Icon icon={ChevronRight} size="xsm" color="secondary" aria-hidden="true" />
+          </Stack>
+        ),
+        isDisabled: isBusy,
+        command: { kind: "issue-open-status" },
+      },
+      {
+        id: `ctx-issue-priority-${issue.id}`,
+        group,
+        label: "Set priority…",
+        description: `Currently ${PRIORITY_LABELS[issue.priority]}`,
+        keywords: ["priority", "urgent", "high", "medium", "low", "none", issue.identifier],
+        startContent: <Icon icon={Flag} size="sm" color="secondary" aria-hidden="true" />,
+        endContent: (
+          <Stack direction="horizontal" align="center" gap={1.5}>
+            {issue.priority !== "none" && <PriorityBadge priority={issue.priority} size="sm" />}
+            <Icon icon={ChevronRight} size="xsm" color="secondary" aria-hidden="true" />
+          </Stack>
+        ),
+        isDisabled: isBusy,
+        command: { kind: "issue-open-priority" },
+      },
+      {
+        id: `ctx-issue-subtask-${issue.id}`,
+        group,
+        label: "Create subtask",
+        description: `Open issue composer linked under ${issue.identifier}`,
+        keywords: ["subtask", "child", "new issue", "create", issue.identifier],
+        href: `/projects/${issue.projectId}/issues/new?parentIssueId=${encodeURIComponent(issue.id)}`,
+        startContent: <Icon icon={ListPlus} size="sm" color="secondary" aria-hidden="true" />,
+        endContent: !isCoarsePointer ? (
+          <Icon icon={Plus} size="xsm" color="secondary" />
+        ) : undefined,
+      },
+    );
+  }
+
+  return items;
 }
 
-export interface SearchPaletteCounts {
-  inboxCount?: number;
-  reviewCount?: number;
-  unreadNotifications?: number;
+export function buildProjectContextItems({
+  project,
+  activeWorkspace,
+  isCoarsePointer = false,
+}: {
+  project: Project;
+  activeWorkspace: Workspace | null;
+  isCoarsePointer?: boolean;
+}): SearchPaletteItem[] {
+  const group = `This project · ${project.key}`;
+  const canContribute = canContributeToProject(project);
+  const canManage = canManageProject(project);
+  const canSeeSettings = canSeeProjectSettings(project, activeWorkspace);
+  const items: SearchPaletteItem[] = [];
+
+  if (canContribute) {
+    items.push(
+      {
+        id: `ctx-project-new-issue-${project.id}`,
+        group,
+        label: `New issue in ${project.name}`,
+        description: "Open issue composer for this project",
+        keywords: ["new issue", "create issue", "add issue", "compose", project.name, project.key],
+        href: `/projects/${project.id}/issues/new`,
+        startContent: <Icon icon={Plus} size="sm" color="secondary" aria-hidden="true" />,
+        endContent: !isCoarsePointer ? <Kbd keys="c" /> : undefined,
+      },
+      {
+        id: `ctx-project-new-knowledge-${project.id}`,
+        group,
+        label: "New knowledge entry",
+        description: `Write a doc or runbook in ${project.name}`,
+        keywords: ["new knowledge", "create doc", "runbook", "note", project.name, project.key],
+        href: `/projects/${project.id}/knowledge/new`,
+        startContent: <Icon icon={BookOpen} size="sm" color="secondary" aria-hidden="true" />,
+      },
+    );
+  }
+
+  items.push(
+    {
+      id: `ctx-project-board-${project.id}`,
+      group,
+      label: "Open Board",
+      description: `${project.name} Kanban board`,
+      keywords: ["board", "kanban", "columns", project.name, project.key],
+      href: `/board/${project.id}`,
+      startContent: <Icon icon={LayoutGrid} size="sm" color="secondary" aria-hidden="true" />,
+    },
+    {
+      id: `ctx-project-issues-${project.id}`,
+      group,
+      label: "Open Issues",
+      description: formatProjectSummary(project),
+      keywords: ["issues", "list", "backlog", project.name, project.key],
+      href: `/projects/${project.id}`,
+      startContent: <Icon icon={FolderKanban} size="sm" color="secondary" aria-hidden="true" />,
+      dedupeKey: `project:${project.id}`,
+    },
+    {
+      id: `ctx-project-knowledge-${project.id}`,
+      group,
+      label: "Open Knowledge",
+      description: "Project docs and runbooks",
+      keywords: ["knowledge", "docs", "wiki", "runbooks", project.name, project.key],
+      href: `/projects/${project.id}?tab=knowledge`,
+      startContent: <Icon icon={BookOpen} size="sm" color="secondary" aria-hidden="true" />,
+    },
+    {
+      id: `ctx-project-labels-${project.id}`,
+      group,
+      label: "Open Labels",
+      description: "Browse or manage project labels",
+      keywords: ["labels", "tags", project.name, project.key],
+      href: `/projects/${project.id}?tab=labels`,
+      startContent: <Icon icon={Tag} size="sm" color="secondary" aria-hidden="true" />,
+    },
+    {
+      id: `ctx-project-activity-${project.id}`,
+      group,
+      label: "Open Activity",
+      description: "Recent updates across this project",
+      keywords: ["activity", "feed", "updates", project.name, project.key],
+      href: `/projects/${project.id}?tab=activity`,
+      startContent: <Icon icon={Activity} size="sm" color="secondary" aria-hidden="true" />,
+    },
+    {
+      id: `ctx-project-history-${project.id}`,
+      group,
+      label: "View project history",
+      description: "Full audit timeline for this project",
+      keywords: ["history", "audit", "log", project.name, project.key],
+      href: `/history/project/${project.id}`,
+      startContent: <Icon icon={Clock} size="sm" color="secondary" aria-hidden="true" />,
+    },
+  );
+
+  if (canSeeSettings) {
+    items.push({
+      id: `ctx-project-settings-${project.id}`,
+      group,
+      label: "Project settings",
+      description: "Access, intake status, and fallback policy",
+      keywords: ["settings", "config", "access", "intake", "fallback", project.name, project.key],
+      href: `/projects/${project.id}?tab=settings`,
+      startContent: <Icon icon={Settings} size="sm" color="secondary" aria-hidden="true" />,
+    });
+  }
+
+  if (canManage) {
+    items.push({
+      id: `ctx-project-trash-${project.id}`,
+      group,
+      label: "Project trash",
+      description: "Restore or permanently delete trashed items",
+      keywords: ["trash", "deleted", "restore", "purge", project.name, project.key],
+      href: `/trash/${project.id}`,
+      startContent: <Icon icon={Trash2} size="sm" color="secondary" aria-hidden="true" />,
+    });
+  }
+
+  return items;
+}
+
+export function buildStatusSubmenuItems({
+  issue,
+  isBusy = false,
+}: {
+  issue: Pick<Issue, "id" | "identifier" | "status">;
+  isBusy?: boolean;
+}): SearchPaletteItem[] {
+  const targets = getAvailableStatusTargets(issue.status, IssueStatus.options);
+  return targets.map((status) => {
+    const item: SearchPaletteItem = {
+      id: `sub-status-${status}`,
+      group: `Move ${issue.identifier} to`,
+      label: issueStatusLabels[status],
+      keywords: [status, issueStatusLabels[status], "status"],
+      endContent: <StatusPill status={status} size="sm" hasIcon={false} />,
+      isDisabled: isBusy,
+      command: { kind: "issue-status", status },
+    };
+    if (status === "done" || status === "cancelled") {
+      item.description = "Closes the issue";
+    }
+    return item;
+  });
+}
+
+export function buildPrioritySubmenuItems({
+  issue,
+  isBusy = false,
+}: {
+  issue: Pick<Issue, "id" | "identifier" | "priority">;
+  isBusy?: boolean;
+}): SearchPaletteItem[] {
+  const targets = getAvailablePriorityTargets(issue.priority, IssuePriority.options);
+  return targets.map((priority) => ({
+    id: `sub-priority-${priority}`,
+    group: `Set priority for ${issue.identifier}`,
+    label: PRIORITY_LABELS[priority],
+    keywords: [priority, PRIORITY_LABELS[priority], "priority"],
+    endContent: <PriorityBadge priority={priority} size="sm" />,
+    isDisabled: isBusy,
+    command: { kind: "issue-priority", priority },
+  }));
+}
+
+export function buildConfirmCloseSubmenuItems({
+  issue,
+  targetStatus,
+  openSubtaskCount,
+  isBusy = false,
+}: {
+  issue: Pick<Issue, "id" | "identifier">;
+  targetStatus: IssueStatus;
+  openSubtaskCount: number;
+  isBusy?: boolean;
+}): SearchPaletteItem[] {
+  const noun = openSubtaskCount === 1 ? "subtask" : "subtasks";
+  return [
+    {
+      id: `confirm-close-yes-${issue.id}`,
+      group: `Confirm ${issueStatusLabels[targetStatus]}`,
+      label: `Move ${issue.identifier} to ${issueStatusLabels[targetStatus]} anyway`,
+      description: `${openSubtaskCount} open ${noun} will remain open`,
+      keywords: ["confirm", "yes", "close", "done", "cancelled", "anyway"],
+      startContent: <Icon icon={CircleCheck} size="sm" color="secondary" aria-hidden="true" />,
+      endContent: <StatusPill status={targetStatus} size="sm" hasIcon={false} />,
+      isDisabled: isBusy,
+      command: { kind: "issue-confirm-close", status: targetStatus },
+    },
+    {
+      id: `confirm-close-no-${issue.id}`,
+      group: `Confirm ${issueStatusLabels[targetStatus]}`,
+      label: "Cancel and go back",
+      description: "Keep the issue open",
+      keywords: ["cancel", "back", "keep", "no"],
+      startContent: <Icon icon={ArrowLeft} size="sm" color="secondary" aria-hidden="true" />,
+      isDisabled: isBusy,
+      command: { kind: "back" },
+    },
+  ];
 }
 
 export function buildEmptySearchItems({
@@ -61,30 +426,66 @@ export function buildEmptySearchItems({
   activeWorkspace,
   projects,
   counts,
+  activeIssue = null,
+  activeProject = null,
+  isCoarsePointer = false,
+  isActionBusy = false,
 }: {
   workspaces: readonly Workspace[];
   activeWorkspace: Workspace | null;
   projects: readonly Project[];
   counts: SearchPaletteCounts;
+  activeIssue?: IssueDetail | null;
+  activeProject?: Project | null;
+  isCoarsePointer?: boolean;
+  isActionBusy?: boolean;
 }): SearchPaletteItem[] {
   const items: SearchPaletteItem[] = [];
-  const firstProject = projects[0];
-  if (firstProject !== undefined) {
+
+  if (activeIssue !== null) {
+    items.push(
+      ...buildIssueContextItems({
+        issue: activeIssue,
+        project: activeProject,
+        isCoarsePointer,
+        isBusy: isActionBusy,
+      }),
+    );
+  }
+
+  if (activeProject !== null) {
+    items.push(
+      ...buildProjectContextItems({
+        project: activeProject,
+        activeWorkspace,
+        isCoarsePointer,
+      }),
+    );
+  }
+
+  const quickCreateProject = pickQuickCreateProject(projects, activeProject);
+  const projectContextAlreadyHasNewIssue =
+    activeProject !== null && canContributeToProject(activeProject);
+  if (quickCreateProject !== null && !projectContextAlreadyHasNewIssue) {
     items.push({
-      id: `quick-new-issue-${firstProject.id}`,
+      id: `quick-new-issue-${quickCreateProject.id}`,
       group: "Quick actions",
-      label: `Create new issue in ${firstProject.name}`,
+      label: `Create new issue in ${quickCreateProject.name}`,
       description: "Jump straight to issue composer",
-      href: `/projects/${firstProject.id}/issues/new`,
+      keywords: ["new issue", "create issue", "add issue", quickCreateProject.name],
+      href: `/projects/${quickCreateProject.id}/issues/new`,
       startContent: <Icon icon={Plus} size="sm" color="secondary" aria-hidden="true" />,
+      endContent: !isCoarsePointer ? <Kbd keys="c" /> : undefined,
     });
   }
+
   items.push(
     {
       id: "quick-my-work",
       group: "Quick actions",
       label: "My work",
       description: "Active sessions, questions, and assigned issues",
+      keywords: ["my work", "assigned", "sessions", "home"],
       href: "/my-work",
       startContent: <Icon icon={CircleCheck} size="sm" color="secondary" aria-hidden="true" />,
     },
@@ -93,6 +494,7 @@ export function buildEmptySearchItems({
       group: "Quick actions",
       label: "Inbox",
       description: "Agent questions awaiting an answer",
+      keywords: ["inbox", "questions", "needs input"],
       href: "/inbox",
       startContent: <Icon icon={Inbox} size="sm" color="secondary" aria-hidden="true" />,
       endContent:
@@ -110,6 +512,7 @@ export function buildEmptySearchItems({
           ? `Open Review Queue (${counts.reviewCount} waiting)`
           : "Open Review Queue",
       description: "Triage agent work ready for review",
+      keywords: ["review", "queue", "triage", "accept", "send back"],
       href: `/workspaces/${activeWorkspace.id}/review`,
       startContent: <Icon icon={ListChecks} size="sm" color="secondary" aria-hidden="true" />,
     });
@@ -120,6 +523,7 @@ export function buildEmptySearchItems({
       group: "Quick actions",
       label: "Notifications",
       description: "Unread updates and mentions",
+      keywords: ["notifications", "mentions", "unread", "alerts"],
       href: "/notifications",
       startContent: <Icon icon={Bell} size="sm" color="secondary" aria-hidden="true" />,
       endContent:
@@ -135,18 +539,22 @@ export function buildEmptySearchItems({
       group: "Quick actions",
       label: "All workspaces",
       description: "Switch active workspace or create a shared space",
+      keywords: ["workspaces", "switch", "directory"],
       href: "/",
       startContent: <Icon icon={LayoutGrid} size="sm" color="secondary" aria-hidden="true" />,
     },
   );
 
   for (const project of projects) {
+    if (project.id === activeProject?.id) continue;
     items.push({
       id: `jump-project-${project.id}`,
       group: activeWorkspace ? `Projects in ${activeWorkspace.name}` : "Projects",
       label: `${project.key} · ${project.name}`,
       description: formatProjectSummary(project),
+      keywords: [project.key, project.name, "project"],
       href: `/projects/${project.id}`,
+      dedupeKey: `project:${project.id}`,
       startContent: <Icon icon={FolderKanban} size="sm" color="secondary" aria-hidden="true" />,
       endContent:
         project.activeAgentCount > 0 ? (
@@ -166,6 +574,7 @@ export function buildEmptySearchItems({
       group: "Workspaces",
       label: workspace.name,
       description: `${workspace.kind === "personal" ? "Personal" : "Shared"} · ${formatWorkspaceCounts(workspace)}`,
+      keywords: [workspace.name, workspace.kind, "workspace"],
       href: `/workspaces/${workspace.id}`,
       workspaceIdToPersist: workspace.id,
       startContent: (
@@ -199,6 +608,7 @@ export function buildSearchResultItems(
       label: `${project.key} · ${project.name}`,
       ...(project.description ? { description: project.description } : {}),
       href: `/projects/${project.id}`,
+      dedupeKey: `project:${project.id}`,
       startContent: <Icon icon={FolderKanban} size="sm" color="secondary" aria-hidden="true" />,
     });
   }
@@ -210,6 +620,7 @@ export function buildSearchResultItems(
       label: `${issue.identifier} · ${issue.title}`,
       description: issue.projectName,
       href: `/issues/${issue.id}`,
+      dedupeKey: `issue:${issue.id}`,
       endContent: (
         <Stack direction="horizontal" align="center" gap={1.5}>
           {issue.priority !== "none" && <PriorityBadge priority={issue.priority} size="sm" />}
@@ -227,6 +638,7 @@ export function buildSearchResultItems(
       label: entry.title,
       description: `${entry.projectName}${tagSummary}`,
       href: `/knowledge/${entry.id}`,
+      dedupeKey: `knowledge:${entry.id}`,
       startContent: <Icon icon={BookOpen} size="sm" color="secondary" aria-hidden="true" />,
     });
   }
@@ -238,6 +650,7 @@ export function buildSearchResultItems(
       label: agent.name,
       description: "Workspace agent",
       href: `/workspaces/${workspaceId}?tab=agents`,
+      dedupeKey: `agent:${agent.id}`,
       startContent: <AgentLogo name={agent.name} size="sm" alt="" />,
     });
   }
@@ -265,12 +678,37 @@ export function groupPaletteItems(
   return groups;
 }
 
+export interface SearchPaletteTriggerProps {
+  onClick: () => void;
+}
+
+export function SearchPaletteTrigger({ onClick }: SearchPaletteTriggerProps) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      width="100%"
+      label="Search…"
+      aria-label="Search or jump to"
+      icon={<Icon icon={Search} size="xsm" color="secondary" aria-hidden="true" />}
+      endContent={<Kbd keys="mod+k" />}
+      data-sidebar-search=""
+      onClick={onClick}
+    />
+  );
+}
+
 export interface SearchPaletteProps {
   workspaces: readonly Workspace[];
   activeWorkspace: Workspace | null;
   projects: readonly Project[];
   counts: SearchPaletteCounts;
   onNavigate?: () => void;
+  /** Optional controlled open state when the trigger lives inside a mobile drawer. */
+  isOpen?: boolean;
+  onOpenChange?: (isOpen: boolean) => void;
+  hideTrigger?: boolean;
 }
 
 export function SearchPalette({
@@ -279,14 +717,63 @@ export function SearchPalette({
   projects,
   counts,
   onNavigate,
+  isOpen: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
+  hideTrigger = false,
 }: SearchPaletteProps) {
   const navigate = useNavigate();
-  const [isOpen, setIsOpen] = useState(false);
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const isCoarsePointer = useMediaQuery("(pointer: coarse)");
+  const isNarrowViewport = useMediaQuery("(max-width: 24rem)");
+
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined && controlledOnOpenChange !== undefined;
+  const isOpen = isControlled ? controlledOpen : uncontrolledOpen;
+  const setIsOpen = isControlled ? controlledOnOpenChange : setUncontrolledOpen;
+  const [view, setView] = useState<PaletteView>({ kind: "root" });
   const [inputValue, setInputValue] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string>();
+  const [sendBackTarget, setSendBackTarget] = useState<Pick<
+    Issue,
+    "id" | "projectId" | "identifier"
+  > | null>(null);
+
   const debounceTimerRef = useRef<number | undefined>(undefined);
   const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
+
+  const routeParams = useMatches({
+    select: (matches) =>
+      extractRouteWorkspaceParams(matches as ReadonlyArray<{ params?: Record<string, unknown> }>),
+  });
+
+  const routeIssueQuery = useQuery({
+    ...issueQuery(routeParams.issueId ?? ""),
+    enabled: routeParams.issueId !== undefined,
+  });
+  const activeIssue = routeParams.issueId !== undefined ? (routeIssueQuery.data ?? null) : null;
+
+  const inferredProjectId = routeParams.projectId ?? activeIssue?.projectId;
+  const routeProjectQuery = useQuery({
+    ...projectQuery(inferredProjectId ?? ""),
+    enabled: inferredProjectId !== undefined,
+  });
+  const activeProject: Project | null =
+    inferredProjectId === undefined
+      ? null
+      : (routeProjectQuery.data ??
+        projects.find((project) => project.id === inferredProjectId) ??
+        null);
+
+  const projectIssuesLookup = useQuery({
+    ...issuesQuery(activeIssue?.projectId ?? ""),
+    enabled: isOpen && activeIssue !== null && canContributeToProject(activeProject),
+  });
+
+  const quickCreateProject = pickQuickCreateProject(projects, activeProject);
 
   function clearDebounceTimer() {
     if (debounceTimerRef.current !== undefined) {
@@ -297,9 +784,11 @@ export function SearchPalette({
 
   function resetPaletteState() {
     clearDebounceTimer();
+    setView({ kind: "root" });
     setInputValue("");
     setDebouncedQuery("");
     setActiveIndex(0);
+    setActionError(undefined);
   }
 
   function handleOpenChange(open: boolean) {
@@ -309,10 +798,26 @@ export function SearchPalette({
     setIsOpen(open);
   }
 
+  function enterSubView(nextView: PaletteView) {
+    clearDebounceTimer();
+    setView(nextView);
+    setInputValue("");
+    setDebouncedQuery("");
+    setActiveIndex(0);
+    setActionError(undefined);
+  }
+
+  function goBackToRoot() {
+    enterSubView({ kind: "root" });
+  }
+
   function handleInputChange(nextValue: string) {
     setInputValue(nextValue);
     setActiveIndex(0);
     clearDebounceTimer();
+    if (view.kind !== "root") {
+      return;
+    }
     const trimmed = nextValue.trim();
     if (trimmed.length === 0) {
       setDebouncedQuery("");
@@ -324,26 +829,111 @@ export function SearchPalette({
     }, SEARCH_DEBOUNCE_MS);
   }
 
+  async function applyIssuePatch(
+    issue: IssueDetail,
+    patch: { status?: IssueStatus; priority?: IssuePriority },
+    successMessage: string,
+  ) {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setActionError(undefined);
+    try {
+      const updated = await updateIssue(issue.id, patch);
+      queryClient.setQueryData<IssueDetail>(issueQuery(issue.id).queryKey, (old) =>
+        old === undefined ? old : { ...old, ...updated },
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: issuesQuery(issue.projectId).queryKey }),
+        queryClient.invalidateQueries({ queryKey: projectActivityQuery(issue.projectId).queryKey }),
+        queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
+        invalidateProjectReadyWork(queryClient, issue.projectId),
+        invalidateReviewQueueForProject(
+          queryClient,
+          issue.projectId,
+          activeProject?.workspaceId ?? activeWorkspace?.id,
+        ),
+      ]);
+      handleOpenChange(false);
+      toast({ body: successMessage });
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : "Could not update the issue.";
+      setActionError(msg);
+      toast({ body: msg, type: "error" });
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  function requestIssueStatusChange(issue: IssueDetail, nextStatus: IssueStatus) {
+    if (nextStatus === issue.status) return;
+    if (isIssueClosedStatus(nextStatus)) {
+      if (!projectIssuesLookup.data) {
+        setActionError("Could not check for open subtasks yet. Please try again.");
+        return;
+      }
+      const subtasks = subtasksOf(projectIssuesLookup.data, issue.id);
+      const openSubtaskCount = subtasks.length - completedSubtaskCount(subtasks);
+      if (openSubtaskCount > 0) {
+        enterSubView({
+          kind: "confirm-close",
+          targetStatus: nextStatus,
+          openSubtaskCount,
+        });
+        return;
+      }
+    }
+    void applyIssuePatch(
+      issue,
+      { status: nextStatus },
+      `Moved ${issue.identifier} to ${issueStatusLabels[nextStatus]}.`,
+    );
+  }
+
+  function copyIssueLink(issue: IssueDetail) {
+    const url = `${window.location.origin}/issues/${issue.id}`;
+    handleOpenChange(false);
+    void navigator.clipboard
+      .writeText(url)
+      .then(() => {
+        toast({ body: `Copied link to ${issue.identifier}.` });
+      })
+      .catch(() => {
+        toast({ body: "Could not copy link to clipboard.", type: "error" });
+      });
+  }
+
   useAppShortcuts([
     {
       keys: "mod+k",
       allowInInputs: true,
       onPress: (event) => {
         event.preventDefault();
-        if (isOpen) {
-          handleOpenChange(false);
-        } else {
-          handleOpenChange(true);
-        }
+        handleOpenChange(!isOpen);
+      },
+    },
+    {
+      keys: "c",
+      allowInInputs: false,
+      allowInOverlays: false,
+      isDisabled: quickCreateProject === null,
+      onPress: (event) => {
+        if (quickCreateProject === null) return;
+        event.preventDefault();
+        onNavigate?.();
+        void navigate({
+          to: "/projects/$projectId/issues/new",
+          params: { projectId: quickCreateProject.id },
+        });
       },
     },
   ]);
 
   const trimmedInput = inputValue.trim();
-  const isSearchMode = trimmedInput.length > 0;
+  const isSearchMode = view.kind === "root" && trimmedInput.length > 0;
   const searchQuery = useQuery({
     ...workspaceSearchQuery(activeWorkspace?.id ?? "", debouncedQuery),
-    enabled: isOpen && activeWorkspace !== null && debouncedQuery.length > 0,
+    enabled:
+      isOpen && view.kind === "root" && activeWorkspace !== null && debouncedQuery.length > 0,
   });
 
   const isDebouncing = isSearchMode && trimmedInput !== debouncedQuery;
@@ -352,19 +942,115 @@ export function SearchPalette({
     activeWorkspace !== null &&
     (isDebouncing || searchQuery.isPending || searchQuery.isFetching);
 
-  const items: SearchPaletteItem[] = !isOpen
-    ? []
-    : !isSearchMode
-      ? buildEmptySearchItems({ workspaces, activeWorkspace, projects, counts })
-      : activeWorkspace !== null && searchQuery.data !== undefined && !isDebouncing
-        ? buildSearchResultItems(searchQuery.data, activeWorkspace.id)
-        : [];
+  let items: SearchPaletteItem[] = [];
+  if (isOpen) {
+    if (view.kind === "status" && activeIssue !== null) {
+      items = filterPaletteItems(
+        buildStatusSubmenuItems({
+          issue: activeIssue,
+          isBusy: actionBusy,
+        }),
+        trimmedInput,
+      );
+    } else if (view.kind === "priority" && activeIssue !== null) {
+      items = filterPaletteItems(
+        buildPrioritySubmenuItems({
+          issue: activeIssue,
+          isBusy: actionBusy,
+        }),
+        trimmedInput,
+      );
+    } else if (view.kind === "confirm-close" && activeIssue !== null) {
+      items = filterPaletteItems(
+        buildConfirmCloseSubmenuItems({
+          issue: activeIssue,
+          targetStatus: view.targetStatus,
+          openSubtaskCount: view.openSubtaskCount,
+          isBusy: actionBusy,
+        }),
+        trimmedInput,
+      );
+    } else {
+      const baseItems = buildEmptySearchItems({
+        workspaces,
+        activeWorkspace,
+        projects,
+        counts,
+        activeIssue,
+        activeProject,
+        isCoarsePointer,
+        isActionBusy: actionBusy,
+      });
+      if (!isSearchMode) {
+        items = baseItems;
+      } else {
+        const localMatches = filterPaletteItems(baseItems, trimmedInput);
+        const serverItems =
+          activeWorkspace !== null && searchQuery.data !== undefined && !isDebouncing
+            ? buildSearchResultItems(searchQuery.data, activeWorkspace.id)
+            : [];
+        items = mergePaletteItems(localMatches, serverItems);
+      }
+    }
+  }
 
   const safeActiveIndex =
     items.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), items.length - 1);
   const grouped = groupPaletteItems(items);
 
+  function runCommand(item: SearchPaletteItem) {
+    const command = item.command;
+    if (command === undefined) return;
+    if (command.kind === "back") {
+      goBackToRoot();
+      return;
+    }
+    if (activeIssue === null) return;
+    switch (command.kind) {
+      case "issue-open-status":
+        enterSubView({ kind: "status" });
+        return;
+      case "issue-open-priority":
+        enterSubView({ kind: "priority" });
+        return;
+      case "issue-send-back":
+        handleOpenChange(false);
+        setSendBackTarget({
+          id: activeIssue.id,
+          projectId: activeIssue.projectId,
+          identifier: activeIssue.identifier,
+        });
+        return;
+      case "issue-copy-link":
+        copyIssueLink(activeIssue);
+        return;
+      case "issue-status":
+        requestIssueStatusChange(activeIssue, command.status);
+        return;
+      case "issue-confirm-close":
+        void applyIssuePatch(
+          activeIssue,
+          { status: command.status },
+          `Moved ${activeIssue.identifier} to ${issueStatusLabels[command.status]}.`,
+        );
+        return;
+      case "issue-priority":
+        void applyIssuePatch(
+          activeIssue,
+          { priority: command.priority },
+          `Priority set to ${PRIORITY_LABELS[command.priority]}.`,
+        );
+        return;
+    }
+  }
+
   function activateItem(item: SearchPaletteItem) {
+    if (item.isDisabled) return;
+    if (item.command !== undefined) {
+      runCommand(item);
+      return;
+    }
+    if (item.href === undefined) return;
     if (item.workspaceIdToPersist !== undefined) {
       writeLastWorkspaceId(item.workspaceIdToPersist);
     }
@@ -385,6 +1071,18 @@ export function SearchPalette({
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape" && view.kind !== "root") {
+      event.preventDefault();
+      event.stopPropagation();
+      event.nativeEvent.stopImmediatePropagation();
+      goBackToRoot();
+      return;
+    }
+    if (event.key === "Backspace" && inputValue === "" && view.kind !== "root") {
+      event.preventDefault();
+      goBackToRoot();
+      return;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
       moveActive(1);
@@ -393,107 +1091,186 @@ export function SearchPalette({
       moveActive(-1);
     } else if (event.key === "Enter" && safeActiveIndex >= 0) {
       const target = items[safeActiveIndex];
-      if (target !== undefined) {
+      if (target !== undefined && !target.isDisabled) {
         event.preventDefault();
         activateItem(target);
       }
     }
   }
 
+  const contextLabel =
+    activeIssue !== null
+      ? activeIssue.identifier
+      : activeProject !== null
+        ? activeProject.key
+        : null;
+  const dialogTitle = view.kind === "root" ? "Command palette" : "Quick action";
+  const dialogSubtitle = isOpen
+    ? formatPaletteSubtitle({ view, activeIssue, activeProject, activeWorkspace })
+    : undefined;
+  const searchPlaceholder = formatPalettePlaceholder({ view, activeIssue, activeProject });
+
   return (
     <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        width="100%"
-        label="Search…"
-        aria-label="Search or jump to"
-        icon={<Icon icon={Search} size="xsm" color="secondary" aria-hidden="true" />}
-        endContent={<Kbd keys="mod+k" />}
-        data-sidebar-search=""
-        onClick={() => handleOpenChange(true)}
-      />
+      {!hideTrigger && <SearchPaletteTrigger onClick={() => handleOpenChange(true)} />}
 
       <OverlayDialog
         isOpen={isOpen}
         onOpenChange={handleOpenChange}
         purpose="info"
-        title="Search"
-        {...(isOpen
-          ? {
-              subtitle:
-                activeWorkspace !== null
-                  ? `Searching in ${activeWorkspace.name}`
-                  : "Jump to pages or workspaces",
-            }
-          : {})}
+        title={dialogTitle}
+        {...(dialogSubtitle !== undefined ? { subtitle: dialogSubtitle } : {})}
         width="38rem"
         maxHeight="75dvh"
-        contentLabel="Workspace search results"
-        headerEndContent={<Kbd keys="escape" />}
-        footer={
-          <Stack
-            direction="horizontal"
-            align="center"
-            justify="between"
-            gap={3}
-            width="100%"
-            wrap="wrap"
-          >
-            <Stack direction="horizontal" align="center" gap={2} wrap="wrap">
-              <Stack direction="horizontal" align="center" gap={1}>
-                <Kbd keys="up" />
-                <Kbd keys="down" />
-                <Text as="span" type="supporting" color="secondary">
-                  Navigate
-                </Text>
-              </Stack>
-              <Stack direction="horizontal" align="center" gap={1}>
-                <Kbd keys="enter" />
-                <Text as="span" type="supporting" color="secondary">
-                  Open
-                </Text>
-              </Stack>
-            </Stack>
-            <Stack direction="horizontal" align="center" gap={1}>
+        contentLabel="Workspace command palette"
+        headerEndContent={
+          !isCoarsePointer ? (
+            <Stack direction="horizontal" align="center" gap={1.5}>
+              {contextLabel !== null && view.kind === "root" && (
+                <Token label={contextLabel} color="gray" size="sm" />
+              )}
               <Kbd keys="escape" />
-              <Text as="span" type="supporting" color="secondary">
-                Close
-              </Text>
             </Stack>
-          </Stack>
+          ) : contextLabel !== null && view.kind === "root" && !isNarrowViewport ? (
+            <Token label={contextLabel} color="gray" size="sm" />
+          ) : undefined
+        }
+        footer={
+          isCoarsePointer ? (
+            <Stack direction="horizontal" align="center" justify="between" gap={2} width="100%">
+              {view.kind !== "root" ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  label="Back"
+                  icon={<Icon icon={ArrowLeft} />}
+                  onClick={goBackToRoot}
+                />
+              ) : quickCreateProject !== null ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  label="New issue"
+                  icon={<Icon icon={Plus} />}
+                  onClick={() => {
+                    handleOpenChange(false);
+                    onNavigate?.();
+                    void navigate({
+                      to: "/projects/$projectId/issues/new",
+                      params: { projectId: quickCreateProject.id },
+                    });
+                  }}
+                />
+              ) : (
+                <Text as="span" type="supporting" color="secondary">
+                  Tap an item to run or open
+                </Text>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                label="Close"
+                onClick={() => handleOpenChange(false)}
+              />
+            </Stack>
+          ) : (
+            <Stack
+              direction="horizontal"
+              align="center"
+              justify="between"
+              gap={3}
+              width="100%"
+              wrap="wrap"
+            >
+              <Stack direction="horizontal" align="center" gap={2} wrap="wrap">
+                <Stack direction="horizontal" align="center" gap={1}>
+                  <Kbd keys="up" />
+                  <Kbd keys="down" />
+                  <Text as="span" type="supporting" color="secondary">
+                    Navigate
+                  </Text>
+                </Stack>
+                <Stack direction="horizontal" align="center" gap={1}>
+                  <Kbd keys="enter" />
+                  <Text as="span" type="supporting" color="secondary">
+                    {view.kind === "root" ? "Open or run" : "Apply"}
+                  </Text>
+                </Stack>
+                {view.kind === "root" && quickCreateProject !== null && (
+                  <Stack direction="horizontal" align="center" gap={1}>
+                    <Kbd keys="c" />
+                    <Text as="span" type="supporting" color="secondary">
+                      New issue
+                    </Text>
+                  </Stack>
+                )}
+              </Stack>
+              <Stack direction="horizontal" align="center" gap={1}>
+                <Kbd keys="escape" />
+                <Text as="span" type="supporting" color="secondary">
+                  {view.kind === "root" ? "Close" : "Back"}
+                </Text>
+              </Stack>
+            </Stack>
+          )
         }
       >
         <Stack gap={3} data-search-palette="">
-          <TextInput
-            label="Search issues, projects, knowledge, or agents"
-            isLabelHidden
-            id="command-palette-search"
-            value={inputValue}
-            onChange={handleInputChange}
-            onKeyDown={handleKeyDown}
-            startIcon={Search}
-            hasClear
-            hasAutoFocus
-            inputMode="search"
-            enterKeyHint="go"
-            autoComplete="off"
-            placeholder="Search issues, projects, knowledge, or agents…"
-            width="100%"
-          />
+          <Stack direction="horizontal" align="center" gap={2} width="100%">
+            {!isCoarsePointer && view.kind !== "root" && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                label="Back"
+                icon={<Icon icon={ArrowLeft} />}
+                data-search-back=""
+                onClick={goBackToRoot}
+              />
+            )}
+            <StackItem size="fill">
+              <TextInput
+                label="Search commands, issues, projects, knowledge, or agents"
+                isLabelHidden
+                id="command-palette-search"
+                value={inputValue}
+                onChange={handleInputChange}
+                onKeyDown={handleKeyDown}
+                startIcon={Search}
+                hasClear
+                hasAutoFocus
+                inputMode="search"
+                enterKeyHint="go"
+                autoComplete="off"
+                placeholder={searchPlaceholder}
+                width="100%"
+              />
+            </StackItem>
+          </Stack>
 
           <Divider />
 
-          {isSearchMode && activeWorkspace === null ? (
+          {actionError !== undefined && (
+            <FeedbackBanner
+              status="error"
+              role="alert"
+              title="Could not run action"
+              description={actionError}
+            />
+          )}
+
+          {isSearchMode && activeWorkspace === null && items.length === 0 ? (
             <EmptyState
               isCompact
               heading="Select a workspace to search"
               description="Open or create a workspace to search its projects, issues, knowledge, and agents."
             />
-          ) : isSearching ? (
+          ) : isSearching && items.length === 0 ? (
             <LoadingRows rows={4} label="Searching workspace" hasLeading hasTrailing />
-          ) : isSearchMode && searchQuery.isError ? (
+          ) : isSearchMode && searchQuery.isError && items.length === 0 ? (
             <FeedbackBanner
               status="error"
               role="alert"
@@ -516,10 +1293,16 @@ export function SearchPalette({
           ) : items.length === 0 ? (
             <EmptyState
               isCompact
-              heading={isSearchMode ? `No results for "${debouncedQuery}"` : "Nothing to jump to"}
+              heading={
+                view.kind !== "root"
+                  ? `No matching options for "${trimmedInput}"`
+                  : isSearchMode
+                    ? `No results for "${debouncedQuery}"`
+                    : "Nothing to jump to"
+              }
               description={
                 isSearchMode
-                  ? "Try a different issue key, title, knowledge term, or agent name."
+                  ? "Try a different command, issue key, title, knowledge term, or agent name."
                   : "Create a workspace or project to get started."
               }
             />
@@ -545,10 +1328,11 @@ export function SearchPalette({
                                 itemRefs.current.delete(item.id);
                               }
                             }}
-                            density="compact"
+                            density={isCoarsePointer ? "balanced" : "compact"}
                             labelLines={1}
                             descriptionLines={1}
                             isHighlighted={isActive}
+                            isDisabled={item.isDisabled === true}
                             data-search-result-id={item.id}
                             data-search-active={isActive ? "true" : "false"}
                             startContent={item.startContent}
@@ -563,10 +1347,44 @@ export function SearchPalette({
                   </Stack>
                 </Stack>
               ))}
+              {isSearching && (
+                <LoadingRows rows={2} label="Searching workspace" hasLeading hasTrailing />
+              )}
+              {isSearchMode && searchQuery.isError && (
+                <FeedbackBanner
+                  status="error"
+                  role="alert"
+                  title="Could not search workspace"
+                  description={
+                    searchQuery.error instanceof Error
+                      ? searchQuery.error.message
+                      : "Check your connection and try again."
+                  }
+                  endContent={
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      label="Retry"
+                      onClick={() => void searchQuery.refetch()}
+                    />
+                  }
+                />
+              )}
             </Stack>
           )}
         </Stack>
       </OverlayDialog>
+
+      {sendBackTarget !== null && (
+        <SendBackDialog
+          isOpen
+          onOpenChange={(open) => {
+            if (!open) setSendBackTarget(null);
+          }}
+          issue={sendBackTarget}
+        />
+      )}
     </>
   );
 }

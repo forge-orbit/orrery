@@ -2,15 +2,18 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { Heading } from "@astryxdesign/core/Heading";
+import { Icon } from "@astryxdesign/core/Icon";
+import { Kbd } from "@astryxdesign/core/Kbd";
 import { Section } from "@astryxdesign/core/Section";
-import { Stack, StackItem } from "@astryxdesign/core/Stack";
+import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
-import { TextInput } from "@astryxdesign/core/TextInput";
+import { TextArea } from "@astryxdesign/core/TextArea";
 import { useToast } from "@astryxdesign/core/Toast";
 import type { Question } from "@orrery/contract";
 import { useQuery, useQueryClient, useSuspenseInfiniteQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { ArrowUpRight, ChevronLeft } from "lucide-react";
+import { type FormEvent, type KeyboardEvent, type ReactNode, useState } from "react";
 import { sessionQuery } from "../features/accounts/index.ts";
 import { AgentBadge } from "../features/agents/index.ts";
 import {
@@ -24,15 +27,20 @@ import { myWorkQuery } from "../features/my-work/index.ts";
 import { workspaceRunsQuery } from "../features/runs/index.ts";
 import { ApiProblemError } from "../lib/api.ts";
 import { FeedbackBanner } from "../lib/FeedbackBanner.tsx";
-import { EmptyState, PageFrame } from "../lib/index.ts";
+import { EmptyState, LoadingRows, PageFrame } from "../lib/index.ts";
 import { Link } from "../lib/Link.tsx";
 import { PageHeader } from "../lib/PageHeader.tsx";
 import { StatusPill, type StatusPillKind } from "../lib/StatusPill.tsx";
+import { useAppShortcuts } from "../lib/shortcuts.ts";
 import { formatDateTime, formatDeadlineStatus, formatFullDateTime } from "../lib/time.ts";
 
 export const Route = createFileRoute("/inbox")({
-  validateSearch: (search: Record<string, unknown>): { issue?: string } =>
-    typeof search.issue === "string" && search.issue.length > 0 ? { issue: search.issue } : {},
+  validateSearch: (search: Record<string, unknown>) => ({
+    ...(typeof search.issue === "string" && search.issue ? { issue: search.issue } : {}),
+    ...(typeof search.question === "string" && search.question
+      ? { question: search.question }
+      : {}),
+  }),
   loaderDeps: ({ search }) => ({ issue: search.issue }),
   beforeLoad: async ({ context }) => {
     const session = await context.queryClient.fetchQuery(sessionQuery);
@@ -45,8 +53,9 @@ export const Route = createFileRoute("/inbox")({
     ]);
   },
   component: InboxPage,
+  pendingComponent: InboxLoadingState,
   errorComponent: () => (
-    <PageFrame width="reading">
+    <PageFrame width="wide">
       <Stack gap={5}>
         <PageHeader title="Inbox" hasDivider={false} />
         <FeedbackBanner
@@ -68,6 +77,25 @@ const RESOLVED_STATUS_META: Record<
   fallback_used: { status: "backlog", label: "Fallback used" },
 };
 
+function InboxLoadingState() {
+  return (
+    <PageFrame width="wide">
+      <Stack gap={5} data-inbox-loading="">
+        <PageHeader
+          title="Inbox"
+          subtitle={
+            <Text as="span" type="supporting" role="status">
+              Loading questions…
+            </Text>
+          }
+          hasDivider={false}
+        />
+        <LoadingRows rows={5} label="Loading inbox questions" hasLeading hasTrailing />
+      </Stack>
+    </PageFrame>
+  );
+}
+
 function summarizeInbox(openCount: number, resolvedCount: number): string {
   if (openCount === 0 && resolvedCount === 0) {
     return "Questions from agents waiting for your direction appear here.";
@@ -82,7 +110,7 @@ function summarizeInbox(openCount: number, resolvedCount: number): string {
 }
 
 function InboxPage() {
-  const { issue } = Route.useSearch();
+  const { issue, question: requested } = Route.useSearch();
   const pendingQuery = useSuspenseInfiniteQuery({
     ...inboxPageQuery("pending", issue),
     refetchInterval: 4000,
@@ -103,6 +131,74 @@ function InboxPage() {
   const open = uniqueRows(pendingQuery.data.pages);
   const resolved = uniqueRows(resolvedQuery.data.pages);
 
+  const questions = [...open, ...resolved];
+  const [initialId, setInitialId] = useState(questions[0]?.id);
+  const initial = questions.find((q) => q.id === initialId) ?? questions[0];
+  if (initial?.id !== initialId) setInitialId(initial?.id);
+  const selected = requested ? questions.find((q) => q.id === requested) : initial;
+  const position = questions.findIndex((q) => q.id === selected?.id);
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const navigate = Route.useNavigate();
+  function move(offset: number) {
+    const next = questions[position + offset];
+    if (!next) return;
+    void navigate({
+      search: (prev) => ({ ...prev, question: next.id }),
+      replace: !!requested,
+      resetScroll: false,
+    }).then(() => {
+      document
+        .querySelector<HTMLElement>("[data-question-link][data-current=true]")
+        ?.scrollIntoView({ block: "nearest" });
+    });
+  }
+  useAppShortcuts([
+    { keys: "j", onPress: () => move(1) },
+    { keys: "k", onPress: () => move(-1) },
+  ]);
+  function row(q: Question) {
+    const active = q.id === selected?.id;
+    const pending = isPendingQuestion(q);
+    return (
+      <Stack as="li" key={q.id}>
+        <Link
+          to="/inbox"
+          search={(prev) => ({ ...prev, question: q.id })}
+          replace={!!requested}
+          resetScroll={false}
+          data-question-link=""
+          data-current={String(active)}
+          color="primary"
+          hasUnderline={false}
+        >
+          <Stack as="span" gap={0.5} paddingBlock={2} paddingInline={2}>
+            <Stack as="span" direction="horizontal" gap={2} justify="between" wrap="wrap">
+              <Text as="span" type="code" size="xsm" color="secondary">
+                {q.projectKey}-{q.issueNumber}
+              </Text>
+              <Text as="span" type="supporting" size="xsm" color="secondary">
+                {drafts[q.id]?.answer ? "Draft · " : ""}
+                {pending
+                  ? q.status === "paused"
+                    ? "Paused"
+                    : (formatDeadlineStatus(q.responseDeadlineAt)?.label ?? "Open")
+                  : q.status === "answered"
+                    ? "Answered"
+                    : "Fallback used"}
+              </Text>
+            </Stack>
+            <Text as="span" type="body" size="sm" weight="semibold" maxLines={1}>
+              {q.issueTitle}
+            </Text>
+            <Text as="span" type="supporting" size="sm" color="secondary" maxLines={2}>
+              {q.question}
+            </Text>
+          </Stack>
+        </Link>
+      </Stack>
+    );
+  }
+
   function loadMore(query: typeof pendingQuery, label: string) {
     if (!query.hasNextPage) return null;
     return (
@@ -122,7 +218,7 @@ function InboxPage() {
   }
 
   return (
-    <PageFrame width="reading">
+    <PageFrame width="wide">
       <Stack gap={5} data-inbox-page="">
         <PageHeader
           title="Inbox"
@@ -154,22 +250,93 @@ function InboxPage() {
             }
           />
         )}
-        <QuestionList
-          title="Needs an answer"
-          questions={open}
-          emptyTitle="No questions need an answer"
-          emptyDescription="When an agent asks for input on one of your projects, it appears here."
-          expandFirst
-          footer={loadMore(pendingQuery, "Load more pending")}
-        />
-        <QuestionList
-          title="Resolved"
-          questions={resolved}
-          emptyTitle="No resolved questions"
-          emptyDescription="Answered questions and fallback outcomes appear here for reference."
-          hasTopDivider
-          footer={loadMore(resolvedQuery, "Load older resolved")}
-        />
+        {requested && !selected && (
+          <FeedbackBanner
+            status="info"
+            title="This question is not in the loaded results"
+            description="Choose another question or load more results."
+          />
+        )}
+        <Stack data-inbox-layout="" data-detail={String(!!selected && (!!requested || !!issue))}>
+          <Stack gap={4} data-inbox-index="">
+            <QuestionList
+              title="Needs an answer"
+              row={row}
+              questions={open}
+              emptyTitle="No questions need an answer"
+              emptyDescription="When an agent asks for input on one of your projects, it appears here."
+              footer={loadMore(pendingQuery, "Load more pending")}
+            />
+            <QuestionList
+              title="Resolved"
+              row={row}
+              questions={resolved}
+              emptyTitle="No resolved questions"
+              emptyDescription="Answered questions and fallback outcomes appear here for reference."
+              hasTopDivider
+              footer={loadMore(resolvedQuery, "Load older resolved")}
+            />
+          </Stack>
+          {selected && (
+            <Stack data-inbox-detail="" gap={3}>
+              <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap" justify="between">
+                {!issue && (
+                  <Stack data-inbox-back="">
+                    <Link to="/inbox" search={{}} replace color="primary">
+                      <Stack as="span" direction="horizontal" align="center" gap={1}>
+                        <Icon icon={ChevronLeft} size="xsm" color="inherit" aria-hidden="true" />
+                        <Text as="span" type="inherit" size="sm" weight="medium" color="inherit">
+                          All questions
+                        </Text>
+                      </Stack>
+                    </Link>
+                  </Stack>
+                )}
+                <Text type="supporting" size="sm" color="secondary">
+                  {position + 1} of {questions.length}
+                </Text>
+                <Stack direction="horizontal" gap={2} vAlign="center">
+                  <Stack direction="horizontal" gap={1} vAlign="center" data-inbox-kbd-hints="">
+                    <Kbd keys="j" />
+                    <Kbd keys="k" />
+                    <Text as="span" type="supporting" size="xsm" color="secondary">
+                      Move
+                    </Text>
+                  </Stack>
+                  <Stack direction="horizontal" gap={1}>
+                    <Button
+                      label="Previous"
+                      size="sm"
+                      variant="secondary"
+                      isDisabled={position <= 0}
+                      onClick={() => move(-1)}
+                    />
+                    <Button
+                      label="Next"
+                      size="sm"
+                      variant="secondary"
+                      isDisabled={position >= questions.length - 1}
+                      onClick={() => move(1)}
+                    />
+                  </Stack>
+                </Stack>
+              </Stack>
+              <Stack as="ul">
+                <QuestionCard
+                  key={selected.id}
+                  question={selected}
+                  draft={drafts[selected.id] ?? {}}
+                  updateDraft={(patch) =>
+                    setDrafts((prev) => ({
+                      ...prev,
+                      [selected.id]: { ...prev[selected.id], ...patch },
+                    }))
+                  }
+                />
+              </Stack>
+            </Stack>
+          )}
+        </Stack>
       </Stack>
     </PageFrame>
   );
@@ -181,7 +348,7 @@ function QuestionList({
   emptyTitle,
   emptyDescription,
   hasTopDivider = false,
-  expandFirst = false,
+  row,
   footer,
 }: {
   title: string;
@@ -189,7 +356,7 @@ function QuestionList({
   emptyTitle: string;
   emptyDescription: string;
   hasTopDivider?: boolean;
-  expandFirst?: boolean;
+  row: (q: Question) => ReactNode;
   footer?: ReactNode;
 }) {
   return (
@@ -214,14 +381,8 @@ function QuestionList({
             headingLevel={3}
           />
         ) : (
-          <Stack as="ul" gap={3}>
-            {questions.map((question, index) => (
-              <QuestionCard
-                key={question.id}
-                question={question}
-                defaultExpanded={expandFirst && index === 0}
-              />
-            ))}
+          <Stack as="ul" gap={1}>
+            {questions.map(row)}
           </Stack>
         )}
         {footer}
@@ -230,22 +391,27 @@ function QuestionList({
   );
 }
 
+interface Draft {
+  answer?: string;
+  error?: string | undefined;
+  submitting?: "custom" | "fallback" | null;
+}
+
 function QuestionCard({
   question,
-  defaultExpanded,
+  draft,
+  updateDraft,
 }: {
   question: Question;
-  defaultExpanded: boolean;
+  draft: Draft;
+  updateDraft: (patch: Draft) => void;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const { data: runs = [] } = useQuery(workspaceRunsQuery(question.workspaceId));
   const run = runs.find((entry) => entry.id === question.runId);
   const pending = isPendingQuestion(question);
-  const [composerOpen, setComposerOpen] = useState(defaultExpanded);
-  const [answer, setAnswer] = useState("");
-  const [error, setError] = useState<string>();
-  const [submitting, setSubmitting] = useState<"custom" | "fallback" | null>(null);
+  const { answer = "", error, submitting = null } = draft;
 
   const agentName = run?.agentName ?? "Agent";
   const deadline = question.responseDeadlineAt;
@@ -260,8 +426,7 @@ function QuestionCard({
   async function submitAnswer(body: string, mode: "custom" | "fallback") {
     const trimmed = body.trim();
     if (trimmed === "" || submitting !== null) return;
-    setSubmitting(mode);
-    setError(undefined);
+    updateDraft({ submitting: mode, error: undefined });
     try {
       await answerQuestion(question.id, trimmed);
       await Promise.all([
@@ -269,22 +434,31 @@ function QuestionCard({
         queryClient.invalidateQueries({ queryKey: myWorkQuery.queryKey }),
         queryClient.invalidateQueries({ queryKey: issueQuestionsQuery(question.issueId).queryKey }),
       ]);
-      setAnswer("");
+      updateDraft({ answer: "" });
       toast({ body: mode === "fallback" ? "Went with Plan B." : "Answer sent." });
     } catch (cause) {
-      setError(
-        cause instanceof ApiProblemError
-          ? cause.message
-          : "Could not submit the answer. Please try again.",
-      );
+      updateDraft({
+        error:
+          cause instanceof ApiProblemError
+            ? cause.message
+            : "Could not submit the answer. Please try again.",
+      });
     } finally {
-      setSubmitting(null);
+      updateDraft({ submitting: null });
     }
   }
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void submitAnswer(answer, "custom");
+  }
+
+  function onComposerKeyDown(event: KeyboardEvent<HTMLFormElement>) {
+    if (event.nativeEvent.isComposing) return;
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && answer.trim() !== "") {
+      event.preventDefault();
+      void submitAnswer(answer, "custom");
+    }
   }
 
   if (!pending) {
@@ -306,11 +480,27 @@ function QuestionCard({
                   <AgentBadge harness={run.harness} name={run.agentName} size="sm" />
                 )}
               </Stack>
-              <Text type="supporting" size="xsm" color="secondary">
-                <time dateTime={resolvedAt} title={formatFullDateTime(resolvedAt)}>
-                  {formatDateTime(resolvedAt)}
-                </time>
-              </Text>
+              <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
+                <Text type="supporting" size="xsm" color="secondary">
+                  <time dateTime={resolvedAt} title={formatFullDateTime(resolvedAt)}>
+                    {formatDateTime(resolvedAt)}
+                  </time>
+                </Text>
+                <Link
+                  to="/issues/$issueId"
+                  params={{ issueId: question.issueId }}
+                  search={{ inspector: true }}
+                  color="accent"
+                  hasUnderline
+                >
+                  <Stack as="span" direction="horizontal" align="center" gap={1}>
+                    <Text as="span" type="inherit" size="xsm" weight="medium" color="inherit">
+                      Open issue
+                    </Text>
+                    <Icon icon={ArrowUpRight} size="xsm" color="inherit" aria-hidden="true" />
+                  </Stack>
+                </Link>
+              </Stack>
             </Stack>
 
             <Stack gap={1}>
@@ -351,6 +541,12 @@ function QuestionCard({
                   {question.authorizedFallback ?? question.proposedFallback}
                 </Text>
               </Stack>
+              {answer && (
+                <Stack gap={1}>
+                  <Text weight="semibold">Unsent draft</Text>
+                  <Text>{answer}</Text>
+                </Stack>
+              )}
               {question.answer !== null && (
                 <Stack gap={0.5}>
                   <Text as="span" type="supporting" size="xsm" weight="semibold" color="secondary">
@@ -403,7 +599,7 @@ function QuestionCard({
               gap={1.5}
               vAlign="center"
               wrap="wrap"
-              data-inbox-agent-callout={defaultExpanded ? "focus" : "default"}
+              data-inbox-agent-callout="focus"
             >
               <AgentBadge harness={run?.harness} name={agentName} size="sm" />
               <Text as="span" type="supporting" size="sm" weight="semibold" color="inherit">
@@ -419,15 +615,29 @@ function QuestionCard({
                 )}
               </Stack>
             </Stack>
-            <Stack as="span" data-inbox-deadline="">
+            <Stack direction="horizontal" gap={2} vAlign="center" data-inbox-deadline="">
               <time dateTime={deadline} title={formatFullDateTime(deadline)}>
                 <StatusPill
-                  status={defaultExpanded || deadlineStatus?.isExpired ? "needs_input" : "backlog"}
+                  status="needs_input"
                   label={deadlinePillLabel}
                   size="sm"
                   hasIcon={false}
                 />
               </time>
+              <Link
+                to="/issues/$issueId"
+                params={{ issueId: question.issueId }}
+                search={{ inspector: true }}
+                color="accent"
+                hasUnderline
+              >
+                <Stack as="span" direction="horizontal" align="center" gap={1}>
+                  <Text as="span" type="inherit" size="xsm" weight="medium" color="inherit">
+                    Open issue
+                  </Text>
+                  <Icon icon={ArrowUpRight} size="xsm" color="inherit" aria-hidden="true" />
+                </Stack>
+              </Link>
             </Stack>
           </Stack>
 
@@ -451,18 +661,14 @@ function QuestionCard({
             </Text>
           </Stack>
 
-          <Stack
-            padding={3}
-            gap={1}
-            data-inbox-fallback={defaultExpanded ? "attention" : "resolved"}
-          >
+          <Stack padding={3} gap={1} data-inbox-fallback="attention">
             <Text
               as="span"
               type="supporting"
               size="xsm"
               weight="semibold"
-              color={defaultExpanded ? "inherit" : "secondary"}
-              {...(defaultExpanded ? { "data-inbox-fallback-label": "" } : {})}
+              color="inherit"
+              data-inbox-fallback-label=""
             >
               Plan B, if you don&apos;t weigh in
             </Text>
@@ -472,75 +678,58 @@ function QuestionCard({
           </Stack>
 
           {question.canAnswer ? (
-            composerOpen ? (
-              <form onSubmit={onSubmit} aria-label="Answer agent question">
-                <Stack gap={2}>
-                  <Stack direction="horizontal" gap={2} vAlign="center" data-inbox-composer="">
-                    <StackItem size="fill">
-                      <TextInput
-                        id={`answer-${question.id}`}
-                        label="Answer"
-                        isLabelHidden
-                        placeholder={`Or tell ${agentName} what you'd prefer…`}
-                        value={answer}
-                        onChange={setAnswer}
-                        isDisabled={submitting !== null}
-                        width="100%"
-                      />
-                    </StackItem>
-                    <StackItem size="static">
-                      <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          label="Go with Plan B"
-                          isDisabled={submitting !== null}
-                          isLoading={submitting === "fallback"}
-                          onClick={() => void submitAnswer(question.proposedFallback, "fallback")}
-                        />
-                        <Button
-                          type="submit"
-                          variant="primary"
-                          size="sm"
-                          label="Answer question"
-                          isDisabled={submitting !== null || answer.trim() === ""}
-                          isLoading={submitting === "custom"}
-                        />
-                      </Stack>
-                    </StackItem>
+            <form
+              onSubmit={onSubmit}
+              onKeyDown={onComposerKeyDown}
+              aria-label="Answer agent question"
+            >
+              <Stack gap={2} data-inbox-composer="">
+                <TextArea
+                  id={`answer-${question.id}`}
+                  label="Answer"
+                  isLabelHidden
+                  rows={2}
+                  placeholder={`Or tell ${agentName} what you'd prefer…`}
+                  value={answer}
+                  onChange={(value) => updateDraft({ answer: value })}
+                  isDisabled={submitting !== null}
+                  width="100%"
+                />
+                <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
+                  <Text
+                    as="span"
+                    type="supporting"
+                    size="xsm"
+                    color="secondary"
+                    data-inbox-kbd-hints=""
+                  >
+                    Ctrl/⌘ + Enter to send
+                  </Text>
+                  <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      label="Go with Plan B"
+                      isDisabled={submitting !== null}
+                      isLoading={submitting === "fallback"}
+                      onClick={() => void submitAnswer(question.proposedFallback, "fallback")}
+                    />
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      label="Answer question"
+                      isDisabled={submitting !== null || answer.trim() === ""}
+                      isLoading={submitting === "custom"}
+                    />
                   </Stack>
-                  {error !== undefined && (
-                    <FeedbackBanner status="error" role="alert" title={error} />
-                  )}
-                </Stack>
-              </form>
-            ) : (
-              <Stack gap={2}>
-                <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    label="Go with Plan B"
-                    isDisabled={submitting !== null}
-                    isLoading={submitting === "fallback"}
-                    onClick={() => void submitAnswer(question.proposedFallback, "fallback")}
-                  />
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    label="Reply"
-                    isDisabled={submitting !== null}
-                    onClick={() => setComposerOpen(true)}
-                  />
                 </Stack>
                 {error !== undefined && (
                   <FeedbackBanner status="error" role="alert" title={error} />
                 )}
               </Stack>
-            )
+            </form>
           ) : (
             <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
               Only project contributors can answer this question.
