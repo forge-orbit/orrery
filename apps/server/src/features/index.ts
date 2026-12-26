@@ -174,6 +174,10 @@ export function createFeatures(
     projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
       projects.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
     projectAccessAtLeast,
+    apiKeyRateLimits: {
+      generalPerMinute: config.ORRERY_API_KEY_RATE_LIMIT_PER_MIN,
+      safetyPerMinute: config.ORRERY_API_KEY_SAFETY_LIMIT_PER_MIN,
+    },
   });
   authenticateAgent = agents.authenticator;
 

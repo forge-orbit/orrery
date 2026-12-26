@@ -505,6 +505,13 @@
       "when": 1798197946401,
       "tag": "0071_rainy_pandemic",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1798293927709,
+      "tag": "0072_whole_madelyne_pryor",
+      "breakpoints": true
     }
   ]
 }

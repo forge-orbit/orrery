@@ -1,5 +1,6 @@
 import { createMcpHonoApp } from "@modelcontextprotocol/hono";
 import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
+import { recordApiKeyToolResult } from "./api-key.ts";
 import type { Feature, ToolRegistrar } from "./feature.ts";
 import { version } from "./version.ts";
 
@@ -19,7 +20,11 @@ function createToolRegistrar(server: McpServer): ToolRegistrar {
           inputSchema: tool.input,
           outputSchema: tool.output,
         },
-        async (args) => await handler(args),
+        async (args) => {
+          const result = await handler(args);
+          recordApiKeyToolResult(result);
+          return result;
+        },
       );
     },
   };

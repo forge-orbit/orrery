@@ -735,6 +735,30 @@ export const agentKeyEvents = pgTable(
   ],
 );
 
+/**
+ * Per-key 60-second fixed windows for API-key rate limiting. Separate from
+ * `agent_api_keys` so hot request traffic never takes row locks that contend
+ * with key revoke/rotate. Updated atomically in database time so limits survive
+ * restarts and work across server replicas.
+ */
+export const agentApiKeyRateWindows = pgTable(
+  "agent_api_key_rate_windows",
+  {
+    keyId: text("key_id")
+      .notNull()
+      .references(() => agentApiKeys.id, { onDelete: "cascade" }),
+    lane: text("lane").$type<"general" | "session_safety">().notNull(),
+    windowStartedAt: timestamp("window_started_at", { withTimezone: true }).notNull(),
+    requestCount: integer("request_count").notNull(),
+    lastThrottledAt: timestamp("last_throttled_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.keyId, t.lane] }),
+    check("agent_api_key_rate_windows_lane", sql`${t.lane} in ('general', 'session_safety')`),
+    check("agent_api_key_rate_windows_request_count", sql`${t.requestCount} >= 0`),
+  ],
+);
+
 export const runs = pgTable(
   "runs",
   {
