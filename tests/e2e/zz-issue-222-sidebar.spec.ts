@@ -65,3 +65,55 @@ test("the workspace switcher dismisses mobile navigation after selecting a desti
   await expect(page).toHaveURL("/");
   await expect(drawer).toBeHidden();
 });
+
+test.describe("touch mobile drawer controls", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("keeps the sidebar appearance switcher compact and icon buttons square on touch", async ({
+    page,
+  }) => {
+    const login = await page.request.post("/api/auth/login", {
+      data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+    });
+    expect(login.status()).toBe(200);
+    await page.goto("/account");
+
+    const accountPicker = page
+      .locator("[data-app-content]")
+      .getByRole("radiogroup", { name: "Appearance" });
+    await expect(accountPicker).toBeVisible();
+    const accountPickerBox = await accountPicker.boundingBox();
+    expect(accountPickerBox).not.toBeNull();
+
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    const drawer = page.locator("dialog[data-app-sidebar]");
+    await expect(drawer).toBeVisible();
+
+    const sidebarPicker = drawer.getByRole("radiogroup", { name: "Appearance" });
+    await expect(sidebarPicker).toBeVisible();
+    const sidebarPickerBox = await sidebarPicker.boundingBox();
+    expect(sidebarPickerBox).not.toBeNull();
+    expect(Math.abs(sidebarPickerBox!.height - accountPickerBox!.height)).toBeLessThanOrEqual(2);
+
+    const darkSegment = sidebarPicker.getByRole("radio", { name: "Dark" });
+    await darkSegment.click();
+    const darkBox = await darkSegment.boundingBox();
+    expect(darkBox).not.toBeNull();
+    expect(darkBox!.height).toBeLessThan(34);
+    expect(darkBox!.width).toBeGreaterThanOrEqual(darkBox!.height);
+
+    const signOutBox = await drawer.getByRole("button", { name: "Sign out" }).boundingBox();
+    expect(signOutBox).not.toBeNull();
+    expect(Math.abs(signOutBox!.width - signOutBox!.height)).toBeLessThanOrEqual(2);
+
+    const avatarBox = await drawer
+      .locator("[data-sidebar-account-link] [data-avatar-state]")
+      .boundingBox();
+    const accountNameBox = await drawer.locator("[data-sidebar-account-name]").boundingBox();
+    expect(avatarBox).not.toBeNull();
+    expect(accountNameBox).not.toBeNull();
+    const avatarCenterY = avatarBox!.y + avatarBox!.height / 2;
+    const accountNameCenterY = accountNameBox!.y + accountNameBox!.height / 2;
+    expect(Math.abs(avatarCenterY - accountNameCenterY)).toBeLessThanOrEqual(3);
+  });
+});
