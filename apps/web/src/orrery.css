@@ -281,16 +281,16 @@ dialog[data-app-sidebar] nav > * {
 
 [data-project-nav] > div > button {
   padding-inline: var(--spacing-2);
+  border-radius: var(--orrery-radius);
+  cursor: pointer;
+}
+
+[data-project-nav] > div > button:hover {
+  background: color-mix(in srgb, var(--orrery-text) 5%, transparent);
 }
 
 [data-project-nav-trigger] {
-  border-radius: var(--orrery-radius);
-  cursor: pointer;
   min-inline-size: 0;
-}
-
-[data-project-nav-trigger]:hover {
-  background: color-mix(in srgb, var(--orrery-text) 5%, transparent);
 }
 
 [data-project-nav-dot] {
