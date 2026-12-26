@@ -1,4 +1,5 @@
 import {
+  AgentIntakeStatus,
   AgentKeyEventType,
   AgentKeyValidity,
   AttachmentHolderType,
@@ -464,6 +465,10 @@ export const projects = pgTable(
       .$type<FallbackPolicy>()
       .notNull()
       .default("require_human"),
+    agentIntakeStatus: text("agent_intake_status")
+      .$type<AgentIntakeStatus>()
+      .notNull()
+      .default("backlog"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     deletedByHumanId: text("deleted_by_human_id").references(() => humans.id),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
@@ -475,6 +480,10 @@ export const projects = pgTable(
     check(
       "projects_fallback_policy",
       sql`${t.fallbackPolicy} in (${sql.raw(sqlLiteralList(FallbackPolicy))})`,
+    ),
+    check(
+      "projects_agent_intake_status",
+      sql`${t.agentIntakeStatus} in (${sql.raw(sqlLiteralList(AgentIntakeStatus))})`,
     ),
     check(
       "projects_deleted_actor_matches",

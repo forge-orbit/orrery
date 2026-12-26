@@ -195,6 +195,11 @@ test("a Contribute key runs the full issue and knowledge cycle over MCP and REST
   });
   expect(created.status()).toBe(201);
   const projectId = idOf(await created.json(), "project");
+  // This full-cycle test claims agent-created issues; opt the project into ready work.
+  const intake = await api.patch(`/api/projects/${projectId}/agent-intake-status`, {
+    data: { agentIntakeStatus: "todo" },
+  });
+  expect(intake.status()).toBe(200);
   const agentName = `mcp-writer-${randomUUID()}`;
   const agentId = await createAgent(api, agentName);
   const key = await issueKey(api, agentId, workspaceId, [{ projectId, level: "contribute" }]);

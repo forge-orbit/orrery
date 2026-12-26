@@ -39,6 +39,7 @@ import {
   TrashedProjectsResponse,
   SetIssueFallbackPolicyRequest,
   SetProjectAccessRequest,
+  SetProjectAgentIntakeStatusRequest,
   SetProjectFallbackPolicyRequest,
   UpdateIssueRequest,
   UpdateKnowledgeEntryRequest,
@@ -336,6 +337,31 @@ const setProjectFallbackPolicy = createRoute({
   },
 });
 
+const setProjectAgentIntakeStatus = createRoute({
+  method: "patch",
+  path: "/api/projects/{projectId}/agent-intake-status",
+  summary: "Set a project's agent intake status",
+  description:
+    "Human, Manage only. `backlog` (the default for new projects) stages an issue an agent creates without an explicit status in Backlog for human triage; `todo` lets such issues default to ready work. Human-created issues default to `todo`, and any explicit status is respected regardless of this setting. No agent key is accepted: an agent cannot change its own intake default.",
+  request: {
+    params: ProjectParams,
+    body: {
+      required: true,
+      content: { "application/json": { schema: SetProjectAgentIntakeStatusRequest } },
+    },
+  },
+  responses: {
+    200: {
+      description: "The project with its new agent intake status",
+      content: { "application/json": { schema: Project } },
+    },
+    400: problem("The request is invalid"),
+    401: problem("Not signed in as a human"),
+    403: problem("Manage access is required to set the project agent intake status"),
+    404: problem("No project with this id is accessible to the caller"),
+  },
+});
+
 const listProjectAccess = createRoute({
   method: "get",
   path: "/api/projects/{projectId}/access",
@@ -503,7 +529,7 @@ const createIssue = createRoute({
   path: "/api/projects/{projectId}/issues",
   summary: "Create an issue in a project",
   description:
-    "Contribute or Manage. The issue gets the project's next local number, starts ready work, and records its creator. Optional `assigneeHumanId` (an active human with access to the project's workspace) and `labelIds` (labels in the project) are validated and applied in the same transaction as the issue, so an invalid value creates nothing. An optional `parentIssueId` creates a one-level subtask in the same project; it cannot be self, cross-project, or a second nesting level. The creation is recorded in the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+    "Contribute or Manage. The issue gets the project's next local number and records its creator. Omitted `status` defaults to the project's agent intake setting for an agent actor (`backlog` or `todo`) and to `todo` for a human actor; an explicit status is always respected. Optional `assigneeHumanId` (an active human with access to the project's workspace) and `labelIds` (labels in the project) are validated and applied in the same transaction as the issue, so an invalid value creates nothing. An optional `parentIssueId` creates a one-level subtask in the same project; it cannot be self, cross-project, or a second nesting level. The creation is recorded in the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
   request: {
     params: ProjectParams,
     body: { required: true, content: { "application/json": { schema: CreateIssueRequest } } },
@@ -1271,6 +1297,7 @@ export const routes = [
   listWorkspaceProjectTrash,
   emptyWorkspaceProjectTrash,
   setProjectFallbackPolicy,
+  setProjectAgentIntakeStatus,
   listProjectAccess,
   listProjectAccessCandidates,
   projectAccessHumanIds,
@@ -1683,6 +1710,22 @@ export function createProjectsRest(
       const { projectId } = c.req.valid("param");
       return c.json(
         await service.setProjectFallbackPolicy(
+          await sessionReader(c),
+          projectId,
+          c.req.valid("json"),
+        ),
+        200,
+      );
+    } catch (error) {
+      return failure(c, error, projectWriteKinds);
+    }
+  });
+
+  app.openapi(setProjectAgentIntakeStatus, async (c) => {
+    try {
+      const { projectId } = c.req.valid("param");
+      return c.json(
+        await service.setProjectAgentIntakeStatus(
           await sessionReader(c),
           projectId,
           c.req.valid("json"),

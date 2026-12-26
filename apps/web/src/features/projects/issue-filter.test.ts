@@ -1,7 +1,13 @@
 import type { PowerSearchFilter } from "@astryxdesign/core/PowerSearch";
 import type { Issue, ProjectLabel } from "@orrery/contract";
 import { describe, expect, it } from "vitest";
-import { buildIssueFilterConfig, countIssueScopes, filterAndSortIssues } from "./issue-filter.ts";
+import {
+  buildIssueFilterConfig,
+  countAgentCreatedIssues,
+  countIssueScopes,
+  filterAndSortIssues,
+  isAgentCreatedIssue,
+} from "./issue-filter.ts";
 
 const humanActor = {
   humanId: "h-1",
@@ -193,6 +199,40 @@ describe("issue-filter", () => {
       activeSessionIssueIds: liveSessions,
     });
     expect(needsInput.map((i) => i.id)).toEqual(["i-2"]);
+  });
+
+  it("identifies agent-created issues and filters Backlog triage from agents", () => {
+    const backlogAgentIssue = makeIssue({
+      id: "i-4",
+      number: 4,
+      title: "Agent follow-up",
+      status: "backlog",
+      createdBy: agentActor,
+    });
+    const issues = [...sampleIssues, backlogAgentIssue];
+
+    expect(issues.filter(isAgentCreatedIssue).map((i) => i.id)).toEqual(["i-3", "i-4"]);
+    expect(countAgentCreatedIssues(issues)).toBe(2);
+
+    const fromAgents = filterAndSortIssues({
+      issues,
+      scope: "backlog",
+      filters: [],
+      sort: "priority",
+      activeSessionIssueIds: liveSessions,
+      agentCreatedOnly: true,
+    });
+    expect(fromAgents.map((i) => i.id)).toEqual(["i-4"]);
+
+    const allFromAgents = filterAndSortIssues({
+      issues,
+      scope: "all",
+      filters: [],
+      sort: "priority",
+      activeSessionIssueIds: liveSessions,
+      agentCreatedOnly: true,
+    });
+    expect(allFromAgents.map((i) => i.id)).toEqual(["i-3", "i-4"]);
   });
 
   it("sorts by newest, oldest, and recently updated while preserving default priority order", () => {

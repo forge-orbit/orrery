@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   avatarUrlFor,
+  AgentIntakeStatus,
   FallbackPolicy,
   ISSUE_SORT_STEP,
   IssueStatus,
@@ -46,6 +47,7 @@ import {
   type TrashedProject,
   type SetIssueFallbackPolicyRequest,
   type SetProjectAccessRequest,
+  type SetProjectAgentIntakeStatusRequest,
   type SetProjectFallbackPolicyRequest,
   type UpdateIssueRequest,
   type UpdateKnowledgeEntryRequest,
@@ -534,6 +536,7 @@ const projectColumns = {
   createdByDeactivatedAt: projectCreator.deactivatedAt,
   createdByAvatarObjectId: projectCreator.avatarObjectId,
   fallbackPolicy: projects.fallbackPolicy,
+  agentIntakeStatus: projects.agentIntakeStatus,
 };
 
 const issuePriorityRank = sql`case ${issues.priority} when 'urgent' then 0 when 'high' then 1 when 'medium' then 2 when 'low' then 3 else 4 end`;
@@ -695,6 +698,7 @@ type ProjectRow = {
   workspaceKind: WorkspaceKind;
   accessLevel: ProjectAccessLevel;
   fallbackPolicy: FallbackPolicy;
+  agentIntakeStatus: AgentIntakeStatus;
 };
 
 export interface ProjectSummaryCounts {
@@ -939,6 +943,7 @@ function toProject(row: ProjectRow, counts: ProjectSummaryCounts): Project {
     workspaceKind: row.workspaceKind,
     accessLevel: row.accessLevel,
     fallbackPolicy: row.fallbackPolicy,
+    agentIntakeStatus: row.agentIntakeStatus,
     openCount: counts.openCount,
     inReviewCount: counts.inReviewCount,
     activeAgentCount: counts.activeAgentCount,
@@ -2047,6 +2052,11 @@ export interface ProjectsService {
     account: SessionAccount | null,
     projectId: string,
     input: SetProjectFallbackPolicyRequest,
+  ): Promise<Project>;
+  setProjectAgentIntakeStatus(
+    account: SessionAccount | null,
+    projectId: string,
+    input: SetProjectAgentIntakeStatusRequest,
   ): Promise<Project>;
   setIssueFallbackPolicyOverride(
     account: SessionAccount | null,
@@ -3402,6 +3412,7 @@ export function createProjectsService({
           workspaceKind: workspace.kind,
           accessLevel: ProjectAccessLevel.enum.manage,
           fallbackPolicy: FallbackPolicy.enum.require_human,
+          agentIntakeStatus: AgentIntakeStatus.enum.backlog,
           ...zeroProjectSummaryCounts,
         };
       });
@@ -3599,6 +3610,34 @@ export function createProjectsService({
           { ...current, fallbackPolicyOverride: updated.fallbackPolicyOverride },
           await loadIssueLabels(tx, issueId),
           await loadBlockedByIds(tx, issueId),
+        );
+      });
+    },
+
+    async setProjectAgentIntakeStatus(account, projectId, input) {
+      const actor = requireAccount(account);
+      const workActor: WorkActor = { kind: "human", account: actor };
+      return db.transaction(async (tx) => {
+        await lockProjectForMutation(tx, projectId);
+        const current = await requireProject(
+          tx,
+          projectId,
+          workActor,
+          ProjectAccessLevel.enum.manage,
+        );
+        const counts = await loadProjectSummaryCounts(tx, [projectId]);
+        if (current.agentIntakeStatus === input.agentIntakeStatus) {
+          return toProject(current, counts.get(projectId) ?? zeroProjectSummaryCounts);
+        }
+        const [updated] = await tx
+          .update(projects)
+          .set({ agentIntakeStatus: input.agentIntakeStatus })
+          .where(eq(projects.id, projectId))
+          .returning({ agentIntakeStatus: projects.agentIntakeStatus });
+        if (updated === undefined) throw new ProjectsError("project_not_found");
+        return toProject(
+          { ...current, agentIntakeStatus: updated.agentIntakeStatus },
+          counts.get(projectId) ?? zeroProjectSummaryCounts,
         );
       });
     },
@@ -4386,7 +4425,9 @@ export function createProjectsService({
 
         const id = randomUUID();
 
-        const status = input.status ?? IssueStatus.enum.todo;
+        const status =
+          input.status ??
+          (actor.kind === "agent" ? project.agentIntakeStatus : IssueStatus.enum.todo);
         const parentIssueId = input.parentIssueId ?? null;
         if (parentIssueId !== null) {
           await requireParent(tx, parentIssueId, projectId, id, actor);

@@ -51,6 +51,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
     workspaceKind: "shared",
     accessLevel: "manage",
     fallbackPolicy: "require_human",
+    agentIntakeStatus: "backlog",
     openCount: 12,
     inReviewCount: 3,
     activeAgentCount: 2,

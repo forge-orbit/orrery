@@ -48,6 +48,11 @@ async function fixture() {
   });
   expect(created.status()).toBe(201);
   const projectId = requiredText(field(await created.json(), "id"), "the project id");
+  // This telemetry loop uses an agent-created issue as ready work; opt the project in.
+  const intake = await api.patch(`/api/projects/${projectId}/agent-intake-status`, {
+    data: { agentIntakeStatus: "todo" },
+  });
+  expect(intake.status()).toBe(200);
   const agentRes = await api.post("/api/agents", {
     data: { name: `telemetry-agent-${randomUUID()}` },
   });

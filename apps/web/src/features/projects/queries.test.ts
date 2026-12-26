@@ -25,6 +25,7 @@ const sampleProject: Project = {
   workspaceKind: "shared",
   accessLevel: "manage",
   fallbackPolicy: "require_human",
+  agentIntakeStatus: "backlog",
   openCount: 0,
   inReviewCount: 0,
   activeAgentCount: 0,

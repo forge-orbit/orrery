@@ -34,6 +34,9 @@ export function IssueFilterBar({
   sort,
   onSortChange,
   counts,
+  agentCreatedOnly,
+  onAgentCreatedOnlyChange,
+  agentCreatedCount,
   filteredCount,
   onReset,
 }: {
@@ -46,12 +49,15 @@ export function IssueFilterBar({
   sort: IssueSortKey;
   onSortChange: (sort: IssueSortKey) => void;
   counts: IssueScopeCounts;
+  agentCreatedOnly: boolean;
+  onAgentCreatedOnlyChange: (agentCreatedOnly: boolean) => void;
+  agentCreatedCount: number;
   filteredCount: number;
   onReset: () => void;
 }) {
   const isCompact = useMediaQuery("(max-width: 48rem)");
   const config = useMemo(() => buildIssueFilterConfig(issues, labels), [issues, labels]);
-  const isFiltered = scope !== "all" || filters.length > 0;
+  const isFiltered = scope !== "all" || filters.length > 0 || agentCreatedOnly;
   const hasNonDefaultState = isFiltered || sort !== "priority";
 
   return (
@@ -73,59 +79,85 @@ export function IssueFilterBar({
           data-issue-power-search=""
         />
         <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
-          {isCompact ? (
-            <Selector
-              label="Filter issues by status"
-              isLabelHidden
-              id="project-issues-status-filter"
-              variant="secondary"
-              size="sm"
-              value={scope}
-              onChange={(value) => {
-                if (value === "all") {
-                  onScopeChange("all");
-                  return;
-                }
-                const parsed = IssueStatus.safeParse(value);
-                if (parsed.success) onScopeChange(parsed.data);
-              }}
-              options={SCOPE_OPTIONS.map(({ id, label }) => ({
-                value: id,
-                label: id === "all" ? `Status: All (${counts.all})` : `${label} (${counts[id]})`,
-              }))}
-            />
-          ) : (
+          <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
+            {isCompact ? (
+              <Selector
+                label="Filter issues by status"
+                isLabelHidden
+                id="project-issues-status-filter"
+                variant="secondary"
+                size="sm"
+                value={scope}
+                onChange={(value) => {
+                  if (value === "all") {
+                    onScopeChange("all");
+                    return;
+                  }
+                  const parsed = IssueStatus.safeParse(value);
+                  if (parsed.success) onScopeChange(parsed.data);
+                }}
+                options={SCOPE_OPTIONS.map(({ id, label }) => ({
+                  value: id,
+                  label: id === "all" ? `Status: All (${counts.all})` : `${label} (${counts[id]})`,
+                }))}
+              />
+            ) : (
+              <Stack
+                direction="horizontal"
+                gap={1}
+                vAlign="center"
+                wrap="wrap"
+                role="group"
+                aria-label="Filter issues by status"
+              >
+                {SCOPE_OPTIONS.map(({ id, label }) => {
+                  const count = counts[id];
+                  return (
+                    <ToggleButton
+                      key={id}
+                      label={`${label} (${count})`}
+                      isPressed={scope === id}
+                      size="sm"
+                      data-issue-scope={id}
+                      onPressedChange={(pressed) => onScopeChange(pressed ? id : "all")}
+                    >
+                      {label}
+                      {(id === "all" || count > 0) && (
+                        <>
+                          {" "}
+                          <Badge label={count} />
+                        </>
+                      )}
+                    </ToggleButton>
+                  );
+                })}
+              </Stack>
+            )}
             <Stack
               direction="horizontal"
               gap={1}
               vAlign="center"
               wrap="wrap"
               role="group"
-              aria-label="Filter issues by status"
+              aria-label="Filter issues by creator"
             >
-              {SCOPE_OPTIONS.map(({ id, label }) => {
-                const count = counts[id];
-                return (
-                  <ToggleButton
-                    key={id}
-                    label={`${label} (${count})`}
-                    isPressed={scope === id}
-                    size="sm"
-                    data-issue-scope={id}
-                    onPressedChange={(pressed) => onScopeChange(pressed ? id : "all")}
-                  >
-                    {label}
-                    {(id === "all" || count > 0) && (
-                      <>
-                        {" "}
-                        <Badge label={count} />
-                      </>
-                    )}
-                  </ToggleButton>
-                );
-              })}
+              <ToggleButton
+                label={`From agents (${agentCreatedCount})`}
+                isPressed={agentCreatedOnly}
+                size="sm"
+                data-issue-source="agents"
+                onPressedChange={(pressed) => onAgentCreatedOnlyChange(pressed)}
+              >
+                From agents
+                {agentCreatedCount > 0 && (
+                  <>
+                    {" "}
+                    <Badge label={agentCreatedCount} />
+                  </>
+                )}
+              </ToggleButton>
             </Stack>
-          )}
+          </Stack>
           <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
             <Selector
               label="Sort issues"

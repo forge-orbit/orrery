@@ -86,6 +86,9 @@ respect the reduced motion preference.
   A compact Telemetry summary strip above the tabs shows input/output tokens and reported cost
   sums (`—` when unreported), session coverage, send-backs, and retries with a `7d` / `30d` / `All`
   window selector.
+  Project Settings place the **Agent intake** choice (`Stage in Backlog for triage` vs
+  `Ready in Todo`) beside the Agent question fallback policy; issue filters also offer a
+  **From agents** quick chip alongside the status scope chips for Backlog triage.
 - **My work** uses `PageFrame width="reading"` with a summary subtitle and a project-picking
   "New issue" dialog. Open questions lead with a Focus Card for the soonest deadline showing
   the agent callout, duration-neutral countdown pill, warm attention **Plan B** box
@@ -100,7 +103,7 @@ respect the reduced motion preference.
   Live Session metadata.
 - **Board** uses `PageFrame width="wide"` with workspace and project breadcrumbs, a
   `<Project> · Board` heading, `#318` summary counts (`open · in review · active agents`), and
-  underline filter tabs (`All issues`, conditional `Needs input`, `Ready to claim`) beside
+  underline filter tabs (`All issues`, `From agents`, conditional `Needs input`, `Ready to claim`) beside
   compact assignee, priority, label, and search controls. Keep the six issue statuses in fixed
   order inside rounded recessed column wells with count pills, crisp cards (`key`,
   `PriorityBadge`, title, labels, live session status/branch/effort/disconnected metadata, teal
