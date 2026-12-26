@@ -15,6 +15,7 @@
     "spock:fmt": "spock fmt spec/",
     "statecharts": "node scripts/render-statecharts.mjs",
     "test": "node --test scripts/*.test.mjs && pnpm --filter !@orrery/e2e -r test",
+    "perf:ui": "bash .agents/skills/orrery-performance/scripts/run.sh",
     "test:e2e": "pnpm --filter @orrery/e2e test"
   },
   "devDependencies": {

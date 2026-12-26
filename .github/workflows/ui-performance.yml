@@ -1,0 +1,29 @@
+name: UI performance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @orrery/e2e exec playwright install --with-deps chromium
+      - run: pnpm perf:ui
+        env:
+          ORRERY_PERF_REPORT: ${{ runner.temp }}/performance.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-performance
+          path: ${{ runner.temp }}/performance.json
