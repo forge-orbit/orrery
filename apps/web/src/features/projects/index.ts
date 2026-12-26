@@ -57,6 +57,7 @@ export { IssueMentionTextArea } from "./IssueMentionTextArea.tsx";
 export { IssuePriorityControls, PRIORITY_LABELS, PriorityBadge } from "./IssuePriority.tsx";
 export { LabelPill } from "./LabelPill.tsx";
 export { MentionMarkdown } from "./MentionMarkdown.tsx";
+export { ProjectTelemetryStrip, ProjectTelemetryStripView } from "./ProjectTelemetryStrip.tsx";
 export { ResourceLoadError } from "./LoadError.tsx";
 export { ProjectLabels } from "./ProjectLabels.tsx";
 export { completedSubtaskCount, Subtasks, subtasksOf } from "./Subtasks.tsx";
@@ -85,6 +86,7 @@ export {
   projectActivityQuery,
   projectLabelsQuery,
   projectQuery,
+  projectTelemetryQuery,
   projectTrashQuery,
   workspaceTrashProjectsQuery,
   invalidateProjectReadyWork,

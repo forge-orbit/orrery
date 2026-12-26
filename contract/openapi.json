@@ -3535,6 +3535,73 @@
           "kind"
         ]
       },
+      "ProjectTelemetry": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "window": {
+            "$ref": "#/components/schemas/ProjectTelemetryWindow"
+          },
+          "inputTokensSum": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "outputTokensSum": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "costUsdMicrosSum": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "reportedSessionsCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "totalSessionsCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sendBackCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retryCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "projectId",
+          "window",
+          "inputTokensSum",
+          "outputTokensSum",
+          "costUsdMicrosSum",
+          "reportedSessionsCount",
+          "totalSessionsCount",
+          "sendBackCount",
+          "retryCount"
+        ]
+      },
+      "ProjectTelemetryWindow": {
+        "type": "string",
+        "enum": [
+          "7d",
+          "30d",
+          "all"
+        ]
+      },
       "KnowledgeEntriesResponse": {
         "type": "array",
         "items": {
@@ -15970,6 +16037,84 @@
           },
           "400": {
             "description": "The project id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is not permitted for this operation",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No project with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/telemetry": {
+      "get": {
+        "summary": "A project's telemetry and rework rollup",
+        "description": "Read access. Aggregates reported work-session telemetry on non-trashed project issues in one database-time window: `inputTokens`, `outputTokens`, and `costUsdMicros` sums stay null when no session reported that field, never zero. Reports coverage as `reportedSessionsCount` (sessions reporting at least one telemetry field) and `totalSessionsCount`, counts send-backs from `issue_edited` activity moving `review` to `todo`, and counts work-session retries as attempts beyond the first per issue within the window. `window` is `7d`, `30d` (the default), or `all`. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/ProjectTelemetryWindow"
+            },
+            "required": false,
+            "name": "window",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The project's telemetry rollup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectTelemetry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The project id or window is invalid",
             "content": {
               "application/problem+json": {
                 "schema": {

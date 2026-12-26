@@ -31,6 +31,7 @@ import {
   type Project,
   type ProjectAccessGrant,
   type ProjectActivityType,
+  type ProjectTelemetryWindow,
 } from "@orrery/contract";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
@@ -56,6 +57,7 @@ import {
   projectActivityQuery,
   projectLabelsQuery,
   projectQuery,
+  ProjectTelemetryStrip,
   projectsQuery,
   ProjectLabels,
   removeProjectAccess,
@@ -221,6 +223,7 @@ function ProjectPage() {
   const search = Route.useSearch();
   const tab = search.tab ?? "issues";
   const [issueScope, setIssueScope] = useState<IssueStatusScope>("all");
+  const [telemetryWindow, setTelemetryWindow] = useState<ProjectTelemetryWindow>("30d");
   const [issueFilters, setIssueFilters] = useState<PowerSearchFilter[]>([]);
   const [issueSort, setIssueSort] = useState<IssueSortKey>("priority");
   const [knowledgeQueryText, setKnowledgeQueryText] = useState(search.q ?? "");
@@ -368,6 +371,12 @@ function ProjectPage() {
             )}
           </>
         }
+      />
+
+      <ProjectTelemetryStrip
+        projectId={project.id}
+        window={telemetryWindow}
+        onWindowChange={setTelemetryWindow}
       />
 
       <Stack data-tab-bar-scroll="">

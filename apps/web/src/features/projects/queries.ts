@@ -12,6 +12,8 @@ import {
   ProjectActivityResponse,
   ProjectLabelsResponse,
   ProjectsResponse,
+  ProjectTelemetry,
+  type ProjectTelemetryWindow,
   ReadyWorkResponse,
   TrashedProjectsResponse,
   type ReadyWorkFilter,
@@ -45,6 +47,16 @@ export const projectQuery = (projectId: string) =>
     queryKey: ["projects", projectId],
     queryFn: () =>
       getJson(`/api/projects/${encodeURIComponent(projectId)}`, (value) => Project.parse(value)),
+  });
+
+export const projectTelemetryQuery = (projectId: string, window: ProjectTelemetryWindow = "30d") =>
+  queryOptions({
+    queryKey: ["projects", projectId, "telemetry", window],
+    queryFn: () =>
+      getJson(
+        `/api/projects/${encodeURIComponent(projectId)}/telemetry?window=${encodeURIComponent(window)}`,
+        (value) => ProjectTelemetry.parse(value),
+      ),
   });
 
 export const projectAccessQuery = (projectId: string) =>

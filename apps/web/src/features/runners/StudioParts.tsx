@@ -4,6 +4,7 @@ import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Heading } from "@astryxdesign/core/Heading";
+import { MetadataList } from "@astryxdesign/core/MetadataList";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
@@ -11,6 +12,7 @@ import type { RunChild, Runner, RunnerHost, StreamChunk } from "@orrery/contract
 import { useQuery } from "@tanstack/react-query";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { StatusPill } from "../../lib/StatusPill.tsx";
+import { TelemetryFacts } from "../../lib/telemetry.tsx";
 import { formatDateTime, relativeTime } from "../../lib/time.ts";
 import { AgentBadge } from "../agents/index.ts";
 import { studioNowQuery } from "./queries.ts";
@@ -209,8 +211,8 @@ export function StreamCard({
 
 /**
  * Right-rail Session Metadata card (Screen 23).
- * Omits unbacked fields: token/cost/duration telemetry, session `filesChanged`,
- * and runner `version`/`spoolPath`.
+ * Renders reported token/cost telemetry when the active session has any, and
+ * omits unbacked duration, session `filesChanged`, and runner `version`/`spoolPath`.
  */
 export function SessionMetadataCard({
   agentName,
@@ -223,6 +225,9 @@ export function SessionMetadataCard({
   dirtyWorktree,
   leaseExpiresAt,
   sessionStatus,
+  inputTokens,
+  outputTokens,
+  costUsdMicros,
 }: {
   agentName: string;
   harness: string | null | undefined;
@@ -234,8 +239,12 @@ export function SessionMetadataCard({
   dirtyWorktree: boolean;
   leaseExpiresAt: string | null;
   sessionStatus: string | undefined;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsdMicros: number | null;
 }) {
   const presence = runner?.presence ?? (host === undefined ? "offline" : "online");
+  const hasTelemetry = inputTokens !== null || outputTokens !== null || costUsdMicros !== null;
   return (
     <Card padding={4} data-studio-meta-card="">
       <Stack gap={3}>
@@ -289,6 +298,15 @@ export function SessionMetadataCard({
             </MetadataRow>
           ) : null}
         </Stack>
+        {hasTelemetry && (
+          <MetadataList data-studio-meta-telemetry="">
+            <TelemetryFacts
+              inputTokens={inputTokens}
+              outputTokens={outputTokens}
+              costUsdMicros={costUsdMicros}
+            />
+          </MetadataList>
+        )}
       </Stack>
     </Card>
   );

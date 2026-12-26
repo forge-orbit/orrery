@@ -31,6 +31,8 @@ import {
   ProjectLabel,
   ProjectLabelsResponse,
   ProjectsResponse,
+  ProjectTelemetry,
+  ProjectTelemetryQuery,
   PurgeResult,
   ReviewQueueResponse,
   SendBackIssueRequest,
@@ -1059,6 +1061,27 @@ const listActivity = createRoute({
   },
 });
 
+const getProjectTelemetry = createRoute({
+  method: "get",
+  path: "/api/projects/{projectId}/telemetry",
+  summary: "A project's telemetry and rework rollup",
+  description:
+    "Read access. Aggregates reported work-session telemetry on non-trashed project issues in one database-time window: `inputTokens`, `outputTokens`, and `costUsdMicros` sums stay null when no session reported that field, never zero. Reports coverage as `reportedSessionsCount` (sessions reporting at least one telemetry field) and `totalSessionsCount`, counts send-backs from `issue_edited` activity moving `review` to `todo`, and counts work-session retries as attempts beyond the first per issue within the window. `window` is `7d`, `30d` (the default), or `all`. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+  request: { params: ProjectParams, query: ProjectTelemetryQuery },
+  responses: {
+    200: {
+      description: "The project's telemetry rollup",
+      content: { "application/json": { schema: ProjectTelemetry } },
+    },
+    400: problem("The project id or window is invalid"),
+    401: problem(
+      "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+    ),
+    403: problem("The credential is not permitted for this operation"),
+    404: problem("No project with this id is accessible to the caller"),
+  },
+});
+
 const listKnowledge = createRoute({
   method: "get",
   path: "/api/projects/{projectId}/knowledge",
@@ -1280,6 +1303,7 @@ export const routes = [
   createIssueLink,
   removeIssueLink,
   listActivity,
+  getProjectTelemetry,
   listKnowledge,
   createKnowledge,
   getKnowledge,
@@ -1994,6 +2018,19 @@ export function createProjectsRest(
     try {
       const { projectId } = c.req.valid("param");
       return c.json(await service.listActivity(await workActor(c), projectId), 200);
+    } catch (error) {
+      return failure(c, error, projectReadKinds);
+    }
+  });
+
+  app.openapi(getProjectTelemetry, async (c) => {
+    try {
+      const { projectId } = c.req.valid("param");
+      const { window } = c.req.valid("query");
+      return c.json(
+        await service.getProjectTelemetry(await workActor(c), projectId, { window }),
+        200,
+      );
     } catch (error) {
       return failure(c, error, projectReadKinds);
     }

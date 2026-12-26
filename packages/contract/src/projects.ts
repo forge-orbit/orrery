@@ -789,3 +789,36 @@ export const ProjectActivityResponse = z
   .array(ProjectActivity)
   .meta({ id: "ProjectActivityResponse" });
 export type ProjectActivityResponse = z.infer<typeof ProjectActivityResponse>;
+
+export const ProjectTelemetryWindow = z
+  .enum(["7d", "30d", "all"])
+  .meta({ id: "ProjectTelemetryWindow" });
+export type ProjectTelemetryWindow = z.infer<typeof ProjectTelemetryWindow>;
+
+export const ProjectTelemetryQuery = z
+  .object({
+    window: ProjectTelemetryWindow.default("30d"),
+  })
+  .meta({ id: "ProjectTelemetryQuery" });
+export type ProjectTelemetryQuery = z.infer<typeof ProjectTelemetryQuery>;
+
+export const ProjectTelemetry = z
+  .object({
+    projectId: z.string(),
+    window: ProjectTelemetryWindow,
+    /** Null when no session in the window reported input tokens. */
+    inputTokensSum: z.int().nonnegative().nullable(),
+    /** Null when no session in the window reported output tokens. */
+    outputTokensSum: z.int().nonnegative().nullable(),
+    /** Null when no session in the window reported a cost. */
+    costUsdMicrosSum: z.int().nonnegative().nullable(),
+    /** Sessions in the window with at least one non-null telemetry field. */
+    reportedSessionsCount: z.int().nonnegative(),
+    totalSessionsCount: z.int().nonnegative(),
+    /** `issue_edited` activity rows moving an issue from `review` to `todo`. */
+    sendBackCount: z.int().nonnegative(),
+    /** Work sessions beyond the first per issue within the window. */
+    retryCount: z.int().nonnegative(),
+  })
+  .meta({ id: "ProjectTelemetry" });
+export type ProjectTelemetry = z.infer<typeof ProjectTelemetry>;
