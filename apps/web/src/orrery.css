@@ -116,6 +116,83 @@ dialog[data-app-sidebar] nav > * {
   text-overflow: clip;
 }
 
+/* Stack records inside narrow panels, including inspectors on large screens. */
+[data-astryx-theme="direction-b"] table[data-metadata-table] {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-direction]:has(> [data-scroll-axis] table[data-responsive-table]) {
+  container-type: inline-size;
+}
+
+@container (width < 46rem) {
+  /* Undo the table viewport's negative section inset when rows lose their cell padding. */
+  [data-scroll-axis]:has(> [data-scroll-content] > table[data-responsive-table]) {
+    margin-inline: 0;
+  }
+
+  [data-astryx-theme="direction-b"] table[data-responsive-table] {
+    display: block;
+    min-inline-size: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  table[data-responsive-table] thead {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+
+  table[data-responsive-table] tbody {
+    display: block;
+  }
+
+  table[data-responsive-table] tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--spacing-2);
+    padding-block: var(--spacing-3);
+    border-block-start: 1px solid var(--orrery-border);
+  }
+
+  [data-astryx-theme="direction-b"] table[data-responsive-table] td {
+    display: block;
+    min-inline-size: 0;
+    padding: 0;
+    border: none;
+    white-space: normal;
+  }
+
+  table[data-responsive-table] td [data-nowrap] {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  [data-astryx-theme="direction-b"] table[data-responsive-table] td[data-column] {
+    display: grid;
+    grid-template-columns: min(36%, 9rem) minmax(0, 1fr);
+    gap: var(--spacing-2);
+    align-items: center;
+    justify-items: start;
+  }
+
+  table[data-responsive-table] td[data-column] > * {
+    max-inline-size: 100%;
+    min-inline-size: 0;
+  }
+
+  table[data-responsive-table] td[data-column]::before {
+    content: attr(data-column) / "";
+    font-size: var(--font-size-sm);
+    color: var(--orrery-muted);
+    font-weight: 500;
+  }
+}
+
 /* Direction B app shell */
 [data-app-layout] aside,
 [data-app-sidebar]:not(dialog):not([data-mode="topbar"]) {
@@ -284,6 +361,59 @@ dialog[data-app-sidebar] nav > * {
 
 [data-project-nav-dot="idle"] {
   background: var(--orrery-muted);
+}
+
+[data-page-title] h1 {
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+[data-project-nav-children] {
+  position: relative;
+}
+
+[data-project-nav-children]::before {
+  content: "";
+  position: absolute;
+  inset-block: var(--spacing-1);
+  inset-inline-start: calc(var(--spacing-2) + 0.1875rem);
+  border-inline-start: 1px solid var(--orrery-control-border);
+  opacity: 0.35;
+}
+
+[data-project-nav-trigger][data-active="true"] [data-project-nav-dot="idle"] {
+  background: var(--orrery-orange);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-app-sidebar] :is(a, button),
+  [data-page-header] button,
+  [data-tab-bar-scroll] [role="tab"] {
+    transition:
+      background-color 120ms ease,
+      color 120ms ease,
+      border-color 120ms ease;
+  }
+}
+
+@media (pointer: coarse) {
+  [data-app-sidebar] :is(a, button),
+  [data-tab-bar-scroll] [role="tab"],
+  [data-page-header] :is(button, a[data-variant]),
+  [data-dialog-actions] button,
+  table[data-responsive-table] button {
+    min-block-size: 2.75rem;
+  }
+
+  [data-sidebar-projects-add] {
+    min-inline-size: 2.75rem;
+    margin-inline-end: calc(-1 * var(--spacing-3));
+  }
+
+  [data-app-sidebar] a:has([data-sidebar-hub-link]) {
+    display: inline-flex;
+    align-items: center;
+  }
 }
 
 /* Workspaces directory (Screen 13) */
