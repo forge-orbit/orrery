@@ -52,7 +52,7 @@ import {
   issueQuery,
   issuesQuery,
   issueStatusLabels,
-  LabelPill,
+  LabelGroup,
   MentionMarkdown,
   missingProjectAccessHumanIds,
   PRIORITY_LABELS,
@@ -214,7 +214,7 @@ function describeActivity(activity: ProjectActivity): string {
   }
 }
 
-function ActorLabel({ actor }: { actor: Actor }) {
+function TimelineActor({ actor }: { actor: Actor }) {
   const isAgent = actor.agentId != null;
   return (
     <Stack
@@ -223,19 +223,23 @@ function ActorLabel({ actor }: { actor: Actor }) {
       gap={1.5}
       vAlign="center"
       wrap="wrap"
+      data-timeline-actor=""
       {...(actor.agentDeleted === true ? { "data-agent-deleted": "true" } : {})}
     >
-      <Text type="body" size="sm" weight="semibold" color="primary">
-        {actor.displayName}
-      </Text>
-      {isAgent && (
-        <Stack as="span" data-actor-agent="">
-          <StatusPill status="active_agent" label="agent" size="sm" hasIcon={false} />
-        </Stack>
-      )}
+      <Stack as="span" direction="horizontal" gap={1.5} vAlign="center" data-timeline-identity="">
+        <ActorAvatar actor={actor} />
+        <Text type="body" size="sm" weight="semibold" color="primary">
+          {actor.displayName}
+        </Text>
+        {isAgent && (
+          <Stack as="span" data-actor-agent="">
+            <StatusPill status="active_agent" label="agent" size="sm" hasIcon={false} />
+          </Stack>
+        )}
+      </Stack>
       {isAgent && actor.ownerDisplayName != null && (
         <Text type="supporting" size="xsm" color="secondary" data-agent-owner="">
-          · {actor.ownerDisplayName}
+          {actor.ownerDisplayName}
         </Text>
       )}
     </Stack>
@@ -260,10 +264,7 @@ function TimelineRow({
       <Stack as="li" key={entry.id} data-timeline-kind="comment" data-comment-id={entry.comment.id}>
         <Stack gap={2} paddingBlock={2}>
           <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" vAlign="center">
-            <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-              <ActorAvatar actor={entry.comment.author} />
-              <ActorLabel actor={entry.comment.author} />
-            </Stack>
+            <TimelineActor actor={entry.comment.author} />
             <Text type="supporting" size="2xs" color="secondary">
               <time
                 dateTime={entry.comment.createdAt}
@@ -295,58 +296,36 @@ function TimelineRow({
     );
   }
 
-  if (entry.kind === "label_group") {
-    return (
-      <Stack
-        as="li"
-        key={entry.id}
-        data-timeline-kind="label_group"
-        data-label-action={entry.action}
-        data-actor-id={entry.actor.humanId ?? entry.actor.agentId ?? ""}
-      >
-        <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center" paddingBlock={1}>
-          <ActorAvatar actor={entry.actor} />
-          <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center">
-            <ActorLabel actor={entry.actor} />
-            <Text type="supporting" size="xsm" color="secondary">
-              {entry.action === "added" ? "added" : "removed"}
-            </Text>
-            {entry.labels.map((label) => (
-              <LabelPill key={label.id} label={label} />
-            ))}
-            <Text type="supporting" size="xsm" color="secondary">
-              <time dateTime={entry.createdAt} title={formatFullDateTime(entry.createdAt)}>
-                {relativeTime(entry.createdAt)}
-              </time>
-            </Text>
-          </Stack>
-        </Stack>
-      </Stack>
-    );
-  }
-
+  const grouped = entry.kind === "label_group";
+  const { actor, createdAt } = grouped ? entry : entry.activity;
   return (
     <Stack
       as="li"
-      key={entry.id}
-      data-timeline-kind="activity"
-      data-activity-type={entry.activity.type}
+      data-timeline-kind={entry.kind}
+      {...(grouped
+        ? {
+            "data-label-action": entry.action,
+            "data-actor-id": actor.humanId ?? actor.agentId ?? "",
+          }
+        : { "data-activity-type": entry.activity.type })}
+      direction="horizontal"
+      gap={1.5}
+      wrap="wrap"
+      vAlign="center"
+      paddingBlock={1}
     >
-      <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center" paddingBlock={1}>
-        <ActorAvatar actor={entry.activity.actor} />
-        <ActorLabel actor={entry.activity.actor} />
+      <TimelineActor actor={actor} />
+      <Stack direction="horizontal" gap={1.5} wrap="wrap" vAlign="center" data-timeline-event="">
         <Text type="supporting" size="xsm" color="secondary">
-          {describeActivity(entry.activity)}
+          {grouped ? entry.action : describeActivity(entry.activity)}
         </Text>
-        <Text type="supporting" size="xsm" color="secondary">
-          <time
-            dateTime={entry.activity.createdAt}
-            title={formatFullDateTime(entry.activity.createdAt)}
-          >
-            {relativeTime(entry.activity.createdAt)}
-          </time>
-        </Text>
+        {grouped && <LabelGroup labels={entry.labels} />}
       </Stack>
+      <Text type="supporting" size="xsm" color="secondary" data-timeline-date="">
+        <time dateTime={createdAt} title={formatFullDateTime(createdAt)}>
+          {relativeTime(createdAt)}
+        </time>
+      </Text>
     </Stack>
   );
 }
@@ -1012,12 +991,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           )}
 
           {canContribute ? (
-            <IssuePriorityControls
-              issue={issue}
-              issues={projectIssues}
-              projectId={issue.projectId}
-              showReorder={false}
-            />
+            <IssuePriorityControls issue={issue} />
           ) : (
             <Stack direction="horizontal" justify="between" vAlign="center" gap={2} wrap="wrap">
               <Text type="supporting" size="xsm" weight="semibold" color="secondary">

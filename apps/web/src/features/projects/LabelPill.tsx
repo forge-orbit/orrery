@@ -1,3 +1,4 @@
+import { Stack } from "@astryxdesign/core/Stack";
 import { Token } from "@astryxdesign/core/Token";
 import type { ActivityLabel } from "@orrery/contract";
 
@@ -49,5 +50,16 @@ export function LabelPill({ label }: { label: ActivityLabel }) {
       data-label-id={label.id}
       data-label-name={label.name}
     />
+  );
+}
+
+export function LabelGroup({ labels }: { labels: readonly ActivityLabel[] }) {
+  if (!labels.length) return null;
+  return (
+    <Stack direction="horizontal" gap={1} vAlign="center" wrap="wrap" data-label-group="">
+      {labels.map((label) => (
+        <LabelPill key={label.id} label={label} />
+      ))}
+    </Stack>
   );
 }

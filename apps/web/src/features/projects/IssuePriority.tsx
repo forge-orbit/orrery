@@ -1,3 +1,4 @@
+import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
 import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Selector } from "@astryxdesign/core/Selector";
@@ -7,6 +8,7 @@ import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
 import { ISSUE_SORT_STEP, IssuePriority, type Issue, type IssueDetail } from "@orrery/contract";
 import { useQueryClient } from "@tanstack/react-query";
+import { ArrowDown, ArrowUp, Check, Ellipsis } from "lucide-react";
 import { useState } from "react";
 import { updateIssue } from "./commands.ts";
 import {
@@ -63,28 +65,28 @@ function midpointWithinGroup(
   return neighbour.sortOrder + (beyondOrder - neighbour.sortOrder) / 2;
 }
 
-export function IssuePriorityControls({
-  issue,
-  issues,
-  projectId,
-  compact = false,
-  showReorder = true,
-}: {
-  issue: Issue;
-  issues: Issue[];
-  projectId: string;
-  compact?: boolean;
-  showReorder?: boolean;
-}) {
+type Moves = { up: number | undefined; down: number | undefined };
+
+// Reordering uses the full priority group even when filters hide neighboring rows.
+export function issueMoves(issues: Issue[]) {
+  const moves = new Map<string, Moves>();
+  for (const group of Map.groupBy(issues, (issue) => issue.priority).values()) {
+    group.forEach((issue, index) =>
+      moves.set(issue.id, {
+        up: midpointWithinGroup(group, index, "up"),
+        down: midpointWithinGroup(group, index, "down"),
+      }),
+    );
+  }
+  return moves;
+}
+
+export function IssuePriorityControls({ issue, moves }: { issue: Issue; moves?: Moves }) {
+  const projectId = issue.projectId;
   const queryClient = useQueryClient();
   const toast = useToast();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
-
-  const group = issues.filter((candidate) => candidate.priority === issue.priority);
-  const index = group.findIndex((candidate) => candidate.id === issue.id);
-  const canMoveUp = index > 0;
-  const canMoveDown = index >= 0 && index < group.length - 1;
 
   async function save(input: { priority?: IssuePriority; sortOrder?: number }) {
     setSaving(true);
@@ -112,26 +114,77 @@ export function IssuePriorityControls({
     }
   }
 
-  function move(direction: "up" | "down") {
-    const sortOrder = midpointWithinGroup(group, index, direction);
-    if (sortOrder !== undefined) void save({ sortOrder });
+  if (moves) {
+    return (
+      <DropdownMenu
+        presentation="adaptive"
+        alignment="end"
+        menuWidth="13rem"
+        menuMaxHeight={400}
+        renderTrigger={(props) => (
+          <IconButton
+            {...props}
+            type="button"
+            variant="ghost"
+            size="sm"
+            icon={<Icon icon={Ellipsis} />}
+            label={`Issue actions for ${issue.identifier}`}
+            tooltip="Priority and order"
+            isLoading={saving}
+          />
+        )}
+        items={[
+          {
+            type: "section",
+            title: "Priority",
+            items: IssuePriority.options.map((priority) => ({
+              label: PRIORITY_LABELS[priority],
+              endContent:
+                issue.priority === priority ? (
+                  <Icon icon={Check} size="xsm" aria-hidden="true" />
+                ) : undefined,
+              onClick: () => {
+                if (issue.priority !== priority) void save({ priority });
+              },
+            })),
+          },
+          { type: "divider" },
+          {
+            type: "section",
+            title: "Within priority",
+            items: [
+              {
+                label: "Move up",
+                icon: ArrowUp,
+                isDisabled: moves.up === undefined,
+                onClick: () => {
+                  if (moves.up !== undefined) void save({ sortOrder: moves.up });
+                },
+              },
+              {
+                label: "Move down",
+                icon: ArrowDown,
+                isDisabled: moves.down === undefined,
+                onClick: () => {
+                  if (moves.down !== undefined) void save({ sortOrder: moves.down });
+                },
+              },
+            ],
+          },
+        ]}
+      />
+    );
   }
 
   return (
-    <Stack
-      direction={showReorder ? "horizontal" : "vertical"}
-      gap={1}
-      {...(showReorder ? { vAlign: "center" as const } : { width: "100%" })}
-      data-issue-order-controls={issue.id}
-    >
+    <Stack gap={1} width="100%" data-issue-order-controls={issue.id}>
       <Selector
         label="Priority"
-        isLabelHidden={compact}
         id={`issue-priority-${issue.id}`}
         data-issue-priority-select={issue.id}
         size="sm"
-        variant={compact ? "secondary" : "input"}
-        width={compact ? "7.5rem" : "100%"}
+        variant="input"
+        width="100%"
         value={issue.priority}
         isDisabled={saving}
         onChange={(value) => {
@@ -143,28 +196,6 @@ export function IssuePriorityControls({
           label: PRIORITY_LABELS[option],
         }))}
       />
-      {showReorder && (
-        <Stack direction="horizontal" gap={0.5}>
-          <IconButton
-            type="button"
-            size="sm"
-            variant="ghost"
-            isDisabled={saving || !canMoveUp}
-            onClick={() => move("up")}
-            label="Move up"
-            icon={<Icon icon="arrowUp" />}
-          />
-          <IconButton
-            type="button"
-            size="sm"
-            variant="ghost"
-            isDisabled={saving || !canMoveDown}
-            onClick={() => move("down")}
-            label="Move down"
-            icon={<Icon icon="arrowDown" />}
-          />
-        </Stack>
-      )}
       {error !== undefined && (
         <Text type="supporting" color="inherit" role="alert">
           {error}
