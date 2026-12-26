@@ -10,7 +10,7 @@ import { IconButton } from "@astryxdesign/core/IconButton";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { Section } from "@astryxdesign/core/Section";
 import { Selector } from "@astryxdesign/core/Selector";
-import { Stack } from "@astryxdesign/core/Stack";
+import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import {
   Table,
   TableBody,
@@ -229,7 +229,7 @@ export function SessionInspector({
   return (
     <Stack gap={2} data-session-inspector="" aria-label="Session inspector">
       <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" vAlign="center">
-        <Heading level={2} color="inherit">
+        <Heading level={4} accessibilityLevel={3} weight="semibold" color="inherit">
           Session inspector
         </Heading>
         <Button
@@ -334,24 +334,28 @@ export function SessionInspectorDetails({
               label: `${session.status} · ${formatDateTime(session.createdAt)}`,
             }))}
           />
-          <Stack direction="horizontal" gap={1.5} vAlign="center" justify="between" wrap="wrap">
-            {renderAgentBadge !== undefined ? (
-              renderAgentBadge({
-                name: run?.agentName ?? "Agent work session",
-                harness: run?.harness,
-              })
-            ) : (
-              <Stack direction="horizontal" gap={1.5} vAlign="center">
-                <AgentAvatar name={run?.agentName ?? "Agent"} harness={run?.harness} size={16} />
-                <Text type="body" weight="semibold" color="primary">
-                  {run?.agentName ?? "Agent work session"}
-                </Text>
-              </Stack>
-            )}
+          <Stack direction="horizontal" gap={2} vAlign="center" justify="between">
+            <StackItem size="fill">
+              {renderAgentBadge !== undefined ? (
+                renderAgentBadge({
+                  name: run?.agentName ?? "Agent work session",
+                  harness: run?.harness,
+                })
+              ) : (
+                <Stack direction="horizontal" gap={1.5} vAlign="center">
+                  <AgentAvatar name={run?.agentName ?? "Agent"} harness={run?.harness} size={16} />
+                  <Text type="body" weight="semibold" color="primary" maxLines={1}>
+                    {run?.agentName ?? "Agent work session"}
+                  </Text>
+                </Stack>
+              )}
+            </StackItem>
             {displayStatus !== undefined && (
-              <Stack as="span" data-inspector-session-status={displayStatus}>
-                <StatusPill {...sessionStatusPill(displayStatus)} size="sm" />
-              </Stack>
+              <StackItem size="static">
+                <Stack as="span" data-inspector-session-status={displayStatus}>
+                  <StatusPill {...sessionStatusPill(displayStatus)} size="sm" />
+                </Stack>
+              </StackItem>
             )}
           </Stack>
           {liveStudioLink}
@@ -360,7 +364,7 @@ export function SessionInspectorDetails({
               {selected.progress}
             </Text>
           )}
-          <PlanStepsList steps={selected.planSteps} headingLevel={3} variant="plain" />
+          <PlanStepsList steps={selected.planSteps} headingLevel={4} variant="plain" />
           {pendingQuestion !== undefined && (
             <Section variant="muted" padding={3} data-pending="true">
               <Stack gap={2}>
@@ -394,7 +398,7 @@ export function SessionInspectorDetails({
           {!compact && (
             <>
               <Divider />
-              <Heading level={3} color="inherit">
+              <Heading level={5} accessibilityLevel={4} weight="semibold" color="secondary">
                 Session activity
               </Heading>
               {activities.isPending && (

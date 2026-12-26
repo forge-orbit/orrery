@@ -510,7 +510,7 @@ export function DelegateToRunner({
       {canDelegate && (
         <>
           <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
-            <Heading level={3} color="inherit">
+            <Heading level={4} accessibilityLevel={3} weight="semibold" color="inherit">
               Delegate to Runner
             </Heading>
             <IconButton
@@ -767,6 +767,9 @@ export function DelegateToRunner({
                   to="/live/$runnerId/$dispatchId"
                   params={{ runnerId: dispatch.runnerId, dispatchId: dispatch.id }}
                   search={{ issueId, workspaceId }}
+                  color="accent"
+                  weight="medium"
+                  hasUnderline
                 >
                   {dispatch.state === "ended" ? "Replay" : "Open Live Studio"}
                 </Link>

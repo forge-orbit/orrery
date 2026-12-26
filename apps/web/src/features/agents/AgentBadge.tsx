@@ -16,6 +16,8 @@ export type AgentBadgeProps = {
   size?: AgentLogoSize | undefined;
   /** Fallback style forwarded to `AgentLogo` when the harness is unknown or fails to load. */
   fallback?: AgentLogoFallback | undefined;
+  /** Clamp the agent label to N lines with ellipsis. */
+  maxLines?: number | undefined;
 };
 
 /**
@@ -29,6 +31,7 @@ export function AgentBadge({
   empty = "—",
   size = "sm",
   fallback = "monogram",
+  maxLines,
 }: AgentBadgeProps) {
   const trimmedName = name?.trim() ?? "";
   const trimmedHarness = harness?.trim() ?? "";
@@ -64,7 +67,12 @@ export function AgentBadge({
       {...(key === null ? {} : { "data-agent-logo-key": key })}
     >
       <AgentLogo harness={harness} name={name} size={size} alt="" fallback={fallback} />
-      <Text as="span" type="inherit" color="inherit">
+      <Text
+        as="span"
+        type="inherit"
+        color="inherit"
+        {...(maxLines === undefined ? {} : { maxLines })}
+      >
         {label}
       </Text>
     </Stack>
