@@ -432,7 +432,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
               }
             />
           ) : (
-            <Table aria-label="Registered agents">
+            <Table data-responsive-table="" aria-label="Registered agents">
               <TableHeader>
                 <TableRow>
                   <TableHeaderCell>Agent</TableHeaderCell>
@@ -473,10 +473,10 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                           {agent.name}
                         </Text>
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-column="Status">
                         <Token size="sm" color={statusToken.color} label={statusToken.label} />
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-column="Workspace keys">
                         <Text
                           type="supporting"
                           color={activeAgentKeys.length > 0 ? "primary" : "secondary"}
@@ -487,7 +487,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                             : ""}
                         </Text>
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-column="Project access">
                         {grantedProjects.length > 0 ? (
                           <Text type="supporting" color="primary">
                             {grantedProjects.join(", ")}
@@ -496,7 +496,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                           <Text type="supporting">No projects</Text>
                         )}
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-column="Last seen">
                         {lastSeenAt !== null ? (
                           <Text type="supporting">
                             <time
@@ -617,7 +617,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
               }
             />
           ) : (
-            <Table aria-label="Workspace API keys">
+            <Table data-responsive-table="" aria-label="Workspace API keys">
               <TableHeader>
                 <TableRow>
                   <TableHeaderCell>Agent</TableHeaderCell>
@@ -649,7 +649,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                           )}
                         </Stack>
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-column="Key">
                         {key.keyHint !== null ? (
                           <Code data-agent-key-hint="">{key.keyHint}</Code>
                         ) : (
@@ -661,7 +661,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                           </code>
                         )}
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-column="Status">
                         <Token
                           size="sm"
                           color={status.color}
@@ -669,7 +669,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                           {...(key.revokedAt !== null ? { "data-key-status": "" } : {})}
                         />
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-column="Projects">
                         {key.projects.length > 0 ? (
                           <Stack direction="horizontal" gap={1} wrap="wrap">
                             {key.projects.map((grant) => (
@@ -685,7 +685,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                           <Text type="supporting">No projects</Text>
                         )}
                       </TableCell>
-                      <TableCell>
+                      <TableCell data-column="Expires">
                         <Text type="supporting">{formatExpiry(key)}</Text>
                       </TableCell>
                       <TableCell>
@@ -989,7 +989,7 @@ function ActiveSessions({
   const levels = new Map(projects.map((project) => [project.id, project.accessLevel]));
   const runById = new Map(runs.map((run) => [run.id, run]));
   return (
-    <Table aria-label="Active work sessions">
+    <Table data-responsive-table="" aria-label="Active work sessions">
       <TableHeader>
         <TableRow>
           <TableHeaderCell>Issue</TableHeaderCell>
@@ -1016,7 +1016,7 @@ function ActiveSessions({
                   Issue {session.issueId.slice(0, 8)}
                 </Link>
               </TableCell>
-              <TableCell>
+              <TableCell data-column="Runtime">
                 <Stack gap={0}>
                   <Text type="supporting" color="primary">
                     <HarnessBadge harness={run?.harness} empty="unknown" />
@@ -1029,7 +1029,7 @@ function ActiveSessions({
                   </Text>
                 </Stack>
               </TableCell>
-              <TableCell>
+              <TableCell data-column="Lease & heartbeat">
                 <Stack gap={0}>
                   <Text type="supporting" data-lease-expires-at={session.leaseExpiresAt}>
                     lease until {dateTimeFormatter.format(new Date(session.leaseExpiresAt))}
@@ -1045,14 +1045,14 @@ function ActiveSessions({
                   </Text>
                 </Stack>
               </TableCell>
-              <TableCell>
+              <TableCell data-column="Usage">
                 <TelemetryInline
                   inputTokens={session.inputTokens}
                   outputTokens={session.outputTokens}
                   costUsdMicros={session.costUsdMicros}
                 />
               </TableCell>
-              <TableCell>
+              <TableCell data-column="State">
                 <SessionStatus
                   issueId={session.issueId}
                   projectId={session.projectId}
@@ -1060,7 +1060,7 @@ function ActiveSessions({
                   session={session}
                 />
               </TableCell>
-              <TableCell>
+              <TableCell data-column="Inspector">
                 <Link
                   to="/issues/$issueId"
                   params={{ issueId: session.issueId }}

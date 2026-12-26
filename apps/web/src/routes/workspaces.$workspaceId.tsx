@@ -1073,7 +1073,7 @@ function WorkspaceMembers({
           <FeedbackBanner status="error" title="Could not update member" description={error} />
         )}
         <Stack data-table-scroll="">
-          <Table aria-label="Workspace members">
+          <Table data-responsive-table="" aria-label="Workspace members">
             <TableHeader>
               <TableRow>
                 <TableHeaderCell>Member</TableHeaderCell>
@@ -1104,7 +1104,7 @@ function WorkspaceMembers({
                         {isSelf && <Token label="You" color="gray" size="sm" />}
                       </Stack>
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-column="Role">
                       {member.isOwner ? (
                         <Token label="Owner" color="orange" size="sm" />
                       ) : (
@@ -1113,7 +1113,7 @@ function WorkspaceMembers({
                         </Text>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-column="Permissions">
                       {member.isOwner ? (
                         <Text type="supporting" color="secondary">
                           All workspace permissions

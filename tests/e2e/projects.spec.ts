@@ -348,6 +348,12 @@ test("workspace and project controls fit the available width beside the sidebar"
   expect((await description.boundingBox())!.width).toBeGreaterThan(320);
 
   await page.setViewportSize({ width: 320, height: 900 });
+  await page.goto(`/workspaces/${workspaceId}?tab=members`);
+  const members = page.getByRole("table", { name: "Workspace members" });
+  await expect(members.getByRole("cell", { name: "Owner" })).toBeVisible();
+  await expect(members.getByRole("columnheader", { name: "Role" })).toHaveCount(1);
+  await expect(members).toBeInViewport({ ratio: 1 });
+
   await page.goto(`/projects/${projectId}?tab=settings`);
   const policy = page.locator("#project-fallback-policy");
   await expect(policy).toBeVisible();
