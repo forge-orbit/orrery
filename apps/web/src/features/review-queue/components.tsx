@@ -23,7 +23,7 @@ import { StatusPill } from "../../lib/StatusPill.tsx";
 import { HumanAvatar } from "../../lib/avatar.tsx";
 import { formatFullDateTime, relativeTime } from "../../lib/time.ts";
 import { AgentBadge } from "../agents/index.ts";
-import { LabelPill } from "../projects/index.ts";
+import { LabelGroup } from "../projects/index.ts";
 import {
   formatBulkAcceptLabel,
   formatEveryoneElseHeading,
@@ -497,13 +497,7 @@ function ReviewQueueRow({
       <Link to="/issues/$issueId" params={{ issueId: item.id }} color="primary" weight="medium">
         {item.title}
       </Link>
-      {item.labels.length > 0 && (
-        <Stack direction="horizontal" align="center" gap={1.5} wrap="wrap">
-          {item.labels.map((label) => (
-            <LabelPill key={label.id} label={label} />
-          ))}
-        </Stack>
-      )}
+      <LabelGroup labels={item.labels} />
     </Stack>
   ) : (
     <Stack direction="horizontal" align="center" gap={2} wrap="wrap" data-review-row-main="">
@@ -514,9 +508,7 @@ function ReviewQueueRow({
       <Link to="/issues/$issueId" params={{ issueId: item.id }} color="primary" weight="medium">
         {item.title}
       </Link>
-      {item.labels.map((label) => (
-        <LabelPill key={label.id} label={label} />
-      ))}
+      <LabelGroup labels={item.labels} />
       {item.needsInput && <StatusPill status="needs_input" size="sm" />}
     </Stack>
   );

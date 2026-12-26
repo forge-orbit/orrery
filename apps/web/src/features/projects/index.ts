@@ -58,8 +58,13 @@ export { IssueFilterBar } from "./IssueFilterBar.tsx";
 export { IssueLabels } from "./IssueLabels.tsx";
 export { KnowledgeTagsInput, parseKnowledgeTagTokens } from "./KnowledgeTagsInput.tsx";
 export { IssueMentionTextArea } from "./IssueMentionTextArea.tsx";
-export { IssuePriorityControls, PRIORITY_LABELS, PriorityBadge } from "./IssuePriority.tsx";
-export { LabelPill } from "./LabelPill.tsx";
+export {
+  issueMoves,
+  IssuePriorityControls,
+  PRIORITY_LABELS,
+  PriorityBadge,
+} from "./IssuePriority.tsx";
+export { LabelGroup, LabelPill } from "./LabelPill.tsx";
 export { MentionMarkdown } from "./MentionMarkdown.tsx";
 export { projectSettingsKey } from "./project-settings.ts";
 export { ProjectTelemetryStrip, ProjectTelemetryStripView } from "./ProjectTelemetryStrip.tsx";

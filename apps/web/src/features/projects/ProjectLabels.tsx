@@ -300,7 +300,7 @@ export function ProjectLabels({
               headingLevel={3}
             />
           ) : (
-            <Table aria-label="Project labels">
+            <Table data-project-labels-table="" aria-label="Project labels">
               <TableHeader>
                 <TableRow>
                   <TableHeaderCell>Label</TableHeaderCell>
