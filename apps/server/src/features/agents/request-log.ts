@@ -17,7 +17,6 @@ import type {
 import type { Logger } from "../../platform/log.ts";
 import type { ApiKeyRateLimits } from "../../platform/api-key.ts";
 
-/** Per-key retention: newest 500 rows and no older than 7 days. */
 export const API_KEY_REQUEST_RETENTION_ROWS = 500;
 export const API_KEY_REQUEST_RETENTION_DAYS = 7;
 

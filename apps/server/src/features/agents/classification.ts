@@ -147,9 +147,8 @@ function classifyRest(
 }
 
 /**
- * Classify an authenticated API-key request into its rate-limit lane, read/write
- * kind, and canonical bounded operation. REST operations never include raw path
- * parameters; MCP batches classify every message individually.
+ * REST operations never include raw path parameters; MCP batches classify every
+ * message individually.
  */
 export function classifyApiKeyRequest(payload: ApiKeyRequestPayload): ApiKeyClassification {
   if (payload.transport === "rest") return classifyRest(payload);

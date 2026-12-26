@@ -56,7 +56,6 @@ export function countIssueScopes(issues: readonly Issue[]): IssueScopeCounts {
   return counts;
 }
 
-/** True when an Agent created the issue (the issue's `createdByAgentId` is exposed as `createdBy.agentId`). */
 export function isAgentCreatedIssue(issue: Pick<Issue, "createdBy">): boolean {
   return issue.createdBy.agentId != null;
 }

@@ -710,7 +710,6 @@ describe("API-key request activity logs on Postgres", () => {
       errorCode: "session_required",
     });
 
-    // Deterministic insertion for cursor pagination on a separate key.
     const paged = await fixture();
     const baseMs = Date.now();
     const inserted = Array.from({ length: 5 }, (_, index) => ({
@@ -963,7 +962,6 @@ describe("API-key request activity logs on Postgres", () => {
     const memberKey = await issueKeyFor(app, memberCookie, team.id, teamProject.id);
     const ownKey = await fixture();
 
-    // Owner route: owning human only; everyone else gets 404.
     expect(
       (
         await getJson(app, `/api/agents/keys/${memberKey.keyId}/requests`, {
@@ -984,7 +982,6 @@ describe("API-key request activity logs on Postgres", () => {
       "key_not_found",
     );
 
-    // Workspace route: workspace owner only; non-owners get 403 even if they own the key.
     expect(
       (
         await getJson(app, `/api/workspaces/${team.id}/agent-keys/${memberKey.keyId}/requests`, {
@@ -1007,7 +1004,6 @@ describe("API-key request activity logs on Postgres", () => {
       "not_workspace_owner",
     );
 
-    // Other-workspace key answers 404 under a workspace the caller owns.
     await expectProblem(
       await getJson(app, `/api/workspaces/${team.id}/agent-keys/${ownKey.keyId}/requests`, {
         cookie,
@@ -1016,7 +1012,6 @@ describe("API-key request activity logs on Postgres", () => {
       "key_not_found",
     );
 
-    // System administrator without workspace access has no implicit access.
     const otherTeam = await sharedWorkspace("Request log other team", outsider.id);
     const otherProject = await projectFor(otherTeam.id, "Other project", outsider.id);
     await grant(otherProject.id, outsider.id, "manage");
@@ -1039,7 +1034,6 @@ describe("API-key request activity logs on Postgres", () => {
       "key_not_found",
     );
 
-    // Agent bearer keys cannot read request logs.
     await expectProblem(
       await getJson(app, `/api/agents/keys/${memberKey.keyId}/requests`, {
         bearer: memberKey.secret,
@@ -1055,7 +1049,6 @@ describe("API-key request activity logs on Postgres", () => {
       "not_signed_in",
     );
 
-    // Sanity: workspace owner sees requests recorded for the key.
     await getJson(app, "/api/agents/me", { bearer: memberKey.secret });
     const workspaceView = await listWorkspaceKeyRequests(
       app,
@@ -1066,7 +1059,6 @@ describe("API-key request activity logs on Postgres", () => {
     );
     expect(workspaceView.requests.length).toBeGreaterThan(0);
 
-    // A removed member loses owner-route access to their key's request metadata.
     await database.db
       .delete(workspaceMemberships)
       .where(

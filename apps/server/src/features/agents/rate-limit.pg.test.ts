@@ -598,7 +598,6 @@ describe("per-API-key rate limits on Postgres", () => {
       { bearer: f.secret },
     );
     expect(claimed.status).toBe(201);
-    // The claim consumed one general token; use two more to exhaust general.
     expect((await getJson(f.app, "/api/agents/me", { bearer: f.secret })).status).toBe(200);
     expect((await getJson(f.app, "/api/agents/me", { bearer: f.secret })).status).toBe(200);
 

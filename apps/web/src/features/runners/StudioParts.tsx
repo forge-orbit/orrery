@@ -211,8 +211,6 @@ export function StreamCard({
 
 /**
  * Right-rail Session Metadata card (Screen 23).
- * Renders reported token/cost telemetry when the active session has any, and
- * omits unbacked duration, session `filesChanged`, and runner `version`/`spoolPath`.
  */
 export function SessionMetadataCard({
   agentName,

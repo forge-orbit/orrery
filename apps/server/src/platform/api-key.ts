@@ -51,7 +51,6 @@ export interface ApiKeyMessageDescriptor {
 }
 
 export interface ApiKeyClassification {
-  /** Whole-request descriptor used for request activity logging. */
   descriptor: ApiKeyRequestDescriptor;
   /**
    * Per-message classifications for a non-empty MCP JSON-RPC batch, aligned
@@ -99,7 +98,6 @@ export interface ApiKeyRequestOutcome {
 export interface ApiKeyInterceptor {
   /** Resolve a presented key to its live principal; null when invalid/revoked/expired. */
   resolve(token: string): Promise<ApiKeyPrincipal | null>;
-  /** Classify a transport request into domain lanes/kinds and canonical operations. */
   classify(request: ApiKeyRequestPayload): ApiKeyClassification;
   /** Atomically consume `cost` requests from the key's lane window in database time. */
   consume(keyId: string, lane: ApiKeyLane, cost: number): Promise<ApiKeyRateDecision>;
@@ -119,7 +117,7 @@ const apiKeyRequestStorage = new AsyncLocalStorage<ApiKeyRequestState>();
 /**
  * Record an MCP tool result for the current API-key request. Called by the MCP
  * tool registrar so an `isError: true` result inside an HTTP 200 envelope
- * surfaces in the request outcome (and thus #374's Errors filter).
+ * surfaces in the request outcome.
  */
 export function recordApiKeyToolResult(result: {
   isError?: boolean | undefined;
@@ -187,11 +185,6 @@ function normalizeRoutePattern(path: string): string {
   return path.replace(/:([A-Za-z0-9_]+)/g, "{$1}");
 }
 
-/**
- * Decode the transport-level shape of an authenticated API-key request.
- * Domain classification (which lane/kind an operation belongs to) is supplied
- * by the feature through `ApiKeyInterceptor.classify`.
- */
 export async function parseApiKeyRequest(c: Context): Promise<ApiKeyRequestPayload> {
   const method = c.req.method.toUpperCase();
   const path = c.req.path;

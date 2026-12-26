@@ -357,8 +357,6 @@ describe("project telemetry rollups (#371)", () => {
       createdAt: daysAgo(45),
     });
 
-    // A real review -> todo send-back through the API, plus a non-review edit
-    // created by moving the issue into review first.
     const reviewRes = await patchJson(
       app,
       `/api/issues/${issueA.id}`,

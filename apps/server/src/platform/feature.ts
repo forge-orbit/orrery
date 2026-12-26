@@ -16,11 +16,6 @@ export interface Feature {
 
   registerTools?: (tools: ToolRegistrar, request: Request) => void;
 
-  /**
-   * Intercept REST and `/mcp` requests authenticated by an `orr_ak_...` API
-   * key. The platform applies rate limits and `X-RateLimit-*` headers around
-   * the feature service; #374 hooks request activity logging in here.
-   */
   apiKeyInterceptor?: ApiKeyInterceptor;
 
   startBackgroundTasks?: () => void;

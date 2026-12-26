@@ -32,7 +32,6 @@ function loggedPath(c: Context): string {
   return matchedRoutePattern(c) ?? c.req.path;
 }
 
-/** Extract the RFC 9457 Problem `code` from an error response body, when present. */
 async function problemErrorCode(response: Response): Promise<string | null> {
   const contentType = response.headers.get("content-type");
   if (contentType === null || !contentType.startsWith(PROBLEM_CONTENT_TYPE)) return null;
@@ -92,7 +91,6 @@ function jsonRpcRateLimitError(
   };
 }
 
-/** Replace the forwarded MCP request body with only the admitted batch items. */
 function rewriteMcpRequestBody(c: Context, messages: readonly unknown[]): void {
   const headers = new Headers(c.req.raw.headers);
   headers.delete("content-length");
@@ -103,11 +101,6 @@ function rewriteMcpRequestBody(c: Context, messages: readonly unknown[]): void {
   });
 }
 
-/**
- * Merge throttled-item JSON-RPC errors into the MCP transport's response: SSE
- * events when streaming, otherwise a JSON array. Throttled items are never
- * forwarded to the transport.
- */
 async function mergeJsonRpcErrors(
   response: Response,
   errors: readonly unknown[],
