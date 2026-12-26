@@ -89,7 +89,7 @@ respect the reduced motion preference.
   links at the same level. Show settings and access controls according to the user's project level.
   The Issues tab refreshes every four seconds. Rows align metadata, title and actions in three
   columns when the list has at least 42rem available. Narrower lists put the title below metadata.
-  A compact Telemetry summary strip above the tabs shows input/output tokens and reported cost
+  A compact Telemetry summary strip at the top of the **Activity** tab shows input/output tokens and reported cost
   sums (`—` when unreported), session coverage, send-backs, and retries with a `7d` / `30d` / `All`
   window selector.
   Project Settings place the **Agent intake** choice (`Stage in Backlog for triage` vs

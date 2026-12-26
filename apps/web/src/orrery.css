@@ -1514,6 +1514,15 @@ tr[data-row-clickable]:hover > td {
   grid-column: 1 / -1;
 }
 
+@container (width < 42rem) {
+  [data-project-title] > a {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+}
+
 @container (min-width: 42rem) {
   [data-project-rows] > [data-issue-id] {
     grid-template-columns: auto minmax(0, 1fr) auto;
