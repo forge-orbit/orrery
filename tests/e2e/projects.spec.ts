@@ -459,13 +459,16 @@ for (const hasTouch of [false, true]) {
         data: { name: `Button sizing ${hasTouch ? "touch" : "desktop"}` },
       });
       expect(project.status()).toBe(201);
-      const height = hasTouch ? "44px" : "32px";
+      const height = hasTouch ? "36px" : "32px";
       await page.goto("/signin");
       await expect(page.getByRole("button", { name: "Sign in" })).toHaveCSS("height", height);
       await page.context().addCookies((await api.storageState()).cookies);
       await page.goto(`/workspaces/${personalWorkspaceId}`);
       const create = page.getByRole("button", { name: "New project", exact: true });
       await expect(create).toHaveCSS("height", height);
+      if (hasTouch) {
+        await expect(page.getByRole("tab", { name: /Projects/ })).toHaveCSS("min-height", "44px");
+      }
       await expect(
         page.getByRole("tabpanel").getByRole("link", { name: "Board", exact: true }).first(),
       ).toHaveCSS("height", height);
