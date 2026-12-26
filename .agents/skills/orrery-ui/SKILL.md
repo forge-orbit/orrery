@@ -53,7 +53,7 @@ feature-neutral composition in lib. Avoid duplicating an existing primitive for 
 - Compare standalone buttons, action links, selectors, search and single-line inputs by
   their rendered height. Follow `--orrery-control-size` (2rem fine pointer, 2.25rem coarse).
   Sidebar navigation rows keep a relaxed 2.25rem (`36px`) minimum height with natural section
-  gaps across both desktop and touch viewports, paired with a bordered footer and 2rem square
+  gaps across both desktop and touch viewports, paired with a bordered footer and 1.75rem square
   `AppearancePicker` controls; tabs keep a 2.75rem coarse minimum. Keep icon-only buttons square.
   Treat embedded tools and badges separately. Allow content to grow at high zoom.
 - Account for the 16rem sidebar when choosing responsive breakpoints on page content (prefer

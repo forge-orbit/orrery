@@ -355,8 +355,8 @@ dialog[data-app-sidebar] nav > * {
 }
 
 [data-sidebar-footer] [role="radio"] {
-  inline-size: 2rem;
-  block-size: 2rem;
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
   padding: 0;
   justify-content: center;
 }
