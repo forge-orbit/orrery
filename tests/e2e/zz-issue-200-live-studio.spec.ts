@@ -223,8 +223,9 @@ async function seedFixture(): Promise<Fixture> {
       seq: 2,
       kind: "event",
       eventType: "command",
-      summary: "pnpm test",
-      data: { status: "passed" },
+      summary:
+        "rtk git log --oneline -10 -- examples/web/src/features/notifications/components/NotificationPreferencesPanel.tsx examples/server/src/features/notifications/NotificationPreferencesService.ts",
+      data: { status: "passed", output: "Updated purchase requisition details" },
     },
     {
       seq: 3,
@@ -429,6 +430,39 @@ test.describe("Live Session Studio", () => {
       await expect(drawer.getByText("owner-only stdout line")).toHaveCount(0);
     } finally {
       await context.close();
+    }
+  });
+
+  test("long command paths wrap and leave room for the disclosure on narrow screens", async ({
+    browser,
+  }) => {
+    const page = await browser.newPage({
+      baseURL: baseUrl,
+      storageState: await admin.storageState(),
+      hasTouch: true,
+    });
+    try {
+      await page.goto(studioUrl());
+      const row = page.locator('[data-stream-seq="2"]');
+      const trigger = row.getByRole("button", { name: /Passed · rtk git log/ });
+      for (const width of [320, 420, 820]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect(trigger).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        await expect.poll(() => trigger.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(
+          0,
+        );
+        await trigger.click();
+        await expect(row).toContainText("Updated purchase requisition details");
+        await expect(row.locator("[data-stream-detail]")).toBeVisible();
+        await expect
+          .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+          .toBe(0);
+        await trigger.click();
+      }
+    } finally {
+      await page.close();
     }
   });
 

@@ -1204,6 +1204,20 @@ a[data-color="primary"]:hover {
   background: var(--orrery-recessed);
 }
 
+[data-live-studio] [data-page-title] {
+  gap: var(--spacing-2);
+}
+
+[data-live-studio] [data-studio-options] {
+  column-gap: var(--spacing-3);
+  row-gap: var(--spacing-1-5);
+}
+
+/* Astryx Text sets break-word, which leaves long paths in the trigger's minimum width. */
+[data-stream-heading] > :last-child,
+[data-stream-detail] > :only-child,
+[data-studio-options] > *,
+[data-studio-options] [data-studio-branch-name],
 [data-stream-heading],
 [data-stream-detail],
 [data-studio-options] {
