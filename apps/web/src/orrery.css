@@ -806,6 +806,17 @@ a[data-color="primary"]:hover {
   overflow-wrap: anywhere;
 }
 
+[data-agent-badge] {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+[data-session-inspector],
+[data-session-inspector] dd {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 [data-timeline-kind]:has(> [data-timeline-event]) {
   display: grid;
   grid-template-columns: fit-content(42%) minmax(0, 1fr) auto;

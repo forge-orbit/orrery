@@ -71,26 +71,30 @@ export function SessionStatus({
     <Stack gap={3} data-session-id={session.id}>
       <Divider />
       <Stack gap={2}>
-        <Stack direction="horizontal" gap={1.5} vAlign="center" justify="between" wrap="wrap">
-          {run !== undefined ? (
-            renderAgentBadge !== undefined ? (
-              renderAgentBadge({ name: run.agentName, harness: run.harness })
+        <Stack direction="horizontal" gap={2} vAlign="center" justify="between">
+          <StackItem size="fill">
+            {run !== undefined ? (
+              renderAgentBadge !== undefined ? (
+                renderAgentBadge({ name: run.agentName, harness: run.harness })
+              ) : (
+                <Stack direction="horizontal" gap={1.5} vAlign="center">
+                  <AgentAvatar name={run.agentName} harness={run.harness} size={16} />
+                  <Text type="supporting" weight="semibold" color="primary" maxLines={1}>
+                    {run.agentName}
+                  </Text>
+                </Stack>
+              )
             ) : (
-              <Stack direction="horizontal" gap={1.5} vAlign="center">
-                <AgentAvatar name={run.agentName} harness={run.harness} size={16} />
-                <Text type="supporting" weight="semibold" color="primary">
-                  {run.agentName}
-                </Text>
-              </Stack>
-            )
-          ) : (
-            <Text type="supporting" weight="semibold" color="primary">
-              Work session
-            </Text>
-          )}
-          <Stack as="span" data-session-status={status}>
-            <StatusPill {...statusToPill(status)} size="sm" />
-          </Stack>
+              <Text type="supporting" weight="semibold" color="primary" maxLines={1}>
+                Work session
+              </Text>
+            )}
+          </StackItem>
+          <StackItem size="static">
+            <Stack as="span" data-session-status={status}>
+              <StatusPill {...statusToPill(status)} size="sm" />
+            </Stack>
+          </StackItem>
         </Stack>
         {session.stopRequested && session.stopRequestedAt !== null && (
           <Text

@@ -15,7 +15,7 @@ export function LiveStudioLink({ issueId }: { issueId: string }) {
   if (dispatch === undefined) return null;
 
   return (
-    <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
+    <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
       <Link
         to="/live/$runnerId/$dispatchId"
         params={{ runnerId: dispatch.runnerId, dispatchId: dispatch.id }}
