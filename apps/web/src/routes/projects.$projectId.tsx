@@ -359,12 +359,6 @@ function ProjectPage() {
         }
       />
 
-      <ProjectTelemetryStrip
-        projectId={project.id}
-        window={telemetryWindow}
-        onWindowChange={setTelemetryWindow}
-      />
-
       <Stack data-tab-bar-scroll="">
         <TabList
           value={activeTab}
@@ -627,7 +621,14 @@ function ProjectPage() {
 
       {activeTab === "activity" && (
         <section id="panel-activity" role="tabpanel">
-          <Activity projectId={project.id} />
+          <Stack gap={4}>
+            <ProjectTelemetryStrip
+              projectId={project.id}
+              window={telemetryWindow}
+              onWindowChange={setTelemetryWindow}
+            />
+            <Activity projectId={project.id} />
+          </Stack>
         </section>
       )}
 
