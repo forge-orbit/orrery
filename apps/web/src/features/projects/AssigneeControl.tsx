@@ -8,7 +8,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { HumanAvatar } from "../../lib/avatar.tsx";
 import { updateIssue } from "./commands.ts";
-import { issueActivityQuery, issueQuery, issuesQuery, projectActivityQuery } from "./queries.ts";
+import {
+  invalidateReviewQueueForProject,
+  issueActivityQuery,
+  issueQuery,
+  issuesQuery,
+  projectActivityQuery,
+} from "./queries.ts";
 
 export type AssigneeCandidate = {
   value: string;
@@ -48,6 +54,7 @@ export function AssigneeControl({
           queryKey: projectActivityQuery(issue.projectId).queryKey,
         }),
         queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
+        invalidateReviewQueueForProject(queryClient, issue.projectId),
       ]);
       toast({ body: chosen ? `Assigned to ${chosen.label}.` : "Assignee cleared." });
     } catch (cause) {

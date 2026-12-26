@@ -10,12 +10,13 @@ import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { OverlayDialog, OverlayDialogActions } from "../../lib/index.ts";
 import { sendBackIssue } from "./commands.ts";
 import {
+  invalidateProjectReadyWork,
+  invalidateReviewQueueForProject,
   issueActivityQuery,
   issueCommentsQuery,
   issueQuery,
   issuesQuery,
   projectActivityQuery,
-  readyWorkQuery,
 } from "./queries.ts";
 
 /**
@@ -91,7 +92,8 @@ export function SendBackDialog({ isOpen, onOpenChange, issue, agentName }: SendB
         queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
         queryClient.invalidateQueries({ queryKey: issuesQuery(issue.projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(issue.projectId).queryKey }),
-        queryClient.invalidateQueries({ queryKey: readyWorkQuery(issue.projectId).queryKey }),
+        invalidateProjectReadyWork(queryClient, issue.projectId),
+        invalidateReviewQueueForProject(queryClient, issue.projectId),
       ]);
       setBody("");
       setError(undefined);

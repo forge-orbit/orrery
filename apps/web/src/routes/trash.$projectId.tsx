@@ -12,6 +12,8 @@ import { RotateCcw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import {
   emptyProjectTrash,
+  invalidateProjectReadyWork,
+  invalidateWorkspaceReviewQueue,
   issueQuery,
   issuesQuery,
   issueStatusLabels,
@@ -24,7 +26,6 @@ import {
   projectTrashQuery,
   purgeIssue,
   purgeKnowledgeEntry,
-  readyWorkQuery,
   ResourceLoadError,
   restoreIssue,
   restoreKnowledgeEntry,
@@ -91,7 +92,8 @@ function ProjectTrashPage() {
       queryClient.invalidateQueries({ queryKey: knowledgeTrashQuery(projectId).queryKey }),
       queryClient.invalidateQueries({ queryKey: issuesQuery(projectId).queryKey }),
       queryClient.invalidateQueries({ queryKey: knowledgeEntriesQuery(projectId).queryKey }),
-      queryClient.invalidateQueries({ queryKey: readyWorkQuery(projectId).queryKey }),
+      invalidateProjectReadyWork(queryClient, projectId),
+      invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
       queryClient.invalidateQueries({ queryKey: projectActivityQuery(projectId).queryKey }),
       queryClient.invalidateQueries({ queryKey: projectQuery(projectId).queryKey }),
       ...(issueId === undefined

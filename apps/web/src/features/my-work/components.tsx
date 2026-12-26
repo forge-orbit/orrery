@@ -31,50 +31,53 @@ import { PriorityBadge } from "../../lib/PriorityBadge.tsx";
 import { StatusPill } from "../../lib/StatusPill.tsx";
 import { formatDeadlineStatus, formatFullDateTime, timeAgo } from "../../lib/time.ts";
 import { AgentBadge } from "../agents/index.ts";
-import { answerQuestion, inboxQuery, issueQuestionsQuery } from "../inbox/index.ts";
+import { answerQuestion, inboxQueryKey, issueQuestionsQuery } from "../inbox/index.ts";
 import { projectsQuery } from "../projects/index.ts";
 import { workspacesQuery } from "../workspaces/index.ts";
 import { myWorkQuery } from "./queries.ts";
 
-export function MyWorkSections({ work }: { work: MyWorkResponse }) {
-  const sortedQuestions = work.needsInputQuestions.toSorted((a, b) =>
+export interface NeedsInputFocusState {
+  sortedQuestions: MyWorkQuestion[];
+  focusQuestion: MyWorkQuestion | undefined;
+  remainingQuestions: MyWorkQuestion[];
+  isFocusResolved: boolean;
+}
+
+/**
+ * Keeps the question currently being answered stable across refreshes, and
+ * keeps it visible in a read-only resolved state if it disappears while a
+ * draft is present so text is never routed to another question.
+ */
+export function resolveNeedsInputFocusState(
+  questions: readonly MyWorkQuestion[],
+  pinnedQuestion: MyWorkQuestion | null,
+  resolvedQuestionIds: Readonly<Record<string, true>>,
+): NeedsInputFocusState {
+  const sortedQuestions = questions.toSorted((a, b) =>
     a.responseDeadlineAt.localeCompare(b.responseDeadlineAt),
   );
-  const focusQuestion = sortedQuestions[0];
-  const remainingQuestions = sortedQuestions.slice(1);
+  const livePinned =
+    pinnedQuestion === null
+      ? undefined
+      : sortedQuestions.find((question) => question.id === pinnedQuestion.id);
+  const focusQuestion = livePinned ?? pinnedQuestion ?? sortedQuestions[0];
+  const isFocusResolved =
+    focusQuestion !== undefined &&
+    (resolvedQuestionIds[focusQuestion.id] === true ||
+      (pinnedQuestion !== null &&
+        focusQuestion.id === pinnedQuestion.id &&
+        livePinned === undefined));
+  const remainingQuestions =
+    focusQuestion === undefined
+      ? []
+      : sortedQuestions.filter((question) => question.id !== focusQuestion.id);
+  return { sortedQuestions, focusQuestion, remainingQuestions, isFocusResolved };
+}
 
+export function MyWorkSections({ work }: { work: MyWorkResponse }) {
   return (
     <Stack gap={6}>
-      <Stack gap={3} data-my-work-section="needs-input">
-        <SectionHeading title="Needs input" count={sortedQuestions.length} />
-        {focusQuestion === undefined ? (
-          <EmptyState
-            heading="No questions need your input"
-            description="Open or paused questions on your projects appear here with a link to answer them."
-            isCompact
-            headingLevel={3}
-          />
-        ) : (
-          <Stack gap={3}>
-            <QuestionFocusCard question={focusQuestion} />
-            {remainingQuestions.length > 0 && (
-              <Card padding={4}>
-                <Stack gap={2}>
-                  <Text as="p" type="supporting" weight="semibold" color="secondary">
-                    More waiting on you
-                  </Text>
-                  <Divider />
-                  <DenseRowList label="More questions needing input" hasDividers>
-                    {remainingQuestions.map((question) => (
-                      <QuestionRow key={question.id} question={question} />
-                    ))}
-                  </DenseRowList>
-                </Stack>
-              </Card>
-            )}
-          </Stack>
-        )}
-      </Stack>
+      <NeedsInputSection questions={work.needsInputQuestions} />
 
       <Stack gap={3} data-my-work-section="assigned-issues">
         <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
@@ -133,10 +136,103 @@ function SectionHeading({ title, count }: { title: string; count: number }) {
   );
 }
 
-function QuestionFocusCard({ question }: { question: MyWorkQuestion }) {
+function NeedsInputSection({ questions }: { questions: readonly MyWorkQuestion[] }) {
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [pinnedQuestion, setPinnedQuestion] = useState<MyWorkQuestion | null>(null);
+  const [resolvedQuestionIds, setResolvedQuestionIds] = useState<Record<string, true>>({});
+  const { sortedQuestions, focusQuestion, remainingQuestions, isFocusResolved } =
+    resolveNeedsInputFocusState(questions, pinnedQuestion, resolvedQuestionIds);
+
+  function handleDraftChange(question: MyWorkQuestion, nextValue: string) {
+    setDrafts((current) => ({ ...current, [question.id]: nextValue }));
+    if (nextValue.trim() !== "") {
+      setPinnedQuestion((current) => (current?.id === question.id ? current : question));
+    } else if (!isFocusResolved) {
+      setPinnedQuestion((current) => (current?.id === question.id ? null : current));
+    }
+  }
+
+  function handleSubmitted(questionId: string) {
+    setDrafts((current) => {
+      if (!(questionId in current)) return current;
+      const next = { ...current };
+      delete next[questionId];
+      return next;
+    });
+    setPinnedQuestion((current) => (current?.id === questionId ? null : current));
+  }
+
+  function handleResolved(question: MyWorkQuestion) {
+    setPinnedQuestion((current) => current ?? question);
+    setResolvedQuestionIds((current) => ({ ...current, [question.id]: true }));
+  }
+
+  function handleDismissResolved(questionId: string) {
+    handleSubmitted(questionId);
+  }
+
+  return (
+    <Stack gap={3} data-my-work-section="needs-input">
+      <SectionHeading title="Needs input" count={sortedQuestions.length} />
+      {focusQuestion === undefined ? (
+        <EmptyState
+          heading="No questions need your input"
+          description="Open or paused questions on your projects appear here with a link to answer them."
+          isCompact
+          headingLevel={3}
+        />
+      ) : (
+        <Stack gap={3}>
+          <QuestionFocusCard
+            key={focusQuestion.id}
+            question={focusQuestion}
+            draft={drafts[focusQuestion.id] ?? ""}
+            isResolved={isFocusResolved}
+            onDraftChange={(value) => handleDraftChange(focusQuestion, value)}
+            onSubmitted={() => handleSubmitted(focusQuestion.id)}
+            onResolved={() => handleResolved(focusQuestion)}
+            onDismissResolved={() => handleDismissResolved(focusQuestion.id)}
+          />
+          {remainingQuestions.length > 0 && (
+            <Card padding={4}>
+              <Stack gap={2}>
+                <Text as="p" type="supporting" weight="semibold" color="secondary">
+                  More waiting on you
+                </Text>
+                <Divider />
+                <DenseRowList label="More questions needing input" hasDividers>
+                  {remainingQuestions.map((question) => (
+                    <QuestionRow key={question.id} question={question} />
+                  ))}
+                </DenseRowList>
+              </Stack>
+            </Card>
+          )}
+        </Stack>
+      )}
+    </Stack>
+  );
+}
+
+function QuestionFocusCard({
+  question,
+  draft,
+  isResolved,
+  onDraftChange,
+  onSubmitted,
+  onResolved,
+  onDismissResolved,
+}: {
+  question: MyWorkQuestion;
+  draft: string;
+  isResolved: boolean;
+  onDraftChange: (value: string) => void;
+  onSubmitted: () => void;
+  onResolved: () => void;
+  onDismissResolved: () => void;
+}) {
   const queryClient = useQueryClient();
   const toast = useToast();
-  const [answer, setAnswer] = useState("");
   const [submitting, setSubmitting] = useState<"custom" | "fallback" | null>(null);
   const [error, setError] = useState<string>();
 
@@ -146,24 +242,35 @@ function QuestionFocusCard({ question }: { question: MyWorkQuestion }) {
 
   async function submitAnswer(body: string, mode: "custom" | "fallback") {
     const trimmed = body.trim();
-    if (trimmed === "" || submitting !== null) return;
+    if (trimmed === "" || submitting !== null || isResolved || !question.canAnswer) return;
     setSubmitting(mode);
     setError(undefined);
     try {
       await answerQuestion(question.id, trimmed);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: myWorkQuery.queryKey }),
-        queryClient.invalidateQueries({ queryKey: inboxQuery.queryKey }),
+        queryClient.invalidateQueries({ queryKey: inboxQueryKey }),
         queryClient.invalidateQueries({ queryKey: issueQuestionsQuery(question.issueId).queryKey }),
       ]);
-      setAnswer("");
+      onSubmitted();
       toast({ body: mode === "fallback" ? "Went with Plan B." : "Answer sent." });
     } catch (cause) {
-      setError(
-        cause instanceof ApiProblemError
-          ? cause.message
-          : "Could not submit your answer. Please try again.",
-      );
+      if (cause instanceof ApiProblemError && cause.code === "question_resolved") {
+        onResolved();
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: myWorkQuery.queryKey }),
+          queryClient.invalidateQueries({ queryKey: inboxQueryKey }),
+          queryClient.invalidateQueries({
+            queryKey: issueQuestionsQuery(question.issueId).queryKey,
+          }),
+        ]);
+      } else {
+        setError(
+          cause instanceof ApiProblemError
+            ? cause.message
+            : "Could not submit your answer. Please try again.",
+        );
+      }
     } finally {
       setSubmitting(null);
     }
@@ -171,11 +278,14 @@ function QuestionFocusCard({ question }: { question: MyWorkQuestion }) {
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void submitAnswer(answer, "custom");
+    void submitAnswer(draft, "custom");
   }
 
   return (
-    <Stack data-my-work-question-id={question.id}>
+    <Stack
+      data-my-work-question-id={question.id}
+      {...(isResolved ? { "data-my-work-question-resolved": "" } : {})}
+    >
       <Card padding={4}>
         <Stack gap={3}>
           <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
@@ -189,14 +299,22 @@ function QuestionFocusCard({ question }: { question: MyWorkQuestion }) {
             >
               <AgentBadge name={question.agentName} size="sm" />
               <Text as="span" type="supporting" size="sm" weight="semibold" color="inherit">
-                needs a call from you
+                {isResolved ? "question resolved" : "needs a call from you"}
               </Text>
-              {question.status === "paused" && (
-                <StatusPill status="needs_input" label="Paused" hasIcon={false} />
+              {isResolved ? (
+                <StatusPill status="done" label="Resolved" hasIcon={false} />
+              ) : (
+                question.status === "paused" && (
+                  <StatusPill status="needs_input" label="Paused" hasIcon={false} />
+                )
               )}
             </Stack>
             <Stack as="span" data-my-work-deadline="">
-              <StatusPill status="needs_input" hasIcon={false} label={deadlineLabel} />
+              <StatusPill
+                status={isResolved ? "done" : "needs_input"}
+                hasIcon={false}
+                label={isResolved ? "Resolved" : deadlineLabel}
+              />
             </Stack>
           </Stack>
 
@@ -239,7 +357,24 @@ function QuestionFocusCard({ question }: { question: MyWorkQuestion }) {
             </Text>
           </Stack>
 
-          {question.canAnswer ? (
+          {isResolved && (
+            <FeedbackBanner
+              status="warning"
+              title="This question is no longer pending here"
+              description="Copy your draft before moving to the next question. Sending is disabled."
+              endContent={
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  label="Show next question"
+                  onClick={onDismissResolved}
+                />
+              }
+            />
+          )}
+
+          {question.canAnswer || isResolved || draft.trim() !== "" ? (
             <form onSubmit={onSubmit} aria-label="Answer agent question">
               <Stack gap={2}>
                 <Stack direction="horizontal" gap={2} vAlign="center" data-my-work-composer="">
@@ -249,9 +384,10 @@ function QuestionFocusCard({ question }: { question: MyWorkQuestion }) {
                       label="Your answer"
                       isLabelHidden
                       placeholder={`Or tell ${question.agentName} what you'd prefer…`}
-                      value={answer}
-                      onChange={setAnswer}
-                      isDisabled={submitting !== null}
+                      value={draft}
+                      onChange={onDraftChange}
+                      isDisabled={submitting !== null || (!question.canAnswer && !isResolved)}
+                      isReadOnly={isResolved}
                       width="100%"
                     />
                   </StackItem>
@@ -262,7 +398,7 @@ function QuestionFocusCard({ question }: { question: MyWorkQuestion }) {
                         variant="secondary"
                         size="sm"
                         label="Go with Plan B"
-                        isDisabled={submitting !== null}
+                        isDisabled={submitting !== null || isResolved || !question.canAnswer}
                         isLoading={submitting === "fallback"}
                         onClick={() => void submitAnswer(question.proposedFallback, "fallback")}
                       />
@@ -271,12 +407,22 @@ function QuestionFocusCard({ question }: { question: MyWorkQuestion }) {
                         variant="primary"
                         size="sm"
                         label="Send answer"
-                        isDisabled={submitting !== null || answer.trim() === ""}
+                        isDisabled={
+                          submitting !== null ||
+                          isResolved ||
+                          !question.canAnswer ||
+                          draft.trim() === ""
+                        }
                         isLoading={submitting === "custom"}
                       />
                     </Stack>
                   </StackItem>
                 </Stack>
+                {!question.canAnswer && !isResolved && (
+                  <Text as="p" type="supporting" color="secondary">
+                    Only project contributors can answer this question.
+                  </Text>
+                )}
                 {error !== undefined && (
                   <FeedbackBanner status="error" role="alert" title={error} />
                 )}

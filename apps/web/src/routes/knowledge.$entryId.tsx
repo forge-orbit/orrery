@@ -40,23 +40,52 @@ export const Route = createFileRoute("/knowledge/$entryId")({
   errorComponent: ({ error }) => <ResourceLoadError resource="knowledge" error={error} />,
 });
 
+function sameTags(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  const a = left.toSorted();
+  const b = right.toSorted();
+  return a.every((tag, index) => tag === b[index]);
+}
+
 function KnowledgePage() {
   const { entryId } = Route.useParams();
+  return <KnowledgePageContent key={entryId} entryId={entryId} />;
+}
+
+function KnowledgePageContent({ entryId }: { entryId: string }) {
   const { data: entry } = useSuspenseQuery(knowledgeEntryQuery(entryId));
   const { data: project } = useSuspenseQuery(projectQuery(entry.projectId));
   const { data: projectIssues = [] } = useQuery(issuesQuery(entry.projectId));
   const queryClient = useQueryClient();
   const toast = useToast();
   const navigate = useNavigate();
-  const [isEditing, setIsEditing] = useState(false);
+  const [editorBase, setEditorBase] = useState<{
+    title: string;
+    body: string;
+    tags: string[];
+  } | null>(null);
+  const [editorRevision, setEditorRevision] = useState(0);
   const [draftTags, setDraftTags] = useState<string[]>(entry.tags);
   const [confirmTrashOpen, setConfirmTrashOpen] = useState(false);
   const [trashing, setTrashing] = useState(false);
   const canContribute = project.accessLevel !== "read";
 
   function openEditor() {
+    setEditorBase({
+      title: entry.title,
+      body: entry.body,
+      tags: entry.tags,
+    });
     setDraftTags(entry.tags);
-    setIsEditing(true);
+  }
+
+  function closeEditor() {
+    setEditorBase(null);
+  }
+
+  function reloadEditor() {
+    openEditor();
+    setEditorRevision((current) => current + 1);
   }
 
   async function onDelete() {
@@ -133,7 +162,7 @@ function KnowledgePage() {
         actions={
           canContribute ? (
             <>
-              {!isEditing && (
+              {editorBase === null && (
                 <Button
                   type="button"
                   size="sm"
@@ -160,18 +189,24 @@ function KnowledgePage() {
 
       <Stack data-knowledge-detail-grid="">
         <Stack padding={4} data-direction-panel="">
-          {isEditing ? (
+          {editorBase !== null ? (
             <Stack gap={2} data-knowledge-editor="">
               <TitleBodyForm
-                key={entry.updatedAt}
+                key={`${entry.id}-${editorRevision}`}
                 idPrefix="edit-knowledge"
                 titleLabel="Title"
                 bodyLabel="Markdown content"
                 bodyRows={15}
                 submitLabel="Save knowledge"
                 fallbackError="Could not save the entry."
-                initialTitle={entry.title}
-                initialBody={entry.body}
+                initialTitle={editorBase.title}
+                initialBody={editorBase.body}
+                latestTitle={entry.title}
+                latestBody={entry.body}
+                extraDirty={!sameTags(draftTags, editorBase.tags)}
+                extraConflict={!sameTags(entry.tags, editorBase.tags)}
+                conflictTitle="This document was updated while you were editing"
+                onReloadLatest={reloadEditor}
                 mentionIssues={projectIssues}
                 projectId={entry.projectId}
                 extraFields={
@@ -182,12 +217,7 @@ function KnowledgePage() {
                   />
                 }
                 secondaryAction={
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    label="Cancel"
-                    onClick={() => setIsEditing(false)}
-                  />
+                  <Button type="button" variant="secondary" label="Cancel" onClick={closeEditor} />
                 }
                 onSubmit={async ({ title, body }) => {
                   const updated = await updateKnowledgeEntry(entry.id, {
@@ -204,7 +234,7 @@ function KnowledgePage() {
                       queryKey: projectActivityQuery(entry.projectId).queryKey,
                     }),
                   ]);
-                  setIsEditing(false);
+                  closeEditor();
                   toast({ body: "Knowledge document saved." });
                 }}
               />

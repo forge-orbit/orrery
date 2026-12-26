@@ -8,14 +8,15 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useToast } from "@astryxdesign/core/Toast";
 import type { Question } from "@orrery/contract";
-import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient, useSuspenseInfiniteQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { sessionQuery } from "../features/accounts/index.ts";
 import { AgentBadge } from "../features/agents/index.ts";
 import {
   answerQuestion,
-  inboxQuery,
+  inboxPageQuery,
+  inboxQueryKey,
   isPendingQuestion,
   issueQuestionsQuery,
 } from "../features/inbox/index.ts";
@@ -31,13 +32,17 @@ import { formatDateTime, formatDeadlineStatus, formatFullDateTime } from "../lib
 
 export const Route = createFileRoute("/inbox")({
   validateSearch: (search: Record<string, unknown>): { issue?: string } =>
-    typeof search.issue === "string" ? { issue: search.issue } : {},
+    typeof search.issue === "string" && search.issue.length > 0 ? { issue: search.issue } : {},
+  loaderDeps: ({ search }) => ({ issue: search.issue }),
   beforeLoad: async ({ context }) => {
     const session = await context.queryClient.fetchQuery(sessionQuery);
     if (!session.signedIn) throw redirect({ to: "/signin" });
   },
-  loader: async ({ context }) => {
-    await context.queryClient.ensureQueryData(inboxQuery);
+  loader: async ({ context, deps }) => {
+    await Promise.all([
+      context.queryClient.ensureInfiniteQueryData(inboxPageQuery("pending", deps.issue)),
+      context.queryClient.ensureInfiniteQueryData(inboxPageQuery("resolved", deps.issue)),
+    ]);
   },
   component: InboxPage,
   errorComponent: () => (
@@ -78,24 +83,62 @@ function summarizeInbox(openCount: number, resolvedCount: number): string {
 
 function InboxPage() {
   const { issue } = Route.useSearch();
-  const { data: questions } = useSuspenseQuery({ ...inboxQuery, refetchInterval: 4000 });
-  const visible =
-    issue === undefined ? questions : questions.filter((question) => question.issueId === issue);
-  const open = visible
-    .filter(isPendingQuestion)
-    .toSorted((a, b) => a.responseDeadlineAt.localeCompare(b.responseDeadlineAt));
-  const resolved = visible.filter((question) => !isPendingQuestion(question));
+  const pendingQuery = useSuspenseInfiniteQuery({
+    ...inboxPageQuery("pending", issue),
+    refetchInterval: 4000,
+  });
+  const resolvedQuery = useSuspenseInfiniteQuery({
+    ...inboxPageQuery("resolved", issue),
+    refetchInterval: 10_000,
+  });
+  // A poll or answer can move a question between pages or sections.
+  const seen = new Set<string>();
+  function uniqueRows(pages: Question[][]) {
+    return pages.flat().filter(({ id }) => {
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }
+  const open = uniqueRows(pendingQuery.data.pages);
+  const resolved = uniqueRows(resolvedQuery.data.pages);
+
+  function loadMore(query: typeof pendingQuery, label: string) {
+    if (!query.hasNextPage) return null;
+    return (
+      <Stack hAlign="start">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          label={label}
+          isLoading={query.isFetchingNextPage}
+          isDisabled={query.isFetchingNextPage}
+          onClick={() => void query.fetchNextPage()}
+        />
+        {query.isFetchNextPageError && <Text>Could not load more questions. Try again.</Text>}
+      </Stack>
+    );
+  }
 
   return (
     <PageFrame width="reading">
       <Stack gap={5} data-inbox-page="">
         <PageHeader
           title="Inbox"
-          subtitle={summarizeInbox(open.length, resolved.length)}
+          subtitle={
+            pendingQuery.hasNextPage
+              ? "Showing the earliest deadlines first."
+              : summarizeInbox(open.length, resolved.length)
+          }
           hasDivider={false}
           actions={
             open.length > 0 ? (
-              <StatusPill status="needs_input" label={`${open.length} open`} hasIcon={false} />
+              <StatusPill
+                status="needs_input"
+                label={`${open.length}${pendingQuery.hasNextPage ? "+" : ""} open`}
+                hasIcon={false}
+              />
             ) : undefined
           }
         />
@@ -117,6 +160,7 @@ function InboxPage() {
           emptyTitle="No questions need an answer"
           emptyDescription="When an agent asks for input on one of your projects, it appears here."
           expandFirst
+          footer={loadMore(pendingQuery, "Load more pending")}
         />
         <QuestionList
           title="Resolved"
@@ -124,6 +168,7 @@ function InboxPage() {
           emptyTitle="No resolved questions"
           emptyDescription="Answered questions and fallback outcomes appear here for reference."
           hasTopDivider
+          footer={loadMore(resolvedQuery, "Load older resolved")}
         />
       </Stack>
     </PageFrame>
@@ -137,6 +182,7 @@ function QuestionList({
   emptyDescription,
   hasTopDivider = false,
   expandFirst = false,
+  footer,
 }: {
   title: string;
   questions: Question[];
@@ -144,6 +190,7 @@ function QuestionList({
   emptyDescription: string;
   hasTopDivider?: boolean;
   expandFirst?: boolean;
+  footer?: ReactNode;
 }) {
   return (
     <Section
@@ -177,6 +224,7 @@ function QuestionList({
             ))}
           </Stack>
         )}
+        {footer}
       </Stack>
     </Section>
   );
@@ -215,12 +263,9 @@ function QuestionCard({
     setSubmitting(mode);
     setError(undefined);
     try {
-      const resolved = await answerQuestion(question.id, trimmed);
-      queryClient.setQueryData(inboxQuery.queryKey, (current: Question[] | undefined) =>
-        current?.map((item) => (item.id === resolved.id ? resolved : item)),
-      );
+      await answerQuestion(question.id, trimmed);
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: inboxQuery.queryKey }),
+        queryClient.invalidateQueries({ queryKey: inboxQueryKey }),
         queryClient.invalidateQueries({ queryKey: myWorkQuery.queryKey }),
         queryClient.invalidateQueries({ queryKey: issueQuestionsQuery(question.issueId).queryKey }),
       ]);

@@ -122,81 +122,20 @@ dialog[data-app-sidebar] nav > * {
   text-overflow: clip;
 }
 
-/* Stack records inside narrow panels, including inspectors on large screens. */
+/* Use the Astryx viewport as the only horizontal scroll region. Keep its
+ * edges inside the panel even when the table is nested in a Stack. */
+[data-scroll-axis]:has(> [data-scroll-content] > table) {
+  margin-inline: 0;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+}
+
+/* Two-column metadata can wrap in place. */
 [data-astryx-theme="direction-b"] table[data-metadata-table] {
   min-inline-size: 0;
   overflow-wrap: anywhere;
-}
-
-[data-direction]:has(> [data-scroll-axis] table[data-responsive-table]) {
-  container-type: inline-size;
-}
-
-@container (width < 46rem) {
-  /* Undo the table viewport's negative section inset when rows lose their cell padding. */
-  [data-scroll-axis]:has(> [data-scroll-content] > table[data-responsive-table]) {
-    margin-inline: 0;
-  }
-
-  [data-astryx-theme="direction-b"] table[data-responsive-table] {
-    display: block;
-    min-inline-size: 0;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  table[data-responsive-table] thead {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    clip-path: inset(50%);
-    overflow: hidden;
-  }
-
-  table[data-responsive-table] tbody {
-    display: block;
-  }
-
-  table[data-responsive-table] tbody tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--spacing-2);
-    padding-block: var(--spacing-3);
-    border-block-start: 1px solid var(--orrery-border);
-  }
-
-  [data-astryx-theme="direction-b"] table[data-responsive-table] td {
-    display: block;
-    min-inline-size: 0;
-    padding: 0;
-    border: none;
-    white-space: normal;
-  }
-
-  table[data-responsive-table] td [data-nowrap] {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  [data-astryx-theme="direction-b"] table[data-responsive-table] td[data-column] {
-    display: grid;
-    grid-template-columns: min(36%, 9rem) minmax(0, 1fr);
-    gap: var(--spacing-2);
-    align-items: center;
-    justify-items: start;
-  }
-
-  table[data-responsive-table] td[data-column] > * {
-    max-inline-size: 100%;
-    min-inline-size: 0;
-  }
-
-  table[data-responsive-table] td[data-column]::before {
-    content: attr(data-column) / "";
-    font-size: var(--font-size-sm);
-    color: var(--orrery-muted);
-    font-weight: 500;
-  }
 }
 
 /* Direction B app shell */
@@ -1279,14 +1218,6 @@ tr[data-row-clickable]:hover > td {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--spacing-3);
-}
-
-[data-table-scroll] {
-  inline-size: 100%;
-  min-inline-size: 0;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: thin;
 }
 
 [data-tab-bar-scroll] {

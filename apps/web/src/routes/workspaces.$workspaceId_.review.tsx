@@ -9,8 +9,8 @@ import {
   reviewQueueQuery,
   ReviewQueueView,
   sendBackIssue,
-  writeStoredWorkspaceId,
 } from "../features/review-queue/index.ts";
+import { writeLastWorkspaceId } from "../features/shell/index.ts";
 import { workspaceQuery } from "../features/workspaces/index.ts";
 
 export const Route = createFileRoute("/workspaces/$workspaceId_/review")({
@@ -22,7 +22,7 @@ export const Route = createFileRoute("/workspaces/$workspaceId_/review")({
     await Promise.all([
       context.queryClient.ensureQueryData(reviewQueueQuery(params.workspaceId)),
       context.queryClient.ensureQueryData(workspaceQuery(params.workspaceId)).then((workspace) => {
-        writeStoredWorkspaceId(workspace.id);
+        writeLastWorkspaceId(workspace.id);
       }),
     ]);
   },

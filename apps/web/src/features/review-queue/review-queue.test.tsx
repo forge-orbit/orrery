@@ -14,7 +14,6 @@ import {
   getGroupSelectionValue,
   getSelectableItemIds,
   pruneSelectedIds,
-  resolveActiveWorkspaceId,
   ReviewQueueErrorState,
   ReviewQueueLoadingState,
   ReviewQueueView,
@@ -86,14 +85,6 @@ function makeItem(
 }
 
 describe("review queue model helpers", () => {
-  it("resolves active workspace from stored id when accessible, else first workspace", () => {
-    const workspaces = [{ id: "ws-1" }, { id: "ws-2" }];
-    expect(resolveActiveWorkspaceId(workspaces, "ws-2")).toBe("ws-2");
-    expect(resolveActiveWorkspaceId(workspaces, "ws-deleted")).toBe("ws-1");
-    expect(resolveActiveWorkspaceId(workspaces, null)).toBe("ws-1");
-    expect(resolveActiveWorkspaceId([], "ws-1")).toBeNull();
-  });
-
   it("formats header subtitle and group headings using server counts", () => {
     expect(formatReviewQueueSubtitle({ totalCount: 0, waitingOnYouCount: 0 })).toBe(
       "No issues are waiting for review.",

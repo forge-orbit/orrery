@@ -4,6 +4,7 @@ import {
   ProjectAccessLevel,
   QuestionStatus,
   type AgentIdentity,
+  type InboxQuery,
   type Question,
 } from "@orrery/contract";
 import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
@@ -98,7 +99,7 @@ export interface InboxService {
     input: { issueId: string; runId: string; question: string; proposedFallback: string },
   ): Promise<Question>;
   answer(actor: WorkActor | null, questionId: string, answer: string): Promise<Question>;
-  list(actor: WorkActor | null): Promise<Question[]>;
+  list(actor: WorkActor | null, filter?: InboxQuery): Promise<Question[]>;
   issueHistory(actor: WorkActor | null, issueId: string): Promise<Question[]>;
 
   questionDeadline(tx: DbTransaction, issueId: string): Promise<Date | null>;
@@ -826,10 +827,14 @@ export function createInboxService(deps: InboxDeps): InboxService {
       });
     },
 
-    async list(actorArg) {
+    async list(actorArg, filter) {
       if (actorArg === null) throw new InboxError("not_signed_in");
       if (actorArg.kind === "agent") throw new InboxError("agents_cannot_use_inbox");
       const humanId = humanIdOf(actorArg);
+      const issueId = filter?.issueId;
+      const status = filter?.status ?? "all";
+      const limit = Math.min(filter?.limit ?? 200, 200);
+      const offset = filter?.offset ?? 0;
       return db.transaction(
         async (tx) => {
           const personal = await tx
@@ -852,18 +857,19 @@ export function createInboxService(deps: InboxDeps): InboxService {
             ]),
           ];
           if (workspaceIds.length === 0) return [];
+          const scope = and(
+            eq(questions.workspaceId, projects.workspaceId),
+            inArray(questions.workspaceId, workspaceIds),
+            issueId === undefined ? undefined : eq(questions.issueId, issueId),
+            isNull(issues.deletedAt),
+            isNull(projects.deletedAt),
+          );
           const candidates = await tx
             .selectDistinct({ workspaceId: questions.workspaceId, projectId: questions.projectId })
             .from(questions)
             .innerJoin(issues, eq(issues.id, questions.issueId))
             .innerJoin(projects, eq(projects.id, questions.projectId))
-            .where(
-              and(
-                inArray(questions.workspaceId, workspaceIds),
-                isNull(issues.deletedAt),
-                isNull(projects.deletedAt),
-              ),
-            );
+            .where(scope);
           const candidateProjects = new Map<string, string[]>();
           for (const row of candidates) {
             const projectIds = candidateProjects.get(row.workspaceId) ?? [];
@@ -890,22 +896,25 @@ export function createInboxService(deps: InboxDeps): InboxService {
           }
           if (readable.length === 0) return [];
 
+          const statusFilter =
+            status === "pending"
+              ? inArray(questionColumns.effectiveStatus, ["open", "paused"])
+              : status === "resolved"
+                ? inArray(questionColumns.effectiveStatus, ["answered", "fallback_used"])
+                : undefined;
           const rows = await tx
             .select(questionColumns)
             .from(questions)
             .innerJoin(issues, eq(issues.id, questions.issueId))
             .innerJoin(projects, eq(projects.id, questions.projectId))
-            .where(
-              and(
-                inArray(questions.workspaceId, workspaceIds),
-                inArray(questions.projectId, readable),
-                eq(questions.workspaceId, projects.workspaceId),
-                isNull(issues.deletedAt),
-                isNull(projects.deletedAt),
-              ),
+            .where(and(scope, inArray(questions.projectId, readable), statusFilter))
+            .orderBy(
+              status === "pending" ? questions.responseDeadlineAt : desc(questions.createdAt),
+              desc(questions.id),
             )
-            .orderBy(desc(questions.createdAt))
-            .limit(200);
+            .limit(limit)
+            .offset(offset);
+
           return rows.map((row) =>
             toQuestion(row, {
               number: row.issueNumber,

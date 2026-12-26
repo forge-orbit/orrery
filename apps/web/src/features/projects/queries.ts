@@ -16,7 +16,7 @@ import {
   TrashedProjectsResponse,
   type ReadyWorkFilter,
 } from "@orrery/contract";
-import { queryOptions } from "@tanstack/react-query";
+import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { getJson } from "../../lib/api.ts";
 
 export const projectsQuery = (workspaceId: string) =>
@@ -110,15 +110,44 @@ export const mentionCandidatesQuery = (projectId: string) =>
       ),
   });
 
+export const readyWorkQueryKeyPrefix = (projectId: string) =>
+  ["projects", projectId, "ready-work"] as const;
+
 export const readyWorkQuery = (projectId: string, filter?: ReadyWorkFilter) =>
   queryOptions({
-    queryKey: ["projects", projectId, "ready-work", filter ?? "all"],
+    queryKey: [...readyWorkQueryKeyPrefix(projectId), filter ?? "all"],
     queryFn: () =>
       getJson(
         `/api/projects/${encodeURIComponent(projectId)}/ready-work?filter=${filter ?? "all"}`,
         (value) => ReadyWorkResponse.parse(value),
       ),
   });
+
+export function invalidateProjectReadyWork(queryClient: QueryClient, projectId: string) {
+  return queryClient.invalidateQueries({ queryKey: readyWorkQueryKeyPrefix(projectId) });
+}
+
+export function invalidateWorkspaceReviewQueue(queryClient: QueryClient, workspaceId: string) {
+  return queryClient.invalidateQueries({ queryKey: ["workspaces", workspaceId, "review-queue"] });
+}
+
+export function invalidateReviewQueueForProject(
+  queryClient: QueryClient,
+  projectId: string,
+  workspaceId?: string,
+) {
+  if (workspaceId !== undefined) {
+    return invalidateWorkspaceReviewQueue(queryClient, workspaceId);
+  }
+  const cachedProject = queryClient.getQueryData<Project>(projectQuery(projectId).queryKey);
+  if (cachedProject !== undefined) {
+    return invalidateWorkspaceReviewQueue(queryClient, cachedProject.workspaceId);
+  }
+  return queryClient.invalidateQueries({
+    predicate: (query) =>
+      query.queryKey[0] === "workspaces" && query.queryKey[2] === "review-queue",
+  });
+}
 
 export const issueQuery = (issueId: string) =>
   queryOptions({

@@ -1576,4 +1576,179 @@ describe("fallback deadline and late answers against real Postgres", () => {
     expect(reviewed.needsInput).toBe(false);
     expect((await questionOf(fallbackQ.id))?.status).toBe("fallback_used");
   });
+
+  it("filters by issue and pending status before limiting and pages resolved history separately", async () => {
+    const f = await bootstrap();
+    const runId = await newRun(f);
+    const openIssue = await newIssue(f, "Older open question");
+    const pausedIssue = await newIssue(f, "Older paused question");
+    const fallbackIssue = await newIssue(f, "Overdue fallback-allowed question");
+    const resolvedIssue = await newIssue(f, "Issue with resolved history");
+    const human = await humanActor(f);
+
+    const [openSession] = await database.db
+      .insert(workSessions)
+      .values({
+        id: randomUUID(),
+        agentId: f.agentId,
+        runId,
+        workspaceId: f.workspaceId,
+        issueId: openIssue.id,
+        status: "active",
+        leaseExpiresAt: new Date(Date.now() + 5 * 60_000),
+        progress: "working",
+      })
+      .returning();
+    const [pausedSession] = await database.db
+      .insert(workSessions)
+      .values({
+        id: randomUUID(),
+        agentId: f.agentId,
+        runId,
+        workspaceId: f.workspaceId,
+        issueId: pausedIssue.id,
+        status: "active",
+        leaseExpiresAt: new Date(Date.now() + 5 * 60_000),
+        progress: "working",
+      })
+      .returning();
+    const [fallbackSession] = await database.db
+      .insert(workSessions)
+      .values({
+        id: randomUUID(),
+        agentId: f.agentId,
+        runId,
+        workspaceId: f.workspaceId,
+        issueId: fallbackIssue.id,
+        status: "active",
+        leaseExpiresAt: new Date(Date.now() + 5 * 60_000),
+        progress: "working",
+      })
+      .returning();
+    const [resolvedSession] = await database.db
+      .insert(workSessions)
+      .values({
+        id: randomUUID(),
+        agentId: f.agentId,
+        runId,
+        workspaceId: f.workspaceId,
+        issueId: resolvedIssue.id,
+        status: "completed",
+        leaseExpiresAt: new Date(Date.now() - 60_000),
+        progress: "done",
+      })
+      .returning();
+
+    // Override fallback policy so the overdue open question resolves to fallback_used
+    await database.db
+      .update(issues)
+      .set({ fallbackPolicyOverride: "fallback_allowed" })
+      .where(eq(issues.id, fallbackIssue.id));
+
+    const olderOpenId = randomUUID();
+    const olderPausedId = randomUUID();
+    const overdueFallbackId = randomUUID();
+    const baseTime = Date.now() - 24 * 60 * 60_000;
+
+    await database.db.insert(questionRows).values([
+      {
+        id: olderOpenId,
+        issueId: openIssue.id,
+        projectId: f.projectId,
+        workspaceId: f.workspaceId,
+        agentId: f.agentId,
+        runId,
+        sessionId: openSession!.id,
+        question: "Older open question?",
+        proposedFallback: "Wait",
+        status: "open",
+        responseDeadlineAt: new Date(Date.now() + 60 * 60_000),
+        createdAt: new Date(baseTime),
+      },
+      {
+        id: olderPausedId,
+        issueId: pausedIssue.id,
+        projectId: f.projectId,
+        workspaceId: f.workspaceId,
+        agentId: f.agentId,
+        runId,
+        sessionId: pausedSession!.id,
+        question: "Older paused question?",
+        proposedFallback: "Hold",
+        status: "open",
+        responseDeadlineAt: new Date(Date.now() - 60_000),
+        createdAt: new Date(baseTime + 1000),
+      },
+      {
+        id: overdueFallbackId,
+        issueId: fallbackIssue.id,
+        projectId: f.projectId,
+        workspaceId: f.workspaceId,
+        agentId: f.agentId,
+        runId,
+        sessionId: fallbackSession!.id,
+        question: "Overdue fallback question?",
+        proposedFallback: "Proceed safely",
+        status: "open",
+        responseDeadlineAt: new Date(Date.now() - 60_000),
+        createdAt: new Date(baseTime + 2000),
+      },
+    ]);
+
+    const answeredValues = Array.from({ length: 205 }, (_, index) => {
+      const createdAt = new Date(baseTime + 10_000 + index * 1000);
+      return {
+        id: randomUUID(),
+        issueId: resolvedIssue.id,
+        projectId: f.projectId,
+        workspaceId: f.workspaceId,
+        agentId: f.agentId,
+        runId,
+        sessionId: resolvedSession!.id,
+        question: `Resolved question ${index}`,
+        proposedFallback: "Default",
+        status: "answered" as const,
+        answer: `Answer ${index}`,
+        answeredByHumanId: f.humanId,
+        answeredAt: createdAt,
+        resolvedAt: createdAt,
+        responseDeadlineAt: new Date(createdAt.getTime() + 60_000),
+        createdAt,
+      };
+    });
+    await database.db.insert(questionRows).values(answeredValues);
+
+    // Unfiltered requests retain their existing bounded, newest-first behavior.
+    expect(await inbox.list(human)).toHaveLength(200);
+    const firstPending = await inbox.list(human, { status: "pending", limit: 1 });
+    const secondPending = await inbox.list(human, { status: "pending", limit: 1, offset: 1 });
+    expect(firstPending.map((row) => row.id)).toEqual([olderPausedId]);
+    expect(secondPending.map((row) => row.id)).toEqual([olderOpenId]);
+
+    // Pending filter returns only open and effectively paused questions.
+    const pending = await inbox.list(human, { status: "pending" });
+    expect(pending.map((row) => row.id).toSorted()).toEqual(
+      [olderOpenId, olderPausedId].toSorted(),
+    );
+    expect(pending.find((row) => row.id === olderPausedId)?.status).toBe("paused");
+
+    // Issue + pending filter finds the older unanswered question directly.
+    const filtered = await inbox.list(human, { issueId: openIssue.id, status: "pending" });
+    expect(filtered.map((row) => row.id)).toEqual([olderOpenId]);
+
+    // Resolved filter includes overdue fallback_allowed rows and pages without overlap.
+    const page1 = await inbox.list(human, { status: "resolved", limit: 100, offset: 0 });
+    const page2 = await inbox.list(human, { status: "resolved", limit: 100, offset: 100 });
+    const page3 = await inbox.list(human, { status: "resolved", limit: 100, offset: 200 });
+    expect(page1.length).toBe(100);
+    expect(page2.length).toBe(100);
+    expect(page3.length).toBe(6);
+
+    const allResolvedIds = [...page1, ...page2, ...page3].map((row) => row.id);
+    expect(new Set(allResolvedIds).size).toBe(206);
+    expect(allResolvedIds).toContain(overdueFallbackId);
+    expect(allResolvedIds).not.toContain(olderOpenId);
+    expect(allResolvedIds).not.toContain(olderPausedId);
+    expect(page3.find((row) => row.id === overdueFallbackId)?.status).toBe("fallback_used");
+  });
 });

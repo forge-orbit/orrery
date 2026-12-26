@@ -59,6 +59,21 @@ export type QuestionResponse = z.infer<typeof QuestionResponse>;
 export const InboxResponse = z.array(Question).meta({ id: "InboxResponse" });
 export type InboxResponse = z.infer<typeof InboxResponse>;
 
+export const InboxFilterStatus = z
+  .enum(["all", "pending", "resolved"])
+  .meta({ id: "InboxFilterStatus" });
+export type InboxFilterStatus = z.infer<typeof InboxFilterStatus>;
+
+export const InboxQuery = z
+  .object({
+    issueId: z.string().min(1).max(200).optional(),
+    status: InboxFilterStatus.optional(),
+    limit: z.coerce.number().int().min(1).max(200).optional(),
+    offset: z.coerce.number().int().min(0).max(100_000).optional(),
+  })
+  .meta({ id: "InboxQuery" });
+export type InboxQuery = z.infer<typeof InboxQuery>;
+
 
 
 export const AskForInputInput = z

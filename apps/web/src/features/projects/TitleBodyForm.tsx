@@ -19,6 +19,13 @@ export interface TitleBodyFormProps {
   fallbackError: string;
   initialTitle?: string;
   initialBody?: string;
+  latestTitle?: string;
+  latestBody?: string;
+  extraDirty?: boolean;
+  extraConflict?: boolean;
+  conflictTitle?: string;
+  conflictDescription?: string;
+  onReloadLatest?: () => void;
   resetOnSuccess?: boolean;
   mentionIssues?: readonly Issue[];
   /** Project whose attachment endpoint receives files dropped into the editor. */
@@ -42,6 +49,13 @@ export function TitleBodyForm({
   fallbackError,
   initialTitle = "",
   initialBody = "",
+  latestTitle,
+  latestBody,
+  extraDirty = false,
+  extraConflict = false,
+  conflictTitle,
+  conflictDescription,
+  onReloadLatest,
   resetOnSuccess = false,
   mentionIssues,
   projectId,
@@ -54,6 +68,12 @@ export function TitleBodyForm({
   const [body, setBody] = useState(initialBody);
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
+
+  const isDirty = title !== initialTitle || body !== initialBody || extraDirty;
+  const hasConflict =
+    (latestTitle !== undefined && latestTitle !== initialTitle) ||
+    (latestBody !== undefined && latestBody !== initialBody) ||
+    extraConflict;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -76,6 +96,31 @@ export function TitleBodyForm({
   return (
     <form onSubmit={(event) => void handleSubmit(event)}>
       <FormLayout>
+        {hasConflict && (
+          <Stack data-editor-conflict-warning="">
+            <Banner
+              status="warning"
+              title={conflictTitle ?? "Updated elsewhere while you were editing"}
+              description={
+                conflictDescription ??
+                (isDirty
+                  ? "Your unsaved edits are preserved. Saving will overwrite the latest version."
+                  : "Reload to see the latest version before saving.")
+              }
+              endContent={
+                onReloadLatest !== undefined ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    label="Reload latest"
+                    onClick={onReloadLatest}
+                  />
+                ) : undefined
+              }
+            />
+          </Stack>
+        )}
         <TextField
           label={titleLabel}
           id={`${idPrefix}-title`}

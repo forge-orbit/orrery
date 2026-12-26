@@ -93,7 +93,7 @@ function ModelHistory({ changes }: { changes: readonly RunModelChange[] }) {
     );
   }
   return (
-    <Table data-responsive-table="" aria-label="Model changes" data-model-history="">
+    <Table aria-label="Model changes" data-model-history="">
       <TableHeader>
         <TableRow>
           <TableHeaderCell>From</TableHeaderCell>
@@ -104,13 +104,13 @@ function ModelHistory({ changes }: { changes: readonly RunModelChange[] }) {
       <TableBody>
         {changes.map((change) => (
           <TableRow key={change.id} data-model-change="">
-            <TableCell data-column="From">
+            <TableCell>
               <code>{change.fromModel ?? "unknown"}</code>
             </TableCell>
-            <TableCell data-column="To">
+            <TableCell>
               <code>{change.toModel}</code>
             </TableCell>
-            <TableCell data-column="Reported">
+            <TableCell>
               <time
                 dateTime={change.reportedAt}
                 title={new Date(change.reportedAt).toLocaleString()}
@@ -134,7 +134,7 @@ function ChildWorkers({ workers }: { workers: readonly RunChild[] }) {
     );
   }
   return (
-    <Table data-responsive-table="" aria-label="Child workers" data-children="">
+    <Table aria-label="Child workers" data-children="">
       <TableHeader>
         <TableRow>
           <TableHeaderCell>Worker</TableHeaderCell>
@@ -159,17 +159,17 @@ function ChildWorkers({ workers }: { workers: readonly RunChild[] }) {
                 {child.agentType !== null && <Text type="supporting">{child.agentType}</Text>}
               </Stack>
             </TableCell>
-            <TableCell data-column="Status">
+            <TableCell>
               <Token
                 size="sm"
                 color={child.status === "active" ? "green" : "gray"}
                 label={child.status === "active" ? "Active" : "Ended"}
               />
             </TableCell>
-            <TableCell data-column="Model">
+            <TableCell>
               {child.model !== null ? <code>{child.model}</code> : <Text type="supporting">—</Text>}
             </TableCell>
-            <TableCell data-column="Started">
+            <TableCell>
               <time dateTime={child.startedAt} title={new Date(child.startedAt).toLocaleString()}>
                 {formatTime(child.startedAt)}
               </time>
@@ -356,7 +356,7 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
             }
           />
         ) : (
-          <Table data-responsive-table="" aria-label="Workspace runs">
+          <Table aria-label="Workspace runs">
             <TableHeader>
               <TableRow>
                 <TableHeaderCell>Agent</TableHeaderCell>
@@ -402,10 +402,10 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
                         </Text>
                       </Stack>
                     </TableCell>
-                    <TableCell data-column="Status" data-nowrap="">
+                    <TableCell data-nowrap="">
                       <Token size="sm" color={status.color} label={status.label} />
                     </TableCell>
-                    <TableCell data-column="Harness" data-nowrap="">
+                    <TableCell data-nowrap="">
                       <Text type="supporting" color="primary" data-nowrap="">
                         <HarnessBadge
                           harness={run.harness}
@@ -414,17 +414,17 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
                         />
                       </Text>
                     </TableCell>
-                    <TableCell data-column="Model" data-nowrap="">
+                    <TableCell data-nowrap="">
                       {run.model !== null ? (
                         <code data-nowrap="">{run.model}</code>
                       ) : (
                         <Text type="supporting">Unknown</Text>
                       )}
                     </TableCell>
-                    <TableCell data-column="Activity" data-nowrap="">
+                    <TableCell data-nowrap="">
                       <Text type="supporting">{formatActivityCounts(run)}</Text>
                     </TableCell>
-                    <TableCell data-column="Started" data-nowrap="">
+                    <TableCell data-nowrap="">
                       <Stack gap={0}>
                         <Text type="supporting" color="primary">
                           <time

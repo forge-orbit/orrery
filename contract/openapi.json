@@ -5286,6 +5286,14 @@
           "$ref": "#/components/schemas/Question"
         }
       },
+      "InboxFilterStatus": {
+        "type": "string",
+        "enum": [
+          "all",
+          "pending",
+          "resolved"
+        ]
+      },
       "AnswerQuestionInput": {
         "type": "object",
         "properties": {
@@ -18296,7 +18304,50 @@
     "/api/inbox": {
       "get": {
         "summary": "The human input inbox",
-        "description": "Open, paused and resolved questions for projects the signed-in human can read, newest first. Agent keys are refused: only humans use the inbox, and only Contribute or Manage may answer.",
+        "description": "Lists questions in readable projects for signed-in humans. Filters by issueId and status before pagination. Pending questions (open or paused) are ordered by earliest deadline. Resolved and unfiltered questions are newest first. Pages default to 200 rows. Only Contribute or Manage may answer.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "name": "issueId",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/InboxFilterStatus"
+            },
+            "required": false,
+            "name": "status",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 100000
+            },
+            "required": false,
+            "name": "offset",
+            "in": "query"
+          }
+        ],
         "responses": {
           "200": {
             "description": "The questions",
