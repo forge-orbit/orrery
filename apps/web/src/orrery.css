@@ -1539,8 +1539,22 @@ tr[data-row-clickable]:hover > td {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     column-gap: var(--spacing-3);
+    min-inline-size: 0;
+  }
+
+  [data-project-title] > a {
+    display: block;
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  [data-project-title] > :not(a) {
+    flex-shrink: 0;
   }
 
   [data-project-rows] [data-row-actions] {
