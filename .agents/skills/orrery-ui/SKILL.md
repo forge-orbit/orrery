@@ -24,7 +24,8 @@ screenshot slice, map the visible regions to these components before writing JSX
 | Surface | Start here in apps/web/src | Preserve |
 | --- | --- | --- |
 | Account and authentication | routes/signin.tsx and routes/forgot-password.tsx | Shared cover, orange orbit, single-column form and inline errors |
-| Personal work | routes/my-work.tsx and routes/inbox.tsx | Reading frame, summary and dense rows |
+| Personal work | routes/my-work.tsx and routes/inbox.tsx | Reading frame for My work; wide split frame for Inbox (46rem container breakpoint), summary and dense rows |
+| Review queue | routes/workspaces.$workspaceId_.review.tsx and features/review-queue/ | Wide split frame with sticky inspector from 68rem (reading frame and drawer below), continuous J/K inspection |
 | Workspace or project tab | routes/workspaces.$workspaceId.tsx and routes/projects.$projectId.tsx | One detail frame, shared header, URL tab and aligned panel |
 | New issue or knowledge entry | routes/projects.$projectId_.issues.new.tsx and routes/projects.$projectId_.knowledge.new.tsx | Detail frame, usable editor height and a single Cancel action |
 | Board, issue or live session | routes/board.$projectId.tsx and routes/issues.$issueId.tsx | Wide frame, usable main column, inspector stacks when space runs out |
@@ -51,8 +52,16 @@ feature-neutral composition in lib. Avoid duplicating an existing primitive for 
   Use the existing display, body and code type roles, panel radii and elevation.
 - Compare standalone buttons, action links, selectors, search and single-line inputs by
   their rendered height. Follow `--orrery-control-size` (2rem fine pointer, 2.25rem coarse).
-  Coarse sidebar navigation and tabs have a 2.75rem minimum. Keep icon-only buttons square.
-  Treat embedded tools and badges separately. Allow content to grow at high zoom.
+  Fine-pointer sidebar rows stay compact (1.75rem min height, 1px gaps, no inter-section dividers)
+  with a bordered footer and square `AppearancePicker` controls; coarse sidebar navigation matches
+  2.25rem (`36px`) while tabs keep a 2.75rem minimum. Keep icon-only buttons square. Treat embedded tools and badges
+  separately. Allow content to grow at high zoom.
+- Account for the 16rem sidebar when choosing responsive breakpoints on page content (prefer
+  container queries like Inbox at 46rem and project rows at 42rem, or raise viewport queries
+  like IssueFilterBar at 60rem).
+- Mount dialogs triggered from the mobile sidebar drawer (like `SearchPalette`) in `RootLayout`
+  and call `closeMobileNav()` before opening so they never render behind the drawer dialog.
+  Opt any in-page `<aside>` inspector out of the `[data-app-layout] aside` sidebar width rule.
 - Use Astryx Table with visible headers and one built-in horizontal scroll region.
   Keep identity first and actions last. Test long email addresses and the last action by
   actually scrolling. Keep page scroll independent. Small metadata pairs can wrap.
@@ -89,7 +98,10 @@ node .agents/skills/orrery-ui/scripts/capture.mjs "$RUN_DIR" /signin '#signin-em
 ```
 
 For a signed-in fixture created by runner-verify, set `ORRERY_UI_ADMIN=1` to use that run's
-admin.jar. Keep captures local. Inspect the PNGs and JSON in the run's evidence folder.
+admin.jar (never overwrite `$RUN_DIR/env`, which `orrery-verify.sh` owns). Pass selectors that
+match standalone actions only—raw `input` matches Astryx's 20px inner field, and broad
+`main button` catches embedded 28px markdown toolbar buttons and hidden 0px file inputs.
+Keep captures local. Inspect the PNGs and JSON in the run's evidence folder.
 An absent target, page overflow or mismatched selected control fails the run. This tool samples
 layouts. Separately exercise keyboard navigation, focus, touch scrolling, zoom, reduced
 motion, system theme changes and relevant interactions. Check long names, missing data and

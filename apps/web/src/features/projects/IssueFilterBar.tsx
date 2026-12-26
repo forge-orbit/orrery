@@ -55,7 +55,7 @@ export function IssueFilterBar({
   filteredCount: number;
   onReset: () => void;
 }) {
-  const isCompact = useMediaQuery("(max-width: 48rem)");
+  const isCompact = useMediaQuery("(max-width: 60rem)");
   const config = useMemo(() => buildIssueFilterConfig(issues, labels), [issues, labels]);
   const isFiltered = scope !== "all" || filters.length > 0 || agentCreatedOnly;
   const hasNonDefaultState = isFiltered || sort !== "priority";

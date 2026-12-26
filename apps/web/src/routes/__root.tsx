@@ -55,6 +55,7 @@ import { projectsQuery } from "../features/projects/index.ts";
 import {
   ProjectNav,
   SearchPalette,
+  SearchPaletteTrigger,
   sidebarReviewQueueQuery,
   useActiveWorkspace,
   WorkspaceSwitcher,
@@ -137,6 +138,7 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 
 function RootLayout() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const accessCover = useMatches({
     select: (matches) => {
       const match = matches.toReversed().find((item) => item.staticData.accessPage === true);
@@ -204,7 +206,7 @@ function RootLayout() {
             header={<SidebarHeader />}
             footer={<SidebarFooter onOpenShortcuts={() => setShortcutsOpen(true)} />}
           >
-            <SidebarLinks />
+            <SidebarLinks onOpenSearch={() => setSearchOpen(true)} />
           </SideNav>
         }
       >
@@ -218,6 +220,7 @@ function RootLayout() {
           </Layout>
         )}
       </AppShell>
+      <RootSearchPalette isOpen={searchOpen} onOpenChange={setSearchOpen} />
       <KeyboardShortcutsDialog isOpen={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </LinkProvider>
   );
@@ -424,7 +427,65 @@ function SidebarHeader() {
   );
 }
 
-function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
+function RootSearchPalette({
+  isOpen,
+  onOpenChange,
+}: {
+  isOpen: boolean;
+  onOpenChange: (isOpen: boolean) => void;
+}) {
+  const { data: session } = useQuery(sessionQuery);
+  const signedIn = session?.signedIn === true;
+  const { data: workspaces = [] } = useQuery({
+    ...workspacesQuery,
+    enabled: signedIn,
+  });
+  const activeWorkspace = useActiveWorkspace(workspaces);
+  const activeWorkspaceId = activeWorkspace?.id ?? "";
+  const { data: projects = [] } = useQuery({
+    ...projectsQuery(activeWorkspaceId),
+    enabled: signedIn && activeWorkspaceId.length > 0,
+  });
+  const { data: myWork } = useQuery({
+    ...myWorkQuery,
+    enabled: signedIn,
+  });
+  const { data: reviewQueue } = useQuery({
+    ...sidebarReviewQueueQuery(activeWorkspaceId),
+    enabled: signedIn && activeWorkspaceId.length > 0,
+  });
+  const { data: unreadNotifications } = useQuery({
+    ...notificationUnreadCountQuery,
+    enabled: signedIn,
+  });
+
+  if (!signedIn) return null;
+
+  return (
+    <SearchPalette
+      workspaces={workspaces}
+      activeWorkspace={activeWorkspace}
+      projects={projects}
+      counts={{
+        inboxCount: myWork?.needsInputQuestions.length ?? 0,
+        reviewCount: reviewQueue?.totalCount ?? 0,
+        unreadNotifications: unreadNotifications ?? 0,
+      }}
+      isOpen={isOpen}
+      onOpenChange={onOpenChange}
+      hideTrigger
+    />
+  );
+}
+
+function SidebarLinks({
+  onNavigate,
+  onOpenSearch,
+}: {
+  onNavigate?: () => void;
+  onOpenSearch?: () => void;
+}) {
+  const { closeMobileNav } = useAppShellMobile();
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const tab = useLocation({ select: (loc) => loc.search.tab });
   const { data: session } = useQuery(sessionQuery);
@@ -472,19 +533,14 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
     (activeWorkspace !== null && pathname.startsWith(`/workspaces/${activeWorkspace.id}/review`));
 
   return (
-    <Stack gap={3} data-sidebar-scopes="">
+    <Stack gap={2} data-sidebar-scopes="">
       {signedIn && (
         <Stack paddingInline={0}>
-          <SearchPalette
-            workspaces={workspaces}
-            activeWorkspace={activeWorkspace}
-            projects={projects}
-            counts={{
-              inboxCount,
-              reviewCount,
-              unreadNotifications: unreadNotifications ?? 0,
+          <SearchPaletteTrigger
+            onClick={() => {
+              closeMobileNav();
+              onOpenSearch?.();
             }}
-            {...(onNavigate === undefined ? {} : { onNavigate })}
           />
         </Stack>
       )}
@@ -547,9 +603,7 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
       {/* Scope 2: Active workspace */}
       {activeWorkspace !== null && (
         <>
-          <Divider />
-
-          <Stack gap={1} data-sidebar-agents-section="">
+          <Stack gap={0.5} data-sidebar-agents-section="">
             <Stack direction="horizontal" align="center" justify="between" paddingInline={2}>
               <Text as="span" type="supporting" weight="semibold" color="secondary">
                 {workspaceSessions.length > 0
@@ -569,7 +623,7 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
               </Link>
             </Stack>
             {workspaceSessions.length > 0 && (
-              <Stack gap={0.5}>
+              <Stack gap={0}>
                 {workspaceSessions.slice(0, 5).map((agentSession) => {
                   const href =
                     agentSession.runnerId !== null && agentSession.dispatchId !== null
@@ -630,7 +684,7 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
             )}
           </Stack>
 
-          <Stack gap={1} data-sidebar-projects-section="">
+          <Stack gap={0.5} data-sidebar-projects-section="">
             <Stack direction="horizontal" align="center" justify="between" paddingInline={2}>
               <Text as="span" type="supporting" weight="semibold" color="secondary">
                 PROJECTS
@@ -648,7 +702,7 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
               </Link>
             </Stack>
             {projects.length > 0 && (
-              <Stack gap={0.5}>
+              <Stack gap={0}>
                 {projects.map((project, index) => (
                   <ProjectNav
                     key={project.id}
@@ -693,34 +747,31 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
 
       {/* Scope 3: Installation admin */}
       {isAdmin && (
-        <>
-          <Divider />
-          <Stack gap={1} data-sidebar-admin-section="">
-            <Stack paddingInline={2}>
-              <Text as="span" type="supporting" weight="semibold" color="secondary">
-                ADMIN
-              </Text>
-            </Stack>
-            <SideNavSection title="Admin" isHeaderHidden>
-              <SideNavItem
-                label="SMTP settings"
-                href="/settings/smtp"
-                icon={Mail}
-                isSelected={pathname.startsWith("/settings/smtp")}
-                size="sm"
-                {...clickProp}
-              />
-              <SideNavItem
-                label="Installation history"
-                href="/history/installation"
-                icon={Clock}
-                isSelected={pathname.startsWith("/history/installation")}
-                size="sm"
-                {...clickProp}
-              />
-            </SideNavSection>
+        <Stack gap={0.5} data-sidebar-admin-section="">
+          <Stack paddingInline={2}>
+            <Text as="span" type="supporting" weight="semibold" color="secondary">
+              ADMIN
+            </Text>
           </Stack>
-        </>
+          <SideNavSection title="Admin" isHeaderHidden>
+            <SideNavItem
+              label="SMTP settings"
+              href="/settings/smtp"
+              icon={Mail}
+              isSelected={pathname.startsWith("/settings/smtp")}
+              size="sm"
+              {...clickProp}
+            />
+            <SideNavItem
+              label="Installation history"
+              href="/history/installation"
+              icon={Clock}
+              isSelected={pathname.startsWith("/history/installation")}
+              size="sm"
+              {...clickProp}
+            />
+          </SideNavSection>
+        </Stack>
       )}
     </Stack>
   );

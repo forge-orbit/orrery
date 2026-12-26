@@ -1,3 +1,4 @@
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
@@ -193,12 +194,14 @@ function NewIssuePage() {
     }
   }
 
+  const finePointer = useMediaQuery("(pointer: fine)");
   const mainCard = (
     <Card padding={4} data-new-issue-main="">
       <Stack gap={4} width="100%">
         <TextField
           label="Issue title"
           id="new-issue-title"
+          hasAutoFocus={finePointer}
           htmlName="title"
           placeholder="e.g. Add keyboard shortcut Cmd+K to open Command Palette"
           value={title}

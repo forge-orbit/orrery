@@ -38,9 +38,14 @@ export const APP_SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     heading: "Global",
     entries: [
       { keys: ["mod+k"], description: "Search or jump to workspace items" },
+      { keys: ["c"], description: "Create an issue in the current or first writable project" },
       { keys: ["?"], description: "Open keyboard shortcuts" },
       { keys: ["escape"], description: "Close the active dialog, drawer, or menu" },
     ],
+  },
+  {
+    heading: "Inbox and review queue",
+    entries: [{ keys: ["j", "k"], description: "Next or previous item" }],
   },
   {
     heading: "Command palette",

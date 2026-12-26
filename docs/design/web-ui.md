@@ -33,7 +33,7 @@ Run metadata uses a two-column layout that wraps long identifiers.
 
 The active project uses the orange mark accent when idle. Teal indicates live agent activity.
 Standalone buttons and single-line form controls share a 32px height on desktop and
-36px on coarse pointers. Touch navigation and tabs keep a 44px minimum height. Navigation transitions
+36px on coarse pointers. Touch sidebar navigation matches 36px while tabs keep a 44px minimum height. Navigation transitions
 respect the reduced motion preference.
 
 ## Page layouts
@@ -81,8 +81,14 @@ respect the reduced motion preference.
   fan-out), instant quick actions and workspace/project jump targets when the query is empty,
   grouped results for projects, issues, knowledge entries, and workspace agents, arrow-key +
   `Enter` navigation (ignoring IME composition), and inline loading/empty/retryable-error states.
+  Issue and project commands follow the current route and access level. Search matches local
+  commands immediately. Touch users can step back from status and priority choices in the footer.
+  Outside editors and overlays, `C` opens New issue in the active writable project or the first
+  writable project in the workspace.
 - **Projects** show issues and knowledge beneath the project heading. Keep the Board and history
   links at the same level. Show settings and access controls according to the user's project level.
+  The Issues tab refreshes every four seconds. Rows align metadata, title and actions in three
+  columns when the list has at least 42rem available. Narrower lists put the title below metadata.
   A compact Telemetry summary strip above the tabs shows input/output tokens and reported cost
   sums (`—` when unreported), session coverage, send-backs, and retries with a `7d` / `30d` / `All`
   window selector.
@@ -126,7 +132,10 @@ respect the reduced motion preference.
   a centered `OverlayDialog` with a dirty-form discard guard that calls
   `POST /api/issues/{issueId}/send-back` (`#310`) and moves the issue back to **Todo**
   (`ADR-0005`). Keep session progress, run metadata, and activity distinct from issue comments.
-- **Inbox** uses `PageFrame width="reading"` with `N open` and `M resolved` header pills, grouping
+- **Inbox** uses a wide frame with a question index and one detail pane. Below 46rem of
+  available content width, open the detail in place of the index. Issue-filtered links go directly
+  to the detail. Keep selection in the URL and unsent replies by question ID during navigation
+  and polling. Previous/Next and K/J move through loaded questions. Group
   questions into **Needs an answer** and **Resolved**. Open questions lead with the agent callout,
   duration-neutral deadline pill (`formatDeadlineStatus`, `#313`), issue link, question text, warm
   attention **Plan B** box (`proposedFallback`), and inline answer composer (plus **Go with
@@ -151,7 +160,10 @@ respect the reduced motion preference.
   more` in **Properties** on the right, stacking when the form is narrower than 42rem). Unbacked
   delegate-on-create and batch subtask checklists are omitted.
 - **Review queue** (`/workspaces/$workspaceId/review`, with `/review` redirecting to the active
-  workspace) uses `PageFrame width="reading"` and groups non-trashed issues in `review` into two cards:
+  workspace) pairs the list with a sticky inspector from 68rem viewport width and uses a drawer
+  below that breakpoint. J/K and touch controls move between issues independently of bulk
+  selection. Accept and send-back advance the inspector. The queue refreshes every four seconds
+  and groups non-trashed issues in `review` into two cards:
   **Waiting on you · N** (teal
   `--orrery-agent` heading) and **Everyone else · N · oldest first** (muted heading). Selection is
   manual multi-select for the header **Accept selected (k)** all-or-nothing bulk accept action (no

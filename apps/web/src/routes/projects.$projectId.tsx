@@ -209,7 +209,6 @@ function ProjectPage() {
   const { projectId } = Route.useParams();
   const { data: project } = useSuspenseQuery(projectQuery(projectId));
   const { data: workspaces } = useSuspenseQuery(workspacesQuery);
-  const { data: issues } = useSuspenseQuery(issuesQuery(project.id));
   const { data: labels } = useSuspenseQuery(projectLabelsQuery(project.id));
   const { data: knowledge } = useSuspenseQuery(knowledgeEntriesQuery(project.id));
   const canContribute = project.accessLevel !== "read";
@@ -226,6 +225,10 @@ function ProjectPage() {
   const [knowledgeQueryText, setKnowledgeQueryText] = useState(search.q ?? "");
   const [knowledgeTag, setKnowledgeTag] = useState<string | undefined>(search.tag);
   const activeTab: ProjectTab = tab === "settings" && !canSeeSettings ? "issues" : tab;
+  const { data: issues } = useSuspenseQuery({
+    ...issuesQuery(project.id),
+    refetchInterval: activeTab === "issues" ? 4000 : false,
+  });
   const activeKnowledgeFilter =
     knowledgeQueryText.trim().length > 0 || knowledgeTag !== undefined
       ? {
@@ -766,7 +769,7 @@ const ProjectIssues = memo(function ProjectIssues({
             </Stack>
           ) : (
             <Stack data-direction-panel="">
-              <Stack role="list" aria-label="Project issues" data-row-list="">
+              <Stack role="list" aria-label="Project issues" data-row-list="" data-project-rows="">
                 {visibleIssues.map((issue) => {
                   const session = sessionsByIssue.get(issue.id);
                   const run = session === undefined ? undefined : runsById.get(session.runId);
@@ -800,73 +803,71 @@ const ProjectIssues = memo(function ProjectIssues({
                         link?.click();
                       }}
                     >
-                      <Stack direction="horizontal" justify="between" vAlign="center" gap={1}>
-                        <Stack
-                          direction="horizontal"
-                          gap={1.5}
-                          vAlign="center"
-                          wrap="wrap"
-                          data-row-body=""
+                      <Stack
+                        direction="horizontal"
+                        gap={1.5}
+                        vAlign="center"
+                        wrap="wrap"
+                        data-row-body=""
+                      >
+                        <Text
+                          as="span"
+                          type="supporting"
+                          size="xsm"
+                          color="secondary"
+                          data-issue-identifier={issue.identifier}
                         >
-                          <Text
-                            as="span"
-                            type="supporting"
-                            size="xsm"
-                            color="secondary"
-                            data-issue-identifier={issue.identifier}
-                          >
-                            {issue.identifier}
-                          </Text>
-                          <Token
-                            label={issueStatusLabels[issue.status]}
-                            color={statusTokenColors[issue.status]}
-                            size="sm"
-                            data-issue-status={issue.status}
-                          />
-                          {issue.priority !== "none" && <PriorityBadge priority={issue.priority} />}
-                        </Stack>
-                        <Stack direction="horizontal" gap={1} vAlign="center" data-row-actions="">
-                          <Stack
-                            as="span"
-                            direction="horizontal"
-                            align="center"
-                            justify="center"
-                            data-issue-assignee-slot=""
-                            {...(assignee === null ? { "aria-hidden": true } : {})}
-                          >
-                            {assignee !== null && (
-                              <Stack
-                                as="span"
-                                direction="horizontal"
-                                vAlign="center"
-                                data-issue-assignee=""
-                              >
-                                <HumanAvatar
-                                  name={assignee.displayName}
-                                  avatarUrl={assignee.avatarUrl}
-                                  size="xsm"
-                                />
-                                <VisuallyHidden>{assignee.displayName}</VisuallyHidden>
-                              </Stack>
-                            )}
-                          </Stack>
-                          {showWorkingAgent && (
+                          {issue.identifier}
+                        </Text>
+                        <Token
+                          label={issueStatusLabels[issue.status]}
+                          color={statusTokenColors[issue.status]}
+                          size="sm"
+                          data-issue-status={issue.status}
+                        />
+                        {issue.priority !== "none" && <PriorityBadge priority={issue.priority} />}
+                      </Stack>
+                      <Stack direction="horizontal" gap={1} vAlign="center" data-row-actions="">
+                        <Stack
+                          as="span"
+                          direction="horizontal"
+                          align="center"
+                          justify="center"
+                          data-issue-assignee-slot=""
+                          {...(assignee === null ? { "aria-hidden": true } : {})}
+                        >
+                          {assignee !== null && (
                             <Stack
                               as="span"
                               direction="horizontal"
                               vAlign="center"
-                              data-working-agent=""
+                              data-issue-assignee=""
                             >
-                              <AgentAvatar name={run.agentName} harness={run.harness} size={18} />
-                              <VisuallyHidden>{run.agentName}</VisuallyHidden>
+                              <HumanAvatar
+                                name={assignee.displayName}
+                                avatarUrl={assignee.avatarUrl}
+                                size="xsm"
+                              />
+                              <VisuallyHidden>{assignee.displayName}</VisuallyHidden>
                             </Stack>
                           )}
-                          {canContribute && (
-                            <IssuePriorityControls issue={issue} moves={moves.get(issue.id)!} />
-                          )}
                         </Stack>
+                        {showWorkingAgent && (
+                          <Stack
+                            as="span"
+                            direction="horizontal"
+                            vAlign="center"
+                            data-working-agent=""
+                          >
+                            <AgentAvatar name={run.agentName} harness={run.harness} size={18} />
+                            <VisuallyHidden>{run.agentName}</VisuallyHidden>
+                          </Stack>
+                        )}
+                        {canContribute && (
+                          <IssuePriorityControls issue={issue} moves={moves.get(issue.id)!} />
+                        )}
                       </Stack>
-                      <Stack hAlign="start" gap={1.5} data-row-body="">
+                      <Stack hAlign="start" gap={1.5} data-row-body="" data-project-title="">
                         <Link
                           to="/issues/$issueId"
                           params={{ issueId: issue.id }}
