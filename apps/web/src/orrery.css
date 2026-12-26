@@ -313,19 +313,6 @@ dialog[data-app-sidebar] nav > * {
   text-wrap: balance;
 }
 
-[data-project-nav-children] {
-  position: relative;
-}
-
-[data-project-nav-children]::before {
-  content: "";
-  position: absolute;
-  inset-block: var(--spacing-1);
-  inset-inline-start: calc(var(--spacing-2) + 0.1875rem);
-  border-inline-start: 1px solid var(--orrery-control-border);
-  opacity: 0.35;
-}
-
 [data-project-nav-trigger][data-active="true"] [data-project-nav-dot="idle"] {
   background: var(--orrery-orange);
 }
@@ -343,12 +330,12 @@ dialog[data-app-sidebar] nav > * {
 
 @media (pointer: coarse) {
   :root {
-    --orrery-control-size: 2.75rem;
+    --orrery-control-size: 2.25rem;
   }
 
   [data-app-sidebar] :is(a, button),
   [data-tab-bar-scroll] [role="tab"] {
-    min-block-size: var(--orrery-control-size);
+    min-block-size: 2.75rem;
   }
 
   [data-sidebar-projects-add] {
@@ -1259,6 +1246,12 @@ tr[data-row-clickable]:hover > td {
 }
 
 [data-row-actions] {
+  flex-shrink: 0;
+}
+
+[data-issue-assignee-slot] {
+  inline-size: var(--spacing-6);
+  block-size: var(--spacing-6);
   flex-shrink: 0;
 }
 

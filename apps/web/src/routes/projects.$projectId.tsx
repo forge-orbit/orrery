@@ -561,21 +561,30 @@ function ProjectPage() {
                             ) : (
                               <PriorityBadge priority={issue.priority} />
                             )}
-                            {assignee !== null && (
-                              <Stack
-                                as="span"
-                                direction="horizontal"
-                                vAlign="center"
-                                data-issue-assignee=""
-                              >
-                                <HumanAvatar
-                                  name={assignee.displayName}
-                                  avatarUrl={assignee.avatarUrl}
-                                  size="xsm"
-                                />
-                                <VisuallyHidden>{assignee.displayName}</VisuallyHidden>
-                              </Stack>
-                            )}
+                            <Stack
+                              as="span"
+                              direction="horizontal"
+                              align="center"
+                              justify="center"
+                              data-issue-assignee-slot=""
+                              {...(assignee === null ? { "aria-hidden": true } : {})}
+                            >
+                              {assignee !== null && (
+                                <Stack
+                                  as="span"
+                                  direction="horizontal"
+                                  vAlign="center"
+                                  data-issue-assignee=""
+                                >
+                                  <HumanAvatar
+                                    name={assignee.displayName}
+                                    avatarUrl={assignee.avatarUrl}
+                                    size="xsm"
+                                  />
+                                  <VisuallyHidden>{assignee.displayName}</VisuallyHidden>
+                                </Stack>
+                              )}
+                            </Stack>
                             {showWorkingAgent && (
                               <Stack
                                 as="span"
