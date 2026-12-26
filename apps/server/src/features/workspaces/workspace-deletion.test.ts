@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createTrace } from "vitest-spock";
 import {
   agentApiKeyProjects,
+  agentApiKeyRequests,
   agentApiKeys,
   agentKeyEvents,
   agents,
@@ -472,6 +473,8 @@ const cleanupTables = [
   "runs",
   "agent_key_events",
   "agent_api_key_projects",
+  "agent_api_key_rate_windows",
+  "agent_api_key_requests",
   "agent_api_keys",
   "agents",
   "project_activity",
@@ -1076,6 +1079,18 @@ describe("DELETE /api/workspaces/{workspaceId} (#187)", () => {
       type: "agent_key_created",
       actorHumanId: owner.human.id,
     });
+    await database.db.insert(agentApiKeyRequests).values({
+      id: randomUUID(),
+      keyId: key2Id,
+      agentId: agent.id,
+      workspaceId: ws.id,
+      transport: "rest",
+      operation: "GET /api/agents/me",
+      kind: "read",
+      statusCode: 200,
+      errorCode: null,
+      durationMs: 1,
+    });
 
     // Runs + children + model changes + completed work session with stream_object_id + chunks + activities + questions
     const runId = randomUUID();
@@ -1297,6 +1312,12 @@ describe("DELETE /api/workspaces/{workspaceId} (#187)", () => {
     ).toEqual([]);
     expect(
       await database.db.select().from(agentApiKeys).where(eq(agentApiKeys.workspaceId, ws.id)),
+    ).toEqual([]);
+    expect(
+      await database.db
+        .select()
+        .from(agentApiKeyRequests)
+        .where(eq(agentApiKeyRequests.workspaceId, ws.id)),
     ).toEqual([]);
     expect(
       await database.db.select().from(webhooks).where(eq(webhooks.workspaceId, ws.id)),

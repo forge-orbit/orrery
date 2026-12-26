@@ -25,6 +25,7 @@ export {
   restoreProject,
   sendBackIssue,
   setProjectAccess,
+  setProjectAgentIntakeStatus,
   setProjectFallbackPolicy,
   updateIssue,
   updateKnowledgeEntry,
@@ -44,9 +45,12 @@ export {
   type BoardOrderable,
 } from "./board-placement.ts";
 export { AssigneeControl, type AssigneeCandidate } from "./AssigneeControl.tsx";
+export { AGENT_INTAKE_LABELS, AgentIntakeControl } from "./AgentIntakeControl.tsx";
 export {
+  countAgentCreatedIssues,
   countIssueScopes,
   filterAndSortIssues,
+  isAgentCreatedIssue,
   type IssueSortKey,
   type IssueStatusScope,
 } from "./issue-filter.ts";
@@ -57,6 +61,8 @@ export { IssueMentionTextArea } from "./IssueMentionTextArea.tsx";
 export { IssuePriorityControls, PRIORITY_LABELS, PriorityBadge } from "./IssuePriority.tsx";
 export { LabelPill } from "./LabelPill.tsx";
 export { MentionMarkdown } from "./MentionMarkdown.tsx";
+export { projectSettingsKey } from "./project-settings.ts";
+export { ProjectTelemetryStrip, ProjectTelemetryStripView } from "./ProjectTelemetryStrip.tsx";
 export { ResourceLoadError } from "./LoadError.tsx";
 export { ProjectLabels } from "./ProjectLabels.tsx";
 export { completedSubtaskCount, Subtasks, subtasksOf } from "./Subtasks.tsx";
@@ -85,6 +91,7 @@ export {
   projectActivityQuery,
   projectLabelsQuery,
   projectQuery,
+  projectTelemetryQuery,
   projectTrashQuery,
   workspaceTrashProjectsQuery,
   invalidateProjectReadyWork,

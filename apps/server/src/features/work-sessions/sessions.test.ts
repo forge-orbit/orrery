@@ -1262,6 +1262,7 @@ describe("work sessions against real Postgres", () => {
 
     const issue = await projectsService.createIssue(actor, f.projectId, {
       title: "Agent triage",
+      status: "todo",
       priority: "high",
       sortOrder: 500,
     });

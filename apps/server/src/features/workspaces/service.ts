@@ -47,6 +47,7 @@ import { canResendInvitation, supersedeTargetForPending } from "../invitations/i
 import { renderEmail, type OutgoingMail } from "../settings/index.ts";
 import {
   agentApiKeyProjects,
+  agentApiKeyRequests,
   agentApiKeys,
   agentKeyEvents,
   attachments,
@@ -2725,6 +2726,9 @@ export function createWorkspacesService({
             .where(inArray(agentApiKeyProjects.projectId, workspaceProjectIds));
         }
         await tx.delete(agentKeyEvents).where(eq(agentKeyEvents.workspaceId, workspaceId));
+        await tx
+          .delete(agentApiKeyRequests)
+          .where(eq(agentApiKeyRequests.workspaceId, workspaceId));
         await tx.delete(agentApiKeys).where(eq(agentApiKeys.workspaceId, workspaceId));
 
         const transferDeleteCondition =

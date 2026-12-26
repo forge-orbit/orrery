@@ -326,6 +326,9 @@ export function LiveStudio({
         dirtyWorktree={dispatch?.dirtyWorktree === true}
         leaseExpiresAt={active && session !== undefined ? session.leaseExpiresAt : null}
         sessionStatus={sessionStatus}
+        inputTokens={session?.inputTokens ?? null}
+        outputTokens={session?.outputTokens ?? null}
+        costUsdMicros={session?.costUsdMicros ?? null}
       />
       <ContextRail
         plan={plan}

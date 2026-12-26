@@ -17,6 +17,7 @@ import {
   type EmptyProjectTrashRequest,
   type SendBackIssueRequest,
   type SetProjectAccessRequest,
+  type SetProjectAgentIntakeStatusRequest,
   type SetProjectFallbackPolicyRequest,
   type UpdateIssueRequest,
   type UpdateKnowledgeEntryRequest,
@@ -76,6 +77,17 @@ export function setProjectFallbackPolicy(
 ): Promise<Project> {
   return patchJson(
     `/api/projects/${encodeURIComponent(projectId)}/fallback-policy`,
+    input,
+    (value) => Project.parse(value),
+  );
+}
+
+export function setProjectAgentIntakeStatus(
+  projectId: string,
+  input: SetProjectAgentIntakeStatusRequest,
+): Promise<Project> {
+  return patchJson(
+    `/api/projects/${encodeURIComponent(projectId)}/agent-intake-status`,
     input,
     (value) => Project.parse(value),
   );

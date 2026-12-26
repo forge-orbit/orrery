@@ -56,6 +56,14 @@ export function countIssueScopes(issues: readonly Issue[]): IssueScopeCounts {
   return counts;
 }
 
+export function isAgentCreatedIssue(issue: Pick<Issue, "createdBy">): boolean {
+  return issue.createdBy.agentId != null;
+}
+
+export function countAgentCreatedIssues(issues: readonly Issue[]): number {
+  return issues.filter(isAgentCreatedIssue).length;
+}
+
 export function buildIssueFilterConfig(
   issues: readonly Issue[],
   labels: readonly ProjectLabel[],
@@ -324,15 +332,18 @@ export function filterAndSortIssues({
   filters,
   sort,
   activeSessionIssueIds,
+  agentCreatedOnly = false,
 }: {
   issues: readonly Issue[];
   scope: IssueStatusScope;
   filters: readonly PowerSearchFilter[];
   sort: IssueSortKey;
   activeSessionIssueIds: ReadonlySet<string>;
+  agentCreatedOnly?: boolean;
 }): Issue[] {
   const filtered = issues.filter((issue) => {
     if (scope !== "all" && issue.status !== scope) return false;
+    if (agentCreatedOnly && !isAgentCreatedIssue(issue)) return false;
     for (const filter of filters) {
       if (!matchesSingleFilter(issue, filter, activeSessionIssueIds)) return false;
     }

@@ -45,7 +45,12 @@ async function createProject(key: string): Promise<{ id: string; workspaceId: st
     data: { name: `Labels ${key}`, key },
   });
   expect(res.status()).toBe(201);
-  return { id: idOf(await res.json(), "project"), workspaceId };
+  const id = idOf(await res.json(), "project");
+  const intake = await api.patch(`/api/projects/${id}/agent-intake-status`, {
+    data: { agentIntakeStatus: "todo" },
+  });
+  expect(intake.status()).toBe(200);
+  return { id, workspaceId };
 }
 
 async function connect(secret: string): Promise<Client> {

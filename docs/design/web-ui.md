@@ -83,6 +83,12 @@ respect the reduced motion preference.
   `Enter` navigation (ignoring IME composition), and inline loading/empty/retryable-error states.
 - **Projects** show issues and knowledge beneath the project heading. Keep the Board and history
   links at the same level. Show settings and access controls according to the user's project level.
+  A compact Telemetry summary strip above the tabs shows input/output tokens and reported cost
+  sums (`—` when unreported), session coverage, send-backs, and retries with a `7d` / `30d` / `All`
+  window selector.
+  Project Settings place the **Agent intake** choice (`Stage in Backlog for triage` vs
+  `Ready in Todo`) beside the Agent question fallback policy; issue filters also offer a
+  **From agents** quick chip alongside the status scope chips for Backlog triage.
 - **My work** uses `PageFrame width="reading"` with a summary subtitle and a project-picking
   "New issue" dialog. Open questions lead with a Focus Card for the soonest deadline showing
   the agent callout, duration-neutral countdown pill, warm attention **Plan B** box
@@ -93,10 +99,11 @@ respect the reduced motion preference.
   (1 column on `<48rem`) with `AgentBadge`, `PlanStepsList`, optional runner/branch/effort/
   disconnected metadata (collapsing cleanly for direct MCP sessions with null dispatch fields),
   and a teal "Watch live" link for runner-backed sessions. Unbacked pause/resume controls and
-  token/cost/duration telemetry are omitted.
+  duration telemetry are omitted; reported token/cost totals appear in the Session inspector and
+  Live Session metadata.
 - **Board** uses `PageFrame width="wide"` with workspace and project breadcrumbs, a
   `<Project> · Board` heading, `#318` summary counts (`open · in review · active agents`), and
-  underline filter tabs (`All issues`, conditional `Needs input`, `Ready to claim`) beside
+  underline filter tabs (`All issues`, `From agents`, conditional `Needs input`, `Ready to claim`) beside
   compact assignee, priority, label, and search controls. Keep the six issue statuses in fixed
   order inside rounded recessed column wells with count pills, crisp cards (`key`,
   `PriorityBadge`, title, labels, live session status/branch/effort/disconnected metadata, teal
@@ -110,8 +117,9 @@ respect the reduced motion preference.
   below the issue content so the description is immediately visible and destructive actions stay at
   the bottom of the page. Assignee is human-only (`ADR-0013`) and rendered distinctly from the
   active agent claim / "Held by" (`AgentBadge`). The session inspector renders structured
-  `planSteps` (`#312`) with `PlanStepsList` and omits unbacked controls (session pause/resume,
-  token/cost/duration telemetry, `filesChanged`). When an issue is in `review`, **Send back** opens
+  `planSteps` (`#312`) with `PlanStepsList`, shows reported input/output token and cost telemetry
+  when present (unreported fields stay hidden), and omits unbacked controls (session pause/resume,
+  duration telemetry, `filesChanged`). When an issue is in `review`, **Send back** opens
   a centered `OverlayDialog` with a dirty-form discard guard that calls
   `POST /api/issues/{issueId}/send-back` (`#310`) and moves the issue back to **Todo**
   (`ADR-0005`). Keep session progress, run metadata, and activity distinct from issue comments.
@@ -130,8 +138,9 @@ respect the reduced motion preference.
   layout (stacking on tablet and mobile). The main column renders structured `planSteps` (`#312`)
   with `PlanStepsList` above the **Live Activity & Stream** card (with filters, owner-gated raw
   output toggle, diagnostics, and inline Needs Input composer); the right rail shows a **Session
-  Metadata** card (Agent, Model, Effort, Runner, Worktree branch, Lease) and stream-derived context.
-  Unbacked controls (pause/resume, token/cost/duration telemetry, session `filesChanged`, and runner
+  Metadata** card (Agent, Model, Effort, Runner, Worktree branch, Lease, and reported token/cost
+  telemetry when present) and stream-derived context.
+  Unbacked controls (pause/resume, duration telemetry, session `filesChanged`, and runner
   `version`/`spoolPath`) are omitted.
 - **New issue** (`/projects/$projectId/issues/new`) uses `PageFrame width="detail"` with top-right
   `Cancel` and `Create issue` actions and a 2-column card grid (Title and Markdown/attachments

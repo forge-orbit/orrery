@@ -773,6 +773,7 @@ export const directionBTheme = defineTheme({
     },
     "segmented-control": {
       base: {
+        ...controlSizes,
         borderRadius: "var(--orrery-radius)",
         backgroundColor: "var(--orrery-recessed)",
         borderWidth: "1px",
@@ -782,6 +783,7 @@ export const directionBTheme = defineTheme({
     },
     "segmented-control-item": {
       base: {
+        ...controlSizes,
         color: "var(--orrery-muted)",
         fontWeight: "500",
       },

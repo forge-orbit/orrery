@@ -597,19 +597,6 @@ export function leaseSeconds(leaseExpiresAt: string, now: number): number {
   return Math.max(0, Math.ceil((target - now) / 1000));
 }
 
-/** Token/cost telemetry formatted from the linked Work session. */
-export function telemetryText(input: {
-  inputTokens: number | null;
-  outputTokens: number | null;
-  costUsdMicros: number | null;
-}): { tokens: string; cost: string } {
-  const tokens = (input.inputTokens ?? 0) + (input.outputTokens ?? 0);
-  return {
-    tokens: tokens.toLocaleString("en-US"),
-    cost: `$${((input.costUsdMicros ?? 0) / 1_000_000).toFixed(2)}`,
-  };
-}
-
 export type StudioConnectionState = "replay" | "reconnecting" | "connecting" | "connected" | "live";
 
 export const STUDIO_CONNECTION_BADGES = {

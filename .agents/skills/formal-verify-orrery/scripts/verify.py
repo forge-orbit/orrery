@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Orrery Formal Verification Model Checker (M1-M50).
+Orrery Formal Verification Model Checker (M1-M53).
 
 Extracts critical concurrency, locking, and state-transition guards directly from
 Orrery's server source and SQL migrations, then runs an exhaustive BFS finite-state
@@ -1739,7 +1739,7 @@ def extract_code_facts() -> dict[str, Any]:
         "async listProjectAccess(",
     )
     m23_proj_route_fn = slice_between(
-        pj_rest, "app.openapi(setProjectFallbackPolicy,", "app.openapi(listProjectAccess,"
+        pj_rest, "app.openapi(setProjectFallbackPolicy,", "app.openapi(setProjectAgentIntakeStatus,"
     )
     m23_issue_route_fn = slice_between(
         pj_rest, "app.openapi(setIssueFallbackPolicyOverride,", "app.openapi(listComments,"
@@ -4469,6 +4469,516 @@ def extract_code_facts() -> dict[str, Any]:
         code in ws_delete_responses for code in ("204", "400", "401", "403", "404", "409")
     )
 
+    # M52 (#373, #374): API-key fixed-window rate limits, two isolated lanes,
+    # per-message MCP batch classification/partial forwarding, bounded request
+    # logging with microsecond cursors, observer isolation, and owner-route
+    # workspace access. Every guard is extracted from live sources so weakening
+    # one flips the bounded model to a named violation.
+    rate_limit_src = read_text("apps/server/src/features/agents/rate-limit.ts")
+    classification_src = read_text("apps/server/src/features/agents/classification.ts")
+    request_log_src = read_text("apps/server/src/features/agents/request-log.ts")
+    agents_index_src = read_text("apps/server/src/features/agents/index.ts")
+    features_index_src = read_text("apps/server/src/features/index.ts")
+    platform_http_src = read_text("apps/server/src/platform/http.ts")
+    platform_api_key_src = read_text("apps/server/src/platform/api-key.ts")
+    platform_mcp_src = read_text("apps/server/src/platform/mcp.ts")
+    platform_locks_src = read_text("apps/server/src/platform/locks.ts")
+    platform_config_src = read_text("apps/server/src/platform/config.ts")
+    mig_0074 = read_text("db/migrations/0074_stiff_eddie_brock.sql")
+    mig_0075 = read_text("db/migrations/0075_futuristic_paper_doll.sql")
+
+    m52_consume_fn = slice_between(
+        rate_limit_src,
+        "export function createApiKeyRateLimiter(",
+        "export function createApiKeyInterceptor(",
+    )
+    m52_fresh_insert_fn = slice_between(
+        m52_consume_fn, ".insert(agentApiKeyRateWindows)", ".onConflictDoUpdate("
+    )
+    m52_http_batch_fn = slice_between(
+        platform_http_src,
+        "const messages = classification.messages;",
+        "await runWithApiKeyRequestState(",
+    )
+    m52_http_observe_fn = slice_between(
+        platform_http_src,
+        "await runWithApiKeyRequestState(",
+        "for (const feature of features)",
+    )
+    m52_request_log_list_fn = slice_between(
+        request_log_src,
+        "async listForKey(keyId, input) {",
+        "async quotaForKey(keyId) {",
+    )
+    m52_request_log_quota_fn = slice_between(
+        request_log_src,
+        "async quotaForKey(keyId) {",
+        'general: laneQuota("general"',
+    )
+    m52_request_log_sweep_fn = slice_between(
+        request_log_src,
+        "async sweep() {",
+        "async listForKey(keyId, input) {",
+    )
+    m52_request_log_record_fn = slice_between(
+        request_log_src,
+        "async record(context, outcome) {",
+        "async sweep() {",
+    )
+    m52_key_requests_fn = slice_between(
+        ag_src,
+        "async keyRequests(account, keyId, query) {",
+        "async workspaceKeyRequests(",
+    )
+    m52_workspace_requests_fn = slice_between(
+        ag_src,
+        "async workspaceKeyRequests(account, workspaceId, keyId, query) {",
+        "async sweepApiKeyRequests()",
+    )
+    m52_request_log_response_fn = slice_between(
+        ag_src,
+        "async function requestLogResponse(",
+        "export function createAgentsService(",
+    )
+
+    m52_two_lanes = (
+        'const limit = lane === "session_safety" ? limits.safetyPerMinute : limits.generalPerMinute;'
+        in m52_consume_fn
+        and 'const SAFETY_MCP_TOOLS = new Set(["renew_claim", "stop_session"]);'
+        in classification_src
+        and '"POST /api/issues/{issueId}/work-sessions/renew"' in classification_src
+        and '"POST /api/issues/{issueId}/work-sessions/stop"' in classification_src
+        and "agent_api_key_rate_windows_lane" in schema_src
+        and "agent_api_key_rate_windows_lane" in mig_0074
+        and "in ('general', 'session_safety')" in mig_0074
+        and "primaryKey({ columns: [t.keyId, t.lane] })" in schema_src
+    )
+    m52_atomic_upsert = (
+        ".insert(agentApiKeyRateWindows)" in m52_consume_fn
+        and ".onConflictDoUpdate(" in m52_consume_fn
+        and "target: [agentApiKeyRateWindows.keyId, agentApiKeyRateWindows.lane]" in m52_consume_fn
+        and "statement_timestamp()" in m52_consume_fn
+        and 'if (row === undefined) throw new Error("rate-limit window upsert returned no row");'
+        in m52_consume_fn
+    )
+    m52_rollover = (
+        "WINDOW_SECONDS = 60" in rate_limit_src
+        and "windowStartedAt} + interval '60 seconds' <= statement_timestamp()" in m52_consume_fn
+        and "windowStartedAt: sql`statement_timestamp()`" in m52_consume_fn
+        and "case when ${expired} then statement_timestamp() else ${agentApiKeyRateWindows.windowStartedAt} end"
+        in m52_consume_fn
+    )
+    m52_cap_clamp = (
+        "const cap = limit + 1;" in m52_consume_fn
+        and m52_consume_fn.count("least(") >= 3
+        and "least(${agentApiKeyRateWindows.requestCount} + ${cost}::integer, ${cap}::integer)"
+        in m52_consume_fn
+        and "const allowed = row.requestCount <= limit;" in m52_consume_fn
+    )
+    m52_fresh_insert_stamp = (
+        "lastThrottledAt: sql`case when ${cost}::integer > ${limit}::integer then statement_timestamp() else null end`"
+        in m52_fresh_insert_fn
+        and "requestCount: sql`least(${cost}::integer, ${cap}::integer)`" in m52_fresh_insert_fn
+        and "windowStartedAt: sql`statement_timestamp()`" in m52_fresh_insert_fn
+    )
+    m52_last_throttled = (
+        "lastThrottledAt: sql`case" in m52_consume_fn
+        and "then statement_timestamp()" in m52_consume_fn
+        and "else ${agentApiKeyRateWindows.lastThrottledAt}" in m52_consume_fn
+        and "when (case when ${expired} then ${cost}::integer else ${agentApiKeyRateWindows.requestCount} + ${cost}::integer end) > ${limit}::integer"
+        in m52_consume_fn
+        and "lastThrottledAt} is not null" in request_log_src
+        and "interval '1 hour'" in request_log_src
+        and "throttledLastHour: row.throttledLastHour" in request_log_src
+    )
+    m52_decision_shape = (
+        "const resetAt = Math.ceil(windowEndMs / 1000);" in m52_consume_fn
+        and "const remaining = Math.max(0, limit - row.requestCount);" in m52_consume_fn
+        and "const retryAfterSeconds = allowed" in m52_consume_fn
+        and ": Math.max(1, Math.ceil((windowEndMs - Number(row.nowMs)) / 1000));"
+        in m52_consume_fn
+        and "return { lane, limit, remaining, resetAt, allowed, retryAfterSeconds };"
+        in m52_consume_fn
+    )
+    m52_batch_cost = (
+        "consume(keyId: string, lane: ApiKeyLane, cost: number): Promise<ApiKeyRateDecision>;"
+        in rate_limit_src
+        and "least(${cost}::integer, ${cap}::integer)" in m52_consume_fn
+        and "const costs = new Map<ApiKeyLane, number>();" in platform_http_src
+        and "costs.set(message.lane, (costs.get(message.lane) ?? 0) + 1);"
+        in platform_http_src
+        and "for (const [lane, cost] of costs) {" in platform_http_src
+        and "await apiKeyInterceptor.consume(principal.keyId, lane, cost)" in platform_http_src
+    )
+    m52_classification = (
+        'if (method === "tools/call") {' in classification_src
+        and 'SAFETY_MCP_TOOLS.has(name) ? "session_safety" : "general"' in classification_src
+        and 'READ_MCP_TOOLS.has(name) ? "read" : "write"' in classification_src
+        and '"ready_work"' in classification_src
+        and '"list_projects"' in classification_src
+        and '"tools/list"' in classification_src
+        and 'const READ_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);' in classification_src
+        and "const MAX_OPERATION_LENGTH = 80;" in classification_src
+        and "const BATCH_SUFFIX_RESERVE = 16;" in classification_src
+        and "const sorted = messages.map((message) => message.operation).toSorted();"
+        in classification_src
+        and "return `${base} (+${messages.length - 1})`;" in classification_src
+        and 'const operation = `${payload.method} ${payload.routePattern ?? "(unmatched)"}`;'
+        in classification_src
+    )
+    m52_batch_every = (
+        "const messages = body.map(classifyMcpMessage);" in classification_src
+        and 'messages.every((message) => message.lane === "session_safety")'
+        in classification_src
+        and '? "session_safety"' in classification_src
+        and ': "general";' in classification_src
+        and 'messages.every((message) => message.kind === "read")' in classification_src
+        and "      messages,\n    };" in classification_src
+        and "if (body.length === 0)" in classification_src
+    )
+    m52_partial_forward = (
+        "messages.forEach((message, index) => {" in m52_http_batch_fn
+        and "const laneDecision = decisions.get(message.lane);" in m52_http_batch_fn
+        and "if (laneDecision.allowed) {" in m52_http_batch_fn
+        and "allowedMessages.push(body[index]);" in m52_http_batch_fn
+        and "batchErrors.push(jsonRpcRateLimitError(body[index], laneDecision, message.lane));"
+        in m52_http_batch_fn
+        and "if (allowedMessages.length === 0) {" in m52_http_batch_fn
+        and "rewriteMcpRequestBody(c, allowedMessages);" in m52_http_batch_fn
+        and "if (batchErrors.length > 0) {" in m52_http_batch_fn
+        and "batchThrottled = true;" in m52_http_batch_fn
+        and "code: -32029" in platform_http_src
+        and 'code: "api_key_rate_limited"' in platform_http_src
+        and "mergeJsonRpcErrors(response, batchErrors)" in m52_http_observe_fn
+    )
+    m52_transport_parse = (
+        'if (token === undefined || token === null || !token.startsWith("orr_ak_")) return null;'
+        in platform_api_key_src
+        and 'return path.replace(/:([A-Za-z0-9_]+)/g, "{$1}");' in platform_api_key_src
+        and 'if (route.path === "*" || route.path.endsWith("*")) continue;' in platform_api_key_src
+        and "headers.set(RATE_LIMIT_HEADERS.limit, String(decision.limit));"
+        in platform_api_key_src
+        and "headers.set(RATE_LIMIT_HEADERS.remaining, String(decision.remaining));"
+        in platform_api_key_src
+        and "headers.set(RATE_LIMIT_HEADERS.reset, String(decision.resetAt));"
+        in platform_api_key_src
+        and 'if (path === "/mcp" || path.startsWith("/mcp/")) {' in platform_api_key_src
+        and "routePattern: pattern === null ? null : normalizeRoutePattern(pattern),"
+        in platform_api_key_src
+    )
+    m52_hook_isolation = (
+        "async function notifyRequestComplete(" in platform_http_src
+        and "await interceptor.onRequestComplete?.(context, outcome);" in platform_http_src
+        and 'log.warn("api key request completion hook failed", { ...errorSummary(error) });'
+        in platform_http_src
+        and "async function problemErrorCode(" in platform_http_src
+        and "A malformed or streaming Problem body simply has no loggable code."
+        in platform_http_src
+    )
+    m52_log_swallow = (
+        "try {" in m52_request_log_record_fn
+        and "catch (error) {" in m52_request_log_record_fn
+        and 'log?.warn("api key request log insert failed"' in m52_request_log_record_fn
+        and "Request logging must never break the caller's actual API response."
+        in m52_request_log_record_fn
+        and "createdAt: sql`statement_timestamp()`" in m52_request_log_record_fn
+        and "durationMs: Math.max(0, Math.round(outcome.durationMs))" in m52_request_log_record_fn
+    )
+    m52_mcp_tool_error = (
+        "function createToolRegistrar(server: McpServer): ToolRegistrar" in platform_mcp_src
+        and "const result = await handler(args);" in platform_mcp_src
+        and "recordApiKeyToolResult(result);" in platform_mcp_src
+        and "feature.registerTools?.(tools, c.req.raw);" in platform_mcp_src
+        and "export function recordApiKeyToolResult(" in platform_api_key_src
+        and "if (result.isError !== true) return;" in platform_api_key_src
+        and "state.toolErrorCode = code;" in platform_api_key_src
+        and "runWithApiKeyRequestState" in platform_http_src
+    )
+    m52_sse_finalize = (
+        "let finalized = false;" in m52_http_observe_fn
+        and "if (finalized) return;" in m52_http_observe_fn
+        and "if (done) {" in m52_http_observe_fn
+        and "await finalize();" in m52_http_observe_fn
+        and "async cancel(reason) {" in m52_http_observe_fn
+        and "finally {" in m52_http_observe_fn
+        and "state.toolErrorCode ??" in m52_http_observe_fn
+        and '(batchThrottled ? "api_key_rate_limited" : null);' in m52_http_observe_fn
+        and 'if (response.body !== null && contentType.startsWith("text/event-stream"))'
+        in m52_http_observe_fn
+    )
+    m52_request_log_cursor = (
+        'YYYY-MM-DD"T"HH24:MI:SS.US"Z"' in request_log_src
+        and "createdAt: last.createdAtCursor" in m52_request_log_list_fn
+        and "agentApiKeyRequests.createdAt} < ${at} or (${agentApiKeyRequests.createdAt} = ${at} and ${agentApiKeyRequests.id} < ${cursor.id})"
+        in m52_request_log_list_fn
+        and ".orderBy(desc(agentApiKeyRequests.createdAt), desc(agentApiKeyRequests.id))"
+        in m52_request_log_list_fn
+        and ".limit(input.limit + 1);" in m52_request_log_list_fn
+        and "rows.length > input.limit && last !== undefined" in m52_request_log_list_fn
+        and "const page = rows.slice(0, input.limit);" in m52_request_log_list_fn
+        and 'if (error instanceof InvalidRequestCursorError) throw new AgentsError("invalid_cursor");'
+        in m52_request_log_response_fn
+        and "class InvalidRequestCursorError extends Error" in request_log_src
+    )
+    m52_request_log_retention = (
+        "export const API_KEY_REQUEST_RETENTION_ROWS = 500;" in request_log_src
+        and "export const API_KEY_REQUEST_RETENTION_DAYS = 7;" in request_log_src
+        and "row_number() over (" in m52_request_log_sweep_fn
+        and "partition by key_id" in m52_request_log_sweep_fn
+        and "order by created_at desc, id desc" in m52_request_log_sweep_fn
+        and "where ranked.rn > ${API_KEY_REQUEST_RETENTION_ROWS}" in m52_request_log_sweep_fn
+        and "make_interval(days => ${API_KEY_REQUEST_RETENTION_DAYS})" in m52_request_log_sweep_fn
+        and '"agent_api_key_requests_key_created"' in mig_0075
+        and "agent_api_key_requests_transport" in mig_0075
+        and "agent_api_key_requests_duration_ms" in mig_0075
+    )
+    m52_quota_projection = (
+        "const active = windowEndMs > nowMs;" in m52_request_log_quota_fn
+        and "remaining: active ? Math.max(0, limit - row.requestCount) : limit"
+        in m52_request_log_quota_fn
+        and "resetAt: Math.ceil((active ? windowEndMs : nowMs + 60_000) / 1000)"
+        in m52_request_log_quota_fn
+        and "throttledLastHour: row.throttledLastHour" in m52_request_log_quota_fn
+        and "const nowMs = rows[0] === undefined ? await dbNowMs(db) : Number(rows[0].nowMs);"
+        in request_log_src
+        and 'general: laneQuota("general", limits.generalPerMinute)' in request_log_src
+        and 'sessionSafety: laneQuota("session_safety", limits.safetyPerMinute)' in request_log_src
+    )
+    m52_key_requests_access = (
+        "const [owned] = await tx" in m52_key_requests_fn
+        and ".innerJoin(agents, eq(agents.id, agentApiKeys.agentId))" in m52_key_requests_fn
+        and ".where(and(eq(agentApiKeys.id, keyId), eq(agents.humanId, actor.humanId)))"
+        in m52_key_requests_fn
+        and "return humanCanUseWorkspace(tx, owned.workspaceId, actor.humanId);"
+        in m52_key_requests_fn
+        and 'if (!accessible) throw new AgentsError("key_not_found");' in m52_key_requests_fn
+        and "return requestLogResponse(requestLog, keyId, query);" in m52_key_requests_fn
+    )
+    m52_workspace_key_requests_owner = (
+        "await requireWorkspaceOwner(tx, workspaceId, actor.humanId);"
+        in m52_workspace_requests_fn
+        and ".where(and(eq(agentApiKeys.id, keyId), eq(agentApiKeys.workspaceId, workspaceId)))"
+        in m52_workspace_requests_fn
+        and "return found !== undefined;" in m52_workspace_requests_fn
+        and 'if (!accessible) throw new AgentsError("key_not_found");'
+        in m52_workspace_requests_fn
+        and "isSystemAdministrator" not in m52_workspace_requests_fn
+    )
+    m52_requests_routes = (
+        'path: "/api/agents/keys/{keyId}/requests"' in ag_rest
+        and 'path: "/api/workspaces/{workspaceId}/agent-keys/{keyId}/requests"' in ag_rest
+        and "service.keyRequests(await sessionReader(c), keyId" in ag_rest
+        and "service.workspaceKeyRequests(" in ag_rest
+        and "\n  keyRequests," in ag_rest
+        and "\n  workspaceKeyRequests," in ag_rest
+        and 'const keyRequestKinds = ["not_signed_in", "key_not_found", "invalid_cursor"]'
+        in ag_rest
+        and "ownerKeyRequestKinds" in ag_rest
+    )
+    m52_config_limits = (
+        "ORRERY_API_KEY_RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(120),"
+        in platform_config_src
+        and "ORRERY_API_KEY_SAFETY_LIMIT_PER_MIN: z.coerce.number().int().positive().default(30),"
+        in platform_config_src
+        and "generalPerMinute: config.ORRERY_API_KEY_RATE_LIMIT_PER_MIN,"
+        in features_index_src
+        and "safetyPerMinute: config.ORRERY_API_KEY_SAFETY_LIMIT_PER_MIN,"
+        in features_index_src
+    )
+    m52_feature_wiring = (
+        "const limits = deps.apiKeyRateLimits ?? DEFAULT_API_KEY_RATE_LIMITS;"
+        in agents_index_src
+        and "const requestLog = createApiKeyRequestLog({ db: deps.db, limits, log: deps.log });"
+        in agents_index_src
+        and "const limiter = createApiKeyRateLimiter({" in agents_index_src
+        and "classify: classifyApiKeyRequest," in agents_index_src
+        and "onRequestComplete: (context, outcome) => requestLog.record(context, outcome),"
+        in agents_index_src
+        and "if (sweeping) return;" in agents_index_src
+        and "}, 60 * 1000);" in agents_index_src
+        and "const DEFAULT_API_KEY_RATE_LIMITS: ApiKeyRateLimits = {" in platform_api_key_src
+        and "generalPerMinute: 120," in platform_api_key_src
+        and "safetyPerMinute: 30," in platform_api_key_src
+    )
+    locks_agents_rank = platform_locks_src.find('"agent_api_keys"')
+    locks_windows_rank = platform_locks_src.find('"agent_api_key_rate_windows"')
+    locks_requests_rank = platform_locks_src.find('"agent_api_key_requests"')
+    locks_projects_rank = platform_locks_src.find('"agent_api_key_projects"')
+    m52_lock_order = (
+        min(locks_agents_rank, locks_windows_rank, locks_requests_rank, locks_projects_rank) >= 0
+        and locks_agents_rank < locks_windows_rank < locks_requests_rank < locks_projects_rank
+        and "recordLock(tx, tableName);" in platform_locks_src
+        and "throw new LockOrderError(tableName, rank, state.maxTable, state.maxRank);"
+        in platform_locks_src
+    )
+
+    # M53 (#370): safe agent intake default. Schema default 'backlog' for new
+    # projects, migration 0073 backfill to 'todo', createIssue's locked project
+    # re-read and actor-dependent status default, the human-Manage toggle route,
+    # and readyWork/autoClaim exclusion of backlog issues.
+    mig_0072 = read_text("db/migrations/0072_dusty_the_spike.sql")
+    mig_0073 = read_text("db/migrations/0073_backfill_agent_intake_status.sql")
+    m53_transfers_src = read_text("apps/server/src/features/transfers/service.ts")
+
+    m53_create_issue_fn = slice_between(
+        proj_src,
+        "async createIssue(actorArg, projectId, input) {",
+        "async updateIssue(actorArg, issueId, input) {",
+    )
+    m53_set_intake_fn = slice_between(
+        proj_src,
+        "async setProjectAgentIntakeStatus(account, projectId, input) {",
+        "async listProjectAccess(account, projectId) {",
+    )
+    m53_lock_project_fn = slice_between(
+        proj_src,
+        "async function lockProjectForMutation(",
+        "async function lockIssueForMutation(",
+    )
+    m53_create_project_fn = slice_between(
+        proj_src,
+        "async createProject(account, workspaceId, input) {",
+        "async updateProject(account, projectId, input) {",
+    )
+    m53_route_fn = slice_between(
+        pj_rest,
+        "const setProjectAgentIntakeStatus = createRoute({",
+        "const listProjectAccess = createRoute({",
+    )
+    m53_handler_fn = slice_between(
+        pj_rest,
+        "app.openapi(setProjectAgentIntakeStatus,",
+        "app.openapi(listProjectAccess,",
+    )
+    m53_ready_fn = slice_between(
+        sess_src,
+        'async readyWork(actorArg, projectId, filter = "all", labels = []) {',
+        "async sweep() {",
+    )
+    m53_auto_claim_fn = slice_between(runners_src, "async autoClaim(", "async resolveIssue(")
+    m53_assert_dispatch_fn = slice_between(
+        runners_src,
+        "async function assertIssueStillDispatchable(",
+        "async function insertDispatchRow(",
+    )
+    m53_intake_schema_slice = slice_between(
+        schema_src,
+        'agentIntakeStatus: text("agent_intake_status")',
+        'deletedAt: timestamp("deleted_at"',
+    )
+
+    m53_new_project_default = (
+        ".default(\"backlog\")" in m53_intake_schema_slice
+        and "ADD COLUMN \"agent_intake_status\" text DEFAULT 'backlog' NOT NULL" in mig_0072
+        and "agentIntakeStatus: AgentIntakeStatus.enum.backlog," in m53_create_project_fn
+    )
+    m53_schema_check = (
+        "projects_agent_intake_status" in schema_src
+        and "projects_agent_intake_status" in mig_0072
+        and "in ('backlog', 'todo')" in mig_0072
+        and "AgentIntakeStatus" in schema_src
+    )
+    m53_contract = (
+        "export const AgentIntakeStatus = z" in pj_contract
+        and '.enum(["backlog", "todo"])' in pj_contract
+        and "agentIntakeStatus: AgentIntakeStatus," in pj_contract
+        and "SetProjectAgentIntakeStatusRequest" in pj_contract
+        and "SetProjectAgentIntakeStatusRequest" in pj_rest
+        and 'const setProjectAgentIntakeStatus = createRoute({' in pj_rest
+        and "Omitted status defaults to the project's agent intake setting" in tools_src
+    )
+    intake_openapi_op = (
+        openapi_doc.get("paths", {})
+        .get("/api/projects/{projectId}/agent-intake-status", {})
+        .get("patch", {})
+    )
+    intake_openapi_responses = (
+        intake_openapi_op.get("responses", {}) if isinstance(intake_openapi_op, dict) else {}
+    )
+    m53_contract = m53_contract and all(
+        code in intake_openapi_responses for code in ("200", "400", "401", "403", "404")
+    )
+    m53_project_view = (
+        "agentIntakeStatus: projects.agentIntakeStatus," in proj_src
+        and "agentIntakeStatus: row.agentIntakeStatus," in proj_src
+        and "agentIntakeStatus: AgentIntakeStatus;" in proj_src
+    )
+    m53_backfill = (
+        "UPDATE \"projects\" SET \"agent_intake_status\" = 'todo';" in mig_0073
+        and "Existing projects keep pre-upgrade behavior" in mig_0073
+        and "New projects take the schema default 'backlog'" in mig_0073
+    )
+    m53_agent_default = (
+        '(actor.kind === "agent" ? project.agentIntakeStatus : IssueStatus.enum.todo)'
+        in m53_create_issue_fn
+    )
+    m53_explicit_status = (
+        "const status =" in m53_create_issue_fn and "input.status ??" in m53_create_issue_fn
+    )
+    m53_locked_reread = (
+        ordered(
+            m53_create_issue_fn,
+            "await lockProjectForMutation(tx, projectId);",
+            "const lockedProject = await requireProject(",
+            "project = lockedProject;",
+            "const status =",
+        )
+        and has_lock(m53_lock_project_fn, "projects", "update", ordered_by_id=True)
+        and "eq(projects.id, projectId)" in m53_lock_project_fn
+    )
+    m53_toggle_manage = (
+        "const actor = requireAccount(account);" in m53_set_intake_fn
+        and "return db.transaction(async (tx) => {" in m53_set_intake_fn
+        and ordered(
+            m53_set_intake_fn,
+            "await lockProjectForMutation(tx, projectId);",
+            "const current = await requireProject(",
+            "ProjectAccessLevel.enum.manage,",
+            "if (current.agentIntakeStatus === input.agentIntakeStatus)",
+            ".update(projects)",
+            ".set({ agentIntakeStatus: input.agentIntakeStatus })",
+        )
+        and ".returning({ agentIntakeStatus: projects.agentIntakeStatus })"
+        in m53_set_intake_fn
+        and "project_not_found" in m53_set_intake_fn
+    )
+    m53_toggle_route = (
+        'method: "patch"' in m53_route_fn
+        and 'path: "/api/projects/{projectId}/agent-intake-status"' in m53_route_fn
+        and "Human, Manage only." in m53_route_fn
+        and "No agent key is accepted" in m53_route_fn
+        and "service.setProjectAgentIntakeStatus(" in m53_handler_fn
+        and "await sessionReader(c)" in m53_handler_fn
+        and "failure(c, error, projectWriteKinds)" in m53_handler_fn
+        and "\n  setProjectAgentIntakeStatus," in pj_rest
+    )
+    m53_ready_todo = (
+        'eq(issues.status, "todo"),' in m53_ready_fn
+        and "eq(issues.needsInput, false)," in m53_ready_fn
+        and "isNull(issues.deletedAt)," in m53_ready_fn
+        and "isNull(projects.deletedAt)," in m53_ready_fn
+        and "noOpenBlocker," in m53_ready_fn
+        and "isNull(workSessions.id)," in m53_ready_fn
+    )
+    m53_auto_claim_todo = (
+        "const candidateConditions = [" in m53_auto_claim_fn
+        and 'eq(issues.status, "todo"),' in m53_auto_claim_fn
+        and "eq(issues.needsInput, false)," in m53_auto_claim_fn
+        and "noActiveDispatch," in m53_auto_claim_fn
+        and "noOpenBlocker," in m53_auto_claim_fn
+        and "isNull(workSessions.id)," in m53_auto_claim_fn
+    )
+    m53_assert_dispatchable = (
+        'issue.status !== "todo"' in m53_assert_dispatch_fn
+        and "issue.needsInput" in m53_assert_dispatch_fn
+        and 'throw new RunnersError("issue_not_claimable")' in m53_assert_dispatch_fn
+    )
+    m53_transfer_preserve = (
+        'agentIntakeStatus: Project["agentIntakeStatus"];' in m53_transfers_src
+        and "agentIntakeStatus: row.agentIntakeStatus," in m53_transfers_src
+        and "agentIntakeStatus: projects.agentIntakeStatus," in m53_transfers_src
+    )
+
     return {
         "m1_serialized": m1_lock_in_service and m1_last_owner_check and m1_db_advisory_lock and m1_db_trigger,
         "m2a_supersedes_failed": m2a_supersedes_failed,
@@ -5121,6 +5631,49 @@ def extract_code_facts() -> dict[str, Any]:
         "m51_no_email_delivery": m51_no_email_delivery,
         "m51_rest_problem_409": m51_rest_problem_409,
         "m51_openapi_contract": m51_openapi_contract,
+
+        # M52 (#373, #374): API-key rate limiting, mixed MCP batching, request log.
+        "m52_two_lanes": m52_two_lanes,
+        "m52_atomic_upsert": m52_atomic_upsert,
+        "m52_rollover": m52_rollover,
+        "m52_cap_clamp": m52_cap_clamp,
+        "m52_fresh_insert_stamp": m52_fresh_insert_stamp,
+        "m52_last_throttled": m52_last_throttled,
+        "m52_decision_shape": m52_decision_shape,
+        "m52_batch_cost": m52_batch_cost,
+        "m52_classification": m52_classification,
+        "m52_batch_every": m52_batch_every,
+        "m52_partial_forward": m52_partial_forward,
+        "m52_transport_parse": m52_transport_parse,
+        "m52_hook_isolation": m52_hook_isolation,
+        "m52_log_swallow": m52_log_swallow,
+        "m52_mcp_tool_error": m52_mcp_tool_error,
+        "m52_sse_finalize": m52_sse_finalize,
+        "m52_request_log_cursor": m52_request_log_cursor,
+        "m52_request_log_retention": m52_request_log_retention,
+        "m52_quota_projection": m52_quota_projection,
+        "m52_key_requests_access": m52_key_requests_access,
+        "m52_workspace_key_requests_owner": m52_workspace_key_requests_owner,
+        "m52_requests_routes": m52_requests_routes,
+        "m52_config_limits": m52_config_limits,
+        "m52_feature_wiring": m52_feature_wiring,
+        "m52_lock_order": m52_lock_order,
+
+        # M53 (#370): safe agent intake default.
+        "m53_new_project_default": m53_new_project_default,
+        "m53_schema_check": m53_schema_check,
+        "m53_contract": m53_contract,
+        "m53_project_view": m53_project_view,
+        "m53_backfill": m53_backfill,
+        "m53_agent_default": m53_agent_default,
+        "m53_explicit_status": m53_explicit_status,
+        "m53_locked_reread": m53_locked_reread,
+        "m53_toggle_manage": m53_toggle_manage,
+        "m53_toggle_route": m53_toggle_route,
+        "m53_ready_todo": m53_ready_todo,
+        "m53_auto_claim_todo": m53_auto_claim_todo,
+        "m53_assert_dispatchable": m53_assert_dispatchable,
+        "m53_transfer_preserve": m53_transfer_preserve,
     }
 
 
@@ -12525,6 +13078,316 @@ def check_m51(facts: dict[str, Any]) -> CheckResult:
     )
 
 
+def check_m52(facts: dict[str, Any]) -> CheckResult:
+    """#373, #374: API-key rate limits, batch classification, request log.
+
+    Explores the two isolated 60-second Postgres fixed-window lanes, per-lane
+    batch costs, mixed-batch partial forwarding and JSON-RPC errors, rollover,
+    request_count clamping at limit + 1, last_throttled_at, microsecond-cursor
+    request-log pagination/retention, observer isolation, and owner-route
+    workspace access. Every extracted source guard is proven sensitive by
+    single-guard mutation.
+    """
+    files = [
+        "apps/server/src/features/agents/rate-limit.ts",
+        "apps/server/src/features/agents/classification.ts",
+        "apps/server/src/features/agents/request-log.ts",
+        "apps/server/src/features/agents/service.ts",
+        "apps/server/src/features/agents/index.ts",
+        "apps/server/src/platform/api-key.ts",
+        "apps/server/src/platform/http.ts",
+        "apps/server/src/platform/mcp.ts",
+        "apps/server/src/platform/locks.ts",
+        "apps/server/src/platform/config.ts",
+        "apps/server/src/features/index.ts",
+        "db/migrations/0074_stiff_eddie_brock.sql",
+        "db/migrations/0075_futuristic_paper_doll.sql",
+    ]
+    g = {k: v for k, v in facts.items() if k.startswith("m52_")}
+
+    def violations_for(action: str) -> set[str]:
+        bad: set[str] = set()
+        if action == "lane_isolation":
+            if not g["m52_two_lanes"]:
+                bad.add("shared_or_unclassified_rate_limit_lane")
+        elif action == "atomic_window":
+            if not g["m52_atomic_upsert"]:
+                bad.add("non_atomic_rate_window_upsert")
+            if not g["m52_rollover"]:
+                bad.add("rate_window_rollover_not_db_time_reset")
+            if not g["m52_cap_clamp"]:
+                bad.add("request_count_unbounded_over_cap")
+            if not g["m52_fresh_insert_stamp"]:
+                bad.add("fresh_insert_omits_last_throttled_at_over_limit")
+            if not g["m52_last_throttled"]:
+                bad.add("last_throttled_at_not_tracked_or_projected")
+            if not g["m52_decision_shape"]:
+                bad.add("rate_decision_retry_or_remaining_invalid")
+        elif action == "batch_classification":
+            if not g["m52_batch_cost"]:
+                bad.add("batch_cost_not_per_lane_message_count")
+            if not g["m52_classification"]:
+                bad.add("mcp_rest_classification_or_bounded_operation_missing")
+            if not g["m52_batch_every"]:
+                bad.add("mixed_batch_descriptor_lane_some_smuggling")
+        elif action == "partial_forwarding":
+            if not g["m52_partial_forward"]:
+                bad.add("mixed_batch_not_partially_forwarded_or_wrong_error")
+        elif action == "request_log_cursor":
+            if not g["m52_request_log_cursor"]:
+                bad.add("request_log_keyset_cursor_or_microseconds_missing")
+            if not g["m52_request_log_retention"]:
+                bad.add("request_log_retention_500_rows_7_days_missing")
+            if not g["m52_quota_projection"]:
+                bad.add("request_log_quota_projection_missing")
+        elif action == "request_log_access":
+            if not g["m52_key_requests_access"]:
+                bad.add("key_requests_missing_owner_or_active_workspace_access")
+            if not g["m52_workspace_key_requests_owner"]:
+                bad.add("workspace_key_requests_owner_or_scope_missing")
+            if not g["m52_requests_routes"]:
+                bad.add("request_log_routes_or_problem_kinds_missing")
+        elif action == "observer_isolation":
+            if not g["m52_hook_isolation"]:
+                bad.add("request_completion_hook_not_isolated")
+            if not g["m52_log_swallow"]:
+                bad.add("request_log_insert_failure_not_swallowed")
+            if not g["m52_mcp_tool_error"]:
+                bad.add("mcp_tool_error_not_recorded_for_request_outcome")
+            if not g["m52_sse_finalize"]:
+                bad.add("sse_observer_finalize_missing_or_not_once")
+        elif action == "transport_config":
+            if not g["m52_transport_parse"]:
+                bad.add("api_key_transport_parse_or_rate_headers_missing")
+            if not g["m52_config_limits"]:
+                bad.add("rate_limit_env_or_registry_wiring_missing")
+            if not g["m52_feature_wiring"]:
+                bad.add("agents_feature_rate_limit_request_log_wiring_missing")
+            if not g["m52_lock_order"]:
+                bad.add("new_agent_tables_missing_from_global_lock_order")
+        return bad
+
+    actions = (
+        "lane_isolation",
+        "atomic_window",
+        "batch_classification",
+        "partial_forwarding",
+        "request_log_cursor",
+        "request_log_access",
+        "observer_isolation",
+        "transport_config",
+    )
+
+    def run(check_id: str) -> CheckResult:
+        init = (frozenset(), frozenset())
+
+        def next_states(state):
+            applied, _violations = state
+            for action in actions:
+                if action in applied:
+                    continue
+                found = violations_for(action)
+                yield f"{action} (after {sorted(applied)})", (applied | {action}, frozenset(found))
+
+        def invariant(state):
+            _applied, violations = state
+            if violations:
+                return False, f"API-key rate-limit invariant broken: {sorted(violations)[0]}"
+            return True, ""
+
+        return bfs_check(
+            check_id,
+            "API-Key Rate Limits, Batch Classification & Request Log (#373, #374)",
+            "Two isolated 60s fixed-window lanes admit at most their caps; mixed MCP batches charge per-lane message counts, never label a general message session_safety, forward allowed messages while denying only exhausted items with -32029/429, clamp request_count at limit+1, roll over and preserve last_throttled_at, log metadata-only requests with microsecond keyset cursors and 500-row/7-day retention, isolate observer failures, and restrict request-log reads to the owner/active workspace or workspace owner",
+            "safety",
+            init,
+            next_states,
+            invariant,
+            files,
+        )
+
+    result = run("M52")
+    if result.status == "verified":
+        for guard in sorted(g):
+            saved = g[guard]
+            g[guard] = not saved
+            try:
+                naive = run(f"M52-naive-{guard}")
+            finally:
+                g[guard] = saved
+            if naive.status == "verified":
+                return CheckResult(
+                    "M52",
+                    result.model,
+                    result.property_name,
+                    result.kind,
+                    "violated",
+                    result.states_explored,
+                    result.transitions_explored,
+                    f"model is not sensitive: flipping {guard} left the invariant intact",
+                    [f"flip {guard}"],
+                    files,
+                )
+    return CheckResult(
+        "M52",
+        result.model,
+        result.property_name,
+        result.kind,
+        result.status,
+        result.states_explored,
+        result.transitions_explored,
+        (
+            f"{result.summary}; all {len(g)} source guards proven sensitive by single-guard mutation"
+            if result.status == "verified"
+            else result.summary
+        ),
+        result.counterexample,
+        files,
+    )
+
+
+def check_m53(facts: dict[str, Any]) -> CheckResult:
+    """#370: safe agent intake default.
+
+    Explores the schema default/backfill, actor-dependent createIssue default
+    with locked project re-read, the human-Manage intake toggle, readyWork and
+    autoClaim exclusion of backlog, and transfer preservation. Every extracted
+    source guard is proven sensitive by single-guard mutation.
+    """
+    files = [
+        "apps/server/src/features/projects/service.ts",
+        "apps/server/src/features/projects/rest.ts",
+        "apps/server/src/features/work-sessions/service.ts",
+        "apps/server/src/features/runners/service.ts",
+        "apps/server/src/features/transfers/service.ts",
+        "apps/server/src/db/schema.ts",
+        "packages/contract/src/projects.ts",
+        "packages/contract/src/mcp-tools.ts",
+        "contract/openapi.json",
+        "db/migrations/0072_dusty_the_spike.sql",
+        "db/migrations/0073_backfill_agent_intake_status.sql",
+    ]
+    g = {k: v for k, v in facts.items() if k.startswith("m53_")}
+
+    def violations_for(action: str) -> set[str]:
+        bad: set[str] = set()
+        if action == "schema_contract":
+            if not g["m53_schema_check"]:
+                bad.add("agent_intake_schema_check_missing")
+            if not g["m53_contract"]:
+                bad.add("agent_intake_contract_openapi_or_mcp_description_missing")
+            if not g["m53_project_view"]:
+                bad.add("project_response_omits_agent_intake_status")
+        elif action == "new_project_default":
+            if not g["m53_new_project_default"]:
+                bad.add("new_project_does_not_default_agent_intake_to_backlog")
+        elif action == "upgrade_backfill":
+            if not g["m53_backfill"]:
+                bad.add("legacy_projects_not_backfilled_to_todo")
+        elif action == "create_defaults":
+            if not g["m53_agent_default"]:
+                bad.add("agent_omitted_status_ignores_project_intake_or_human_uses_intake")
+            if not g["m53_explicit_status"]:
+                bad.add("explicit_status_not_respected")
+            if not g["m53_locked_reread"]:
+                bad.add("create_issue_not_locked_with_reread_before_status")
+        elif action == "toggle_route_lock":
+            if not g["m53_toggle_manage"]:
+                bad.add("intake_toggle_missing_lock_manage_or_idempotent_update")
+            if not g["m53_toggle_route"]:
+                bad.add("intake_toggle_route_not_human_session_patch_or_unexported")
+        elif action == "ready_work_todo":
+            if not g["m53_ready_todo"]:
+                bad.add("ready_work_may_advertise_backlog")
+        elif action == "auto_claim_todo":
+            if not g["m53_auto_claim_todo"]:
+                bad.add("auto_claim_candidates_may_include_backlog")
+            if not g["m53_assert_dispatchable"]:
+                bad.add("dispatchable_recheck_may_claim_non_todo")
+        elif action == "transfer_preserve":
+            if not g["m53_transfer_preserve"]:
+                bad.add("project_transfer_view_drops_agent_intake_status")
+        return bad
+
+    actions = (
+        "schema_contract",
+        "new_project_default",
+        "upgrade_backfill",
+        "create_defaults",
+        "toggle_route_lock",
+        "ready_work_todo",
+        "auto_claim_todo",
+        "transfer_preserve",
+    )
+
+    def run(check_id: str) -> CheckResult:
+        init = (frozenset(), frozenset())
+
+        def next_states(state):
+            applied, _violations = state
+            for action in actions:
+                if action in applied:
+                    continue
+                found = violations_for(action)
+                yield f"{action} (after {sorted(applied)})", (applied | {action}, frozenset(found))
+
+        def invariant(state):
+            _applied, violations = state
+            if violations:
+                return False, f"agent intake invariant broken: {sorted(violations)[0]}"
+            return True, ""
+
+        return bfs_check(
+            check_id,
+            "Safe Agent Intake Default (#370)",
+            "New projects default agent_intake_status to backlog, legacy projects backfill to todo, createIssue honors explicit status and defaults agents to the locked project intake while humans default to todo, the toggle is human-Manage with a project row lock and locked re-read, readyWork/autoClaim only consider todo, and transfers preserve agent_intake_status",
+            "safety",
+            init,
+            next_states,
+            invariant,
+            files,
+        )
+
+    result = run("M53")
+    if result.status == "verified":
+        for guard in sorted(g):
+            saved = g[guard]
+            g[guard] = not saved
+            try:
+                naive = run(f"M53-naive-{guard}")
+            finally:
+                g[guard] = saved
+            if naive.status == "verified":
+                return CheckResult(
+                    "M53",
+                    result.model,
+                    result.property_name,
+                    result.kind,
+                    "violated",
+                    result.states_explored,
+                    result.transitions_explored,
+                    f"model is not sensitive: flipping {guard} left the invariant intact",
+                    [f"flip {guard}"],
+                    files,
+                )
+    return CheckResult(
+        "M53",
+        result.model,
+        result.property_name,
+        result.kind,
+        result.status,
+        result.states_explored,
+        result.transitions_explored,
+        (
+            f"{result.summary}; all {len(g)} source guards proven sensitive by single-guard mutation"
+            if result.status == "verified"
+            else result.summary
+        ),
+        result.counterexample,
+        files,
+    )
+
+
 def main() -> None:
     facts = extract_code_facts()
     results = [
@@ -12580,6 +13443,8 @@ def main() -> None:
         check_m49(facts),
         check_m50(facts),
         check_m51(facts),
+        check_m52(facts),
+        check_m53(facts),
     ]
 
     if "--json" in sys.argv:
