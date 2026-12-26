@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
   AgentIdentity,
+  AgentKeyRequestsResponse,
   CreateAgentKeyResponse,
   Issue,
   Problem,
@@ -373,6 +374,12 @@ async function windowRow(keyId: string, lane: "general" | "session_safety") {
   return row;
 }
 
+async function keyRequests(app: Hono, keyId: string) {
+  const res = await getJson(app, `/api/agents/keys/${keyId}/requests`, { cookie });
+  expect(res.status).toBe(200);
+  return AgentKeyRequestsResponse.parse(await res.json());
+}
+
 describe("per-API-key rate limits on Postgres", () => {
   it("returns accurate headers on normal and 429 responses, marks throttling, and rolls over windows", async () => {
     const f = await fixture({ generalPerMinute: 3, safetyPerMinute: 2 });
@@ -428,6 +435,115 @@ describe("per-API-key rate limits on Postgres", () => {
     expect(rolledHeaders.reset).toBe(
       String(Math.ceil((rolledRow.windowStartedAt.getTime() + 60_000) / 1000)),
     );
+  });
+
+  it("stamps last_throttled_at when a fresh key's first call is an over-limit general MCP batch", async () => {
+    const f = await fixture({ generalPerMinute: 1, safetyPerMinute: 2 });
+    expect(await windowRow(f.keyId, "general")).toBeUndefined();
+
+    const batch = await mcpBatch(f.app, f.secret, [
+      {
+        jsonrpc: "2.0",
+        id: "over-1",
+        method: "tools/call",
+        params: { name: "list_projects", arguments: {} },
+      },
+      {
+        jsonrpc: "2.0",
+        id: "over-2",
+        method: "tools/call",
+        params: { name: "list_projects", arguments: {} },
+      },
+    ]);
+    await expectProblem(batch.response, 429, "api_key_rate_limited");
+
+    const row = await windowRow(f.keyId, "general");
+    if (row === undefined) throw new Error("missing fresh general window");
+    expect(row.requestCount).toBe(2);
+    expect(row.lastThrottledAt).not.toBeNull();
+
+    const listed = await keyRequests(f.app, f.keyId);
+    expect(listed.quota.general).toMatchObject({
+      limit: 1,
+      remaining: 0,
+      throttledLastHour: true,
+    });
+    expect(listed.quota.sessionSafety.throttledLastHour).toBe(false);
+  });
+
+  it("stamps last_throttled_at when a fresh key's first call is an over-limit safety MCP batch", async () => {
+    const f = await fixture({ generalPerMinute: 5, safetyPerMinute: 2 });
+    const issueId = randomUUID();
+    const batch = await mcpBatch(
+      f.app,
+      f.secret,
+      ["safety-over-1", "safety-over-2", "safety-over-3"].map((id) => ({
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: { name: "renew_claim", arguments: { issueId } },
+      })),
+    );
+    await expectProblem(batch.response, 429, "api_key_rate_limited");
+
+    const row = await windowRow(f.keyId, "session_safety");
+    if (row === undefined) throw new Error("missing fresh safety window");
+    expect(row.requestCount).toBe(3);
+    expect(row.lastThrottledAt).not.toBeNull();
+
+    const listed = await keyRequests(f.app, f.keyId);
+    expect(listed.quota.sessionSafety).toMatchObject({
+      limit: 2,
+      remaining: 0,
+      throttledLastHour: true,
+    });
+    expect(await windowRow(f.keyId, "general")).toBeUndefined();
+  });
+
+  it("stamps last_throttled_at when an expired window rolls over on an over-limit MCP batch", async () => {
+    const f = await fixture({ generalPerMinute: 1, safetyPerMinute: 2 });
+    const first = await getJson(f.app, "/api/agents/me", { bearer: f.secret });
+    expect(first.status).toBe(200);
+    const before = await windowRow(f.keyId, "general");
+    if (before === undefined) throw new Error("missing general window");
+    expect(before.requestCount).toBe(1);
+    expect(before.lastThrottledAt).toBeNull();
+
+    await database.db.execute(
+      sql`update agent_api_key_rate_windows
+          set window_started_at = statement_timestamp() - interval '61 seconds',
+              last_throttled_at = null
+          where key_id = ${f.keyId} and lane = 'general'`,
+    );
+
+    const batch = await mcpBatch(f.app, f.secret, [
+      {
+        jsonrpc: "2.0",
+        id: "rollover-1",
+        method: "tools/call",
+        params: { name: "list_projects", arguments: {} },
+      },
+      {
+        jsonrpc: "2.0",
+        id: "rollover-2",
+        method: "tools/call",
+        params: { name: "list_projects", arguments: {} },
+      },
+    ]);
+    await expectProblem(batch.response, 429, "api_key_rate_limited");
+
+    const rolled = await windowRow(f.keyId, "general");
+    if (rolled === undefined) throw new Error("missing rolled general window");
+    expect(rolled.windowStartedAt.getTime()).toBeGreaterThan(before.windowStartedAt.getTime());
+    expect(rolled.requestCount).toBe(2);
+    expect(rolled.lastThrottledAt).not.toBeNull();
+
+    const listed = await keyRequests(f.app, f.keyId);
+    expect(listed.quota.general).toMatchObject({
+      limit: 1,
+      remaining: 0,
+      throttledLastHour: true,
+    });
   });
 
   it("increments atomically under concurrency and admits exactly the cap", async () => {

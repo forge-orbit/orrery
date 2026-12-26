@@ -4492,6 +4492,9 @@ def extract_code_facts() -> dict[str, Any]:
         "export function createApiKeyRateLimiter(",
         "export function createApiKeyInterceptor(",
     )
+    m52_fresh_insert_fn = slice_between(
+        m52_consume_fn, ".insert(agentApiKeyRateWindows)", ".onConflictDoUpdate("
+    )
     m52_http_batch_fn = slice_between(
         platform_http_src,
         "const messages = classification.messages;",
@@ -4572,10 +4575,18 @@ def extract_code_facts() -> dict[str, Any]:
         in m52_consume_fn
         and "const allowed = row.requestCount <= limit;" in m52_consume_fn
     )
+    m52_fresh_insert_stamp = (
+        "lastThrottledAt: sql`case when ${cost}::integer > ${limit}::integer then statement_timestamp() else null end`"
+        in m52_fresh_insert_fn
+        and "requestCount: sql`least(${cost}::integer, ${cap}::integer)`" in m52_fresh_insert_fn
+        and "windowStartedAt: sql`statement_timestamp()`" in m52_fresh_insert_fn
+    )
     m52_last_throttled = (
         "lastThrottledAt: sql`case" in m52_consume_fn
         and "then statement_timestamp()" in m52_consume_fn
         and "else ${agentApiKeyRateWindows.lastThrottledAt}" in m52_consume_fn
+        and "when (case when ${expired} then ${cost}::integer else ${agentApiKeyRateWindows.requestCount} + ${cost}::integer end) > ${limit}::integer"
+        in m52_consume_fn
         and "lastThrottledAt} is not null" in request_log_src
         and "interval '1 hour'" in request_log_src
         and "throttledLastHour: row.throttledLastHour" in request_log_src
@@ -5626,6 +5637,7 @@ def extract_code_facts() -> dict[str, Any]:
         "m52_atomic_upsert": m52_atomic_upsert,
         "m52_rollover": m52_rollover,
         "m52_cap_clamp": m52_cap_clamp,
+        "m52_fresh_insert_stamp": m52_fresh_insert_stamp,
         "m52_last_throttled": m52_last_throttled,
         "m52_decision_shape": m52_decision_shape,
         "m52_batch_cost": m52_batch_cost,
@@ -13105,6 +13117,8 @@ def check_m52(facts: dict[str, Any]) -> CheckResult:
                 bad.add("rate_window_rollover_not_db_time_reset")
             if not g["m52_cap_clamp"]:
                 bad.add("request_count_unbounded_over_cap")
+            if not g["m52_fresh_insert_stamp"]:
+                bad.add("fresh_insert_omits_last_throttled_at_over_limit")
             if not g["m52_last_throttled"]:
                 bad.add("last_throttled_at_not_tracked_or_projected")
             if not g["m52_decision_shape"]:

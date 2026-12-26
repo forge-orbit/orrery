@@ -46,6 +46,7 @@ export function createApiKeyRateLimiter({
           lane,
           windowStartedAt: sql`statement_timestamp()`,
           requestCount: sql`least(${cost}::integer, ${cap}::integer)`,
+          lastThrottledAt: sql`case when ${cost}::integer > ${limit}::integer then statement_timestamp() else null end`,
         })
         .onConflictDoUpdate({
           target: [agentApiKeyRateWindows.keyId, agentApiKeyRateWindows.lane],
