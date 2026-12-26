@@ -1,14 +1,15 @@
-import { AlertDialog } from "@astryxdesign/core/AlertDialog";
+import { OverlayDialog, OverlayDialogActions } from "../../lib/Overlay.tsx";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Icon } from "@astryxdesign/core/Icon";
-import { IconButton } from "@astryxdesign/core/IconButton";
+import { Button } from "@astryxdesign/core/Button";
+import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
 import type { ActiveWorkSession, WorkSession } from "@orrery/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Square } from "lucide-react";
-import type { FormEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useState } from "react";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { TextField } from "../../lib/fields.tsx";
@@ -42,6 +43,8 @@ export function SessionStatus({
   projectId,
   canContribute,
   session: preloadedSession,
+  issueView,
+  studioLink,
   renderAgentBadge,
 }: {
   issueId: string;
@@ -49,6 +52,8 @@ export function SessionStatus({
   canContribute: boolean;
   /** A session already loaded by a parent poll, so this row need not fetch its own. */
   session?: WorkSession | null;
+  issueView?: { effort: string | null };
+  studioLink?: ReactNode;
   renderAgentBadge?: (agent: { name: string; harness?: string | null | undefined }) => ReactNode;
 }) {
   const { data: queriedSession } = useQuery({
@@ -65,11 +70,17 @@ export function SessionStatus({
 
   const run = runs.find((entry) => entry.id === session.runId);
   const stopping = session.status === "active" && session.stopRequested;
+  const metadata = [run?.model, issueView?.effort && `${issueView.effort} effort`]
+    .filter(Boolean)
+    .join(" · ");
+  const steps = session.planSteps ?? [];
+  const done = steps.filter((step) => step.status === "done").length;
+  const progress = steps.find((step) => step.status === "now")?.title ?? session.progress;
   const status = stopping ? "stopping" : session.status;
 
   return (
     <Stack gap={3} data-session-id={session.id}>
-      <Divider />
+      {!issueView && <Divider />}
       <Stack gap={2}>
         <Stack direction="horizontal" gap={2} vAlign="center" justify="between">
           <StackItem size="fill">
@@ -96,6 +107,30 @@ export function SessionStatus({
             </Stack>
           </StackItem>
         </Stack>
+        {issueView && metadata && (
+          <Text type="supporting" color="secondary">
+            {metadata}
+          </Text>
+        )}
+        {issueView && steps.length > 0 && (
+          <Stack gap={1}>
+            <Text type="supporting" color="secondary">
+              Plan · {done} of {steps.length} complete
+            </Text>
+            <ProgressBar
+              label="Plan progress"
+              value={done}
+              max={steps.length}
+              isLabelHidden
+              variant={done === steps.length ? "success" : "accent"}
+            />
+          </Stack>
+        )}
+        {issueView && progress && (
+          <Text type="body" size="sm" maxLines={2}>
+            {progress}
+          </Text>
+        )}
         {session.stopRequested && session.stopRequestedAt !== null && (
           <Text
             as="p"
@@ -114,12 +149,17 @@ export function SessionStatus({
             {session.stopReason !== null && <> · “{session.stopReason}”</>}
           </Text>
         )}
-        {canContribute && session.status === "active" && !stopping && (
-          <StopAgentForm
-            issueId={issueId}
-            projectId={projectId}
-            workspaceId={session.workspaceId}
-          />
+        {(studioLink || (canContribute && session.status === "active" && !stopping)) && (
+          <Stack direction="horizontal" vAlign="center" justify="between" gap={2} wrap="wrap">
+            {studioLink}
+            {canContribute && session.status === "active" && !stopping && (
+              <StopAgentForm
+                issueId={issueId}
+                projectId={projectId}
+                workspaceId={session.workspaceId}
+              />
+            )}
+          </Stack>
         )}
       </Stack>
     </Stack>
@@ -141,11 +181,6 @@ function StopAgentForm({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
-
-  function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setConfirmOpen(true);
-  }
 
   async function onConfirmStop() {
     setSubmitting(true);
@@ -174,7 +209,6 @@ function StopAgentForm({
       ]);
       toast({ body: "Stop requested for active agent session." });
     } catch (cause) {
-      setConfirmOpen(false);
       const msg = cause instanceof Error ? cause.message : "Could not request a stop.";
       setError(msg);
       toast({ body: msg, type: "error" });
@@ -185,50 +219,55 @@ function StopAgentForm({
 
   return (
     <>
-      <form onSubmit={onSubmit}>
-        <Stack gap={2}>
-          <Stack direction="horizontal" gap={1.5} vAlign="end">
-            <StackItem size="fill">
-              <TextField
-                label="Reason (optional)"
-                id={`stop-reason-${issueId}`}
-                htmlName="reason"
-                value={reason}
-                maxLength={2000}
-                onChange={setReason}
-                placeholder="Why should the agent stop?"
-                size="sm"
-                width="100%"
-              />
-            </StackItem>
-            <IconButton
-              type="submit"
-              size="sm"
-              isDisabled={submitting}
-              isLoading={submitting}
-              label="Stop agent"
-              tooltip="Stop agent"
-              icon={<Icon icon={Square} />}
-              variant="destructive"
-            />
-          </Stack>
+      <Button
+        type="button"
+        label="Stop agent"
+        icon={<Icon icon={Square} />}
+        variant="secondary"
+        size="sm"
+        onClick={() => setConfirmOpen(true)}
+      />
+      <OverlayDialog
+        isOpen={confirmOpen}
+        onOpenChange={(open) => {
+          if (!submitting) {
+            setConfirmOpen(open);
+            if (!open) {
+              setReason("");
+              setError(undefined);
+            }
+          }
+        }}
+        purpose="form"
+        width={420}
+        title="Stop active agent session?"
+        footer={
+          <OverlayDialogActions
+            confirmLabel="Stop agent"
+            confirmVariant="destructive"
+            isConfirmLoading={submitting}
+            onConfirm={() => void onConfirmStop()}
+          />
+        }
+      >
+        <Stack gap={3}>
+          <Text type="body">
+            The agent will be asked to wrap up and release its claim on this issue.
+          </Text>
+          <TextField
+            label="Reason (optional)"
+            id={`stop-reason-${issueId}`}
+            htmlName="reason"
+            value={reason}
+            maxLength={2000}
+            onChange={setReason}
+            placeholder="Why should the agent stop?"
+            size="sm"
+            width="100%"
+          />
           {error !== undefined && <FeedbackBanner status="error" role="alert" title={error} />}
         </Stack>
-      </form>
-      <AlertDialog
-        isOpen={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        title="Stop active agent session?"
-        description={
-          reason.trim() === ""
-            ? "The agent will be signalled to wrap up and release its claim on this issue."
-            : `The agent will be signalled to stop with reason: “${reason.trim()}”.`
-        }
-        actionLabel="Stop agent"
-        actionVariant="destructive"
-        isActionLoading={submitting}
-        onAction={() => void onConfirmStop()}
-      />
+      </OverlayDialog>
     </>
   );
 }

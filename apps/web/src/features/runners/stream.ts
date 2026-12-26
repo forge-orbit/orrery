@@ -533,18 +533,25 @@ export function accumulateStream(
   };
 }
 
-/** Split chunks into visible cards for one segmented filter selection. */
+/** Runner stdout is line-oriented. Older recordings may only have summaries. */
+export function rawTranscript(chunks: readonly StreamChunk[]): string {
+  return chunks
+    .filter((chunk) => categorizeChunk(chunk) === "raw")
+    .map((chunk) => {
+      const line = chunk.data?.line;
+      return typeof line === "string" ? line : chunkDetail(chunk);
+    })
+    .join("\n");
+}
+
 export function filterChunks(
   chunks: readonly StreamChunk[],
   filter: StudioFilter,
-  options: { showRaw: boolean; file?: string | undefined } = { showRaw: false },
+  file?: string,
 ): StreamChunk[] {
-  const visible = options.showRaw
-    ? chunks
-    : chunks.filter((chunk) => categorizeChunk(chunk) !== "raw");
-  const file = options.file;
-  return visible.filter((chunk) => {
+  return chunks.filter((chunk) => {
     const category = categorizeChunk(chunk);
+    if (category === "raw") return false;
     if (filter === "edits" && file !== undefined) {
       return category === "edit" && chunkPath(chunk) === file;
     }

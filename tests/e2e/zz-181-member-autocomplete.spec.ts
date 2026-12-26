@@ -222,7 +222,7 @@ test("delegation on another Human's issue is disabled with an explanation", asyn
 
   await signInPage(page, ADMIN_EMAIL, ADMIN_PASSWORD);
   await page.goto(`/issues/${issueId}`);
-  await expect(page.getByRole("heading", { name: "Delegate to Runner" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delegate to Runner" })).toBeVisible();
   await expect(page.locator("[data-delegate-trigger]")).toBeDisabled();
   await expect(
     page.getByText(/that human can delegate it\. Reassign the issue to delegate it yourself\./),
