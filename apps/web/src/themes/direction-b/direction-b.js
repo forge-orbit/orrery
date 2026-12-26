@@ -513,6 +513,9 @@ export const directionBTheme = {
     "segmented-control": {
       "base": {
         "padding": "var(--spacing-1)",
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
         "borderRadius": "var(--orrery-radius)",
         "backgroundColor": "var(--orrery-recessed)",
         "borderWidth": "1px",
@@ -523,6 +526,9 @@ export const directionBTheme = {
     "segmented-control-item": {
       "base": {
         "--color-text-secondary": "light-dark(#474747, #c6c6c6)",
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
         "color": "var(--orrery-muted)",
         "fontWeight": "500"
       },

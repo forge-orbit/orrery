@@ -75,9 +75,11 @@ describe("KeyUsagePanel", () => {
     const html = renderPanel();
     expect(html).toContain("Usage &amp; Requests");
     expect(html).toContain("General");
-    expect(html).toContain("118/120 req/min");
+    expect(html).toContain("2/120 req/min");
+    expect(html).toContain('aria-valuenow="2"');
+    expect(html).toContain('aria-valuetext="2/120 req/min"');
     expect(html).toContain("All");
-    expect(html).toContain("Errors &amp; 429s");
+    expect(html).toContain("Errors &amp; rate limits");
     expect(html).toContain("Writes");
     expect(html).toContain("Resets at");
     expect(html).not.toContain("Session safety");
@@ -91,7 +93,7 @@ describe("KeyUsagePanel", () => {
       },
     });
     expect(safetyUsed).toContain("Session safety");
-    expect(safetyUsed).toContain("29/30 req/min");
+    expect(safetyUsed).toContain("1/30 req/min");
 
     const safetyThrottled = renderPanel({
       quota: {
@@ -112,7 +114,8 @@ describe("KeyUsagePanel", () => {
     });
     expect(html).toContain('data-quota-throttled=""');
     expect(html).toContain("Throttled in last hour");
-    expect(html).toContain("0/120 req/min");
+    expect(html).toContain("120/120 req/min");
+    expect(html).not.toMatch(/(?:^|[^\d])0\/120 req\/min/);
   });
 
   it("renders operation, transport, status pill, error code, duration, and relative time", () => {
@@ -131,7 +134,7 @@ describe("KeyUsagePanel", () => {
 
   it("renders filter-specific empty states", () => {
     expect(renderPanel({ requests: [] })).toContain("No request activity yet");
-    expect(renderPanel({ requests: [], filter: "errors" })).toContain("No errors or 429s");
+    expect(renderPanel({ requests: [], filter: "errors" })).toContain("No errors or rate limits");
     expect(renderPanel({ requests: [], filter: "writes" })).toContain("No write requests");
   });
 
@@ -183,6 +186,6 @@ describe("KeyUsagePanel", () => {
     expect(html).toContain("orr_ak_abc123...");
     expect(html).toContain("Orrery · contribute");
     expect(html).toContain("Usage &amp; Requests");
-    expect(html).toContain("118/120 req/min");
+    expect(html).toContain("2/120 req/min");
   });
 });

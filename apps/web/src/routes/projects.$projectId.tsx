@@ -60,6 +60,7 @@ import {
   projectActivityQuery,
   projectLabelsQuery,
   projectQuery,
+  projectSettingsKey,
   ProjectTelemetryStrip,
   projectsQuery,
   ProjectLabels,
@@ -854,7 +855,7 @@ function ProjectPage() {
           <Stack gap={3}>
             {canManage && (
               <ProjectSettings
-                key={`${project.name}:${project.description}:${project.fallbackPolicy}:${project.agentIntakeStatus}`}
+                key={projectSettingsKey(project)}
                 project={project}
                 questionDeadlineMinutes={owningWorkspace?.questionDeadlineMinutes}
               />

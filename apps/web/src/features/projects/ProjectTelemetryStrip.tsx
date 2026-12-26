@@ -72,7 +72,7 @@ export function ProjectTelemetryStripView({
       <Stack gap={3}>
         <Stack direction="horizontal" gap={2} justify="between" vAlign="center" wrap="wrap">
           <Stack gap={0.5}>
-            <Heading level={2} accessibilityLevel={3} color="inherit">
+            <Heading level={2} color="inherit">
               Telemetry
             </Heading>
             {telemetry !== undefined && (

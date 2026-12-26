@@ -565,27 +565,32 @@ function BoardPage() {
         />
 
         <Stack direction="horizontal" gap={3} vAlign="center" justify="between" wrap="wrap">
-          <TabList
-            value={filter}
-            onChange={(next) =>
-              setFilter(
-                next === "needs-input" || next === "ready" || next === "from-agents" ? next : "all",
-              )
-            }
-            size="sm"
-            hasDivider
-            aria-label="Filter issues"
-          >
-            {filters.map(({ id, label, count }) => (
-              <Tab
-                key={id}
-                value={id}
-                label={`${label} (${count})`}
-                data-board-filter={id}
-                data-board-ready-count={id === "ready" ? String(count) : undefined}
-              />
-            ))}
-          </TabList>
+          <Stack data-tab-bar-scroll="" data-board-tab-bar="">
+            <TabList
+              value={filter}
+              onChange={(next) =>
+                setFilter(
+                  next === "needs-input" || next === "ready" || next === "from-agents"
+                    ? next
+                    : "all",
+                )
+              }
+              role="tablist"
+              size="sm"
+              hasDivider
+              aria-label="Filter issues"
+            >
+              {filters.map(({ id, label, count }) => (
+                <Tab
+                  key={id}
+                  value={id}
+                  label={`${label} (${count})`}
+                  data-board-filter={id}
+                  data-board-ready-count={id === "ready" ? String(count) : undefined}
+                />
+              ))}
+            </TabList>
+          </Stack>
           <Stack
             direction="horizontal"
             gap={1.5}

@@ -1,5 +1,4 @@
 import { Badge } from "@astryxdesign/core/Badge";
-import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Code } from "@astryxdesign/core/Code";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
@@ -24,11 +23,14 @@ import type {
   AgentKeyRequestFilter,
   LaneQuota,
 } from "@orrery/contract";
+import { useState } from "react";
+import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
+import { LoadingRows } from "../../lib/LoadingRows.tsx";
 import { formatDuration, formatExpiry, keyStatus, relativeTime } from "./format.ts";
 
 const FILTER_OPTIONS: readonly { value: AgentKeyRequestFilter; label: string }[] = [
   { value: "all", label: "All" },
-  { value: "errors", label: "Errors & 429s" },
+  { value: "errors", label: "Errors & rate limits" },
   { value: "writes", label: "Writes" },
 ];
 
@@ -64,10 +66,11 @@ function QuotaLane({ label, quota }: { label: string; quota: LaneQuota }) {
       </Stack>
       <ProgressBar
         label={`${label} req/min quota`}
+        isLabelHidden
         value={used}
         max={quota.limit}
         hasValueLabel
-        formatValueLabel={() => `${quota.remaining}/${quota.limit} req/min`}
+        formatValueLabel={() => `${used}/${quota.limit} req/min`}
         variant={quotaVariant(quota)}
       />
       <Text type="supporting" size="xsm" color="secondary">
@@ -80,21 +83,32 @@ function QuotaLane({ label, quota }: { label: string; quota: LaneQuota }) {
 function emptyCopyFor(filter: AgentKeyRequestFilter): { title: string; description: string } {
   if (filter === "errors") {
     return {
-      title: "No errors or 429s",
-      description:
-        "No failed, throttled, or tool-error requests appear in the retained window for this key.",
+      title: "No errors or rate limits",
+      description: "No failed, throttled, or tool-error requests in this key's recent requests.",
     };
   }
   if (filter === "writes") {
     return {
       title: "No write requests",
-      description: "This key has only made read requests in the retained window.",
+      description: "This key's recent requests are all reads.",
     };
   }
   return {
     title: "No request activity yet",
-    description: "Requests made with this API key will appear here.",
+    description: "Recent requests made with this API key will appear here.",
   };
+}
+
+export interface KeyUsagePanelProps {
+  quota: AgentKeyQuota | undefined;
+  requests: readonly AgentKeyRequest[];
+  filter: AgentKeyRequestFilter;
+  onFilterChange: (filter: AgentKeyRequestFilter) => void;
+  nextCursor: string | null;
+  onLoadMore: () => void;
+  isLoading: boolean;
+  isLoadingMore: boolean;
+  error?: string | undefined;
 }
 
 export function KeyUsagePanel({
@@ -107,21 +121,16 @@ export function KeyUsagePanel({
   isLoading,
   isLoadingMore,
   error,
-}: {
-  quota: AgentKeyQuota | undefined;
-  requests: readonly AgentKeyRequest[];
-  filter: AgentKeyRequestFilter;
-  onFilterChange: (filter: AgentKeyRequestFilter) => void;
-  nextCursor: string | null;
-  onLoadMore: () => void;
-  isLoading: boolean;
-  isLoadingMore: boolean;
-  error?: string | undefined;
-}) {
+}: KeyUsagePanelProps) {
+  const [retainedQuota, setRetainedQuota] = useState<AgentKeyQuota | undefined>(quota);
+  if (quota !== undefined && quota !== retainedQuota) {
+    setRetainedQuota(quota);
+  }
+  const visibleQuota = quota ?? retainedQuota;
   const showSafety =
-    quota !== undefined &&
-    (quota.sessionSafety.remaining < quota.sessionSafety.limit ||
-      quota.sessionSafety.throttledLastHour);
+    visibleQuota !== undefined &&
+    (visibleQuota.sessionSafety.remaining < visibleQuota.sessionSafety.limit ||
+      visibleQuota.sessionSafety.throttledLastHour);
   const emptyCopy = emptyCopyFor(filter);
 
   return (
@@ -130,10 +139,10 @@ export function KeyUsagePanel({
         <Heading level={3} color="inherit">
           Usage &amp; Requests
         </Heading>
-        {quota !== undefined && (
+        {visibleQuota !== undefined && (
           <Stack gap={3}>
-            <QuotaLane label="General" quota={quota.general} />
-            {showSafety && <QuotaLane label="Session safety" quota={quota.sessionSafety} />}
+            <QuotaLane label="General" quota={visibleQuota.general} />
+            {showSafety && <QuotaLane label="Session safety" quota={visibleQuota.sessionSafety} />}
           </Stack>
         )}
       </Stack>
@@ -153,19 +162,18 @@ export function KeyUsagePanel({
       </SegmentedControl>
 
       {error !== undefined && (
-        <Banner
+        <FeedbackBanner
           status="error"
           role="alert"
           title="Could not load request activity"
           description={error}
-          collapsible={false}
         />
       )}
 
       {isLoading && requests.length === 0 ? (
-        <Text as="p" display="block" type="supporting" data-usage-loading="">
-          Loading request activity…
-        </Text>
+        <Stack data-usage-loading="">
+          <LoadingRows rows={3} label="Loading request activity" hasTrailing={false} />
+        </Stack>
       ) : requests.length === 0 && error === undefined ? (
         <EmptyState
           title={emptyCopy.title}
@@ -253,29 +261,11 @@ export function KeyUsagePanel({
   );
 }
 
-export function KeyDetailDrawerBody({
-  agentKey,
-  quota,
-  requests,
-  filter,
-  onFilterChange,
-  nextCursor,
-  onLoadMore,
-  isLoading,
-  isLoadingMore,
-  error,
-}: {
+export interface KeyDetailDrawerBodyProps extends KeyUsagePanelProps {
   agentKey: AgentKey;
-  quota: AgentKeyQuota | undefined;
-  requests: readonly AgentKeyRequest[];
-  filter: AgentKeyRequestFilter;
-  onFilterChange: (filter: AgentKeyRequestFilter) => void;
-  nextCursor: string | null;
-  onLoadMore: () => void;
-  isLoading: boolean;
-  isLoadingMore: boolean;
-  error?: string | undefined;
-}) {
+}
+
+export function KeyDetailDrawerBody({ agentKey, ...usage }: KeyDetailDrawerBodyProps) {
   const status = keyStatus(agentKey);
   return (
     <Stack gap={4} data-key-detail="">
@@ -288,7 +278,7 @@ export function KeyDetailDrawerBody({
           {agentKey.keyHint !== null ? (
             <Code>{agentKey.keyHint}</Code>
           ) : (
-            <Text type="supporting">legacy · {agentKey.id.slice(0, 8)}</Text>
+            <Code>legacy · {agentKey.id.slice(0, 8)}</Code>
           )}
         </Stack>
         <Text type="supporting">Expires: {formatExpiry(agentKey)}</Text>
@@ -306,17 +296,7 @@ export function KeyDetailDrawerBody({
         )}
       </Stack>
 
-      <KeyUsagePanel
-        quota={quota}
-        requests={requests}
-        filter={filter}
-        onFilterChange={onFilterChange}
-        nextCursor={nextCursor}
-        onLoadMore={onLoadMore}
-        isLoading={isLoading}
-        isLoadingMore={isLoadingMore}
-        error={error}
-      />
+      <KeyUsagePanel {...usage} />
     </Stack>
   );
 }

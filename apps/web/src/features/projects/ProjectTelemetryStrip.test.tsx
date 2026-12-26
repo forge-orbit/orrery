@@ -37,6 +37,7 @@ describe("ProjectTelemetryStripView", () => {
       />,
     );
     expect(html).toContain("Telemetry");
+    expect(html).not.toContain('aria-level="3"');
     expect(html).toContain("0 of 3 sessions reported");
     expect(html).toContain("7d");
     expect(html).toContain("30d");

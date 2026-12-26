@@ -46,6 +46,7 @@ import { useRef, useState } from "react";
 import { ApiProblemError } from "../../lib/api.ts";
 import { TextField } from "../../lib/fields.tsx";
 import { HarnessBadge } from "../../lib/harness.tsx";
+import { OverlayDrawer } from "../../lib/index.ts";
 import { Link } from "../../lib/Link.tsx";
 import { TelemetryInline } from "../../lib/telemetry.tsx";
 import { sessionQuery } from "../accounts/index.ts";
@@ -819,35 +820,21 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
         </Drawer>
       )}
 
-      <Drawer
+      <OverlayDrawer
         isOpen={detailKey !== null}
         onOpenChange={(open) => {
           if (!open) setDetailKey(null);
         }}
         purpose="info"
         label="API key details"
+        title="API key details"
+        subtitle="Live quota and recent requests. Request names, status, and timing only."
         width="34rem"
       >
-        <Layout
-          height="auto"
-          header={
-            <DrawerHeader
-              title="API key details"
-              subtitle="Live quota and recent metadata-only request activity."
-              onOpenChange={(open) => {
-                if (!open) setDetailKey(null);
-              }}
-              hasDivider
-            />
-          }
-        >
-          <LayoutContent>
-            {detailKey !== null && detailScope !== null && (
-              <KeyDetailDrawer key={detailKey.id} agentKey={detailKey} scope={detailScope} />
-            )}
-          </LayoutContent>
-        </Layout>
-      </Drawer>
+        {detailKey !== null && detailScope !== null && (
+          <KeyDetailDrawer key={detailKey.id} agentKey={detailKey} scope={detailScope} />
+        )}
+      </OverlayDrawer>
 
       <AlertDialog
         isOpen={confirmRevoke !== null}
