@@ -1,0 +1,4 @@
+interface:
+  display_name: "Orrery UI"
+  short_description: "Build and check consistent Orrery pages and tabs"
+  default_prompt: "Use $orrery-ui to implement this feature in the existing Orrery shell and verify it on desktop and touch screens."

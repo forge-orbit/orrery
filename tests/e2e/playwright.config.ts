@@ -8,6 +8,7 @@ export default defineConfig({
   testDir: ".",
 
   testMatch: "**/*.spec.ts",
+  testIgnore: process.env.ORRERY_PERF_RUN === "1" ? [] : ["**/performance.spec.ts"],
 
   workers: 1,
   timeout: 30_000,

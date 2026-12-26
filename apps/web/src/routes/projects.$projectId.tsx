@@ -27,6 +27,8 @@ import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import {
   FallbackPolicy,
   ProjectAccessLevel,
+  type Issue,
+  type ProjectLabel,
   type IssueStatus,
   type Project,
   type ProjectAccessGrant,
@@ -36,7 +38,7 @@ import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-quer
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Plus, Trash2, UserPlus } from "lucide-react";
 import type { FormEvent } from "react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   countIssueScopes,
   deleteProject,
@@ -202,14 +204,6 @@ function ProjectPage() {
   const { data: issues } = useSuspenseQuery(issuesQuery(project.id));
   const { data: labels } = useSuspenseQuery(projectLabelsQuery(project.id));
   const { data: knowledge } = useSuspenseQuery(knowledgeEntriesQuery(project.id));
-  const { data: sessions = [] } = useQuery(activeSessionsQuery(project.workspaceId));
-  const { data: runs = [] } = useQuery(workspaceRunsQuery(project.workspaceId));
-  const sessionsByIssue = new Map(
-    sessions
-      .filter((session) => session.projectId === project.id && session.status === "active")
-      .map((session) => [session.issueId, session]),
-  );
-  const runsById = new Map(runs.map((run) => [run.id, run]));
   const canContribute = project.accessLevel !== "read";
   const canManage = project.accessLevel === "manage";
   const isWorkspaceOwner = workspaces.some(
@@ -220,9 +214,6 @@ function ProjectPage() {
   const navigate = useNavigate();
   const search = Route.useSearch();
   const tab = search.tab ?? "issues";
-  const [issueScope, setIssueScope] = useState<IssueStatusScope>("all");
-  const [issueFilters, setIssueFilters] = useState<PowerSearchFilter[]>([]);
-  const [issueSort, setIssueSort] = useState<IssueSortKey>("priority");
   const [knowledgeQueryText, setKnowledgeQueryText] = useState(search.q ?? "");
   const [knowledgeTag, setKnowledgeTag] = useState<string | undefined>(search.tag);
   const activeTab: ProjectTab = tab === "settings" && !canSeeSettings ? "issues" : tab;
@@ -240,20 +231,6 @@ function ProjectPage() {
   const allKnowledgeTags = Array.from(new Set(knowledge.flatMap((entry) => entry.tags))).toSorted();
   const visibleKnowledge =
     activeKnowledgeFilter === undefined ? knowledge : (filteredKnowledgeQuery.data ?? []);
-  const activeSessionIssueIds = new Set(sessionsByIssue.keys());
-  const issueScopeCounts = countIssueScopes(issues);
-  const visibleIssues = filterAndSortIssues({
-    issues,
-    scope: issueScope,
-    filters: issueFilters,
-    sort: issueSort,
-    activeSessionIssueIds,
-  });
-  function resetIssueFilters() {
-    setIssueScope("all");
-    setIssueFilters([]);
-    setIssueSort("priority");
-  }
   function updateKnowledgeSearch(nextQ: string, nextTag: string | undefined) {
     setKnowledgeQueryText(nextQ);
     setKnowledgeTag(nextTag);
@@ -411,202 +388,9 @@ function ProjectPage() {
         </TabList>
       </Stack>
 
-      {activeTab === "issues" && (
-        <section id="panel-issues" role="tabpanel">
-          {issues.length === 0 ? (
-            <Stack paddingInline={4} paddingBlock={6}>
-              <EmptyState
-                title="No issues yet"
-                description="Create your first issue or open the Board to start staging work."
-                icon={<Icon icon="viewColumns" size="lg" />}
-                headingLevel={2}
-                actions={
-                  canContribute ? (
-                    <Button
-                      label="New issue"
-                      icon={<Icon icon={Plus} />}
-                      variant="primary"
-                      onClick={() =>
-                        void navigate({
-                          to: "/projects/$projectId/issues/new",
-                          params: { projectId: project.id },
-                        })
-                      }
-                    />
-                  ) : undefined
-                }
-              />
-            </Stack>
-          ) : (
-            <Stack gap={3}>
-              <IssueFilterBar
-                issues={issues}
-                labels={labels}
-                scope={issueScope}
-                onScopeChange={setIssueScope}
-                filters={issueFilters}
-                onFiltersChange={setIssueFilters}
-                sort={issueSort}
-                onSortChange={setIssueSort}
-                counts={issueScopeCounts}
-                filteredCount={visibleIssues.length}
-                onReset={resetIssueFilters}
-              />
-              {visibleIssues.length === 0 ? (
-                <Stack paddingInline={4} paddingBlock={6}>
-                  <EmptyState
-                    title="No matching issues"
-                    description="Try adjusting or clearing your filters to see more issues."
-                    headingLevel={2}
-                    actions={
-                      <Button
-                        type="button"
-                        label="Clear filters"
-                        variant="secondary"
-                        size="sm"
-                        onClick={resetIssueFilters}
-                      />
-                    }
-                  />
-                </Stack>
-              ) : (
-                <Stack data-direction-panel="">
-                  <Stack role="list" aria-label="Project issues" data-row-list="">
-                    {visibleIssues.map((issue) => {
-                      const session = sessionsByIssue.get(issue.id);
-                      const run = session === undefined ? undefined : runsById.get(session.runId);
-                      const assignee = issue.assignee;
-                      // The assignee is always a human now, so a live session
-                      // always shows the Agent that is executing.
-                      const showWorkingAgent = session !== undefined && run !== undefined;
-
-                      return (
-                        <Stack
-                          key={issue.id}
-                          role="listitem"
-                          direction="horizontal"
-                          align="center"
-                          justify="between"
-                          gap={3}
-                          paddingBlock={3}
-                          paddingInline={4}
-                          data-row-item=""
-                          data-interactive="true"
-                          data-row-clickable=""
-                          data-wrap-mobile="true"
-                          data-issue-id={issue.id}
-                          onClick={(event) => {
-                            if (
-                              event.target instanceof Element &&
-                              event.target.closest(
-                                'a, button, select, input, [role="combobox"], [role="listbox"]',
-                              )
-                            ) {
-                              return;
-                            }
-                            const link = event.currentTarget.querySelector<HTMLAnchorElement>(
-                              `a[href="/issues/${issue.id}"]`,
-                            );
-                            link?.click();
-                          }}
-                        >
-                          <Stack
-                            direction="horizontal"
-                            gap={2}
-                            align="center"
-                            wrap="wrap"
-                            data-row-body=""
-                          >
-                            <Text
-                              as="span"
-                              type="supporting"
-                              size="xsm"
-                              color="secondary"
-                              data-issue-identifier={issue.identifier}
-                            >
-                              {issue.identifier}
-                            </Text>
-                            <Token
-                              label={issueStatusLabels[issue.status]}
-                              color={statusTokenColors[issue.status]}
-                              size="sm"
-                              data-issue-status={issue.status}
-                            />
-                            <Link
-                              to="/issues/$issueId"
-                              params={{ issueId: issue.id }}
-                              color="primary"
-                              weight="medium"
-                            >
-                              {issue.title}
-                            </Link>
-                            {issue.labels.map((label) => (
-                              <LabelPill key={label.id} label={label} />
-                            ))}
-                          </Stack>
-                          <Stack
-                            direction="horizontal"
-                            gap={2}
-                            align="center"
-                            wrap="wrap"
-                            data-row-actions=""
-                          >
-                            {canContribute ? (
-                              <IssuePriorityControls
-                                issue={issue}
-                                issues={issues}
-                                projectId={project.id}
-                                compact
-                              />
-                            ) : (
-                              <PriorityBadge priority={issue.priority} />
-                            )}
-                            <Stack
-                              as="span"
-                              direction="horizontal"
-                              align="center"
-                              justify="center"
-                              data-issue-assignee-slot=""
-                              {...(assignee === null ? { "aria-hidden": true } : {})}
-                            >
-                              {assignee !== null && (
-                                <Stack
-                                  as="span"
-                                  direction="horizontal"
-                                  vAlign="center"
-                                  data-issue-assignee=""
-                                >
-                                  <HumanAvatar
-                                    name={assignee.displayName}
-                                    avatarUrl={assignee.avatarUrl}
-                                    size="xsm"
-                                  />
-                                  <VisuallyHidden>{assignee.displayName}</VisuallyHidden>
-                                </Stack>
-                              )}
-                            </Stack>
-                            {showWorkingAgent && (
-                              <Stack
-                                as="span"
-                                direction="horizontal"
-                                vAlign="center"
-                                data-working-agent=""
-                              >
-                                <AgentAvatar name={run.agentName} harness={run.harness} size={18} />
-                                <VisuallyHidden>{run.agentName}</VisuallyHidden>
-                              </Stack>
-                            )}
-                          </Stack>
-                        </Stack>
-                      );
-                    })}
-                  </Stack>
-                </Stack>
-              )}
-            </Stack>
-          )}
-        </section>
-      )}
+      <IssuesPanel key={project.id} active={activeTab === "issues"}>
+        <ProjectIssues project={project} issues={issues} labels={labels} />
+      </IssuesPanel>
 
       {activeTab === "knowledge" && (
         <section id="panel-knowledge" role="tabpanel">
@@ -849,6 +633,253 @@ function ProjectPage() {
     </PageFrame>
   );
 }
+
+// Defer the list on direct links to other tabs. After the first visit keep
+// its controls mounted so a tab switch doesn't rebuild every issue row.
+function IssuesPanel({ active, children }: { active: boolean; children: React.ReactNode }) {
+  const [visited, setVisited] = useState(active);
+  if (!visited && !active) return null;
+  if (!visited) setVisited(true);
+  return (
+    <section id="panel-issues" role="tabpanel" inert={!active} aria-hidden={!active}>
+      {children}
+    </section>
+  );
+}
+
+const ProjectIssues = memo(function ProjectIssues({
+  project,
+  issues,
+  labels,
+}: {
+  project: Project;
+  issues: Issue[];
+  labels: ProjectLabel[];
+}) {
+  const navigate = useNavigate();
+  const canContribute = project.accessLevel !== "read";
+  const { data: sessions = [] } = useQuery(activeSessionsQuery(project.workspaceId));
+  const { data: runs = [] } = useQuery(workspaceRunsQuery(project.workspaceId));
+  const sessionsByIssue = new Map(
+    sessions
+      .filter((session) => session.projectId === project.id && session.status === "active")
+      .map((session) => [session.issueId, session]),
+  );
+  const runsById = new Map(runs.map((run) => [run.id, run]));
+  const [issueScope, setIssueScope] = useState<IssueStatusScope>("all");
+  const [issueFilters, setIssueFilters] = useState<PowerSearchFilter[]>([]);
+  const [issueSort, setIssueSort] = useState<IssueSortKey>("priority");
+  const activeSessionIssueIds = new Set(sessionsByIssue.keys());
+  const issueScopeCounts = countIssueScopes(issues);
+  const visibleIssues = filterAndSortIssues({
+    issues,
+    scope: issueScope,
+    filters: issueFilters,
+    sort: issueSort,
+    activeSessionIssueIds,
+  });
+  function resetIssueFilters() {
+    setIssueScope("all");
+    setIssueFilters([]);
+    setIssueSort("priority");
+  }
+  return (
+    <>
+      {issues.length === 0 ? (
+        <Stack paddingInline={4} paddingBlock={6}>
+          <EmptyState
+            title="No issues yet"
+            description="Create your first issue or open the Board to start staging work."
+            icon={<Icon icon="viewColumns" size="lg" />}
+            headingLevel={2}
+            actions={
+              canContribute ? (
+                <Button
+                  label="New issue"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  onClick={() =>
+                    void navigate({
+                      to: "/projects/$projectId/issues/new",
+                      params: { projectId: project.id },
+                    })
+                  }
+                />
+              ) : undefined
+            }
+          />
+        </Stack>
+      ) : (
+        <Stack gap={3}>
+          <IssueFilterBar
+            issues={issues}
+            labels={labels}
+            scope={issueScope}
+            onScopeChange={setIssueScope}
+            filters={issueFilters}
+            onFiltersChange={setIssueFilters}
+            sort={issueSort}
+            onSortChange={setIssueSort}
+            counts={issueScopeCounts}
+            filteredCount={visibleIssues.length}
+            onReset={resetIssueFilters}
+          />
+          {visibleIssues.length === 0 ? (
+            <Stack paddingInline={4} paddingBlock={6}>
+              <EmptyState
+                title="No matching issues"
+                description="Try adjusting or clearing your filters to see more issues."
+                headingLevel={2}
+                actions={
+                  <Button
+                    type="button"
+                    label="Clear filters"
+                    variant="secondary"
+                    size="sm"
+                    onClick={resetIssueFilters}
+                  />
+                }
+              />
+            </Stack>
+          ) : (
+            <Stack data-direction-panel="">
+              <Stack role="list" aria-label="Project issues" data-row-list="">
+                {visibleIssues.map((issue) => {
+                  const session = sessionsByIssue.get(issue.id);
+                  const run = session === undefined ? undefined : runsById.get(session.runId);
+                  const assignee = issue.assignee;
+                  // The assignee is always a human now, so a live session
+                  // always shows the Agent that is executing.
+                  const showWorkingAgent = session !== undefined && run !== undefined;
+
+                  return (
+                    <Stack
+                      key={issue.id}
+                      role="listitem"
+                      direction="horizontal"
+                      align="center"
+                      justify="between"
+                      gap={3}
+                      paddingBlock={3}
+                      paddingInline={4}
+                      data-row-item=""
+                      data-interactive="true"
+                      data-row-clickable=""
+                      data-wrap-mobile="true"
+                      data-issue-id={issue.id}
+                      onClick={(event) => {
+                        if (
+                          event.target instanceof Element &&
+                          event.target.closest(
+                            'a, button, select, input, [role="combobox"], [role="listbox"]',
+                          )
+                        ) {
+                          return;
+                        }
+                        const link = event.currentTarget.querySelector<HTMLAnchorElement>(
+                          `a[href="/issues/${issue.id}"]`,
+                        );
+                        link?.click();
+                      }}
+                    >
+                      <Stack
+                        direction="horizontal"
+                        gap={2}
+                        align="center"
+                        wrap="wrap"
+                        data-row-body=""
+                      >
+                        <Text
+                          as="span"
+                          type="supporting"
+                          size="xsm"
+                          color="secondary"
+                          data-issue-identifier={issue.identifier}
+                        >
+                          {issue.identifier}
+                        </Text>
+                        <Token
+                          label={issueStatusLabels[issue.status]}
+                          color={statusTokenColors[issue.status]}
+                          size="sm"
+                          data-issue-status={issue.status}
+                        />
+                        <Link
+                          to="/issues/$issueId"
+                          params={{ issueId: issue.id }}
+                          color="primary"
+                          weight="medium"
+                        >
+                          {issue.title}
+                        </Link>
+                        {issue.labels.map((label) => (
+                          <LabelPill key={label.id} label={label} />
+                        ))}
+                      </Stack>
+                      <Stack
+                        direction="horizontal"
+                        gap={2}
+                        align="center"
+                        wrap="wrap"
+                        data-row-actions=""
+                      >
+                        {canContribute ? (
+                          <IssuePriorityControls
+                            issue={issue}
+                            issues={issues}
+                            projectId={project.id}
+                            compact
+                          />
+                        ) : (
+                          <PriorityBadge priority={issue.priority} />
+                        )}
+                        <Stack
+                          as="span"
+                          direction="horizontal"
+                          align="center"
+                          justify="center"
+                          data-issue-assignee-slot=""
+                          {...(assignee === null ? { "aria-hidden": true } : {})}
+                        >
+                          {assignee !== null && (
+                            <Stack
+                              as="span"
+                              direction="horizontal"
+                              vAlign="center"
+                              data-issue-assignee=""
+                            >
+                              <HumanAvatar
+                                name={assignee.displayName}
+                                avatarUrl={assignee.avatarUrl}
+                                size="xsm"
+                              />
+                              <VisuallyHidden>{assignee.displayName}</VisuallyHidden>
+                            </Stack>
+                          )}
+                        </Stack>
+                        {showWorkingAgent && (
+                          <Stack
+                            as="span"
+                            direction="horizontal"
+                            vAlign="center"
+                            data-working-agent=""
+                          >
+                            <AgentAvatar name={run.agentName} harness={run.harness} size={18} />
+                            <VisuallyHidden>{run.agentName}</VisuallyHidden>
+                          </Stack>
+                        )}
+                      </Stack>
+                    </Stack>
+                  );
+                })}
+              </Stack>
+            </Stack>
+          )}
+        </Stack>
+      )}
+    </>
+  );
+});
 
 function ProjectDangerZone({ project }: { project: Project }) {
   const queryClient = useQueryClient();
