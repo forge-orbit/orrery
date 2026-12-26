@@ -852,17 +852,26 @@ const ProjectIssues = memo(function ProjectIssues({
                             </Stack>
                           )}
                         </Stack>
-                        {showWorkingAgent && (
-                          <Stack
-                            as="span"
-                            direction="horizontal"
-                            vAlign="center"
-                            data-working-agent=""
-                          >
-                            <AgentAvatar name={run.agentName} harness={run.harness} size={18} />
-                            <VisuallyHidden>{run.agentName}</VisuallyHidden>
-                          </Stack>
-                        )}
+                        <Stack
+                          as="span"
+                          direction="horizontal"
+                          align="center"
+                          justify="center"
+                          data-working-agent-slot=""
+                          {...(showWorkingAgent ? {} : { "aria-hidden": true, "data-empty": "" })}
+                        >
+                          {showWorkingAgent && (
+                            <Stack
+                              as="span"
+                              direction="horizontal"
+                              vAlign="center"
+                              data-working-agent=""
+                            >
+                              <AgentAvatar name={run.agentName} harness={run.harness} size={18} />
+                              <VisuallyHidden>{run.agentName}</VisuallyHidden>
+                            </Stack>
+                          )}
+                        </Stack>
                         {canContribute && (
                           <IssuePriorityControls issue={issue} moves={moves.get(issue.id)!} />
                         )}
