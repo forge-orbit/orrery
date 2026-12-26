@@ -25,6 +25,17 @@ navigation, and as the favicon.
 The appearance control offers **System**, **Light**, and **Dark**. System follows the device
 setting and updates when it changes. The browser saves an explicit choice on that device.
 
+## Responsive tables and navigation
+
+Workspace and project tables marked `data-responsive-table` stack each record below 46rem
+of available panel width. Keep the table headers for assistive technology. Use `data-column`
+on cells that need a visible label in the stacked layout. Keep the record name first and
+actions at the end. Run metadata uses a two-column layout that wraps long identifiers.
+
+The active project uses the orange mark accent when idle. Teal indicates live agent activity.
+Touch navigation and dialog actions have a minimum height of 44px. Navigation transitions
+respect the reduced motion preference.
+
 ## Page layouts
 
 - **Setup, sign-in, invitations, password recovery, and device enrollment** share the split

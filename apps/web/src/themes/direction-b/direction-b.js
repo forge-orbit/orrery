@@ -223,11 +223,11 @@ export const directionBTheme = {
     "--orrery-orange": "#f2561d",
     "--orrery-canvas": "light-dark(#ffffff, #141416)",
     "--orrery-text": "light-dark(#111113, #f2f2f4)",
-    "--orrery-surface": "light-dark(#ffffff, #141416)",
-    "--orrery-recessed": "light-dark(#f4f4f5, #1b1b1e)",
+    "--orrery-surface": "light-dark(#ffffff, #19191c)",
+    "--orrery-recessed": "light-dark(#f4f4f5, #212125)",
     "--orrery-sidebar": "light-dark(#f1f0ec, #09090a)",
-    "--orrery-muted": "light-dark(#6a6a75, #9c9ca8)",
-    "--orrery-border": "light-dark(#ededea, #242429)",
+    "--orrery-muted": "light-dark(#60606b, #aeafb9)",
+    "--orrery-border": "light-dark(#e6e6e2, #303036)",
     "--orrery-control-border": "light-dark(#8a8a95, #6b6b77)",
     "--orrery-accent": "light-dark(#111113, #f2f2f4)",
     "--orrery-accent-hover": "light-dark(#2e2e34, #dcdce1)",
@@ -247,7 +247,7 @@ export const directionBTheme = {
     "--orrery-display": "'Manrope Variable', Manrope, system-ui, sans-serif",
     "--orrery-serif": "Georgia, serif",
     "--orrery-mono": "ui-monospace, \"SFMono-Regular\", Consolas, monospace",
-    "--orrery-shadow-card": "0 8px 24px light-dark(rgb(16 24 40 / 7%), rgb(0 0 0 / 38%)), 0 1px 2px light-dark(rgb(16 24 40 / 6%), rgb(0 0 0 / 30%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 6%))",
+    "--orrery-shadow-card": "0 3px 10px -3px light-dark(rgb(16 24 40 / 6%), rgb(0 0 0 / 22%)), 0 1px 2px light-dark(rgb(16 24 40 / 4%), rgb(0 0 0 / 16%))",
     "--orrery-shadow-sheet": "0 2px 4px light-dark(rgb(16 24 40 / 5%), rgb(0 0 0 / 42%)), 0 16px 40px -8px light-dark(rgb(16 24 40 / 12%), rgb(0 0 0 / 55%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 9%))",
     "--orrery-shadow-overlay": "0 2px 4px light-dark(rgb(16 24 40 / 6%), rgb(0 0 0 / 48%)), 0 32px 80px -12px light-dark(rgb(16 24 40 / 15%), rgb(0 0 0 / 68%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 12%))"
   },
@@ -638,7 +638,7 @@ export const directionBTheme = {
     },
     "token": {
       "base": {
-        "borderRadius": "var(--orrery-radius)",
+        "borderRadius": "var(--radius-full)",
         "borderWidth": "1px",
         "borderStyle": "solid",
         "borderColor": "color-mix(in srgb, currentColor 18%, transparent)"
@@ -818,6 +818,8 @@ export const directionBTheme = {
     },
     "table-header-cell": {
       "base": {
+        "color": "var(--orrery-muted)",
+        "fontWeight": "600",
         "whiteSpace": "nowrap"
       }
     },
@@ -848,10 +850,17 @@ export const directionBTheme = {
         "borderRadius": "var(--orrery-radius)"
       }
     },
+    "empty-state-description": {
+      "base": {
+        "color": "var(--orrery-muted)",
+        "maxInlineSize": "42ch",
+        "textWrap": "pretty"
+      }
+    },
     "field-label": {
       "base": {
         "color": "var(--orrery-text)",
-        "fontWeight": "500"
+        "fontWeight": "600"
       }
     },
     "field-status": {

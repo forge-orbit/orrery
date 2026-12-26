@@ -43,7 +43,7 @@ export function LoadingRows({
               direction="horizontal"
               align="center"
               gap={3}
-              paddingBlock={2}
+              paddingBlock={3}
               data-loading-row=""
             >
               {hasLeading && (
@@ -52,7 +52,12 @@ export function LoadingRows({
                 </StackItem>
               )}
               <StackItem size="fill">
-                <Skeleton width={lineWidth} height="1rem" radius={1} index={index} />
+                <Stack gap={1.5}>
+                  <Skeleton width={lineWidth} height="0.875rem" radius={1} index={index} />
+                  {hasLeading && (
+                    <Skeleton width="34%" height="0.625rem" radius={1} index={index} />
+                  )}
+                </Stack>
               </StackItem>
               {hasTrailing && (
                 <StackItem size="static">
