@@ -3,6 +3,7 @@ import type { ApiKeyInterceptor } from "../../platform/api-key.ts";
 import type { Logger } from "../../platform/log.ts";
 import type { SessionReader } from "../accounts/index.ts";
 import { type AgentAuthenticator, readBearerToken } from "./auth.ts";
+import { classifyApiKeyRequest } from "./classification.ts";
 import {
   createApiKeyInterceptor,
   createApiKeyRateLimiter,
@@ -69,6 +70,7 @@ export function createAgentsFeature(
     authenticator: createAgentAuthenticator(service),
     apiKeyInterceptor: createApiKeyInterceptor({
       authenticate: (token) => service.authenticate(token),
+      classify: classifyApiKeyRequest,
       limiter,
       onRequestComplete: (context, outcome) => requestLog.record(context, outcome),
     }),

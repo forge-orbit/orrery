@@ -770,6 +770,31 @@ describe("API-key request activity logs on Postgres", () => {
     expect(badFilter.status).toBe(400);
   });
 
+  it("paginates rows within the same millisecond using microsecond cursor precision", async () => {
+    const f = await fixture();
+    const newerId = randomUUID();
+    const olderId = randomUUID();
+    await database.db.execute(sql`
+      insert into agent_api_key_requests
+        (id, key_id, agent_id, workspace_id, transport, operation, kind, status_code, error_code, duration_ms, created_at)
+      values
+        (${newerId}, ${f.keyId}, ${f.agentId}, ${workspaceId}, 'rest', 'GET /api/micro/newer', 'read', 200, null, 1, ${"2026-01-01T00:00:00.123456Z"}::timestamptz),
+        (${olderId}, ${f.keyId}, ${f.agentId}, ${workspaceId}, 'rest', 'GET /api/micro/older', 'read', 200, null, 1, ${"2026-01-01T00:00:00.123100Z"}::timestamptz)
+    `);
+
+    const page1 = await listKeyRequests(f.app, f.keyId, "filter=all&limit=1");
+    expect(page1.requests.map((request) => request.id)).toEqual([newerId]);
+    expect(page1.nextCursor).not.toBeNull();
+
+    const page2 = await listKeyRequests(
+      f.app,
+      f.keyId,
+      `filter=all&limit=1&before=${encodeURIComponent(page1.nextCursor ?? "")}`,
+    );
+    expect(page2.requests.map((request) => request.id)).toEqual([olderId]);
+    expect(page2.nextCursor).toBeNull();
+  });
+
   it("prunes rows per key beyond 500 rows or 7 days, idempotently and per key", async () => {
     const f = await fixture();
     const other = await fixture();
@@ -1040,5 +1065,22 @@ describe("API-key request activity logs on Postgres", () => {
       cookie,
     );
     expect(workspaceView.requests.length).toBeGreaterThan(0);
+
+    // A removed member loses owner-route access to their key's request metadata.
+    await database.db
+      .delete(workspaceMemberships)
+      .where(
+        and(
+          eq(workspaceMemberships.workspaceId, team.id),
+          eq(workspaceMemberships.humanId, member.id),
+        ),
+      );
+    await expectProblem(
+      await getJson(app, `/api/agents/keys/${memberKey.keyId}/requests`, {
+        cookie: memberCookie,
+      }),
+      404,
+      "key_not_found",
+    );
   });
 });

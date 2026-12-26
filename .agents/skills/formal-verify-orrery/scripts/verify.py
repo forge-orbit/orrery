@@ -1739,7 +1739,7 @@ def extract_code_facts() -> dict[str, Any]:
         "async listProjectAccess(",
     )
     m23_proj_route_fn = slice_between(
-        pj_rest, "app.openapi(setProjectFallbackPolicy,", "app.openapi(listProjectAccess,"
+        pj_rest, "app.openapi(setProjectFallbackPolicy,", "app.openapi(setProjectAgentIntakeStatus,"
     )
     m23_issue_route_fn = slice_between(
         pj_rest, "app.openapi(setIssueFallbackPolicyOverride,", "app.openapi(listComments,"
