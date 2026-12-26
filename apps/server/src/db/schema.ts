@@ -1,4 +1,5 @@
 import {
+  AgentIntakeStatus,
   AgentKeyEventType,
   AgentKeyValidity,
   AttachmentHolderType,
@@ -464,6 +465,10 @@ export const projects = pgTable(
       .$type<FallbackPolicy>()
       .notNull()
       .default("require_human"),
+    agentIntakeStatus: text("agent_intake_status")
+      .$type<AgentIntakeStatus>()
+      .notNull()
+      .default("backlog"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     deletedByHumanId: text("deleted_by_human_id").references(() => humans.id),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
@@ -475,6 +480,10 @@ export const projects = pgTable(
     check(
       "projects_fallback_policy",
       sql`${t.fallbackPolicy} in (${sql.raw(sqlLiteralList(FallbackPolicy))})`,
+    ),
+    check(
+      "projects_agent_intake_status",
+      sql`${t.agentIntakeStatus} in (${sql.raw(sqlLiteralList(AgentIntakeStatus))})`,
     ),
     check(
       "projects_deleted_actor_matches",
@@ -732,6 +741,66 @@ export const agentKeyEvents = pgTable(
       sql`${t.type} in (${sql.raw(sqlLiteralList(AgentKeyEventType))})`,
     ),
     index("agent_key_events_workspace_created").on(t.workspaceId, t.createdAt),
+  ],
+);
+
+/**
+ * Per-key 60-second fixed windows for API-key rate limiting. Separate from
+ * `agent_api_keys` so hot request traffic never takes row locks that contend
+ * with key revoke/rotate. Updated atomically in database time so limits survive
+ * restarts and work across server replicas.
+ */
+export const agentApiKeyRateWindows = pgTable(
+  "agent_api_key_rate_windows",
+  {
+    keyId: text("key_id")
+      .notNull()
+      .references(() => agentApiKeys.id, { onDelete: "cascade" }),
+    lane: text("lane").$type<"general" | "session_safety">().notNull(),
+    windowStartedAt: timestamp("window_started_at", { withTimezone: true }).notNull(),
+    requestCount: integer("request_count").notNull(),
+    lastThrottledAt: timestamp("last_throttled_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.keyId, t.lane] }),
+    check("agent_api_key_rate_windows_lane", sql`${t.lane} in ('general', 'session_safety')`),
+    check("agent_api_key_rate_windows_request_count", sql`${t.requestCount} >= 0`),
+  ],
+);
+
+/**
+ * Bounded, metadata-only request activity for API keys. Never stores request
+ * or response bodies, tool arguments, raw URLs/query strings, or secrets.
+ * Pruned per key to the newest 500 rows and 7 days by the background sweeper.
+ */
+export const agentApiKeyRequests = pgTable(
+  "agent_api_key_requests",
+  {
+    id: text("id").primaryKey(),
+    keyId: text("key_id")
+      .notNull()
+      .references(() => agentApiKeys.id, { onDelete: "cascade" }),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => agents.id),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    transport: text("transport").$type<"mcp" | "rest">().notNull(),
+    operation: text("operation").notNull(),
+    kind: text("kind").$type<"read" | "write">().notNull(),
+    statusCode: integer("status_code").notNull(),
+    errorCode: text("error_code"),
+    durationMs: integer("duration_ms").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("agent_api_key_requests_transport", sql`${t.transport} in ('mcp', 'rest')`),
+    check("agent_api_key_requests_kind", sql`${t.kind} in ('read', 'write')`),
+    check("agent_api_key_requests_status_code", sql`${t.statusCode} between 100 and 599`),
+    check("agent_api_key_requests_duration_ms", sql`${t.durationMs} >= 0`),
+    index("agent_api_key_requests_key_created").on(t.keyId, t.createdAt.desc(), t.id.desc()),
+    index("agent_api_key_requests_created").on(t.createdAt),
   ],
 );
 

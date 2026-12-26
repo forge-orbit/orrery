@@ -1219,6 +1219,12 @@ tr[data-row-clickable]:hover > td {
   display: none;
 }
 
+[data-tab-bar-scroll][data-board-tab-bar] {
+  inline-size: auto;
+  flex: 0 1 auto;
+  max-inline-size: 100%;
+}
+
 [data-notification-preferences] > * {
   min-inline-size: 0;
 }

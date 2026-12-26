@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   avatarUrlFor,
+  AgentIntakeStatus,
   FallbackPolicy,
   ISSUE_SORT_STEP,
   IssueStatus,
@@ -37,6 +38,8 @@ import {
   type ProjectActivity,
   type ProjectActivityType,
   type ProjectLabel,
+  type ProjectTelemetry,
+  type ProjectTelemetryWindow,
   type PurgeResult,
   type ReviewQueueItem,
   type ReviewQueueResponse,
@@ -44,6 +47,7 @@ import {
   type TrashedProject,
   type SetIssueFallbackPolicyRequest,
   type SetProjectAccessRequest,
+  type SetProjectAgentIntakeStatusRequest,
   type SetProjectFallbackPolicyRequest,
   type UpdateIssueRequest,
   type UpdateKnowledgeEntryRequest,
@@ -57,12 +61,14 @@ import {
   desc,
   eq,
   gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
   lte,
   or,
   sql,
+  type SQL,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -530,6 +536,7 @@ const projectColumns = {
   createdByDeactivatedAt: projectCreator.deactivatedAt,
   createdByAvatarObjectId: projectCreator.avatarObjectId,
   fallbackPolicy: projects.fallbackPolicy,
+  agentIntakeStatus: projects.agentIntakeStatus,
 };
 
 const issuePriorityRank = sql`case ${issues.priority} when 'urgent' then 0 when 'high' then 1 when 'medium' then 2 when 'low' then 3 else 4 end`;
@@ -691,6 +698,7 @@ type ProjectRow = {
   workspaceKind: WorkspaceKind;
   accessLevel: ProjectAccessLevel;
   fallbackPolicy: FallbackPolicy;
+  agentIntakeStatus: AgentIntakeStatus;
 };
 
 export interface ProjectSummaryCounts {
@@ -752,6 +760,17 @@ export async function loadProjectSummaryCounts(
   }
 
   return counts;
+}
+
+function telemetryWindowCutoff(window: ProjectTelemetryWindow): SQL | null {
+  if (window === "all") return null;
+  return window === "7d"
+    ? sql`statement_timestamp() - interval '7 days'`
+    : sql`statement_timestamp() - interval '30 days'`;
+}
+
+function nullableBigint(value: string | number | null): number | null {
+  return value === null ? null : Number(value);
 }
 
 type ProjectGrantRow = {
@@ -924,6 +943,7 @@ function toProject(row: ProjectRow, counts: ProjectSummaryCounts): Project {
     workspaceKind: row.workspaceKind,
     accessLevel: row.accessLevel,
     fallbackPolicy: row.fallbackPolicy,
+    agentIntakeStatus: row.agentIntakeStatus,
     openCount: counts.openCount,
     inReviewCount: counts.inReviewCount,
     activeAgentCount: counts.activeAgentCount,
@@ -2033,6 +2053,11 @@ export interface ProjectsService {
     projectId: string,
     input: SetProjectFallbackPolicyRequest,
   ): Promise<Project>;
+  setProjectAgentIntakeStatus(
+    account: SessionAccount | null,
+    projectId: string,
+    input: SetProjectAgentIntakeStatusRequest,
+  ): Promise<Project>;
   setIssueFallbackPolicyOverride(
     account: SessionAccount | null,
     issueId: string,
@@ -2125,6 +2150,11 @@ export interface ProjectsService {
   ): Promise<IssueLink>;
   removeIssueLink(actor: WorkActor | null, issueId: string, linkId: string): Promise<void>;
   listActivity(actor: WorkActor | null, projectId: string): Promise<ProjectActivity[]>;
+  getProjectTelemetry(
+    actor: WorkActor | null,
+    projectId: string,
+    filters: { window: ProjectTelemetryWindow },
+  ): Promise<ProjectTelemetry>;
   listIssueActivity(actor: WorkActor | null, issueId: string): Promise<ProjectActivity[]>;
   listKnowledge(
     actor: WorkActor | null,
@@ -3382,6 +3412,7 @@ export function createProjectsService({
           workspaceKind: workspace.kind,
           accessLevel: ProjectAccessLevel.enum.manage,
           fallbackPolicy: FallbackPolicy.enum.require_human,
+          agentIntakeStatus: AgentIntakeStatus.enum.backlog,
           ...zeroProjectSummaryCounts,
         };
       });
@@ -3579,6 +3610,34 @@ export function createProjectsService({
           { ...current, fallbackPolicyOverride: updated.fallbackPolicyOverride },
           await loadIssueLabels(tx, issueId),
           await loadBlockedByIds(tx, issueId),
+        );
+      });
+    },
+
+    async setProjectAgentIntakeStatus(account, projectId, input) {
+      const actor = requireAccount(account);
+      const workActor: WorkActor = { kind: "human", account: actor };
+      return db.transaction(async (tx) => {
+        await lockProjectForMutation(tx, projectId);
+        const current = await requireProject(
+          tx,
+          projectId,
+          workActor,
+          ProjectAccessLevel.enum.manage,
+        );
+        const counts = await loadProjectSummaryCounts(tx, [projectId]);
+        if (current.agentIntakeStatus === input.agentIntakeStatus) {
+          return toProject(current, counts.get(projectId) ?? zeroProjectSummaryCounts);
+        }
+        const [updated] = await tx
+          .update(projects)
+          .set({ agentIntakeStatus: input.agentIntakeStatus })
+          .where(eq(projects.id, projectId))
+          .returning({ agentIntakeStatus: projects.agentIntakeStatus });
+        if (updated === undefined) throw new ProjectsError("project_not_found");
+        return toProject(
+          { ...current, agentIntakeStatus: updated.agentIntakeStatus },
+          counts.get(projectId) ?? zeroProjectSummaryCounts,
         );
       });
     },
@@ -4366,7 +4425,9 @@ export function createProjectsService({
 
         const id = randomUUID();
 
-        const status = input.status ?? IssueStatus.enum.todo;
+        const status =
+          input.status ??
+          (actor.kind === "agent" ? project.agentIntakeStatus : IssueStatus.enum.todo);
         const parentIssueId = input.parentIssueId ?? null;
         if (parentIssueId !== null) {
           await requireParent(tx, parentIssueId, projectId, id, actor);
@@ -5094,6 +5155,60 @@ export function createProjectsService({
             .where(eq(projectActivity.projectId, projectId))
             .orderBy(projectActivity.createdAt, projectActivity.id);
           return rows.map(toActivity);
+        },
+        { accessMode: "read only" },
+      );
+    },
+
+    async getProjectTelemetry(actorArg, projectId, filters) {
+      const actor = requireActor(actorArg);
+      return db.transaction(
+        async (tx) => {
+          await requireProject(tx, projectId, actor, ProjectAccessLevel.enum.read);
+          const cutoff = telemetryWindowCutoff(filters.window);
+          const [sessionSums] = await tx
+            .select({
+              inputTokensSum: sql<string | null>`sum(${workSessions.inputTokens})::bigint`,
+              outputTokensSum: sql<string | null>`sum(${workSessions.outputTokens})::bigint`,
+              costUsdMicrosSum: sql<string | null>`sum(${workSessions.costUsdMicros})::bigint`,
+              reportedSessionsCount: sql<number>`(count(*) filter (where ${workSessions.inputTokens} is not null or ${workSessions.outputTokens} is not null or ${workSessions.costUsdMicros} is not null))::int`,
+              totalSessionsCount: sql<number>`count(*)::int`,
+              retryCount: sql<number>`(count(*) - count(distinct ${workSessions.issueId}))::int`,
+            })
+            .from(workSessions)
+            .innerJoin(issues, eq(issues.id, workSessions.issueId))
+            .where(
+              and(
+                eq(issues.projectId, projectId),
+                isNull(issues.deletedAt),
+                ...(cutoff === null ? [] : [gte(workSessions.createdAt, cutoff)]),
+              ),
+            );
+          const [sendBacks] = await tx
+            .select({ sendBackCount: sql<number>`count(*)::int` })
+            .from(projectActivity)
+            .where(
+              and(
+                eq(projectActivity.projectId, projectId),
+                eq(projectActivity.type, "issue_edited"),
+                sql`(${projectActivity.detail} -> 'changes') @> '[{"kind":"status","from":"review","to":"todo"}]'::jsonb`,
+                ...(cutoff === null ? [] : [gte(projectActivity.createdAt, cutoff)]),
+              ),
+            );
+          if (sessionSums === undefined || sendBacks === undefined) {
+            throw new Error("project telemetry aggregate returned no row");
+          }
+          return {
+            projectId,
+            window: filters.window,
+            inputTokensSum: nullableBigint(sessionSums.inputTokensSum),
+            outputTokensSum: nullableBigint(sessionSums.outputTokensSum),
+            costUsdMicrosSum: nullableBigint(sessionSums.costUsdMicrosSum),
+            reportedSessionsCount: sessionSums.reportedSessionsCount,
+            totalSessionsCount: sessionSums.totalSessionsCount,
+            sendBackCount: sendBacks.sendBackCount,
+            retryCount: sessionSums.retryCount,
+          };
         },
         { accessMode: "read only" },
       );

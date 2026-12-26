@@ -6,6 +6,7 @@ import {
   AgentIdentityQuery,
   AgentsResponse,
   AgentKeysResponse,
+  AgentKeyRequestsResponse,
   CreateAgentKeyRequest,
   CreateAgentKeyResponse,
   CreateAgentRequest,
@@ -13,6 +14,7 @@ import {
   UpdateAgentRequest,
   AgentKeyParams,
   AgentParams,
+  ListAgentKeyRequestsQuery,
   ListAgentKeysQuery,
   WorkspaceKeyParams,
   WorkspaceParams,
@@ -205,6 +207,43 @@ const ownerRevokeKey = createRoute({
   },
 });
 
+const keyRequests = createRoute({
+  method: "get",
+  path: "/api/agents/keys/{keyId}/requests",
+  summary: "Recent request activity and live quota for one of the human's own keys",
+  description:
+    "Human browser sessions only. Returns metadata-only request activity (never bodies, tool arguments, query strings, or secrets) newest first, plus the key's live general and session-safety lane quota. Only the key's owning human can read it; any other caller answers 404.",
+  request: { params: AgentKeyParams, query: ListAgentKeyRequestsQuery },
+  responses: {
+    200: {
+      description: "The key's quota and recent requests",
+      content: { "application/json": { schema: AgentKeyRequestsResponse } },
+    },
+    400: problem("The query or pagination cursor is invalid"),
+    401: problem("Not signed in"),
+    404: problem("No such key belongs to you"),
+  },
+});
+
+const workspaceKeyRequests = createRoute({
+  method: "get",
+  path: "/api/workspaces/{workspaceId}/agent-keys/{keyId}/requests",
+  summary: "Recent request activity and live quota for a workspace key (owner only)",
+  description:
+    "A workspace owner can inspect metadata-only request activity and live lane quota for any key scoped to the workspace, without seeing its secret or request payloads. Non-owners answer 403; missing or other-workspace keys answer 404. System administrators have no implicit access.",
+  request: { params: WorkspaceKeyParams, query: ListAgentKeyRequestsQuery },
+  responses: {
+    200: {
+      description: "The key's quota and recent requests",
+      content: { "application/json": { schema: AgentKeyRequestsResponse } },
+    },
+    400: problem("The workspace or key id, query, or pagination cursor is invalid"),
+    401: problem("Not signed in"),
+    403: problem("Only a workspace owner can inspect these keys"),
+    404: problem("No such key in this workspace"),
+  },
+});
+
 const identity = createRoute({
   method: "get",
   path: "/api/agents/me",
@@ -234,6 +273,8 @@ export const routes = [
   revokeKey,
   workspaceKeys,
   ownerRevokeKey,
+  keyRequests,
+  workspaceKeyRequests,
   identity,
 ];
 
@@ -257,6 +298,7 @@ const statusFor = {
   source_key_expired: 409,
   dispatch_token_invalid: 401,
   dispatch_forbidden: 403,
+  invalid_cursor: 400,
 } as const satisfies Record<AgentsErrorKind, number>;
 
 function isKind<K extends readonly AgentsErrorKind[]>(
@@ -302,6 +344,13 @@ const rotateKinds = [
 ] as const;
 const ownerKinds = ["not_signed_in", "not_workspace_owner"] as const;
 const ownerRevokeKinds = ["not_signed_in", "not_workspace_owner", "key_not_found"] as const;
+const keyRequestKinds = ["not_signed_in", "key_not_found", "invalid_cursor"] as const;
+const ownerKeyRequestKinds = [
+  "not_signed_in",
+  "not_workspace_owner",
+  "key_not_found",
+  "invalid_cursor",
+] as const;
 const identityKinds = [
   "invalid_key",
   "key_revoked",
@@ -428,6 +477,35 @@ export function createAgentsRest(service: AgentsService, sessionReader: SessionR
       return c.body(null, 204);
     } catch (error) {
       return failure(c, error, ownerRevokeKinds);
+    }
+  });
+
+  app.openapi(keyRequests, async (c) => {
+    try {
+      const { keyId } = c.req.valid("param");
+      return c.json(
+        await service.keyRequests(await sessionReader(c), keyId, c.req.valid("query")),
+        200,
+      );
+    } catch (error) {
+      return failure(c, error, keyRequestKinds);
+    }
+  });
+
+  app.openapi(workspaceKeyRequests, async (c) => {
+    try {
+      const { workspaceId, keyId } = c.req.valid("param");
+      return c.json(
+        await service.workspaceKeyRequests(
+          await sessionReader(c),
+          workspaceId,
+          keyId,
+          c.req.valid("query"),
+        ),
+        200,
+      );
+    } catch (error) {
+      return failure(c, error, ownerKeyRequestKinds);
     }
   });
 

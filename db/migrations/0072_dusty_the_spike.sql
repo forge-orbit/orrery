@@ -1,0 +1,2 @@
+ALTER TABLE "projects" ADD COLUMN "agent_intake_status" text DEFAULT 'backlog' NOT NULL;--> statement-breakpoint
+ALTER TABLE "projects" ADD CONSTRAINT "projects_agent_intake_status" CHECK ("projects"."agent_intake_status" in ('backlog', 'todo'));

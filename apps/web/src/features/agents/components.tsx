@@ -30,16 +30,23 @@ import {
   ProjectAccessLevel,
   type Agent,
   type AgentKey,
+  type AgentKeyRequestFilter,
   type Project,
   type RunDetail,
 } from "@orrery/contract";
-import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { KeyRound, Pencil, Plus, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
 import { useRef, useState } from "react";
 import { ApiProblemError } from "../../lib/api.ts";
 import { TextField } from "../../lib/fields.tsx";
 import { HarnessBadge } from "../../lib/harness.tsx";
+import { OverlayDrawer } from "../../lib/index.ts";
 import { Link } from "../../lib/Link.tsx";
 import { TelemetryInline } from "../../lib/telemetry.tsx";
 import { sessionQuery } from "../accounts/index.ts";
@@ -56,7 +63,15 @@ import {
   revokeAgentKey,
   rotateAgentKey,
 } from "./commands.ts";
-import { agentKeysQuery, agentsQuery, workspaceAgentKeysQuery } from "./queries.ts";
+import {
+  agentKeyRequestsQuery,
+  agentKeysQuery,
+  agentsQuery,
+  workspaceAgentKeysQuery,
+} from "./queries.ts";
+import type { AgentKeyRequestsScope } from "./queries.ts";
+import { formatExpiry, keyStatus, relativeTime } from "./format.ts";
+import { KeyDetailDrawerBody } from "./KeyUsagePanel.tsx";
 
 const validityOptions = [
   { value: "7", label: "7 days" },
@@ -67,7 +82,6 @@ const validityOptions = [
   { value: "never", label: "Never expires" },
 ] as const;
 
-const shortDateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
   dateStyle: "short",
   timeStyle: "short",
@@ -76,35 +90,6 @@ const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
 const levelRank = (level: ProjectAccessLevel) => ProjectAccessLevel.options.indexOf(level);
 const levelsUpTo = (cap: ProjectAccessLevel) =>
   ProjectAccessLevel.options.filter((level) => levelRank(level) <= levelRank(cap));
-
-function relativeTime(iso: string, now = Date.now()): string {
-  const ms = now - new Date(iso).getTime();
-  if (Number.isNaN(ms)) return iso;
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return "just now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
-}
-
-function formatExpiry(key: AgentKey): string {
-  if (key.validity === "never" || key.expiresAt === null) return "Never";
-  const date = new Date(key.expiresAt);
-  if (Number.isNaN(date.getTime())) return `${key.validity}d`;
-  return `${key.validity}d · ${shortDateFormatter.format(date)}`;
-}
-
-function keyStatus(key: AgentKey): { label: string; color: "green" | "red" | "yellow" | "gray" } {
-  if (key.revokedAt !== null) return { label: "Revoked", color: "red" };
-  if (key.expiresAt !== null) {
-    const msLeft = new Date(key.expiresAt).getTime() - Date.now();
-    if (msLeft <= 0) return { label: "Expired", color: "gray" };
-    if (msLeft <= 7 * 24 * 60 * 60 * 1000) return { label: "Expiring soon", color: "yellow" };
-  }
-  return { label: "Active", color: "green" };
-}
 
 function isKeyLive(key: AgentKey): boolean {
   if (key.revokedAt !== null) return false;
@@ -139,6 +124,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
   const [confirmRevoke, setConfirmRevoke] = useState<{ key: AgentKey; asOwner: boolean } | null>(
     null,
   );
+  const [detailKey, setDetailKey] = useState<AgentKey | null>(null);
   const [renameTarget, setRenameTarget] = useState<Agent | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renameDirty, setRenameDirty] = useState(false);
@@ -163,6 +149,12 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
   }
 
   const ownIds = new Set(mine.map((key) => key.id));
+  const detailScope: AgentKeyRequestsScope | null =
+    detailKey === null
+      ? null
+      : ownIds.has(detailKey.id)
+        ? { kind: "owner", keyId: detailKey.id }
+        : { kind: "workspace", workspaceId, keyId: detailKey.id };
   const allKeysMap = new Map<string, AgentKey>();
   for (const key of mine) allKeysMap.set(key.id, key);
   for (const key of workspaceKeys.data ?? []) allKeysMap.set(key.id, key);
@@ -690,6 +682,13 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                       </TableCell>
                       <TableCell>
                         <Stack direction="horizontal" gap={1} wrap="wrap">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            label="Details"
+                            onClick={() => setDetailKey(key)}
+                          />
                           {key.revokedAt !== null ? (
                             <Text type="supporting">—</Text>
                           ) : isOwn ? (
@@ -820,6 +819,22 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
           </Layout>
         </Drawer>
       )}
+
+      <OverlayDrawer
+        isOpen={detailKey !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetailKey(null);
+        }}
+        purpose="info"
+        label="API key details"
+        title="API key details"
+        subtitle="Live quota and recent requests. Request names, status, and timing only."
+        width="34rem"
+      >
+        {detailKey !== null && detailScope !== null && (
+          <KeyDetailDrawer key={detailKey.id} agentKey={detailKey} scope={detailScope} />
+        )}
+      </OverlayDrawer>
 
       <AlertDialog
         isOpen={confirmRevoke !== null}
@@ -1272,5 +1287,37 @@ function IssueKeyForm({
         </Stack>
       </Stack>
     </form>
+  );
+}
+
+function KeyDetailDrawer({
+  agentKey,
+  scope,
+}: {
+  agentKey: AgentKey;
+  scope: AgentKeyRequestsScope;
+}) {
+  const [filter, setFilter] = useState<AgentKeyRequestFilter>("all");
+  const query = useInfiniteQuery(agentKeyRequestsQuery(scope, filter));
+  const requests = query.data?.pages.flatMap((page) => page.requests) ?? [];
+  const quota = query.data?.pages[0]?.quota;
+  const nextCursor = query.data?.pages.at(-1)?.nextCursor ?? null;
+  return (
+    <KeyDetailDrawerBody
+      agentKey={agentKey}
+      quota={quota}
+      requests={requests}
+      filter={filter}
+      onFilterChange={setFilter}
+      nextCursor={nextCursor}
+      onLoadMore={() => {
+        void query.fetchNextPage();
+      }}
+      isLoading={query.isPending}
+      isLoadingMore={query.isFetchingNextPage}
+      error={
+        query.isError ? errorDetail(query.error, "Could not load request activity.") : undefined
+      }
+    />
   );
 }

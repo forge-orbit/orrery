@@ -439,6 +439,7 @@ function toProject(
     creatorAvatarObjectId: string | null;
     kind: Project["workspaceKind"];
     fallbackPolicy: Project["fallbackPolicy"];
+    agentIntakeStatus: Project["agentIntakeStatus"];
   },
   accessLevel: ProjectAccessLevel,
   counts: ProjectSummaryCounts,
@@ -462,6 +463,7 @@ function toProject(
     workspaceKind: row.kind,
     accessLevel,
     fallbackPolicy: row.fallbackPolicy,
+    agentIntakeStatus: row.agentIntakeStatus,
     openCount: counts.openCount,
     inReviewCount: counts.inReviewCount,
     activeAgentCount: counts.activeAgentCount,
@@ -486,6 +488,7 @@ async function readProjectView(
       creatorAvatarObjectId: humans.avatarObjectId,
       kind: workspaces.kind,
       fallbackPolicy: projects.fallbackPolicy,
+      agentIntakeStatus: projects.agentIntakeStatus,
     })
     .from(projects)
     .innerJoin(humans, eq(projects.createdByHumanId, humans.id))

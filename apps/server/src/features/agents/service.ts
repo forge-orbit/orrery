@@ -9,14 +9,17 @@ import {
   type AgentKey,
   type AgentKeyGrant,
   type AgentKeyProject,
+  type AgentKeyRequestsResponse,
   type CreateAgentKeyRequest,
   type CreateAgentKeyResponse,
   type CreateAgentRequest,
+  type ListAgentKeyRequestsQuery,
   type RotateAgentKeyRequest,
   type UpdateAgentRequest,
 } from "@orrery/contract";
 import { and, eq, gt, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { DEFAULT_API_KEY_RATE_LIMITS } from "../../platform/api-key.ts";
 import type { DbTransaction } from "../../platform/db.ts";
 import { uniqueConstraintName } from "../../platform/errors.ts";
 import { tokenHash } from "../../platform/tokens.ts";
@@ -37,6 +40,11 @@ import {
   workspaces,
 } from "../../db/schema.ts";
 import type { SessionAccount } from "../accounts/index.ts";
+import {
+  createApiKeyRequestLog,
+  InvalidRequestCursorError,
+  type ApiKeyRequestLog,
+} from "./request-log.ts";
 import { canAuthenticateKey, canRotateKey, effectiveAgentKeyState } from "./state-machine.ts";
 
 const VALIDITY_DAYS: Record<Exclude<AgentKeyValidity, "never">, number> = {
@@ -76,7 +84,8 @@ export type AgentsErrorKind =
   | "source_key_revoked"
   | "source_key_expired"
   | "dispatch_token_invalid"
-  | "dispatch_forbidden";
+  | "dispatch_forbidden"
+  | "invalid_cursor";
 
 const messages: Record<AgentsErrorKind, string> = {
   not_signed_in: "Not signed in.",
@@ -99,6 +108,7 @@ const messages: Record<AgentsErrorKind, string> = {
   source_key_expired: "An expired key cannot be rotated.",
   dispatch_token_invalid: "The Dispatch token is no longer valid.",
   dispatch_forbidden: "This operation is outside the Dispatch token's single-issue scope.",
+  invalid_cursor: "The pagination cursor is invalid.",
 };
 
 export class AgentsError extends Error {
@@ -141,6 +151,7 @@ export interface AgentsDeps {
   db: PostgresJsDatabase;
   projectAccessCeiling: ProjectAccessCeiling;
   projectAccessAtLeast: ProjectAccessAtLeast;
+  requestLog?: ApiKeyRequestLog | undefined;
 }
 
 export interface AgentKeyTarget {
@@ -176,6 +187,19 @@ export interface AgentsService {
     workspaceId: string,
     keyId: string,
   ): Promise<AgentKey>;
+
+  keyRequests(
+    account: SessionAccount | null,
+    keyId: string,
+    query: ListAgentKeyRequestsQuery,
+  ): Promise<AgentKeyRequestsResponse>;
+  workspaceKeyRequests(
+    account: SessionAccount | null,
+    workspaceId: string,
+    keyId: string,
+    query: ListAgentKeyRequestsQuery,
+  ): Promise<AgentKeyRequestsResponse>;
+  sweepApiKeyRequests(): Promise<void>;
 
   authenticate(token: string | null, target?: AgentKeyTarget): Promise<AgentIdentity>;
 }
@@ -669,11 +693,35 @@ export async function agentProjectAccessInTransaction(
   return live.projects.find((grant) => grant.projectId === projectId)?.level ?? null;
 }
 
+async function requestLogResponse(
+  requestLog: ApiKeyRequestLog,
+  keyId: string,
+  query: ListAgentKeyRequestsQuery,
+): Promise<AgentKeyRequestsResponse> {
+  try {
+    const [page, quota] = await Promise.all([
+      requestLog.listForKey(keyId, {
+        filter: query.filter,
+        limit: query.limit,
+        before: query.before,
+      }),
+      requestLog.quotaForKey(keyId),
+    ]);
+    return { quota, requests: page.requests, nextCursor: page.nextCursor };
+  } catch (error) {
+    if (error instanceof InvalidRequestCursorError) throw new AgentsError("invalid_cursor");
+    throw error;
+  }
+}
+
 export function createAgentsService({
   db,
   projectAccessCeiling,
   projectAccessAtLeast,
+  requestLog: providedRequestLog,
 }: AgentsDeps): AgentsService {
+  const requestLog =
+    providedRequestLog ?? createApiKeyRequestLog({ db, limits: DEFAULT_API_KEY_RATE_LIMITS });
   return {
     async createAgent(account, input) {
       const actor = requireAccount(account);
@@ -1175,6 +1223,41 @@ export function createAgentsService({
           ),
         { isolationLevel: "repeatable read", accessMode: "read only" },
       );
+    },
+
+    async keyRequests(account, keyId, query) {
+      const actor = requireAccount(account);
+      const accessible = await db.transaction(async (tx) => {
+        const [owned] = await tx
+          .select({ id: agentApiKeys.id, workspaceId: agentApiKeys.workspaceId })
+          .from(agentApiKeys)
+          .innerJoin(agents, eq(agents.id, agentApiKeys.agentId))
+          .where(and(eq(agentApiKeys.id, keyId), eq(agents.humanId, actor.humanId)))
+          .limit(1);
+        if (owned === undefined) return false;
+        return humanCanUseWorkspace(tx, owned.workspaceId, actor.humanId);
+      });
+      if (!accessible) throw new AgentsError("key_not_found");
+      return requestLogResponse(requestLog, keyId, query);
+    },
+
+    async workspaceKeyRequests(account, workspaceId, keyId, query) {
+      const actor = requireAccount(account);
+      const accessible = await db.transaction(async (tx) => {
+        await requireWorkspaceOwner(tx, workspaceId, actor.humanId);
+        const [found] = await tx
+          .select({ id: agentApiKeys.id })
+          .from(agentApiKeys)
+          .where(and(eq(agentApiKeys.id, keyId), eq(agentApiKeys.workspaceId, workspaceId)))
+          .limit(1);
+        return found !== undefined;
+      });
+      if (!accessible) throw new AgentsError("key_not_found");
+      return requestLogResponse(requestLog, keyId, query);
+    },
+
+    async sweepApiKeyRequests() {
+      await requestLog.sweep();
     },
   };
 }

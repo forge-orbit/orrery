@@ -779,6 +779,152 @@
           "keys"
         ]
       },
+      "AgentKeyRequestsResponse": {
+        "type": "object",
+        "properties": {
+          "quota": {
+            "$ref": "#/components/schemas/AgentKeyQuota"
+          },
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentKeyRequest"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "quota",
+          "requests",
+          "nextCursor"
+        ]
+      },
+      "AgentKeyQuota": {
+        "type": "object",
+        "properties": {
+          "general": {
+            "$ref": "#/components/schemas/LaneQuota"
+          },
+          "sessionSafety": {
+            "$ref": "#/components/schemas/LaneQuota"
+          }
+        },
+        "required": [
+          "general",
+          "sessionSafety"
+        ]
+      },
+      "LaneQuota": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "remaining": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resetAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "throttledLastHour": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "limit",
+          "remaining",
+          "resetAt",
+          "throttledLastHour"
+        ]
+      },
+      "AgentKeyRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "keyId": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/AgentKeyRequestTransport"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AgentKeyRequestKind"
+          },
+          "statusCode": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 599
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "keyId",
+          "agentId",
+          "workspaceId",
+          "transport",
+          "operation",
+          "kind",
+          "statusCode",
+          "errorCode",
+          "durationMs",
+          "createdAt"
+        ]
+      },
+      "AgentKeyRequestTransport": {
+        "type": "string",
+        "enum": [
+          "mcp",
+          "rest"
+        ]
+      },
+      "AgentKeyRequestKind": {
+        "type": "string",
+        "enum": [
+          "read",
+          "write"
+        ]
+      },
+      "AgentKeyRequestFilter": {
+        "type": "string",
+        "enum": [
+          "all",
+          "errors",
+          "writes"
+        ],
+        "default": "all"
+      },
       "AgentIdentity": {
         "type": "object",
         "properties": {
@@ -2256,6 +2402,9 @@
           "fallbackPolicy": {
             "$ref": "#/components/schemas/FallbackPolicy"
           },
+          "agentIntakeStatus": {
+            "$ref": "#/components/schemas/AgentIntakeStatus"
+          },
           "openCount": {
             "type": "integer",
             "minimum": 0
@@ -2280,6 +2429,7 @@
           "workspaceKind",
           "accessLevel",
           "fallbackPolicy",
+          "agentIntakeStatus",
           "openCount",
           "inReviewCount",
           "activeAgentCount"
@@ -2288,6 +2438,13 @@
       "ProjectKey": {
         "type": "string",
         "pattern": "^[A-Z][A-Z0-9]{1,9}$"
+      },
+      "AgentIntakeStatus": {
+        "type": "string",
+        "enum": [
+          "backlog",
+          "todo"
+        ]
       },
       "CreateProjectRequest": {
         "type": "object",
@@ -2392,6 +2549,9 @@
           "fallbackPolicy": {
             "$ref": "#/components/schemas/FallbackPolicy"
           },
+          "agentIntakeStatus": {
+            "$ref": "#/components/schemas/AgentIntakeStatus"
+          },
           "openCount": {
             "type": "integer",
             "minimum": 0
@@ -2422,6 +2582,7 @@
           "workspaceKind",
           "accessLevel",
           "fallbackPolicy",
+          "agentIntakeStatus",
           "openCount",
           "inReviewCount",
           "activeAgentCount",
@@ -2438,6 +2599,17 @@
         },
         "required": [
           "fallbackPolicy"
+        ]
+      },
+      "SetProjectAgentIntakeStatusRequest": {
+        "type": "object",
+        "properties": {
+          "agentIntakeStatus": {
+            "$ref": "#/components/schemas/AgentIntakeStatus"
+          }
+        },
+        "required": [
+          "agentIntakeStatus"
         ]
       },
       "ProjectAccessGrantsResponse": {
@@ -3533,6 +3705,73 @@
           "url",
           "title",
           "kind"
+        ]
+      },
+      "ProjectTelemetry": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "window": {
+            "$ref": "#/components/schemas/ProjectTelemetryWindow"
+          },
+          "inputTokensSum": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "outputTokensSum": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "costUsdMicrosSum": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "reportedSessionsCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "totalSessionsCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sendBackCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retryCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "projectId",
+          "window",
+          "inputTokensSum",
+          "outputTokensSum",
+          "costUsdMicrosSum",
+          "reportedSessionsCount",
+          "totalSessionsCount",
+          "sendBackCount",
+          "retryCount"
+        ]
+      },
+      "ProjectTelemetryWindow": {
+        "type": "string",
+        "enum": [
+          "7d",
+          "30d",
+          "all"
         ]
       },
       "KnowledgeEntriesResponse": {
@@ -10490,6 +10729,202 @@
         }
       }
     },
+    "/api/agents/keys/{keyId}/requests": {
+      "get": {
+        "summary": "Recent request activity and live quota for one of the human's own keys",
+        "description": "Human browser sessions only. Returns metadata-only request activity (never bodies, tool arguments, query strings, or secrets) newest first, plus the key's live general and session-safety lane quota. Only the key's owning human can read it; any other caller answers 404.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "keyId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/AgentKeyRequestFilter"
+            },
+            "required": false,
+            "name": "filter",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "required": false,
+            "name": "before",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The key's quota and recent requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentKeyRequestsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query or pagination cursor is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such key belongs to you",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{workspaceId}/agent-keys/{keyId}/requests": {
+      "get": {
+        "summary": "Recent request activity and live quota for a workspace key (owner only)",
+        "description": "A workspace owner can inspect metadata-only request activity and live lane quota for any key scoped to the workspace, without seeing its secret or request payloads. Non-owners answer 403; missing or other-workspace keys answer 404. System administrators have no implicit access.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "workspaceId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "keyId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/AgentKeyRequestFilter"
+            },
+            "required": false,
+            "name": "filter",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "required": false,
+            "name": "before",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The key's quota and recent requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentKeyRequestsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The workspace or key id, query, or pagination cursor is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a workspace owner can inspect these keys",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such key in this workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agents/me": {
       "get": {
         "summary": "Resolve the agent behind a bearer API key",
@@ -13564,6 +13999,86 @@
         }
       }
     },
+    "/api/projects/{projectId}/agent-intake-status": {
+      "patch": {
+        "summary": "Set a project's agent intake status",
+        "description": "Human, Manage only. `backlog` (the default for new projects) stages an issue an agent creates without an explicit status in Backlog for human triage; `todo` lets such issues default to ready work. Human-created issues default to `todo`, and any explicit status is respected regardless of this setting. No agent key is accepted: an agent cannot change its own intake default.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetProjectAgentIntakeStatusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The project with its new agent intake status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in as a human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Manage access is required to set the project agent intake status",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No project with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{projectId}/access": {
       "get": {
         "summary": "The explicit access grants on a project",
@@ -14016,7 +14531,7 @@
       },
       "post": {
         "summary": "Create an issue in a project",
-        "description": "Contribute or Manage. The issue gets the project's next local number, starts ready work, and records its creator. Optional `assigneeHumanId` (an active human with access to the project's workspace) and `labelIds` (labels in the project) are validated and applied in the same transaction as the issue, so an invalid value creates nothing. An optional `parentIssueId` creates a one-level subtask in the same project; it cannot be self, cross-project, or a second nesting level. The creation is recorded in the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+        "description": "Contribute or Manage. The issue gets the project's next local number and records its creator. Omitted `status` defaults to the project's agent intake setting for an agent actor (`backlog` or `todo`) and to `todo` for a human actor; an explicit status is always respected. Optional `assigneeHumanId` (an active human with access to the project's workspace) and `labelIds` (labels in the project) are validated and applied in the same transaction as the issue, so an invalid value creates nothing. An optional `parentIssueId` creates a one-level subtask in the same project; it cannot be self, cross-project, or a second nesting level. The creation is recorded in the project's activity. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
         "parameters": [
           {
             "schema": {
@@ -15970,6 +16485,84 @@
           },
           "400": {
             "description": "The project id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is not permitted for this operation",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No project with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/telemetry": {
+      "get": {
+        "summary": "A project's telemetry and rework rollup",
+        "description": "Read access. Aggregates reported work-session telemetry on non-trashed project issues in one database-time window: `inputTokens`, `outputTokens`, and `costUsdMicros` sums stay null when no session reported that field, never zero. Reports coverage as `reportedSessionsCount` (sessions reporting at least one telemetry field) and `totalSessionsCount`, counts send-backs from `issue_edited` activity moving `review` to `todo`, and counts work-session retries as attempts beyond the first per issue within the window. `window` is `7d`, `30d` (the default), or `all`. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/ProjectTelemetryWindow"
+            },
+            "required": false,
+            "name": "window",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The project's telemetry rollup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectTelemetry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The project id or window is invalid",
             "content": {
               "application/problem+json": {
                 "schema": {

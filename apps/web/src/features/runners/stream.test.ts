@@ -20,7 +20,6 @@ import {
   mergeStreamChunks,
   STUDIO_CONNECTION_BADGES,
   studioConnectionBadge,
-  telemetryText,
 } from "./stream.ts";
 
 const chunk = (value: Partial<StreamChunk> & { seq: number }): StreamChunk => ({
@@ -197,12 +196,9 @@ describe("diagnostics", () => {
 });
 
 describe("header facts", () => {
-  it("computes lease countdown, telemetry and fleet ownership", () => {
+  it("computes lease countdown and fleet ownership", () => {
     expect(leaseSeconds("2026-11-25T12:01:00Z", now)).toBe(60);
     expect(leaseSeconds("2026-11-25T11:00:00Z", now)).toBe(0);
-    expect(
-      telemetryText({ inputTokens: 1000, outputTokens: 250, costUsdMicros: 1_250_000 }),
-    ).toEqual({ tokens: "1,250", cost: "$1.25" });
     expect(
       isOwnerOfRunner(
         [
