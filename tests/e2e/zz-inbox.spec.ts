@@ -193,9 +193,9 @@ test("emails the agent owner, refuses agent answerers and lets a human answer", 
     const lane = page.locator('[data-board-column="In progress"]');
     const issueCard = lane.locator(`[data-board-issue-id="${issueId}"]`);
     await expect(issueCard).toContainText("Needs input");
-    const filter = page.getByRole("button", { name: /Needs input/ });
+    const filter = page.getByRole("tab", { name: /Needs input/ });
     await filter.click();
-    await expect(filter).toHaveAttribute("aria-current", "true");
+    await expect(filter).toHaveAttribute("aria-selected", "true");
     const inspect = issueCard.getByRole("button", { name: "Inspect session" });
     await inspect.click();
     const sessionPreview = page.getByRole("dialog", { name: "Session preview" });
