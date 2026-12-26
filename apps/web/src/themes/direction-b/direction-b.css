@@ -499,6 +499,9 @@
   }
 
   .astryx-button {
+    --size-element-sm: var(--orrery-control-size);
+    --size-element-md: var(--orrery-control-size);
+    --size-element-lg: var(--orrery-control-size);
     border-radius: var(--orrery-radius);
     --button-focus-offset: 2px;
     --_button-radius: var(--orrery-radius);
@@ -959,7 +962,16 @@
     color: var(--orrery-success);
   }
 
+  .astryx-power-search {
+    --size-element-sm: var(--orrery-control-size);
+    --size-element-md: var(--orrery-control-size);
+    --size-element-lg: var(--orrery-control-size);
+  }
+
   .astryx-text-input {
+    --size-element-sm: var(--orrery-control-size);
+    --size-element-md: var(--orrery-control-size);
+    --size-element-lg: var(--orrery-control-size);
     border-radius: var(--orrery-radius);
     background-color: var(--orrery-canvas);
     border-width: 1px;
@@ -1034,6 +1046,9 @@
   }
 
   .astryx-text-area {
+    --size-element-sm: var(--orrery-control-size);
+    --size-element-md: var(--orrery-control-size);
+    --size-element-lg: var(--orrery-control-size);
     border-radius: var(--orrery-radius);
     background-color: var(--orrery-canvas);
     border-width: 1px;
@@ -1116,6 +1131,9 @@
   }
 
   .astryx-number-input {
+    --size-element-sm: var(--orrery-control-size);
+    --size-element-md: var(--orrery-control-size);
+    --size-element-lg: var(--orrery-control-size);
     border-radius: var(--orrery-radius);
     background-color: var(--orrery-canvas);
     border-width: 1px;
@@ -1191,10 +1209,16 @@
   }
 
   .astryx-selector {
+    --size-element-sm: var(--orrery-control-size);
+    --size-element-md: var(--orrery-control-size);
+    --size-element-lg: var(--orrery-control-size);
     border-radius: var(--orrery-radius);
   }
 
   .astryx-selector[data-variant="input"] {
+    --size-element-sm: var(--orrery-control-size);
+    --size-element-md: var(--orrery-control-size);
+    --size-element-lg: var(--orrery-control-size);
     border-radius: var(--orrery-radius);
     background-color: var(--orrery-canvas);
     border-width: 1px;
@@ -1333,10 +1357,16 @@
   }
 
   .astryx-multi-selector {
+    --size-element-sm: var(--orrery-control-size);
+    --size-element-md: var(--orrery-control-size);
+    --size-element-lg: var(--orrery-control-size);
     border-radius: var(--orrery-radius);
   }
 
   .astryx-multi-selector[data-variant="input"] {
+    --size-element-sm: var(--orrery-control-size);
+    --size-element-md: var(--orrery-control-size);
+    --size-element-lg: var(--orrery-control-size);
     border-radius: var(--orrery-radius);
     background-color: var(--orrery-canvas);
     border-width: 1px;

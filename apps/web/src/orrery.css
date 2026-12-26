@@ -4,6 +4,7 @@
 @import "@astryxdesign/core/astryx.css";
 
 :root {
+  --orrery-control-size: 2rem;
   --gutter: clamp(1rem, 3.5vw, 3.25rem);
 }
 
@@ -75,6 +76,11 @@ dialog[data-app-sidebar] > div > div:first-child {
   padding-block: var(--spacing-3);
   border-block-end: 1px solid var(--orrery-border);
   gap: var(--spacing-2);
+}
+
+dialog[data-app-sidebar] > div > div:first-child > [data-direction] {
+  min-inline-size: 0;
+  flex: 1 1 0;
 }
 
 dialog[data-app-sidebar] nav {
@@ -397,12 +403,13 @@ dialog[data-app-sidebar] nav > * {
 }
 
 @media (pointer: coarse) {
+  :root {
+    --orrery-control-size: 2.75rem;
+  }
+
   [data-app-sidebar] :is(a, button),
-  [data-tab-bar-scroll] [role="tab"],
-  [data-page-header] :is(button, a[data-variant]),
-  [data-dialog-actions] button,
-  table[data-responsive-table] button {
-    min-block-size: 2.75rem;
+  [data-tab-bar-scroll] [role="tab"] {
+    min-block-size: var(--orrery-control-size);
   }
 
   [data-sidebar-projects-add] {

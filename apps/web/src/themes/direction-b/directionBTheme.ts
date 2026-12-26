@@ -1,7 +1,15 @@
 import { defineTheme } from "@astryxdesign/core/theme";
 import { neutralTheme } from "@astryxdesign/theme-neutral/built";
 
+// Scope the shared height to controls so badges keep their compact scale.
+const controlSizes = {
+  "--size-element-sm": "var(--orrery-control-size)",
+  "--size-element-md": "var(--orrery-control-size)",
+  "--size-element-lg": "var(--orrery-control-size)",
+};
+
 const fieldControlBase = {
+  ...controlSizes,
   borderRadius: "var(--orrery-radius)",
   backgroundColor: "var(--orrery-canvas)",
   borderWidth: "1px",
@@ -488,6 +496,9 @@ export const directionBTheme = defineTheme({
         color: "var(--orrery-success)",
       },
     },
+    "power-search": {
+      base: controlSizes,
+    },
     "text-input": {
       base: fieldControlBase,
       "status:error": fieldControlStatus("var(--orrery-error)", "var(--orrery-error)"),
@@ -533,6 +544,7 @@ export const directionBTheme = defineTheme({
     },
     selector: {
       base: {
+        ...controlSizes,
         borderRadius: "var(--orrery-radius)",
       },
       "variant:input": selectorInputBase,
@@ -574,6 +586,7 @@ export const directionBTheme = defineTheme({
     },
     "multi-selector": {
       base: {
+        ...controlSizes,
         borderRadius: "var(--orrery-radius)",
       },
       "variant:input": selectorInputBase,
@@ -694,6 +707,7 @@ export const directionBTheme = defineTheme({
     },
     button: {
       base: {
+        ...controlSizes,
         borderRadius: "var(--orrery-radius)",
         "--button-focus-offset": "2px",
       },
