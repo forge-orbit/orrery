@@ -6,18 +6,11 @@ import type {
   ApiKeyLane,
   ApiKeyPrincipal,
   ApiKeyRateDecision,
+  ApiKeyRateLimits,
 } from "../../platform/api-key.ts";
 import { AgentsError } from "./service.ts";
 
-export interface ApiKeyRateLimits {
-  generalPerMinute: number;
-  safetyPerMinute: number;
-}
-
-export const DEFAULT_API_KEY_RATE_LIMITS: ApiKeyRateLimits = {
-  generalPerMinute: 120,
-  safetyPerMinute: 30,
-};
+export { DEFAULT_API_KEY_RATE_LIMITS, type ApiKeyRateLimits } from "../../platform/api-key.ts";
 
 const WINDOW_SECONDS = 60;
 
@@ -83,9 +76,11 @@ export function createApiKeyRateLimiter({
 export function createApiKeyInterceptor({
   authenticate,
   limiter,
+  onRequestComplete,
 }: {
   authenticate: (token: string) => Promise<ApiKeyPrincipal>;
   limiter: ApiKeyRateLimiter;
+  onRequestComplete?: ApiKeyInterceptor["onRequestComplete"];
 }): ApiKeyInterceptor {
   return {
     async resolve(token) {
@@ -97,5 +92,6 @@ export function createApiKeyInterceptor({
       }
     },
     consume: (keyId, lane) => limiter.consume(keyId, lane),
+    ...(onRequestComplete === undefined ? {} : { onRequestComplete }),
   };
 }

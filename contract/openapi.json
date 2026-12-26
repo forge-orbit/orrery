@@ -779,6 +779,152 @@
           "keys"
         ]
       },
+      "AgentKeyRequestsResponse": {
+        "type": "object",
+        "properties": {
+          "quota": {
+            "$ref": "#/components/schemas/AgentKeyQuota"
+          },
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentKeyRequest"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "quota",
+          "requests",
+          "nextCursor"
+        ]
+      },
+      "AgentKeyQuota": {
+        "type": "object",
+        "properties": {
+          "general": {
+            "$ref": "#/components/schemas/LaneQuota"
+          },
+          "sessionSafety": {
+            "$ref": "#/components/schemas/LaneQuota"
+          }
+        },
+        "required": [
+          "general",
+          "sessionSafety"
+        ]
+      },
+      "LaneQuota": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "remaining": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resetAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "throttledLastHour": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "limit",
+          "remaining",
+          "resetAt",
+          "throttledLastHour"
+        ]
+      },
+      "AgentKeyRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "keyId": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/AgentKeyRequestTransport"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AgentKeyRequestKind"
+          },
+          "statusCode": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 599
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "keyId",
+          "agentId",
+          "workspaceId",
+          "transport",
+          "operation",
+          "kind",
+          "statusCode",
+          "errorCode",
+          "durationMs",
+          "createdAt"
+        ]
+      },
+      "AgentKeyRequestTransport": {
+        "type": "string",
+        "enum": [
+          "mcp",
+          "rest"
+        ]
+      },
+      "AgentKeyRequestKind": {
+        "type": "string",
+        "enum": [
+          "read",
+          "write"
+        ]
+      },
+      "AgentKeyRequestFilter": {
+        "type": "string",
+        "enum": [
+          "all",
+          "errors",
+          "writes"
+        ],
+        "default": "all"
+      },
       "AgentIdentity": {
         "type": "object",
         "properties": {
@@ -10562,6 +10708,202 @@
           },
           "403": {
             "description": "Only a workspace owner can revoke these keys",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such key in this workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/keys/{keyId}/requests": {
+      "get": {
+        "summary": "Recent request activity and live quota for one of the human's own keys",
+        "description": "Human browser sessions only. Returns metadata-only request activity (never bodies, tool arguments, query strings, or secrets) newest first, plus the key's live general and session-safety lane quota. Only the key's owning human can read it; any other caller answers 404.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "keyId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/AgentKeyRequestFilter"
+            },
+            "required": false,
+            "name": "filter",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "required": false,
+            "name": "before",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The key's quota and recent requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentKeyRequestsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query or pagination cursor is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such key belongs to you",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{workspaceId}/agent-keys/{keyId}/requests": {
+      "get": {
+        "summary": "Recent request activity and live quota for a workspace key (owner only)",
+        "description": "A workspace owner can inspect metadata-only request activity and live lane quota for any key scoped to the workspace, without seeing its secret or request payloads. Non-owners answer 403; missing or other-workspace keys answer 404. System administrators have no implicit access.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "workspaceId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "keyId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/AgentKeyRequestFilter"
+            },
+            "required": false,
+            "name": "filter",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "required": false,
+            "name": "before",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The key's quota and recent requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentKeyRequestsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The workspace or key id, query, or pagination cursor is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only a workspace owner can inspect these keys",
             "content": {
               "application/problem+json": {
                 "schema": {

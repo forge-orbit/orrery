@@ -768,6 +768,42 @@ export const agentApiKeyRateWindows = pgTable(
   ],
 );
 
+/**
+ * Bounded, metadata-only request activity for API keys. Never stores request
+ * or response bodies, tool arguments, raw URLs/query strings, or secrets.
+ * Pruned per key to the newest 500 rows and 7 days by the background sweeper.
+ */
+export const agentApiKeyRequests = pgTable(
+  "agent_api_key_requests",
+  {
+    id: text("id").primaryKey(),
+    keyId: text("key_id")
+      .notNull()
+      .references(() => agentApiKeys.id, { onDelete: "cascade" }),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => agents.id),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    transport: text("transport").$type<"mcp" | "rest">().notNull(),
+    operation: text("operation").notNull(),
+    kind: text("kind").$type<"read" | "write">().notNull(),
+    statusCode: integer("status_code").notNull(),
+    errorCode: text("error_code"),
+    durationMs: integer("duration_ms").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("agent_api_key_requests_transport", sql`${t.transport} in ('mcp', 'rest')`),
+    check("agent_api_key_requests_kind", sql`${t.kind} in ('read', 'write')`),
+    check("agent_api_key_requests_status_code", sql`${t.statusCode} between 100 and 599`),
+    check("agent_api_key_requests_duration_ms", sql`${t.durationMs} >= 0`),
+    index("agent_api_key_requests_key_created").on(t.keyId, t.createdAt.desc(), t.id.desc()),
+    index("agent_api_key_requests_created").on(t.createdAt),
+  ],
+);
+
 export const runs = pgTable(
   "runs",
   {

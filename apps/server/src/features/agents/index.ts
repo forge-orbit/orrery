@@ -1,5 +1,6 @@
 import type { Feature } from "../../platform/feature.ts";
 import type { ApiKeyInterceptor } from "../../platform/api-key.ts";
+import type { Logger } from "../../platform/log.ts";
 import type { SessionReader } from "../accounts/index.ts";
 import { type AgentAuthenticator, readBearerToken } from "./auth.ts";
 import {
@@ -8,6 +9,7 @@ import {
   DEFAULT_API_KEY_RATE_LIMITS,
   type ApiKeyRateLimits,
 } from "./rate-limit.ts";
+import { createApiKeyRequestLog } from "./request-log.ts";
 import { createAgentsRest, routes } from "./rest.ts";
 import { type AgentsDeps, type AgentsService, createAgentsService } from "./service.ts";
 
@@ -44,15 +46,22 @@ export function createAgentAuthenticator(service: AgentsService): AgentAuthentic
 export interface AgentsFeature extends Feature {
   authenticator: AgentAuthenticator;
   apiKeyInterceptor: ApiKeyInterceptor;
+  service: AgentsService;
 }
 
 export function createAgentsFeature(
-  deps: AgentsDeps & { sessionReader: SessionReader; apiKeyRateLimits?: ApiKeyRateLimits },
+  deps: AgentsDeps & {
+    sessionReader: SessionReader;
+    apiKeyRateLimits?: ApiKeyRateLimits;
+    log?: Logger | undefined;
+  },
 ): AgentsFeature {
-  const service = createAgentsService(deps);
+  const limits = deps.apiKeyRateLimits ?? DEFAULT_API_KEY_RATE_LIMITS;
+  const requestLog = createApiKeyRequestLog({ db: deps.db, limits, log: deps.log });
+  const service = createAgentsService({ ...deps, requestLog });
   const limiter = createApiKeyRateLimiter({
     db: deps.db,
-    limits: deps.apiKeyRateLimits ?? DEFAULT_API_KEY_RATE_LIMITS,
+    limits,
   });
   return {
     name: "agents",
@@ -61,6 +70,24 @@ export function createAgentsFeature(
     apiKeyInterceptor: createApiKeyInterceptor({
       authenticate: (token) => service.authenticate(token),
       limiter,
+      onRequestComplete: (context, outcome) => requestLog.record(context, outcome),
     }),
+    startBackgroundTasks: () => {
+      let sweeping = false;
+      const timer = setInterval(() => {
+        if (sweeping) return;
+        sweeping = true;
+        void requestLog
+          .sweep()
+          .catch((error: unknown) => {
+            deps.log?.warn("api key request log sweep failed", { error: String(error) });
+          })
+          .finally(() => {
+            sweeping = false;
+          });
+      }, 60 * 1000);
+      timer.unref();
+    },
+    service,
   };
 }

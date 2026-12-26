@@ -80,6 +80,72 @@ export const AgentKeysResponse = z
   .meta({ id: "AgentKeysResponse" });
 export type AgentKeysResponse = z.infer<typeof AgentKeysResponse>;
 
+export const AgentKeyRequestTransport = z
+  .enum(["mcp", "rest"])
+  .meta({ id: "AgentKeyRequestTransport" });
+export type AgentKeyRequestTransport = z.infer<typeof AgentKeyRequestTransport>;
+
+export const AgentKeyRequestKind = z
+  .enum(["read", "write"])
+  .meta({ id: "AgentKeyRequestKind" });
+export type AgentKeyRequestKind = z.infer<typeof AgentKeyRequestKind>;
+
+export const AgentKeyRequestFilter = z
+  .enum(["all", "errors", "writes"])
+  .meta({ id: "AgentKeyRequestFilter" });
+export type AgentKeyRequestFilter = z.infer<typeof AgentKeyRequestFilter>;
+
+export const AgentKeyRequest = z
+  .object({
+    id: z.string(),
+    keyId: z.string(),
+    agentId: z.string(),
+    workspaceId: z.string(),
+    transport: AgentKeyRequestTransport,
+    operation: z.string(),
+    kind: AgentKeyRequestKind,
+    statusCode: z.int().min(100).max(599),
+    errorCode: z.string().nullable(),
+    durationMs: z.int().nonnegative(),
+    createdAt: Timestamp,
+  })
+  .meta({ id: "AgentKeyRequest" });
+export type AgentKeyRequest = z.infer<typeof AgentKeyRequest>;
+
+export const LaneQuota = z
+  .object({
+    limit: z.int().positive(),
+    remaining: z.int().nonnegative(),
+    /** Unix epoch seconds when the current 60-second window resets. */
+    resetAt: z.int().nonnegative(),
+    throttledLastHour: z.boolean(),
+  })
+  .meta({ id: "LaneQuota" });
+export type LaneQuota = z.infer<typeof LaneQuota>;
+
+export const AgentKeyQuota = z
+  .object({ general: LaneQuota, sessionSafety: LaneQuota })
+  .meta({ id: "AgentKeyQuota" });
+export type AgentKeyQuota = z.infer<typeof AgentKeyQuota>;
+
+export const AgentKeyRequestsResponse = z
+  .object({
+    quota: AgentKeyQuota,
+    requests: z.array(AgentKeyRequest),
+    nextCursor: z.string().nullable(),
+  })
+  .meta({ id: "AgentKeyRequestsResponse" });
+export type AgentKeyRequestsResponse = z.infer<typeof AgentKeyRequestsResponse>;
+
+export const ListAgentKeyRequestsQuery = z
+  .object({
+    filter: AgentKeyRequestFilter.default("all"),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    before: z.string().max(500).optional(),
+  })
+  .meta({ id: "ListAgentKeyRequestsQuery" });
+export type ListAgentKeyRequestsQuery = z.infer<typeof ListAgentKeyRequestsQuery>;
+
 
 
 export const AgentKeyGrant = z

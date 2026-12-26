@@ -10,6 +10,7 @@ export {
 } from "./agent-logos.ts";
 export type { AgentLogoKey } from "./agent-logos.ts";
 export { AgentsSection } from "./components.tsx";
+export { KeyDetailDrawerBody, KeyUsagePanel } from "./KeyUsagePanel.tsx";
 export {
   createAgent,
   deleteAgent,
@@ -18,4 +19,10 @@ export {
   renameAgent,
   revokeAgentKey,
 } from "./commands.ts";
-export { agentKeysQuery, agentsQuery, workspaceAgentKeysQuery } from "./queries.ts";
+export {
+  agentKeyRequestsQuery,
+  agentKeysQuery,
+  agentsQuery,
+  workspaceAgentKeysQuery,
+} from "./queries.ts";
+export type { AgentKeyRequestsScope } from "./queries.ts";

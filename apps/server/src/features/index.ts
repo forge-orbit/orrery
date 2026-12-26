@@ -178,6 +178,7 @@ export function createFeatures(
       generalPerMinute: config.ORRERY_API_KEY_RATE_LIMIT_PER_MIN,
       safetyPerMinute: config.ORRERY_API_KEY_SAFETY_LIMIT_PER_MIN,
     },
+    log,
   });
   authenticateAgent = agents.authenticator;
 

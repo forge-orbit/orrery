@@ -8,6 +8,16 @@ export type ApiKeyTransport = "mcp" | "rest";
 
 export type ApiKeyRequestKind = "read" | "write";
 
+export interface ApiKeyRateLimits {
+  generalPerMinute: number;
+  safetyPerMinute: number;
+}
+
+export const DEFAULT_API_KEY_RATE_LIMITS: ApiKeyRateLimits = {
+  generalPerMinute: 120,
+  safetyPerMinute: 30,
+};
+
 export interface ApiKeyRequestDescriptor {
   transport: ApiKeyTransport;
   /** Canonical MCP tool name / JSON-RPC method, or `METHOD /route/pattern` for REST. */
