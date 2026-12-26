@@ -882,6 +882,7 @@ const ProjectIssues = memo(function ProjectIssues({
                           params={{ issueId: issue.id }}
                           color="primary"
                           weight="medium"
+                          title={issue.title}
                         >
                           {issue.title}
                         </Link>
