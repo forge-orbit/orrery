@@ -406,3 +406,33 @@ function activityActors(value: unknown): string[] {
     return typeof email === "string" ? [email] : [];
   });
 }
+
+for (const hasTouch of [false, true]) {
+  test.describe(hasTouch ? "touch" : "desktop", () => {
+    test.use({ hasTouch, viewport: { width: hasTouch ? 390 : 1440, height: 900 } });
+
+    test("actions share a height across authentication, project rows, headers and dialogs", async ({
+      page,
+    }) => {
+      const project = await api.post(`/api/workspaces/${personalWorkspaceId}/projects`, {
+        data: { name: `Button sizing ${hasTouch ? "touch" : "desktop"}` },
+      });
+      expect(project.status()).toBe(201);
+      const height = hasTouch ? "44px" : "32px";
+      await page.goto("/signin");
+      await expect(page.getByRole("button", { name: "Sign in" })).toHaveCSS("height", height);
+      await page.context().addCookies((await api.storageState()).cookies);
+      await page.goto(`/workspaces/${personalWorkspaceId}`);
+      const create = page.getByRole("button", { name: "New project", exact: true });
+      await expect(create).toHaveCSS("height", height);
+      await expect(
+        page.getByRole("tabpanel").getByRole("link", { name: "Board", exact: true }).first(),
+      ).toHaveCSS("height", height);
+      await create.click();
+      const dialog = page.getByRole("dialog");
+      for (const name of ["Close", "Cancel", "Create project"]) {
+        await expect(dialog.getByRole("button", { name, exact: true })).toHaveCSS("height", height);
+      }
+    });
+  });
+}

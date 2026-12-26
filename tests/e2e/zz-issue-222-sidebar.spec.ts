@@ -42,7 +42,7 @@ test("the workspace switcher dismisses mobile navigation after selecting a desti
     data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
   });
   expect(login.status()).toBe(200);
-  const name = `Navigation ${Date.now()}`;
+  const name = `Navigation for a long workspace name ${Date.now()}`;
   const created = await page.request.post("/api/workspaces", { data: { name } });
   expect(created.status()).toBe(201);
   await page.goto("/my-work");
@@ -57,6 +57,9 @@ test("the workspace switcher dismisses mobile navigation after selecting a desti
   await expect(drawer).toBeHidden();
 
   await open.click();
+  await expect(drawer.getByRole("button", { name: "Close navigation" })).toBeInViewport({
+    ratio: 1,
+  });
   await switcher.click();
   await page.getByRole("menuitem", { name: "All workspaces" }).click();
   await expect(page).toHaveURL("/");
