@@ -44,6 +44,10 @@ const Env = z
       .positive()
       .default(25 * 1024 * 1024),
 
+    // Per-API-key fixed-window caps (60s, Postgres DB time); general vs session-safety lanes.
+    ORRERY_API_KEY_RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(120),
+    ORRERY_API_KEY_SAFETY_LIMIT_PER_MIN: z.coerce.number().int().positive().default(30),
+
     // S3-compatible backend (RustFS, MinIO, Garage, AWS S3, Cloudflare R2, ...).
     // Required only when ORRERY_STORAGE_DRIVER=s3; see the refinement below.
     ORRERY_S3_ENDPOINT: z.string().optional(),

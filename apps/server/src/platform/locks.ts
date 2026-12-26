@@ -43,6 +43,7 @@ export const LOCK_ORDER = [
   "invitations",
   "agents",
   "agent_api_keys",
+  "agent_api_key_rate_windows",
   "agent_api_key_projects",
   "agent_key_events",
   "workspaces",

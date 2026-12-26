@@ -116,6 +116,33 @@ describe("loadConfig: object storage", () => {
   });
 });
 
+describe("loadConfig: API key rate limits", () => {
+  it("defaults both lanes to 120 general and 30 session-safety requests per minute", () => {
+    const config = loadConfig(baseEnv);
+    expect(config.ORRERY_API_KEY_RATE_LIMIT_PER_MIN).toBe(120);
+    expect(config.ORRERY_API_KEY_SAFETY_LIMIT_PER_MIN).toBe(30);
+  });
+
+  it("accepts positive integers and rejects zero, negatives, fractions, and blanks", () => {
+    const config = loadConfig({
+      ...baseEnv,
+      ORRERY_API_KEY_RATE_LIMIT_PER_MIN: "240",
+      ORRERY_API_KEY_SAFETY_LIMIT_PER_MIN: "15",
+    });
+    expect(config.ORRERY_API_KEY_RATE_LIMIT_PER_MIN).toBe(240);
+    expect(config.ORRERY_API_KEY_SAFETY_LIMIT_PER_MIN).toBe(15);
+
+    for (const value of ["0", "-1", "1.5", "abc", ""]) {
+      expect(() => loadConfig({ ...baseEnv, ORRERY_API_KEY_RATE_LIMIT_PER_MIN: value })).toThrow(
+        /ORRERY_API_KEY_RATE_LIMIT_PER_MIN/,
+      );
+      expect(() => loadConfig({ ...baseEnv, ORRERY_API_KEY_SAFETY_LIMIT_PER_MIN: value })).toThrow(
+        /ORRERY_API_KEY_SAFETY_LIMIT_PER_MIN/,
+      );
+    }
+  });
+});
+
 describe("loadConfig: ORRERY_ENCRYPTION_KEY", () => {
   it("treats an unset, empty, or blank key as no key", () => {
     expect(loadConfig({ ...baseEnv }).ORRERY_ENCRYPTION_KEY).toBeUndefined();

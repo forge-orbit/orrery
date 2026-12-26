@@ -242,6 +242,7 @@ const cleanupTables = [
   "work_sessions",
   "agent_key_events",
   "agent_api_key_projects",
+  "agent_api_key_rate_windows",
   "agent_api_keys",
   "project_access_events",
   "project_access_grants",
