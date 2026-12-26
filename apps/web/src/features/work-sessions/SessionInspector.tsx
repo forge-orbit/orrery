@@ -1,5 +1,4 @@
 import { Badge } from "@astryxdesign/core/Badge";
-import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
@@ -25,7 +24,7 @@ import { Token } from "@astryxdesign/core/Token";
 import { ActivityDetailBlockV1, type SessionActivityDetail } from "@orrery/contract";
 import { useQuery } from "@tanstack/react-query";
 import { Copy } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { AgentAvatar, HarnessBadge } from "../../lib/harness.tsx";
 import { Link } from "../../lib/Link.tsx";
@@ -223,25 +222,19 @@ export function SessionInspector({
   liveStudioLink?: ReactNode | undefined;
   renderAgentBadge?: (agent: { name: string; harness?: string | null | undefined }) => ReactNode;
 }) {
-  const panelId = useId();
   const [open, setOpen] = useState(initialOpen);
-
   return (
-    <Stack gap={2} data-session-inspector="" aria-label="Session inspector">
-      <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" vAlign="center">
-        <Heading level={4} accessibilityLevel={3} weight="semibold" color="inherit">
-          Session inspector
-        </Heading>
-        <Button
-          label={open ? "Hide session inspector" : "Show session inspector"}
-          variant={open ? "ghost" : "secondary"}
-          size="sm"
-          aria-expanded={open}
-          aria-controls={panelId}
-          onClick={() => setOpen((value) => !value)}
-        />
-      </Stack>
-      <section id={panelId} hidden={!open}>
+    <Stack data-session-inspector="">
+      <Collapsible
+        trigger={
+          <Text type="body" weight="semibold" size="sm">
+            Session details
+          </Text>
+        }
+        isOpen={open}
+        onOpenChange={setOpen}
+        chevronPosition="end"
+      >
         <SessionInspectorDetails
           issueId={issueId}
           canContribute={canContribute}
@@ -251,7 +244,7 @@ export function SessionInspector({
           liveStudioLink={liveStudioLink}
           {...(renderAgentBadge === undefined ? {} : { renderAgentBadge })}
         />
-      </section>
+      </Collapsible>
     </Stack>
   );
 }

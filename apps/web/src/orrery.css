@@ -811,6 +811,8 @@ a[data-color="primary"]:hover {
   max-inline-size: 100%;
 }
 
+[data-session-id],
+[data-dispatch-options],
 [data-session-inspector],
 [data-session-inspector] dd {
   min-inline-size: 0;
@@ -1189,6 +1191,56 @@ a[data-color="primary"]:hover {
 /* Live Session Studio (#331) */
 [data-live-studio] {
   min-inline-size: 0;
+}
+
+[data-stream-row] {
+  padding-block: var(--spacing-3);
+  border-block-start: 1px solid var(--orrery-border);
+}
+
+[data-stream-row][data-highlighted="true"] {
+  border-inline-start: 2px solid var(--orrery-orange);
+  padding-inline-start: var(--spacing-2);
+  background: var(--orrery-recessed);
+}
+
+[data-stream-heading],
+[data-stream-detail],
+[data-studio-options] {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+[data-stream-detail] {
+  white-space: pre-wrap;
+}
+
+[data-stream-icon] {
+  color: var(--orrery-muted);
+  flex-shrink: 0;
+}
+
+[data-stream-icon="assistant"],
+[data-stream-icon="passed"] {
+  color: var(--orrery-agent);
+}
+
+[data-stream-icon="diagnostic"],
+[data-stream-icon="failed"] {
+  color: var(--orrery-error);
+}
+
+[data-stream-icon="running"],
+[data-stream-icon="edit"] {
+  color: var(--orrery-attention-text);
+}
+
+[data-raw-console] {
+  min-inline-size: 0;
+  padding: var(--spacing-3);
+  border-radius: var(--radius-element);
+  background: var(--orrery-recessed);
 }
 
 [data-studio-grid] {

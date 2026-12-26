@@ -112,11 +112,14 @@ respect the reduced motion preference.
   An open question links directly to the Inbox. Horizontal scroll stays strictly contained inside
   `[data-board]` on narrow screens.
 - **Issue detail** places the description and subtasks card, dependencies/links, and comments &
-  timeline card in the main column (`PageFrame width="wide"`) and the Properties & Active session
+  timeline card in the main column (`PageFrame width="wide"`) and the Properties and Session
   inspector cards in the right rail on desktop. On tablet and narrow screens the inspector stacks
   below the issue content so the description is immediately visible and destructive actions stay at
   the bottom of the page. Assignee is human-only (`ADR-0013`) and rendered distinctly from the
-  active agent claim / "Held by" (`AgentBadge`). The session inspector renders structured
+  active agent claim (`AgentBadge`). Keep the active agent, current step, plan progress and Studio
+  link together in Session. Ask for the optional stop reason in the confirmation dialog. Idle
+  issues show delegation when permitted. Keep past runner dispatches under History and full
+  work session records under Session details. The session inspector renders structured
   `planSteps` (`#312`) with `PlanStepsList`, shows reported input/output token and cost telemetry
   when present (unreported fields stay hidden), and omits unbacked controls (session pause/resume,
   duration telemetry, `filesChanged`). When an issue is in `review`, **Send back** opens

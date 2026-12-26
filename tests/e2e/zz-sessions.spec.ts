@@ -309,9 +309,10 @@ test("clicking Stop agent in the browser transitions the session badge to stoppi
 
     const badge = page.locator("[data-session-status]");
     await expect(badge).toHaveText("active");
-    await page.getByLabel("Reason (optional)").fill("Browser reason");
     await page.getByRole("button", { name: "Stop agent" }).click();
-    await page.getByRole("alertdialog").getByRole("button", { name: "Stop agent" }).click();
+    const stopDialog = page.getByRole("dialog").filter({ hasText: "Stop active agent session?" });
+    await stopDialog.getByLabel("Reason (optional)").fill("Browser reason");
+    await stopDialog.getByRole("button", { name: "Stop agent" }).click();
     await expect(badge).toHaveText("stopping");
 
     await page.goto(`/workspaces/${workspaceId}`);
@@ -497,7 +498,7 @@ test("session activities stream into the issue sidecar without touching comments
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByText(`Signed in as ${ADMIN_EMAIL}.`)).toBeVisible();
     await page.goto(`/issues/${issueId}`);
-    await page.getByRole("button", { name: "Show session inspector" }).click();
+    await page.getByRole("button", { name: "Session details" }).click();
     const timeline = page.locator("[data-activity-timeline]");
     await expect(
       timeline.locator('[data-activity-kind="thought"] [data-activity-summary]'),
@@ -766,7 +767,9 @@ test("the board and agents panel show assignment, live session state and the sid
     await expect(sessionRow.locator("[data-sidecar-link]")).toBeVisible();
     await sessionRow.locator("[data-sidecar-link]").click();
     await expect(page.locator("[data-session-inspector]")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Hide session inspector" })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Session details", expanded: true }),
+    ).toBeVisible();
   } finally {
     if (context !== undefined) {
       for (const cookie of await context.cookies()) await recordSecret(cookie.value);

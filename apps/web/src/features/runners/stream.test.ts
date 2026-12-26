@@ -18,6 +18,7 @@ import {
   isOwnerOfRunner,
   leaseSeconds,
   mergeStreamChunks,
+  rawTranscript,
   STUDIO_CONNECTION_BADGES,
   studioConnectionBadge,
 } from "./stream.ts";
@@ -94,7 +95,7 @@ describe("cursor accumulation and filtering", () => {
     expect(replay.rolledUp).toBe(true);
   });
 
-  it("filters raw output unless the owner opted in and scopes file selection", () => {
+  it("keeps raw lines separate from filtered events and preserves blank lines", () => {
     const chunks = [
       chunk({ seq: 1, eventType: "file_diff", data: { path: "a.ts", diff: "+x" } }),
       chunk({ seq: 2, eventType: "file_diff", data: { path: "b.ts", diff: "+y" } }),
@@ -102,10 +103,17 @@ describe("cursor accumulation and filtering", () => {
       chunk({ seq: 4, kind: "raw_output", visibility: "owner_only" }),
     ];
     expect(filterChunks(chunks, "all")).toHaveLength(3);
-    expect(filterChunks(chunks, "all", { showRaw: true })).toHaveLength(4);
+    expect(
+      rawTranscript([
+        ...chunks.slice(0, 3),
+        chunk({ seq: 4, kind: "raw_output", data: { line: "first" } }),
+        chunk({ seq: 5, kind: "raw_output", data: { line: "" } }),
+        chunk({ seq: 6, visibility: "owner_only", summary: "last" }),
+      ]),
+    ).toBe("first\n\nlast");
     expect(filterChunks(chunks, "edits")).toHaveLength(2);
     expect(filterChunks(chunks, "commands")).toHaveLength(1);
-    expect(filterChunks(chunks, "edits", { showRaw: false, file: "b.ts" })).toHaveLength(1);
+    expect(filterChunks(chunks, "edits", "b.ts")).toHaveLength(1);
   });
 });
 

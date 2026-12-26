@@ -4,6 +4,8 @@ import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Heading } from "@astryxdesign/core/Heading";
+import { Icon } from "@astryxdesign/core/Icon";
+import { Bot, Brain, CircleAlert, FilePenLine, Terminal, Activity } from "lucide-react";
 import { MetadataList } from "@astryxdesign/core/MetadataList";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
@@ -99,7 +101,7 @@ export function DiagnosticBanners({ entries }: { entries: readonly DiagnosticEnt
   );
 }
 
-function cardLabel(chunk: StreamChunk): string {
+function eventLabel(chunk: StreamChunk): string {
   const category = categorizeChunk(chunk);
   if (chunk.eventType === "agent_message") return "Assistant";
   switch (category) {
@@ -112,35 +114,24 @@ function cardLabel(chunk: StreamChunk): string {
     case "raw":
       return `Raw output · seq ${chunk.seq}`;
     case "thought":
-      return `Thought · ${chunk.summary ?? chunk.eventType ?? "reasoning"}`;
+      return chunk.eventType === "plan" ? "Plan" : "Thought";
     case "event":
-      return `${chunk.eventType ?? "Event"} · ${chunk.summary ?? "stream event"}`;
+      return chunk.eventType?.replaceAll("_", " ") ?? "Event";
     default:
       return chunk.summary ?? "Stream event";
   }
 }
 
-function cardBadge(chunk: StreamChunk): {
-  label: string;
-  color: "gray" | "green" | "orange" | "red" | "blue";
-} {
-  const category = categorizeChunk(chunk);
-  if (chunk.eventType === "agent_message") return { label: "assistant", color: "blue" };
-  if (category === "edit") return { label: "edit", color: "green" };
-  if (category === "raw") return { label: "owner only", color: "orange" };
-  if (category === "diagnostic") return { label: "diagnostic", color: "red" };
-  if (category === "command") {
-    const status = chunkStatus(chunk);
-    if (status === "passed") return { label: "passed", color: "green" };
-    if (status === "failed") return { label: "failed", color: "red" };
-    if (status === "running") return { label: "running", color: "orange" };
-    return { label: "command", color: "gray" };
-  }
-  return { label: category, color: "gray" };
-}
+const eventIcons = {
+  edit: FilePenLine,
+  command: Terminal,
+  diagnostic: CircleAlert,
+  thought: Brain,
+  event: Activity,
+  raw: Terminal,
+};
 
-/** A progressive-disclosure stream card; diffs render as collapsible unified diffs. */
-export function StreamCard({
+export function StreamRow({
   chunk,
   isOpen,
   onOpenChange,
@@ -152,60 +143,74 @@ export function StreamCard({
   highlighted: boolean;
 }) {
   const category = categorizeChunk(chunk);
-  const badge = cardBadge(chunk);
+  const assistant = chunk.eventType === "agent_message";
+  const title = eventLabel(chunk);
   const detail = chunkDetail(chunk);
+  const status = category === "command" ? chunkStatus(chunk) : category;
   const trigger = (
-    <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-      <Token label={badge.label} size="sm" color={badge.color} />
+    <Stack direction="horizontal" gap={2} vAlign="center" data-stream-heading="">
+      <Stack as="span" data-stream-icon={assistant ? "assistant" : status}>
+        <Icon
+          icon={assistant ? Bot : eventIcons[category]}
+          size="sm"
+          color="inherit"
+          aria-hidden="true"
+        />
+      </Stack>
       <Text type="body" size="sm" weight="semibold">
-        {cardLabel(chunk)}
+        {title}
       </Text>
     </Stack>
   );
-
+  const hasDetail =
+    category === "edit" ||
+    (detail !== "" && detail !== title && !(category === "command" && detail === chunk.summary));
   return (
-    <Card
-      padding={3}
-      elevation="none"
-      variant={highlighted ? "orange" : "default"}
-      data-stream-card=""
+    <Stack
+      id={`stream-seq-${chunk.seq}`}
+      data-stream-row=""
       data-stream-seq={String(chunk.seq)}
       data-stream-category={category}
       data-stream-open={String(isOpen)}
+      data-highlighted={String(highlighted)}
     >
-      <Collapsible
-        trigger={trigger}
-        isOpen={isOpen}
-        onOpenChange={onOpenChange}
-        chevronPosition="start"
-      >
-        <Stack gap={2} paddingBlockStart={2}>
-          {category === "edit" ? (
-            <CodeBlock
-              code={chunkDiff(chunk)}
-              language="plaintext"
-              isDiff
-              title={chunkPath(chunk) ?? "Unified diff"}
-              container="section"
-              size="sm"
-              maxHeight={420}
-            />
-          ) : category === "command" || category === "raw" ? (
-            <CodeBlock
-              code={detail}
-              language="plaintext"
-              container="section"
-              size="sm"
-              maxHeight={320}
-            />
-          ) : (
-            <Text type="body" size="sm" color={category === "thought" ? "secondary" : "primary"}>
-              {detail}
-            </Text>
-          )}
-        </Stack>
-      </Collapsible>
-    </Card>
+      {!hasDetail ? (
+        trigger
+      ) : (
+        <Collapsible
+          trigger={trigger}
+          isOpen={isOpen}
+          onOpenChange={onOpenChange}
+          chevronPosition="end"
+        >
+          <Stack gap={2} paddingBlockStart={1} paddingInlineStart={6} data-stream-detail="">
+            {category === "edit" ? (
+              <CodeBlock
+                code={chunkDiff(chunk)}
+                language="plaintext"
+                isDiff
+                title={chunkPath(chunk) ?? "Unified diff"}
+                container="section"
+                size="sm"
+                maxHeight={420}
+              />
+            ) : category === "command" ? (
+              <CodeBlock
+                code={detail}
+                language="plaintext"
+                container="section"
+                size="sm"
+                maxHeight={320}
+              />
+            ) : (
+              <Text type="body" size="sm" color={category === "thought" ? "secondary" : "primary"}>
+                {detail}
+              </Text>
+            )}
+          </Stack>
+        </Collapsible>
+      )}
+    </Stack>
   );
 }
 
@@ -280,8 +285,8 @@ export function SessionMetadataCard({
           </MetadataRow>
           <MetadataRow label="Worktree">
             <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-              <Text as="span" type="code" size="xsm" color="primary">
-                {branchName ?? "—"}
+              <Text as="span" type="code" size="xsm" color="primary" data-studio-branch="">
+                {branchName ?? "branch unknown"}
               </Text>
               {dirtyWorktree && <Token label="dirty" size="sm" color="orange" />}
             </Stack>
