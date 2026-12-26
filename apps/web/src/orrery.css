@@ -334,7 +334,7 @@ dialog[data-app-sidebar] nav > * {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  [data-app-sidebar] :is(a, button),
+  [data-app-sidebar] :is(a, button:not([role="radio"])),
   [data-page-header] button,
   [data-tab-bar-scroll] [role="tab"] {
     transition:
@@ -349,9 +349,13 @@ dialog[data-app-sidebar] nav > * {
     --orrery-control-size: 2.25rem;
   }
 
-  [data-app-sidebar] :is(a, button),
+  [data-app-sidebar] :is(a, button:not([role="radio"])),
   [data-tab-bar-scroll] [role="tab"] {
     min-block-size: 2.75rem;
+  }
+
+  [data-app-sidebar] button[aria-label]:not([role="radio"]) {
+    min-inline-size: 2.75rem;
   }
 
   [data-sidebar-projects-add] {
