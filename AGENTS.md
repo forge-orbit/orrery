@@ -95,6 +95,14 @@ register it in `features/index.ts`. Put its schemas in `packages/contract/src/<n
 
 ## Agent skills
 
+### Web UI
+
+Use [orrery-ui](.agents/skills/orrery-ui/SKILL.md) when adding, slicing, changing or reviewing
+Orrery web pages, tabs, shells, dialogs and other user-facing features. Follow its shared
+layout and interaction patterns and verify the rendered result against the closest existing screen.
+For rendering, scrolling, typing or navigation performance, use
+[orrery-performance](.agents/skills/orrery-performance/SKILL.md) to measure the affected interaction.
+
 ### Issue tracker
 
 GitHub Issues on forge-orbit/orrery, via the `gh` CLI. See `docs/agents/issue-tracker.md`.

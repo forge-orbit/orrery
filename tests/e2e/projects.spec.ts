@@ -302,6 +302,37 @@ test("project sidebar links and browser history switch the visible tab", async (
   await expect(panel).toHaveId("panel-issues");
 });
 
+test("project tabs preserve issue controls and show updated order on return", async ({ page }) => {
+  const created = await api.post(`/api/workspaces/${personalWorkspaceId}/projects`, {
+    data: { name: "Tab round trip" },
+  });
+  expect(created.status()).toBe(201);
+  const projectId = requiredText(field(await created.json(), "id"), "project id");
+  for (const title of ["First task", "Second task"]) {
+    expect(
+      (await api.post(`/api/projects/${projectId}/issues`, { data: { title } })).status(),
+    ).toBe(201);
+  }
+  await page.context().addCookies((await api.storageState()).cookies);
+  await page.goto(`/projects/${projectId}?tab=knowledge`);
+  const panel = page.getByRole("tabpanel");
+  await expect(panel).toHaveId("panel-knowledge");
+  const issuesTab = page.getByRole("tab", { name: /Issues/ });
+  await issuesTab.click();
+  const rows = panel.locator("[data-issue-id]");
+  await expect(rows).toHaveCount(2);
+  const first = await rows.first().getAttribute("data-issue-id");
+  await rows.first().getByRole("button", { name: "Move down" }).click();
+  await expect(rows.last()).toHaveAttribute("data-issue-id", first!);
+  await page.getByRole("tab", { name: /Knowledge/ }).click();
+  await expect(panel).toHaveId("panel-knowledge");
+  await expect(page.getByRole("list", { name: "Project issues" })).toHaveCount(0);
+  await issuesTab.press("Enter");
+  await expect(panel).toHaveId("panel-issues");
+  await expect(rows.last()).toHaveAttribute("data-issue-id", first!);
+  await expect(rows.last().getByRole("button", { name: "Move up" })).toBeEnabled();
+});
+
 test("workspace and project controls fit the available width beside the sidebar", async ({
   page,
 }) => {
