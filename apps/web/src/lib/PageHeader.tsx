@@ -81,7 +81,7 @@ export function PageHeader({
           ))}
         </Stack>
       )}
-      <Stack direction="horizontal" align="center" gap={3} wrap="wrap">
+      <Stack direction="horizontal" align="start" gap={3} wrap="wrap">
         {titleBlock}
         {actionsBlock}
       </Stack>

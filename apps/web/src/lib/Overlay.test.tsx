@@ -77,6 +77,17 @@ describe("OverlayDialog", () => {
     expect(html).toContain("Action required");
     expect(html).not.toContain('aria-label="Close"');
   });
+
+  it("does not mount dialog content while closed", () => {
+    const html = renderToStaticMarkup(
+      <OverlayDialog isOpen={false} onOpenChange={() => {}} title="Closed dialog" purpose="form">
+        <Text as="p">Hidden form field</Text>
+      </OverlayDialog>,
+    );
+
+    expect(html).not.toContain("Hidden form field");
+    expect(html).not.toContain('data-overlay-body=""');
+  });
 });
 
 describe("OverlayDrawer", () => {

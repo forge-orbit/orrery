@@ -324,27 +324,29 @@ export function OverlayDialog({
       padding={5}
       data-overlay-dialog=""
     >
-      <OverlayControlsContext value={controls}>
-        <Layout
-          height="fill"
-          header={
-            <DialogHeader
-              title={title}
-              {...(subtitle === undefined ? {} : { subtitle })}
-              {...(headerEndContent === undefined ? {} : { endContent: headerEndContent })}
-              {...(purpose === "required" ? {} : { onOpenChange: handleOpenChange })}
-              hasDivider
-            />
-          }
-          {...(footerContent === undefined ? {} : { footer: footerContent })}
-        >
-          <LayoutContent isScrollable label={contentLabel} padding={4}>
-            <Stack gap={3} data-overlay-body="">
-              {children}
-            </Stack>
-          </LayoutContent>
-        </Layout>
-      </OverlayControlsContext>
+      {isOpen && (
+        <OverlayControlsContext value={controls}>
+          <Layout
+            height="fill"
+            header={
+              <DialogHeader
+                title={title}
+                {...(subtitle === undefined ? {} : { subtitle })}
+                {...(headerEndContent === undefined ? {} : { endContent: headerEndContent })}
+                {...(purpose === "required" ? {} : { onOpenChange: handleOpenChange })}
+                hasDivider
+              />
+            }
+            {...(footerContent === undefined ? {} : { footer: footerContent })}
+          >
+            <LayoutContent isScrollable label={contentLabel} padding={4}>
+              <Stack gap={3} data-overlay-body="">
+                {children}
+              </Stack>
+            </LayoutContent>
+          </Layout>
+        </OverlayControlsContext>
+      )}
     </Dialog>
   );
 }
@@ -402,27 +404,29 @@ export function OverlayDrawer({
       padding={4}
       data-overlay-drawer=""
     >
-      <OverlayControlsContext value={controls}>
-        <Layout
-          height="fill"
-          header={
-            <DrawerHeader
-              title={title}
-              {...(subtitle === undefined ? {} : { subtitle })}
-              {...(headerEndContent === undefined ? {} : { endContent: headerEndContent })}
-              {...(purpose === "required" ? {} : { onOpenChange: handleOpenChange })}
-              hasDivider
-            />
-          }
-          {...(footerContent === undefined ? {} : { footer: footerContent })}
-        >
-          <LayoutContent isScrollable label={contentLabel} padding={4}>
-            <Stack gap={3} data-overlay-body="">
-              {children}
-            </Stack>
-          </LayoutContent>
-        </Layout>
-      </OverlayControlsContext>
+      {isOpen && (
+        <OverlayControlsContext value={controls}>
+          <Layout
+            height="fill"
+            header={
+              <DrawerHeader
+                title={title}
+                {...(subtitle === undefined ? {} : { subtitle })}
+                {...(headerEndContent === undefined ? {} : { endContent: headerEndContent })}
+                {...(purpose === "required" ? {} : { onOpenChange: handleOpenChange })}
+                hasDivider
+              />
+            }
+            {...(footerContent === undefined ? {} : { footer: footerContent })}
+          >
+            <LayoutContent isScrollable label={contentLabel} padding={4}>
+              <Stack gap={3} data-overlay-body="">
+                {children}
+              </Stack>
+            </LayoutContent>
+          </Layout>
+        </OverlayControlsContext>
+      )}
     </Drawer>
   );
 }
