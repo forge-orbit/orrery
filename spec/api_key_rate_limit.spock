@@ -1,0 +1,668 @@
+// API-key 60-second fixed-window rate limiting, per-message MCP batch
+// classification/costs, partial forwarding, rollover, clamping, and
+// last_throttled_at (#373, #374; apps/server/src/features/agents/rate-limit.ts,
+// classification.ts, apps/server/src/platform/http.ts, platform/api-key.ts).
+//
+// One Postgres row per (key_id, lane) holds window_started_at, request_count
+// (clamped at limit + 1) and last_throttled_at. A single INSERT ... ON CONFLICT
+// DO UPDATE evaluates the 60s window in database time. Each non-empty MCP batch
+// message is classified individually; per-lane message costs are consumed
+// atomically, allowed messages are forwarded, and throttled ones become
+// -32029 JSON-RPC errors (429 only when every message is denied).
+
+type Lane;
+
+type Slot;
+
+type Req =
+    | QGen
+    | QSaf
+    | QMix
+    | QTwoGen
+
+const SEPARATE_LANES: Bool;
+const ATOMIC_UPSERT: Bool;
+const ENFORCE_LIMIT: Bool;
+const CLEAN_ROLLOVER: Bool;
+const PRESERVE_THROTTLE: Bool;
+const CLAMP_COUNT: Bool;
+const BATCH_EVERY_SAFETY: Bool;
+const PARTIAL_FORWARD: Bool;
+const GENERAL: Lane;
+const SAFETY: Lane;
+const GENERAL_LIMIT: Int;
+const SAFETY_LIMIT: Int;
+
+fn lim(lane: Lane) -> Int {
+    if SEPARATE_LANES && lane == SAFETY { SAFETY_LIMIT } else { GENERAL_LIMIT }
+}
+
+fn key_for(lane: Lane) -> Lane {
+    if SEPARATE_LANES { lane } else { GENERAL }
+}
+
+fn min_int(a: Int, b: Int) -> Int {
+    if a < b { a } else { b }
+}
+
+fn general_cost(req: Req) -> Int {
+    if req == QGen { 1 } else if req == QMix { 1 } else if req == QTwoGen { 2 } else { 0 }
+}
+
+fn safety_cost(req: Req) -> Int {
+    if req == QSaf { 1 } else if req == QMix { 1 } else { 0 }
+}
+
+fn message_count(req: Req) -> Int {
+    general_cost(req) + safety_cost(req)
+}
+
+// Whole-request descriptor lane (request activity logging). Only an all
+// session_safety batch is labelled session_safety; any general message keeps
+// the batch in the general lane (no `.some()` smuggling).
+fn descriptor_lane(req: Req) -> Lane {
+    if BATCH_EVERY_SAFETY {
+        if safety_cost(req) == message_count(req) && safety_cost(req) > 0 {
+            SAFETY
+        } else {
+            GENERAL
+        }
+    } else if safety_cost(req) > 0 {
+        SAFETY
+    } else {
+        GENERAL
+    }
+}
+
+struct State {
+    now: 0..=3,
+    started: Map<Lane, Int>,
+    count: Map<Lane, Int>,
+    admitted: Map<Lane, Int>,
+    last_throttled: Map<Lane, Int>,
+    ever_rejected: Map<Lane, Bool>,
+    aged: Map<Lane, Bool>,
+    has_decision: Bool,
+    last_req: Option<Req>,
+    last_descriptor: Lane,
+    last_general_cost: Int,
+    last_safety_cost: Int,
+    last_general_allowed: Bool,
+    last_safety_allowed: Bool,
+    last_general_forwarded: Int,
+    last_safety_forwarded: Int,
+    last_general_exhausted: Bool,
+    last_safety_exhausted: Bool,
+    pending_req: Map<Slot, Option<Req>>,
+    pending_g_next: Map<Slot, Int>,
+    pending_s_next: Map<Slot, Int>,
+    pending_g_reset: Map<Slot, Bool>,
+    pending_s_reset: Map<Slot, Bool>,
+    pending_g_start: Map<Slot, Int>,
+    pending_s_start: Map<Slot, Int>,
+    pending_g_allowed: Map<Slot, Bool>,
+    pending_s_allowed: Map<Slot, Bool>,
+}
+
+impl State {
+    fn lane_expired(self, lane: Lane) -> Bool {
+        let key = key_for(lane);
+        self.started[key] < 0 || self.now >= self.started[key] + 1
+    }
+
+    fn raw_next_count(self, lane: Lane, cost: Int) -> Int {
+        let key = key_for(lane);
+        let old = self.count[key];
+        if self.lane_expired(lane) {
+            if CLEAN_ROLLOVER { cost } else { old + cost }
+        } else {
+            old + cost
+        }
+    }
+
+    fn next_count_for(self, lane: Lane, cost: Int) -> Int {
+        let raw = self.raw_next_count(lane, cost);
+        if CLAMP_COUNT { min_int(raw, lim(lane) + 1) } else { raw }
+    }
+
+    fn allowed_for(self, lane: Lane, next_count: Int) -> Bool {
+        if ENFORCE_LIMIT { next_count <= lim(lane) } else { true }
+    }
+
+    fn general_exhausted_before(self) -> Bool {
+        let key = key_for(GENERAL);
+        self.started[key] >= 0
+        && self.now < self.started[key] + 1
+        && self.count[key] >= lim(GENERAL)
+    }
+
+    fn safety_exhausted_before(self) -> Bool {
+        self.started[SAFETY] >= 0
+        && self.now < self.started[SAFETY] + 1
+        && self.count[SAFETY] >= lim(SAFETY)
+    }
+
+    fn throttled_last_hour(self, lane: Lane) -> Bool {
+        self.last_throttled[lane] >= 0 && !self.aged[lane]
+    }
+
+    action init() -> State {
+        State {
+            now: 0,
+            started: {l -> -1 for l: Lane},
+            count: {l -> 0 for l: Lane},
+            admitted: {l -> 0 for l: Lane},
+            last_throttled: {l -> -1 for l: Lane},
+            ever_rejected: {l -> false for l: Lane},
+            aged: {l -> false for l: Lane},
+            has_decision: false,
+            last_req: None,
+            last_descriptor: GENERAL,
+            last_general_cost: 0,
+            last_safety_cost: 0,
+            last_general_allowed: false,
+            last_safety_allowed: false,
+            last_general_forwarded: 0,
+            last_safety_forwarded: 0,
+            last_general_exhausted: false,
+            last_safety_exhausted: false,
+            pending_req: {s -> None for s: Slot},
+            pending_g_next: {s -> 0 for s: Slot},
+            pending_s_next: {s -> 0 for s: Slot},
+            pending_g_reset: {s -> false for s: Slot},
+            pending_s_reset: {s -> false for s: Slot},
+            pending_g_start: {s -> -1 for s: Slot},
+            pending_s_start: {s -> -1 for s: Slot},
+            pending_g_allowed: {s -> false for s: Slot},
+            pending_s_allowed: {s -> false for s: Slot},
+        }
+    }
+
+    // Atomic single upsert per lane (rate-limit.ts consume()).
+    action arrive(self, req: Req) -> State {
+        require ATOMIC_UPSERT;
+        let gcost = general_cost(req);
+        let scost = safety_cost(req);
+        let gkey = key_for(GENERAL);
+        let skey = key_for(SAFETY);
+        let gexp = self.lane_expired(GENERAL);
+        let sexp = self.lane_expired(SAFETY);
+        let gnext = self.next_count_for(GENERAL, gcost);
+        let snext = self.next_count_for(SAFETY, scost);
+        require gnext <= 6 && snext <= 6;
+        let gallowed = if gcost == 0 { false } else { self.allowed_for(GENERAL, gnext) };
+        let sallowed = if scost == 0 { false } else { self.allowed_for(SAFETY, snext) };
+        let any_denied = (gcost > 0 && !gallowed) || (scost > 0 && !sallowed);
+        let gfwd0 = if gallowed { gcost } else { 0 };
+        let sfwd0 = if sallowed { scost } else { 0 };
+        let gfwd = if PARTIAL_FORWARD { gfwd0 } else if any_denied { 0 } else { gfwd0 };
+        let sfwd = if PARTIAL_FORWARD { sfwd0 } else if any_denied { 0 } else { sfwd0 };
+        let prior_g = self.last_throttled[GENERAL];
+        let prior_s = self.last_throttled[SAFETY];
+        let next_thr_g = if gcost == 0 {
+            prior_g
+        } else if gexp {
+            if !gallowed { self.now } else if PRESERVE_THROTTLE { prior_g } else { -1 }
+        } else if !gallowed {
+            self.now
+        } else {
+            prior_g
+        };
+        let next_thr_s = if scost == 0 {
+            prior_s
+        } else if sexp {
+            if !sallowed { self.now } else if PRESERVE_THROTTLE { prior_s } else { -1 }
+        } else if !sallowed {
+            self.now
+        } else {
+            prior_s
+        };
+        let adm_g = if gcost == 0 {
+            self.admitted[GENERAL]
+        } else if gexp {
+            gfwd
+        } else {
+            self.admitted[GENERAL] + gfwd
+        };
+        let adm_s = if scost == 0 {
+            self.admitted[SAFETY]
+        } else if sexp {
+            sfwd
+        } else {
+            self.admitted[SAFETY] + sfwd
+        };
+        require adm_g <= 6 && adm_s <= 6;
+        let exhausted_g = self.general_exhausted_before();
+        let exhausted_s = self.safety_exhausted_before();
+        Self {
+            ..self,
+            started:
+                self.started.update(
+                    gkey,
+                    if gcost == 0 {
+                        self.started[gkey]
+                    } else if gexp {
+                        self.now
+                    } else {
+                        self.started[gkey]
+                    },
+                ).update(
+                    skey,
+                    if scost == 0 {
+                        self.started[skey]
+                    } else if sexp {
+                        self.now
+                    } else {
+                        self.started[skey]
+                    },
+                ),
+            count:
+                self.count.update(gkey, if gcost == 0 { self.count[gkey] } else { gnext }).update(
+                    skey,
+                    if scost == 0 { self.count[skey] } else { snext },
+                ),
+            admitted: self.admitted.update(GENERAL, adm_g).update(SAFETY, adm_s),
+            last_throttled:
+                self.last_throttled.update(GENERAL, next_thr_g).update(SAFETY, next_thr_s),
+            ever_rejected:
+                self.ever_rejected.update(
+                    GENERAL,
+                    self.ever_rejected[GENERAL] || (gcost > 0 && !gallowed)
+                ).update(SAFETY, self.ever_rejected[SAFETY] || (scost > 0 && !sallowed)),
+            aged:
+                self.aged.update(
+                    GENERAL,
+                    if gcost > 0 && !gallowed { false } else { self.aged[GENERAL] }
+                ).update(SAFETY, if scost > 0 && !sallowed { false } else { self.aged[SAFETY] }),
+            has_decision: true,
+            last_req: Some(req),
+            last_descriptor: descriptor_lane(req),
+            last_general_cost: gcost,
+            last_safety_cost: scost,
+            last_general_allowed: gallowed,
+            last_safety_allowed: sallowed,
+            last_general_forwarded: gfwd,
+            last_safety_forwarded: sfwd,
+            last_general_exhausted: exhausted_g,
+            last_safety_exhausted: exhausted_s,
+        }
+    }
+
+    // Non-atomic guard sensitivity: read-modify-write without the upsert's row
+    // lock. Two concurrent requests both read the same counter snapshot.
+    action begin_stale(self, req: Req, slot: Slot) -> State {
+        require !ATOMIC_UPSERT;
+        require self.pending_req[slot] == None;
+        let gcost = general_cost(req);
+        let scost = safety_cost(req);
+        let gnext = self.next_count_for(GENERAL, gcost);
+        let snext = self.next_count_for(SAFETY, scost);
+        require gnext <= 6 && snext <= 6;
+        let gallowed = if gcost == 0 { false } else { self.allowed_for(GENERAL, gnext) };
+        let sallowed = if scost == 0 { false } else { self.allowed_for(SAFETY, snext) };
+        Self {
+            ..self,
+            pending_req: self.pending_req.update(slot, Some(req)),
+            pending_g_next: self.pending_g_next.update(slot, gnext),
+            pending_s_next: self.pending_s_next.update(slot, snext),
+            pending_g_reset: self.pending_g_reset.update(slot, self.lane_expired(GENERAL)),
+            pending_s_reset: self.pending_s_reset.update(slot, self.lane_expired(SAFETY)),
+            pending_g_start:
+                self.pending_g_start.update(
+                    slot,
+                    if self.lane_expired(GENERAL) {
+                        self.now
+                    } else {
+                        self.started[key_for(GENERAL)]
+                    },
+                ),
+            pending_s_start:
+                self.pending_s_start.update(
+                    slot,
+                    if self.lane_expired(SAFETY) {
+                        self.now
+                    } else {
+                        self.started[key_for(SAFETY)]
+                    },
+                ),
+            pending_g_allowed: self.pending_g_allowed.update(slot, gallowed),
+            pending_s_allowed: self.pending_s_allowed.update(slot, sallowed),
+        }
+    }
+
+    action commit_stale(self, req: Req, slot: Slot) -> State {
+        require !ATOMIC_UPSERT;
+        require self.pending_req[slot] == Some(req);
+        let gcost = general_cost(req);
+        let scost = safety_cost(req);
+        let gkey = key_for(GENERAL);
+        let skey = key_for(SAFETY);
+        let gnext = self.pending_g_next[slot];
+        let snext = self.pending_s_next[slot];
+        let greset = self.pending_g_reset[slot];
+        let sreset = self.pending_s_reset[slot];
+        let gstart = self.pending_g_start[slot];
+        let sstart = self.pending_s_start[slot];
+        let gallowed = self.pending_g_allowed[slot];
+        let sallowed = self.pending_s_allowed[slot];
+        let any_denied = (gcost > 0 && !gallowed) || (scost > 0 && !sallowed);
+        let gfwd0 = if gallowed { gcost } else { 0 };
+        let sfwd0 = if sallowed { scost } else { 0 };
+        let gfwd = if PARTIAL_FORWARD { gfwd0 } else if any_denied { 0 } else { gfwd0 };
+        let sfwd = if PARTIAL_FORWARD { sfwd0 } else if any_denied { 0 } else { sfwd0 };
+        let prior_g = self.last_throttled[GENERAL];
+        let prior_s = self.last_throttled[SAFETY];
+        let next_thr_g = if gcost == 0 {
+            prior_g
+        } else if greset {
+            if !gallowed { self.now } else if PRESERVE_THROTTLE { prior_g } else { -1 }
+        } else if !gallowed {
+            self.now
+        } else {
+            prior_g
+        };
+        let next_thr_s = if scost == 0 {
+            prior_s
+        } else if sreset {
+            if !sallowed { self.now } else if PRESERVE_THROTTLE { prior_s } else { -1 }
+        } else if !sallowed {
+            self.now
+        } else {
+            prior_s
+        };
+        let adm_g = if gcost == 0 {
+            self.admitted[GENERAL]
+        } else if greset {
+            gfwd
+        } else {
+            self.admitted[GENERAL] + gfwd
+        };
+        let adm_s = if scost == 0 {
+            self.admitted[SAFETY]
+        } else if sreset {
+            sfwd
+        } else {
+            self.admitted[SAFETY] + sfwd
+        };
+        require adm_g <= 6 && adm_s <= 6;
+        let exhausted_g = self.general_exhausted_before();
+        let exhausted_s = self.safety_exhausted_before();
+        Self {
+            ..self,
+            started:
+                self.started.update(
+                    gkey,
+                    if gcost == 0 {
+                        self.started[gkey]
+                    } else if greset {
+                        gstart
+                    } else {
+                        self.started[gkey]
+                    }
+                ).update(
+                    skey,
+                    if scost == 0 {
+                        self.started[skey]
+                    } else if sreset {
+                        sstart
+                    } else {
+                        self.started[skey]
+                    }
+                ),
+            count:
+                self.count.update(gkey, if gcost == 0 { self.count[gkey] } else { gnext }).update(
+                    skey,
+                    if scost == 0 { self.count[skey] } else { snext },
+                ),
+            admitted: self.admitted.update(GENERAL, adm_g).update(SAFETY, adm_s),
+            last_throttled:
+                self.last_throttled.update(GENERAL, next_thr_g).update(SAFETY, next_thr_s),
+            ever_rejected:
+                self.ever_rejected.update(
+                    GENERAL,
+                    self.ever_rejected[GENERAL] || (gcost > 0 && !gallowed)
+                ).update(SAFETY, self.ever_rejected[SAFETY] || (scost > 0 && !sallowed)),
+            aged:
+                self.aged.update(
+                    GENERAL,
+                    if gcost > 0 && !gallowed { false } else { self.aged[GENERAL] }
+                ).update(SAFETY, if scost > 0 && !sallowed { false } else { self.aged[SAFETY] }),
+            has_decision: true,
+            last_req: Some(req),
+            last_descriptor: descriptor_lane(req),
+            last_general_cost: gcost,
+            last_safety_cost: scost,
+            last_general_allowed: gallowed,
+            last_safety_allowed: sallowed,
+            last_general_forwarded: gfwd,
+            last_safety_forwarded: sfwd,
+            last_general_exhausted: exhausted_g,
+            last_safety_exhausted: exhausted_s,
+            pending_req: self.pending_req.update(slot, None),
+        }
+    }
+
+    action tick(self) -> State {
+        require self.now < 3;
+        require all s: Slot {
+            self.pending_req[s] == None
+        };
+        Self {
+            ..self,
+            now: self.now + 1,
+        }
+    }
+
+    // Stand-in for an hour (>= 60 window ticks) passing after a throttle.
+    action age_hour(self, lane: Lane) -> State {
+        require self.last_throttled[lane] >= 0;
+        require !self.aged[lane];
+        Self {
+            ..self,
+            aged: self.aged.update(lane, true),
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.tick(),
+            any r: Req {
+                self.arrive(r),
+                any s: Slot { self.begin_stale(r, s), self.commit_stale(r, s), },
+            },
+            any l: Lane {
+                self.age_hour(l)
+            },
+        }
+    }
+
+    // --- invariants ---
+
+    // Exhausting general never throttles an available session_safety call.
+    fn general_exhaustion_never_blocks_safety(self) -> Bool {
+        all req: Req {
+            !(
+                self.has_decision
+                && self.last_req == Some(req)
+                && self.last_general_exhausted
+                && !self.last_safety_exhausted
+                && self.last_safety_cost > 0
+                && !self.last_safety_allowed
+            )
+        }
+    }
+
+    // Forwarded messages never exceed the per-lane cap in a window.
+    fn accepted_within_limit(self) -> Bool {
+        all l: Lane {
+            self.admitted[l] <= lim(l)
+        }
+    }
+
+    // The counter never grows past limit + 1, even under repeated rejections.
+    fn request_count_bounded(self) -> Bool {
+        all l: Lane {
+            self.count[l] <= lim(l) + 1
+        }
+    }
+
+    // A fresh window counts every admitted message and resets cleanly.
+    fn rollover_clean(self) -> Bool {
+        all l: Lane {
+            if self.started[l] >= 0 && self.now < self.started[l] + 1 {
+                self.admitted[l] <= min_int(self.count[l], lim(l))
+                && (self.count[l] <= lim(l) ==> self.admitted[l] == self.count[l])
+            } else {
+                true
+            }
+        }
+    }
+
+    // last_throttled_at is set on rejection and survives rollover until an hour
+    // passes, matching the ON CONFLICT CASE and throttledLastHour projection.
+    fn throttle_marker_kept(self) -> Bool {
+        all l: Lane {
+            if self.ever_rejected[l] && !self.aged[l] && !self.throttled_last_hour(l) {
+                false
+            } else {
+                true
+            }
+        }
+    }
+
+    // Only an all-session_safety batch is labelled session_safety; a mixed or
+    // general batch never gets the safety descriptor lane (no smuggling).
+    fn safety_descriptor_only_for_safety_batch(self) -> Bool {
+        all req: Req {
+            if self.last_req == Some(req) && self.last_descriptor == SAFETY {
+                self.last_general_cost == 0
+            } else {
+                true
+            }
+        }
+    }
+
+    // Per-message forwarding: every allowed message is forwarded and every
+    // denied message is withheld, so an exhausted general lane cannot block an
+    // allowed safety message in a mixed batch.
+    fn allowed_messages_forwarded(self) -> Bool {
+        all req: Req {
+            if self.last_req == Some(req) {
+                (
+                    self.last_general_allowed
+                    ==> self.last_general_forwarded == self.last_general_cost
+                )
+                && (
+                    self.last_safety_allowed
+                    ==> self.last_safety_forwarded == self.last_safety_cost
+                )
+                && (
+                    (!self.last_general_allowed && self.last_general_cost > 0)
+                    ==> self.last_general_forwarded == 0
+                )
+                && (
+                    (!self.last_safety_allowed && self.last_safety_cost > 0)
+                    ==> self.last_safety_forwarded == 0
+                )
+            } else {
+                true
+            }
+        }
+    }
+}
+
+model safe {
+    type Lane = {General, Safety};
+    type Slot = {s1, s2};
+    const SEPARATE_LANES = true;
+    const ATOMIC_UPSERT = true;
+    const ENFORCE_LIMIT = true;
+    const CLEAN_ROLLOVER = true;
+    const PRESERVE_THROTTLE = true;
+    const CLAMP_COUNT = true;
+    const BATCH_EVERY_SAFETY = true;
+    const PARTIAL_FORWARD = true;
+    const GENERAL = General;
+    const SAFETY = Safety;
+    const GENERAL_LIMIT = 2;
+    const SAFETY_LIMIT = 2;
+    init = State::init;
+    next = State::next;
+    deadlock = false;
+    invariants = [
+        State::general_exhaustion_never_blocks_safety,
+        State::accepted_within_limit,
+        State::request_count_bounded,
+        State::rollover_clean,
+        State::throttle_marker_kept,
+        State::safety_descriptor_only_for_safety_batch,
+        State::allowed_messages_forwarded,
+    ];
+    expect = ok;
+}
+
+// Guard mutation: both lanes share the general row/limit.
+model bug_shared_lane {
+    ..safe;
+    const SEPARATE_LANES = false;
+    invariants = [State::general_exhaustion_never_blocks_safety];
+    expect = invariant(State::general_exhaustion_never_blocks_safety);
+}
+
+// Guard mutation: read-modify-write without the single upsert's row lock.
+model bug_over_admit {
+    ..safe;
+    const ATOMIC_UPSERT = false;
+    invariants = [State::accepted_within_limit];
+    expect = invariant(State::accepted_within_limit);
+}
+
+// Guard mutation: descriptor lane uses `.some(safety)` instead of `.every()`,
+// smuggling a mixed batch's general traffic into the session_safety label.
+model bug_some_smuggling {
+    ..safe;
+    const BATCH_EVERY_SAFETY = false;
+    invariants = [State::safety_descriptor_only_for_safety_batch];
+    expect = invariant(State::safety_descriptor_only_for_safety_batch);
+}
+
+// Guard mutation: whole-batch all-or-nothing forwarding blocks an available
+// safety message whenever the general lane in the same batch is exhausted.
+model bug_block_safety_on_general_exhaustion {
+    ..safe;
+    const PARTIAL_FORWARD = false;
+    invariants = [State::allowed_messages_forwarded];
+    expect = invariant(State::allowed_messages_forwarded);
+}
+
+// Guard mutation: rollover sets window_started_at but forgets to reset count.
+model bug_bad_rollover {
+    ..safe;
+    const CLEAN_ROLLOVER = false;
+    invariants = [State::rollover_clean];
+    expect = invariant(State::rollover_clean);
+}
+
+// Guard mutation: rollover drops the previous last_throttled_at.
+model bug_clear_throttle {
+    ..safe;
+    const PRESERVE_THROTTLE = false;
+    invariants = [State::throttle_marker_kept];
+    expect = invariant(State::throttle_marker_kept);
+}
+
+// Guard mutation: request_count is not clamped at limit + 1.
+model bug_no_clamp {
+    ..safe;
+    const CLAMP_COUNT = false;
+    invariants = [State::request_count_bounded];
+    expect = invariant(State::request_count_bounded);
+}
+
+// Guard mutation: missing `request_count <= limit` admission check.
+model bug_no_limit {
+    ..safe;
+    const ENFORCE_LIMIT = false;
+    invariants = [State::accepted_within_limit];
+    expect = invariant(State::accepted_within_limit);
+}

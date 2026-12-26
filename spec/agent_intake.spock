@@ -1,0 +1,560 @@
+// Safe agent intake default (#370; projects.agent_intake_status).
+//
+// Mirrors 9714b50:
+//   * migration 0072 adds projects.agent_intake_status DEFAULT 'backlog' NOT NULL
+//     with CHECK (backlog | todo);
+//   * migration 0073 backfills existing projects to 'todo' while new projects
+//     take the schema default 'backlog';
+//   * projects/service.ts createIssue re-reads the project under
+//     lockProjectForMutation(tx, projectId) (serialized with
+//     setProjectAgentIntakeStatus's project-row lock) and computes
+//     status = input.status ?? (actor.kind === "agent"
+//       ? project.agentIntakeStatus : "todo");
+//   * work-sessions readyWork and runners autoClaim select only status = 'todo'
+//     and claim moves todo -> in_progress with a live session.
+
+type Issue;
+
+type Actor;
+
+type IntakeStatus =
+    | IBacklog
+    | ITodo
+
+type IssueStatus =
+    | SBacklog
+    | STodo
+    | SInProgress
+    | SReview
+    | SDone
+
+const REREAD_AFTER_LOCK: Bool;
+const AGENT_USES_INTAKE: Bool;
+const HUMAN_DEFAULTS_TODO: Bool;
+const RESPECT_EXPLICIT: Bool;
+const READY_FILTERS_TODO: Bool;
+const CLAIM_REQUIRES_TODO: Bool;
+const NEW_PROJECT_USES_BACKLOG: Bool;
+const UPGRADE_BACKFILL_TODO: Bool;
+const AGENT: Actor;
+const HUMAN: Actor;
+
+struct State {
+    project_exists: Bool,
+    origin_new: Bool,
+    project_toggled: Bool,
+    intake: IntakeStatus,
+    issues: Map<Issue, Option<IssueStatus>>,
+    creation_status: Map<Issue, IssueStatus>,
+    actor: Map<Issue, Option<Actor>>,
+    defaulted: Map<Issue, Bool>,
+    has_explicit: Map<Issue, Bool>,
+    requested: Map<Issue, IssueStatus>,
+    intake_at_creation: Map<Issue, IntakeStatus>,
+    trashed: Map<Issue, Bool>,
+    needs_input: Map<Issue, Bool>,
+    session: Map<Issue, Bool>,
+    auto_claimed_from_backlog: Map<Issue, Bool>,
+    pending_active: Map<Issue, Bool>,
+    pending_status: Map<Issue, IssueStatus>,
+    pending_actor: Map<Issue, Actor>,
+    pending_defaulted: Map<Issue, Bool>,
+    pending_has_explicit: Map<Issue, Bool>,
+    pending_requested: Map<Issue, IssueStatus>,
+}
+
+impl State {
+    fn agent_default(self, intake: IntakeStatus) -> IssueStatus {
+        if !AGENT_USES_INTAKE { STodo } else if intake == IBacklog { SBacklog } else { STodo }
+    }
+
+    fn resolve_omitted(self, actor: Actor) -> IssueStatus {
+        if actor == AGENT {
+            self.agent_default(self.intake)
+        } else if HUMAN_DEFAULTS_TODO {
+            STodo
+        } else {
+            self.agent_default(self.intake)
+        }
+    }
+
+    fn resolve_explicit(self, actor: Actor, status: IssueStatus) -> IssueStatus {
+        if RESPECT_EXPLICIT { status } else { self.resolve_omitted(actor) }
+    }
+
+    // Mirrors work-sessions readyWork / runners autoClaim candidate predicate.
+    fn is_ready(self, i: Issue) -> Bool {
+        self.project_exists
+        && (
+            self.issues[i] == Some(STodo)
+            || (!READY_FILTERS_TODO && self.issues[i] == Some(SBacklog))
+        )
+        && !self.trashed[i]
+        && !self.needs_input[i]
+        && !self.session[i]
+    }
+
+    action init() -> State {
+        State {
+            project_exists: false,
+            origin_new: false,
+            project_toggled: false,
+            intake: IBacklog,
+            issues: {i -> None for i: Issue},
+            creation_status: {i -> STodo for i: Issue},
+            actor: {i -> None for i: Issue},
+            defaulted: {i -> false for i: Issue},
+            has_explicit: {i -> false for i: Issue},
+            requested: {i -> STodo for i: Issue},
+            intake_at_creation: {i -> IBacklog for i: Issue},
+            trashed: {i -> false for i: Issue},
+            needs_input: {i -> false for i: Issue},
+            session: {i -> false for i: Issue},
+            auto_claimed_from_backlog: {i -> false for i: Issue},
+            pending_active: {i -> false for i: Issue},
+            pending_status: {i -> STodo for i: Issue},
+            pending_actor: {i -> AGENT for i: Issue},
+            pending_defaulted: {i -> false for i: Issue},
+            pending_has_explicit: {i -> false for i: Issue},
+            pending_requested: {i -> STodo for i: Issue},
+        }
+    }
+
+    // New project: schema default 'backlog'.
+    action create_new_project(self) -> State {
+        require !self.project_exists;
+        let next_intake = if NEW_PROJECT_USES_BACKLOG { IBacklog } else { ITodo };
+        Self {
+            ..self,
+            project_exists: true,
+            origin_new: true,
+            project_toggled: false,
+            intake: next_intake,
+        }
+    }
+
+    // Migration 0073: existing projects backfilled to 'todo'.
+    action upgrade_legacy_project(self) -> State {
+        require !self.project_exists;
+        let next_intake = if UPGRADE_BACKFILL_TODO { ITodo } else { IBacklog };
+        Self {
+            ..self,
+            project_exists: true,
+            origin_new: false,
+            project_toggled: false,
+            intake: next_intake,
+        }
+    }
+
+    // PATCH /api/projects/{projectId}/agent-intake-status (human Manage only).
+    // Runs under lockProjectForMutation, serialized with createIssue's locked
+    // project re-read.
+    action toggle_intake(self) -> State {
+        require self.project_exists;
+        let next_intake = if self.intake == IBacklog { ITodo } else { IBacklog };
+        Self {
+            ..self,
+            project_toggled: true,
+            intake: next_intake,
+        }
+    }
+
+    action create_omitted(self, i: Issue, actor: Actor) -> State {
+        require REREAD_AFTER_LOCK;
+        require self.project_exists;
+        require self.issues[i] == None;
+        let resolved = self.resolve_omitted(actor);
+        Self {
+            ..self,
+            issues: self.issues.update(i, Some(resolved)),
+            creation_status: self.creation_status.update(i, resolved),
+            actor: self.actor.update(i, Some(actor)),
+            defaulted: self.defaulted.update(i, true),
+            has_explicit: self.has_explicit.update(i, false),
+            intake_at_creation: self.intake_at_creation.update(i, self.intake),
+            trashed: self.trashed.update(i, false),
+            needs_input: self.needs_input.update(i, false),
+            session: self.session.update(i, false),
+            auto_claimed_from_backlog: self.auto_claimed_from_backlog.update(i, false),
+        }
+    }
+
+    action create_explicit(self, i: Issue, actor: Actor, status: IssueStatus) -> State {
+        require REREAD_AFTER_LOCK;
+        require self.project_exists;
+        require self.issues[i] == None;
+        let resolved = self.resolve_explicit(actor, status);
+        Self {
+            ..self,
+            issues: self.issues.update(i, Some(resolved)),
+            creation_status: self.creation_status.update(i, resolved),
+            actor: self.actor.update(i, Some(actor)),
+            defaulted: self.defaulted.update(i, false),
+            has_explicit: self.has_explicit.update(i, true),
+            requested: self.requested.update(i, status),
+            intake_at_creation: self.intake_at_creation.update(i, self.intake),
+            trashed: self.trashed.update(i, false),
+            needs_input: self.needs_input.update(i, false),
+            session: self.session.update(i, false),
+            auto_claimed_from_backlog: self.auto_claimed_from_backlog.update(i, false),
+        }
+    }
+
+    // Non-atomic guard sensitivity: createIssue uses the pre-lock project read
+    // instead of `project = lockedProject` after lockProjectForMutation, so a
+    // concurrent setProjectAgentIntakeStatus can commit between read and insert.
+    action begin_omitted(self, i: Issue, actor: Actor) -> State {
+        require !REREAD_AFTER_LOCK;
+        require self.project_exists;
+        require self.issues[i] == None;
+        require !self.pending_active[i];
+        let resolved = self.resolve_omitted(actor);
+        Self {
+            ..self,
+            pending_active: self.pending_active.update(i, true),
+            pending_status: self.pending_status.update(i, resolved),
+            pending_actor: self.pending_actor.update(i, actor),
+            pending_defaulted: self.pending_defaulted.update(i, true),
+            pending_has_explicit: self.pending_has_explicit.update(i, false),
+        }
+    }
+
+    action begin_explicit(self, i: Issue, actor: Actor, status: IssueStatus) -> State {
+        require !REREAD_AFTER_LOCK;
+        require self.project_exists;
+        require self.issues[i] == None;
+        require !self.pending_active[i];
+        let resolved = self.resolve_explicit(actor, status);
+        Self {
+            ..self,
+            pending_active: self.pending_active.update(i, true),
+            pending_status: self.pending_status.update(i, resolved),
+            pending_actor: self.pending_actor.update(i, actor),
+            pending_defaulted: self.pending_defaulted.update(i, false),
+            pending_has_explicit: self.pending_has_explicit.update(i, true),
+            pending_requested: self.pending_requested.update(i, status),
+        }
+    }
+
+    action commit_create(self, i: Issue) -> State {
+        require !REREAD_AFTER_LOCK;
+        require self.pending_active[i];
+        require self.project_exists;
+        require self.issues[i] == None;
+        Self {
+            ..self,
+            issues: self.issues.update(i, Some(self.pending_status[i])),
+            creation_status: self.creation_status.update(i, self.pending_status[i]),
+            actor: self.actor.update(i, Some(self.pending_actor[i])),
+            defaulted: self.defaulted.update(i, self.pending_defaulted[i]),
+            has_explicit: self.has_explicit.update(i, self.pending_has_explicit[i]),
+            requested: self.requested.update(i, self.pending_requested[i]),
+            intake_at_creation: self.intake_at_creation.update(i, self.intake),
+            trashed: self.trashed.update(i, false),
+            needs_input: self.needs_input.update(i, false),
+            session: self.session.update(i, false),
+            auto_claimed_from_backlog: self.auto_claimed_from_backlog.update(i, false),
+            pending_active: self.pending_active.update(i, false),
+        }
+    }
+
+    // Human triage: Backlog -> Todo.
+    action refine(self, i: Issue) -> State {
+        require self.project_exists;
+        require self.issues[i] == Some(SBacklog);
+        require !self.trashed[i];
+        Self {
+            ..self,
+            issues: self.issues.update(i, Some(STodo)),
+        }
+    }
+
+    // work-session claim / runner autoClaim.
+    action auto_claim(self, i: Issue) -> State {
+        require self.project_exists;
+        require self.issues[i] != None;
+        require !self.trashed[i];
+        require !self.needs_input[i];
+        require !self.session[i];
+        let was_backlog = self.issues[i] == Some(SBacklog);
+        let eligible = if CLAIM_REQUIRES_TODO {
+            self.is_ready(i)
+        } else {
+            (self.issues[i] == Some(STodo) || was_backlog)
+        };
+        require eligible;
+        Self {
+            ..self,
+            issues: self.issues.update(i, Some(SInProgress)),
+            session: self.session.update(i, true),
+            auto_claimed_from_backlog:
+                self.auto_claimed_from_backlog.update(
+                    i,
+                    self.auto_claimed_from_backlog[i] || was_backlog
+                ),
+        }
+    }
+
+    action release(self, i: Issue) -> State {
+        require self.session[i];
+        Self {
+            ..self,
+            issues: self.issues.update(i, Some(STodo)),
+            session: self.session.update(i, false),
+        }
+    }
+
+    action complete_review(self, i: Issue) -> State {
+        require self.session[i];
+        require !self.needs_input[i];
+        Self {
+            ..self,
+            issues: self.issues.update(i, Some(SReview)),
+            session: self.session.update(i, false),
+        }
+    }
+
+    action complete_done(self, i: Issue) -> State {
+        require self.session[i];
+        require !self.needs_input[i];
+        Self {
+            ..self,
+            issues: self.issues.update(i, Some(SDone)),
+            session: self.session.update(i, false),
+        }
+    }
+
+    action ask(self, i: Issue) -> State {
+        require self.session[i];
+        require !self.needs_input[i];
+        Self {
+            ..self,
+            needs_input: self.needs_input.update(i, true),
+        }
+    }
+
+    action answer(self, i: Issue) -> State {
+        require self.needs_input[i];
+        Self {
+            ..self,
+            needs_input: self.needs_input.update(i, false),
+        }
+    }
+
+    action trash(self, i: Issue) -> State {
+        require self.issues[i] != None;
+        require !self.session[i];
+        require !self.trashed[i];
+        Self {
+            ..self,
+            trashed: self.trashed.update(i, true),
+        }
+    }
+
+    action restore(self, i: Issue) -> State {
+        require self.trashed[i];
+        Self {
+            ..self,
+            trashed: self.trashed.update(i, false),
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.create_new_project(),
+            self.upgrade_legacy_project(),
+            self.toggle_intake(),
+            any i: Issue {
+                any a: Actor {
+                    self.create_omitted(i, a),
+                    self.create_explicit(i, a, SBacklog),
+                    self.create_explicit(i, a, STodo),
+                    self.create_explicit(i, a, SReview),
+                    self.begin_omitted(i, a),
+                    self.begin_explicit(i, a, SBacklog),
+                    self.begin_explicit(i, a, STodo),
+                    self.begin_explicit(i, a, SReview),
+                },
+                self.commit_create(i),
+                self.refine(i),
+                self.auto_claim(i),
+                self.release(i),
+                self.complete_review(i),
+                self.complete_done(i),
+                self.ask(i),
+                self.answer(i),
+                self.trash(i),
+                self.restore(i),
+            },
+        }
+    }
+
+    // --- invariants ---
+
+    // Agent issue created without explicit status matches the intake setting
+    // in force at the creation transaction's serialization point.
+    fn agent_omitted_default_matches_intake(self) -> Bool {
+        all i: Issue {
+            if self.issues[i] != None
+            && self.actor[i] == Some(AGENT)
+            && self.defaulted[i]
+            && !self.has_explicit[i] {
+                (self.intake_at_creation[i] == IBacklog && self.creation_status[i] == SBacklog)
+                || (self.intake_at_creation[i] == ITodo && self.creation_status[i] == STodo)
+            } else {
+                true
+            }
+        }
+    }
+
+    // Human omitted status always lands in todo.
+    fn human_omitted_is_todo(self) -> Bool {
+        all i: Issue {
+            if self.issues[i] != None
+            && self.actor[i] == Some(HUMAN)
+            && self.defaulted[i]
+            && !self.has_explicit[i] {
+                self.creation_status[i] == STodo
+            } else {
+                true
+            }
+        }
+    }
+
+    // Explicit status is always respected regardless of intake.
+    fn explicit_status_respected(self) -> Bool {
+        all i: Issue {
+            if self.issues[i] != None && self.has_explicit[i] {
+                self.creation_status[i] == self.requested[i]
+            } else {
+                true
+            }
+        }
+    }
+
+    // readyWork / autoClaim only advertise or claim todo-stage work.
+    fn ready_work_only_advertises_todo(self) -> Bool {
+        all i: Issue {
+            if self.is_ready(i) { self.issues[i] == Some(STodo) } else { true }
+        }
+    }
+
+    // autoClaim never claims an issue out of Backlog.
+    fn backlog_never_auto_claimed(self) -> Bool {
+        all i: Issue {
+            !self.auto_claimed_from_backlog[i]
+        }
+    }
+
+    // Workflow: only in_progress holds a live session.
+    fn session_matches_in_progress(self) -> Bool {
+        all i: Issue {
+            (self.issues[i] == Some(SInProgress)) == self.session[i]
+        }
+    }
+
+    // New projects start in backlog; upgraded legacy projects start in todo,
+    // until a human explicitly toggles intake.
+    fn project_default_intake_ok(self) -> Bool {
+        if self.project_exists && !self.project_toggled {
+            (self.origin_new && self.intake == IBacklog)
+            || (!self.origin_new && self.intake == ITodo)
+        } else {
+            true
+        }
+    }
+}
+
+model safe {
+    type Issue = {i1, i2};
+    type Actor = {Agent, Human};
+    const REREAD_AFTER_LOCK = true;
+    const AGENT_USES_INTAKE = true;
+    const HUMAN_DEFAULTS_TODO = true;
+    const RESPECT_EXPLICIT = true;
+    const READY_FILTERS_TODO = true;
+    const CLAIM_REQUIRES_TODO = true;
+    const NEW_PROJECT_USES_BACKLOG = true;
+    const UPGRADE_BACKFILL_TODO = true;
+    const AGENT = Agent;
+    const HUMAN = Human;
+    init = State::init;
+    next = State::next;
+    deadlock = false;
+    invariants = [
+        State::agent_omitted_default_matches_intake,
+        State::human_omitted_is_todo,
+        State::explicit_status_respected,
+        State::ready_work_only_advertises_todo,
+        State::backlog_never_auto_claimed,
+        State::session_matches_in_progress,
+        State::project_default_intake_ok,
+    ];
+    expect = ok;
+}
+
+// Guard mutation: agent default ignores project.agentIntakeStatus.
+model bug_agent_default_todo {
+    ..safe;
+    const AGENT_USES_INTAKE = false;
+    invariants = [State::agent_omitted_default_matches_intake];
+    expect = invariant(State::agent_omitted_default_matches_intake);
+}
+
+// Guard mutation: human omitted status also uses project.agentIntakeStatus.
+model bug_human_uses_intake {
+    ..safe;
+    const HUMAN_DEFAULTS_TODO = false;
+    invariants = [State::human_omitted_is_todo];
+    expect = invariant(State::human_omitted_is_todo);
+}
+
+// Guard mutation: readyWork/autoClaim forget `status = 'todo'`.
+model bug_ready_includes_backlog {
+    ..safe;
+    const READY_FILTERS_TODO = false;
+    invariants = [State::ready_work_only_advertises_todo];
+    expect = invariant(State::ready_work_only_advertises_todo);
+}
+
+// Guard mutation: createIssue uses the pre-lock project read instead of the
+// locked re-read (stale intake racing setProjectAgentIntakeStatus).
+model bug_stale_intake_read {
+    ..safe;
+    const REREAD_AFTER_LOCK = false;
+    invariants = [State::agent_omitted_default_matches_intake];
+    expect = invariant(State::agent_omitted_default_matches_intake);
+}
+
+// Guard mutation: explicit status is ignored in favor of the intake default.
+model bug_explicit_ignored {
+    ..safe;
+    const RESPECT_EXPLICIT = false;
+    invariants = [State::explicit_status_respected];
+    expect = invariant(State::explicit_status_respected);
+}
+
+// Guard mutation: autoClaim skips the todo status predicate.
+model bug_claim_ignores_status {
+    ..safe;
+    const CLAIM_REQUIRES_TODO = false;
+    invariants = [State::backlog_never_auto_claimed];
+    expect = invariant(State::backlog_never_auto_claimed);
+}
+
+// Guard mutation: new projects default to todo instead of backlog.
+model bug_new_project_todo {
+    ..safe;
+    const NEW_PROJECT_USES_BACKLOG = false;
+    invariants = [State::project_default_intake_ok];
+    expect = invariant(State::project_default_intake_ok);
+}
+
+// Guard mutation: migration 0073 backfills legacy projects to backlog instead
+// of preserving their pre-upgrade todo behavior.
+model bug_backfill_backlog {
+    ..safe;
+    const UPGRADE_BACKFILL_TODO = false;
+    invariants = [State::project_default_intake_ok];
+    expect = invariant(State::project_default_intake_ok);
+}
