@@ -390,7 +390,7 @@ export function LiveStudio({
       {dispatch?.branchName && (
         <Stack as="span" direction="horizontal" gap={1} vAlign="center">
           <Icon icon={GitBranch} size="xsm" color="secondary" />
-          <Text as="span" type="code" size="xsm" color="secondary">
+          <Text as="span" type="code" size="xsm" color="secondary" data-studio-branch-name="">
             {dispatch.branchName}
           </Text>
         </Stack>
