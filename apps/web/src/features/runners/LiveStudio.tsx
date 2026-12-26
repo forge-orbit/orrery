@@ -15,7 +15,7 @@ import { ToggleButton } from "@astryxdesign/core/ToggleButton";
 import type { PlanStep, WorkSession } from "@orrery/contract";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, GitBranch, Monitor, Square, Terminal } from "lucide-react";
+import { GitBranch, Square, Terminal } from "lucide-react";
 import { useState } from "react";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { TextField } from "../../lib/fields.tsx";
@@ -356,42 +356,35 @@ export function LiveStudio({
     });
   }
 
+  const headerModel = dispatch?.model ?? run?.model ?? null;
   const headerSubtitle = (
     <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center" data-studio-options="">
-      <Stack
-        as="span"
-        direction="horizontal"
-        gap={1.5}
-        vAlign="center"
-        {...(rawHarness !== undefined && rawHarness !== null
-          ? { "data-harness-logo": rawHarness }
-          : {})}
-      >
-        <AgentBadge harness={rawHarness ?? harnessLabel} name={agentName} size="sm" />
-      </Stack>
-      {harnessLabel !== undefined && harnessLabel !== agentName && (
+      {(harnessLabel !== undefined || rawHarness !== undefined) && (
+        <Stack
+          as="span"
+          direction="horizontal"
+          gap={1.5}
+          vAlign="center"
+          {...(rawHarness !== undefined && rawHarness !== null
+            ? { "data-harness-logo": rawHarness }
+            : {})}
+        >
+          <AgentBadge
+            harness={rawHarness ?? harnessLabel}
+            name={harnessLabel ?? rawHarness ?? undefined}
+            size="sm"
+            maxLines={1}
+          />
+        </Stack>
+      )}
+      {headerModel !== null && headerModel !== "" && (
         <Text as="span" type="supporting" size="xsm" color="secondary">
-          {harnessLabel}
+          {headerModel}
         </Text>
       )}
-      <Text as="span" type="supporting" size="xsm" color="secondary">
-        {dispatch?.model ?? run?.model ?? "model unknown"}
-      </Text>
       {dispatch?.effort !== null && dispatch?.effort !== undefined && (
         <Token label={`${dispatch.effort} effort`} size="sm" color="gray" />
       )}
-      <Text as="span" type="supporting" size="xsm" color="secondary">
-        ·
-      </Text>
-      <Stack as="span" direction="horizontal" gap={1} vAlign="center">
-        <Icon icon={Monitor} size="xsm" color="secondary" />
-        <Text as="span" type="supporting" size="xsm" color="secondary">
-          {host?.displayName ?? "Runner host"}
-        </Text>
-      </Stack>
-      <Text as="span" type="supporting" size="xsm" color="secondary">
-        ·
-      </Text>
       <Stack as="span" direction="horizontal" gap={1} vAlign="center">
         <Icon icon={GitBranch} size="xsm" color="secondary" />
         <Text as="span" type="code" size="xsm" color="secondary" data-studio-branch="">
@@ -404,61 +397,39 @@ export function LiveStudio({
     </Stack>
   );
 
-  const headerActions = (
-    <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-      {hasIssue ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          icon={<Icon icon={ArrowLeft} />}
-          label="Back to issue"
-          onClick={() => void navigate({ to: "/issues/$issueId", params: { issueId } })}
-        />
-      ) : (
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          icon={<Icon icon={ArrowLeft} />}
-          label="Back to workspaces"
-          onClick={() => void navigate({ to: "/" })}
-        />
-      )}
-      {active && session !== null && session !== undefined && (
-        <Stack direction="horizontal" gap={1.5} vAlign="center" data-studio-stop-controls="">
-          <StackItem size="fill">
-            <TextField
-              label="Stop reason (optional)"
-              isLabelHidden
-              id={`studio-stop-reason-${dispatchId}`}
-              htmlName="reason"
-              value={reason}
-              maxLength={2000}
-              onChange={setReason}
-              placeholder="Stop reason (optional)"
-              size="sm"
-              width={isNarrow ? "100%" : "13rem"}
-            />
-          </StackItem>
-          <Button
-            type="button"
+  const headerActions =
+    active && session !== null && session !== undefined ? (
+      <Stack direction="horizontal" gap={1.5} vAlign="center" data-studio-stop-controls="">
+        <StackItem size="fill">
+          <TextField
+            label="Stop reason (optional)"
+            isLabelHidden
+            id={`studio-stop-reason-${dispatchId}`}
+            htmlName="reason"
+            value={reason}
+            maxLength={2000}
+            onChange={setReason}
+            placeholder="Stop reason (optional)"
             size="sm"
-            variant="destructive"
-            icon={<Icon icon={Square} />}
-            label="Stop agent"
-            isDisabled={stop.isPending}
-            isLoading={stop.isPending}
-            data-studio-stop-agent=""
-            onClick={() => {
-              setStopError(undefined);
-              setConfirmStop(true);
-            }}
+            width={isNarrow ? "100%" : "13rem"}
           />
-        </Stack>
-      )}
-    </Stack>
-  );
+        </StackItem>
+        <Button
+          type="button"
+          size="sm"
+          variant="destructive"
+          icon={<Icon icon={Square} />}
+          label="Stop agent"
+          isDisabled={stop.isPending}
+          isLoading={stop.isPending}
+          data-studio-stop-agent=""
+          onClick={() => {
+            setStopError(undefined);
+            setConfirmStop(true);
+          }}
+        />
+      </Stack>
+    ) : undefined;
 
   const mainColumn = (
     <Stack gap={4} data-studio-main="">

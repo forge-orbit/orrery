@@ -1044,7 +1044,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           </Heading>
 
           {latestSession !== undefined && (
-            <PlanStepsList steps={latestSession.planSteps} headingLevel={3} variant="plain" />
+            <PlanStepsList steps={latestSession.planSteps} headingLevel={4} variant="plain" />
           )}
 
           <SessionStatus
@@ -1052,7 +1052,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             projectId={issue.projectId}
             canContribute={canContribute}
             renderAgentBadge={({ name, harness }) => (
-              <AgentBadge name={name} harness={harness} size="sm" />
+              <AgentBadge name={name} harness={harness} size="sm" maxLines={1} />
             )}
           />
 
@@ -1076,7 +1076,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             initialOpen={inspector}
             initialSessionId={inspectorSession}
             renderAgentBadge={({ name, harness }) => (
-              <AgentBadge name={name} harness={harness} size="sm" />
+              <AgentBadge name={name} harness={harness} size="sm" maxLines={1} />
             )}
             liveStudioLink={
               <Stack data-live-studio-cta="">
