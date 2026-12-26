@@ -83,6 +83,9 @@ respect the reduced motion preference.
   `Enter` navigation (ignoring IME composition), and inline loading/empty/retryable-error states.
 - **Projects** show issues and knowledge beneath the project heading. Keep the Board and history
   links at the same level. Show settings and access controls according to the user's project level.
+  Project Settings place the **Agent intake** choice (`Stage in Backlog for triage` vs
+  `Ready in Todo`) beside the Agent question fallback policy; issue filters also offer a
+  **From agents** quick chip alongside the status scope chips for Backlog triage.
 - **My work** uses `PageFrame width="reading"` with a summary subtitle and a project-picking
   "New issue" dialog. Open questions lead with a Focus Card for the soonest deadline showing
   the agent callout, duration-neutral countdown pill, warm attention **Plan B** box
@@ -96,7 +99,7 @@ respect the reduced motion preference.
   token/cost/duration telemetry are omitted.
 - **Board** uses `PageFrame width="wide"` with workspace and project breadcrumbs, a
   `<Project> · Board` heading, `#318` summary counts (`open · in review · active agents`), and
-  underline filter tabs (`All issues`, conditional `Needs input`, `Ready to claim`) beside
+  underline filter tabs (`All issues`, `From agents`, conditional `Needs input`, `Ready to claim`) beside
   compact assignee, priority, label, and search controls. Keep the six issue statuses in fixed
   order inside rounded recessed column wells with count pills, crisp cards (`key`,
   `PriorityBadge`, title, labels, live session status/branch/effort/disconnected metadata, teal

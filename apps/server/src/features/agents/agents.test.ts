@@ -1233,6 +1233,7 @@ describe("workspace-scoped agent API keys", () => {
       const issue = await projectsService.createIssue(actor, projectId, {
         title: "Agent issue",
         body: "body",
+        status: "todo",
       });
       expect(issue.createdBy).toMatchObject({
         agentId,

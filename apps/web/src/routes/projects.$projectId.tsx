@@ -24,6 +24,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
+import type { AgentIntakeStatus } from "@orrery/contract";
 import {
   FallbackPolicy,
   ProjectAccessLevel,
@@ -38,6 +39,8 @@ import { Plus, Trash2, UserPlus } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
 import {
+  AgentIntakeControl,
+  countAgentCreatedIssues,
   countIssueScopes,
   deleteProject,
   filterAndSortIssues,
@@ -61,6 +64,7 @@ import {
   removeProjectAccess,
   ResourceLoadError,
   setProjectAccess,
+  setProjectAgentIntakeStatus,
   setProjectFallbackPolicy,
   updateProject,
   workspaceTrashProjectsQuery,
@@ -223,6 +227,7 @@ function ProjectPage() {
   const [issueScope, setIssueScope] = useState<IssueStatusScope>("all");
   const [issueFilters, setIssueFilters] = useState<PowerSearchFilter[]>([]);
   const [issueSort, setIssueSort] = useState<IssueSortKey>("priority");
+  const [agentCreatedOnly, setAgentCreatedOnly] = useState(false);
   const [knowledgeQueryText, setKnowledgeQueryText] = useState(search.q ?? "");
   const [knowledgeTag, setKnowledgeTag] = useState<string | undefined>(search.tag);
   const activeTab: ProjectTab = tab === "settings" && !canSeeSettings ? "issues" : tab;
@@ -242,17 +247,20 @@ function ProjectPage() {
     activeKnowledgeFilter === undefined ? knowledge : (filteredKnowledgeQuery.data ?? []);
   const activeSessionIssueIds = new Set(sessionsByIssue.keys());
   const issueScopeCounts = countIssueScopes(issues);
+  const agentCreatedIssueCount = countAgentCreatedIssues(issues);
   const visibleIssues = filterAndSortIssues({
     issues,
     scope: issueScope,
     filters: issueFilters,
     sort: issueSort,
     activeSessionIssueIds,
+    agentCreatedOnly,
   });
   function resetIssueFilters() {
     setIssueScope("all");
     setIssueFilters([]);
     setIssueSort("priority");
+    setAgentCreatedOnly(false);
   }
   function updateKnowledgeSearch(nextQ: string, nextTag: string | undefined) {
     setKnowledgeQueryText(nextQ);
@@ -449,6 +457,9 @@ function ProjectPage() {
                 sort={issueSort}
                 onSortChange={setIssueSort}
                 counts={issueScopeCounts}
+                agentCreatedOnly={agentCreatedOnly}
+                onAgentCreatedOnlyChange={setAgentCreatedOnly}
+                agentCreatedCount={agentCreatedIssueCount}
                 filteredCount={visibleIssues.length}
                 onReset={resetIssueFilters}
               />
@@ -834,7 +845,7 @@ function ProjectPage() {
           <Stack gap={3}>
             {canManage && (
               <ProjectSettings
-                key={`${project.name}:${project.description}:${project.fallbackPolicy}`}
+                key={`${project.name}:${project.description}:${project.fallbackPolicy}:${project.agentIntakeStatus}`}
                 project={project}
                 questionDeadlineMinutes={owningWorkspace?.questionDeadlineMinutes}
               />
@@ -1014,10 +1025,15 @@ function ProjectSettings({
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description);
   const [fallbackPolicy, setFallbackPolicy] = useState<FallbackPolicy>(project.fallbackPolicy);
+  const [agentIntakeStatus, setAgentIntakeStatus] = useState<AgentIntakeStatus>(
+    project.agentIntakeStatus,
+  );
   const [error, setError] = useState<string>();
   const [policyError, setPolicyError] = useState<string>();
+  const [intakeError, setIntakeError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [savingIntake, setSavingIntake] = useState(false);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1055,6 +1071,22 @@ function ProjectSettings({
       setPolicyError(cause instanceof Error ? cause.message : "Could not update fallback policy.");
     } finally {
       setSavingPolicy(false);
+    }
+  }
+
+  async function onAgentIntakeChange(next: AgentIntakeStatus) {
+    setAgentIntakeStatus(next);
+    setSavingIntake(true);
+    setIntakeError(undefined);
+    try {
+      const updated = await setProjectAgentIntakeStatus(project.id, { agentIntakeStatus: next });
+      queryClient.setQueryData(projectQuery(project.id).queryKey, updated);
+      toast({ body: "Agent intake updated." });
+    } catch (cause) {
+      setAgentIntakeStatus(project.agentIntakeStatus);
+      setIntakeError(cause instanceof Error ? cause.message : "Could not update agent intake.");
+    } finally {
+      setSavingIntake(false);
     }
   }
 
@@ -1151,6 +1183,33 @@ function ProjectSettings({
               role="alert"
               title="Could not update policy"
               description={policyError}
+            />
+          )}
+        </Stack>
+
+        <Stack gap={2} hAlign="start">
+          <Heading level={3} color="inherit">
+            Agent intake
+          </Heading>
+          <Text as="p" display="block" type="supporting">
+            Default status for issues agents create without an explicit status. Stage them in
+            Backlog for triage, or let them start ready in Todo.
+          </Text>
+          <AgentIntakeControl
+            value={agentIntakeStatus}
+            isDisabled={savingIntake}
+            onChange={(next) => {
+              if (next !== project.agentIntakeStatus) {
+                void onAgentIntakeChange(next);
+              }
+            }}
+          />
+          {intakeError !== undefined && (
+            <Banner
+              status="error"
+              role="alert"
+              title="Could not update agent intake"
+              description={intakeError}
             />
           )}
         </Stack>

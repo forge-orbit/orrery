@@ -25,6 +25,7 @@ export {
   restoreProject,
   sendBackIssue,
   setProjectAccess,
+  setProjectAgentIntakeStatus,
   setProjectFallbackPolicy,
   updateIssue,
   updateKnowledgeEntry,
@@ -44,9 +45,12 @@ export {
   type BoardOrderable,
 } from "./board-placement.ts";
 export { AssigneeControl, type AssigneeCandidate } from "./AssigneeControl.tsx";
+export { AGENT_INTAKE_LABELS, AgentIntakeControl } from "./AgentIntakeControl.tsx";
 export {
+  countAgentCreatedIssues,
   countIssueScopes,
   filterAndSortIssues,
+  isAgentCreatedIssue,
   type IssueSortKey,
   type IssueStatusScope,
 } from "./issue-filter.ts";

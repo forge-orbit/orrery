@@ -29,8 +29,10 @@ import {
   compareBoardIssues,
   completedSubtaskCount,
   computeBoardDropPlacement,
+  countAgentCreatedIssues,
   invalidateProjectReadyWork,
   invalidateWorkspaceReviewQueue,
+  isAgentCreatedIssue,
   issueQuery,
   issuesQuery,
   issueStatusLabels,
@@ -72,7 +74,7 @@ export const Route = createFileRoute("/board/$projectId")({
   errorComponent: ({ error }) => <ResourceLoadError resource="board" error={error} />,
 });
 
-type BoardFilter = "all" | "needs-input" | "ready";
+type BoardFilter = "all" | "needs-input" | "ready" | "from-agents";
 type AssigneeFilter = "all" | "unassigned" | "human";
 type BoardPanel = { kind: "session"; issueId: string; sessionId: string };
 
@@ -173,10 +175,12 @@ function BoardPage() {
       .map((session) => [session.issueId, session]),
   );
   const needsInputCount = issues.filter((issue) => issue.needsInput).length;
+  const fromAgentsCount = countAgentCreatedIssues(issues);
   type FilterItem = { id: BoardFilter; label: string; count: number };
   const filters: FilterItem[] = (
     [
       { id: "all", label: "All issues", count: issues.length },
+      { id: "from-agents", label: "From agents", count: fromAgentsCount },
       { id: "needs-input", label: "Needs input", count: needsInputCount },
       { id: "ready", label: "Ready to claim", count: readyIds.size },
     ] satisfies FilterItem[]
@@ -185,6 +189,7 @@ function BoardPage() {
   const visible = issues.filter((issue) => {
     if (filter === "needs-input" && !issue.needsInput) return false;
     if (filter === "ready" && !readyIds.has(issue.id)) return false;
+    if (filter === "from-agents" && !isAgentCreatedIssue(issue)) return false;
     if (assigneeFilter === "unassigned" && issue.assignee !== null) return false;
     if (assigneeFilter === "human" && issue.assignee === null) return false;
     if (priorityFilter !== "all" && issue.priority !== priorityFilter) return false;
@@ -563,7 +568,9 @@ function BoardPage() {
           <TabList
             value={filter}
             onChange={(next) =>
-              setFilter(next === "needs-input" || next === "ready" ? next : "all")
+              setFilter(
+                next === "needs-input" || next === "ready" || next === "from-agents" ? next : "all",
+              )
             }
             size="sm"
             hasDivider

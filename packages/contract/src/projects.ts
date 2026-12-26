@@ -65,6 +65,12 @@ export const FallbackPolicy = z
   .meta({ id: "FallbackPolicy" });
 export type FallbackPolicy = z.infer<typeof FallbackPolicy>;
 
+/** Default status for issues an agent creates without an explicit status. */
+export const AgentIntakeStatus = z
+  .enum(["backlog", "todo"])
+  .meta({ id: "AgentIntakeStatus" });
+export type AgentIntakeStatus = z.infer<typeof AgentIntakeStatus>;
+
 
 export const FallbackPolicyOverride = FallbackPolicy.nullable().meta({
   id: "FallbackPolicyOverride",
@@ -207,6 +213,7 @@ export const Project = z
     accessLevel: ProjectAccessLevel,
 
     fallbackPolicy: FallbackPolicy,
+    agentIntakeStatus: AgentIntakeStatus,
 
     openCount: z.int().nonnegative(),
     inReviewCount: z.int().nonnegative(),
@@ -279,6 +286,13 @@ export const SetProjectFallbackPolicyRequest = z
   .object({ fallbackPolicy: FallbackPolicy })
   .meta({ id: "SetProjectFallbackPolicyRequest" });
 export type SetProjectFallbackPolicyRequest = z.infer<typeof SetProjectFallbackPolicyRequest>;
+
+export const SetProjectAgentIntakeStatusRequest = z
+  .object({ agentIntakeStatus: AgentIntakeStatus })
+  .meta({ id: "SetProjectAgentIntakeStatusRequest" });
+export type SetProjectAgentIntakeStatusRequest = z.infer<
+  typeof SetProjectAgentIntakeStatusRequest
+>;
 
 
 

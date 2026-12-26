@@ -65,7 +65,13 @@ async function project(client: APIRequestContext, workspaceId: string): Promise<
     data: { name: `Resume project ${randomUUID()}` },
   });
   expect(res.status()).toBe(201);
-  return requiredText(field(await res.json(), "id"), "the project id");
+  const projectId = requiredText(field(await res.json(), "id"), "the project id");
+  // These resume flows use agent-created issues as ready work; opt the project in.
+  const intake = await client.patch(`/api/projects/${projectId}/agent-intake-status`, {
+    data: { agentIntakeStatus: "todo" },
+  });
+  expect(intake.status()).toBe(200);
+  return projectId;
 }
 
 async function connect(secret: string): Promise<Client> {
