@@ -40,7 +40,7 @@ export function ProjectNav({
   const hasActiveAgent = project.activeAgentCount > 0;
 
   return (
-    <Stack gap={0.5} data-project-nav={project.id}>
+    <Stack gap={0} data-project-nav={project.id}>
       <Collapsible
         isOpen={isOpen}
         onOpenChange={setIsOpen}
@@ -50,7 +50,7 @@ export function ProjectNav({
             align="center"
             gap={1.5}
             width="100%"
-            paddingBlock={1}
+            paddingBlock={0.5}
             paddingInline={0}
             data-project-nav-trigger=""
             data-active={isProjectActive ? "true" : "false"}

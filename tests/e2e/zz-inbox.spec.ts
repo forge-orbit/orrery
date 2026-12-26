@@ -248,3 +248,42 @@ test("emails the agent owner, refuses agent answerers and lets a human answer", 
   expect(field(stored, "status")).toBe("answered");
   expect(field(stored, "answer")).toBe("Use the v2 endpoint");
 });
+
+test("Inbox keeps drafts with their question across touch and keyboard navigation", async ({
+  browser,
+}) => {
+  const first = await askForInput();
+  const second = await askForInput();
+  const context = await browser.newContext({
+    baseURL: baseUrl,
+    hasTouch: true,
+    viewport: { width: 390, height: 844 },
+  });
+  try {
+    await login(context.request, ADMIN_EMAIL, ADMIN_PASSWORD);
+    const page = await context.newPage();
+    await page.goto("/inbox");
+    const rows = page.locator("[data-question-link]");
+    const firstRow = rows.filter({ hasText: first.questionText });
+    const secondRow = rows.filter({ hasText: second.questionText });
+    await firstRow.tap();
+    const answer = page.getByRole("textbox", { name: "Answer" });
+    await answer.pressSequentially("keep jk");
+    await expect(answer).toHaveValue("keep jk");
+    await page.getByRole("link", { name: "All questions", exact: true }).tap();
+    await secondRow.tap();
+    await expect(answer).toHaveValue("");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await firstRow.click();
+    await expect(answer).toHaveValue("keep jk");
+    await page.keyboard.press("j");
+    await expect(answer).toHaveValue("");
+    await page.keyboard.press("k");
+    await expect(answer).toHaveValue("keep jk");
+    await page.setViewportSize({ width: 820, height: 1024 });
+    await expect(answer).toBeVisible();
+    await expect(rows.first()).toBeHidden();
+  } finally {
+    await context.close();
+  }
+});

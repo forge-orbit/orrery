@@ -5,12 +5,13 @@ import { Divider } from "@astryxdesign/core/Divider";
 import { Heading } from "@astryxdesign/core/Heading";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
+import { Kbd } from "@astryxdesign/core/Kbd";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import type { ReviewQueueItem, ReviewQueueResponse } from "@orrery/contract";
-import { CheckCheck } from "lucide-react";
-import { type FormEvent, useId, useState } from "react";
+import { CheckCheck, ChevronLeft, ChevronRight, PanelRightOpen } from "lucide-react";
+import { type FormEvent, type KeyboardEvent, useId, useRef, useState } from "react";
 import { EmptyState } from "../../lib/EmptyState.tsx";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { Link } from "../../lib/Link.tsx";
@@ -19,23 +20,34 @@ import { OverlayDialog, OverlayDialogActions } from "../../lib/Overlay.tsx";
 import { PageFrame } from "../../lib/PageFrame.tsx";
 import { PageHeader } from "../../lib/PageHeader.tsx";
 import { PriorityBadge } from "../../lib/PriorityBadge.tsx";
+import { isImeEvent, useAppShortcuts } from "../../lib/shortcuts.ts";
 import { StatusPill } from "../../lib/StatusPill.tsx";
 import { HumanAvatar } from "../../lib/avatar.tsx";
 import { formatFullDateTime, relativeTime } from "../../lib/time.ts";
 import { AgentBadge } from "../agents/index.ts";
 import { LabelGroup } from "../projects/index.ts";
+import { ReviewQueueInspector } from "./inspector.tsx";
 import {
+  canInspectShortcutTarget,
   formatBulkAcceptLabel,
   formatEveryoneElseHeading,
+  formatReviewPosition,
   formatReviewQueueProblem,
   formatReviewQueueSubtitle,
   formatSendBackSubtitle,
   formatWaitingHeading,
+  getAdjacentIssueId,
+  getContinuationIssueId,
   getGroupSelectionValue,
+  getIssuePosition,
+  getOrderedReviewItems,
+  getReviewGroupLabel,
   getSelectableItemIds,
   pruneSelectedIds,
+  resolveActiveIssueId,
   toggleGroupSelectedIds,
   toggleSelectedId,
+  type ReviewQueueGroupKey,
 } from "./model.ts";
 
 export interface ReviewQueueViewProps {
@@ -49,6 +61,15 @@ export interface ReviewQueueViewProps {
 interface BannerErrorState {
   title: string;
   description?: string;
+  source: "queue" | "inspector";
+}
+
+function scheduleFocus(callback: () => void) {
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => callback());
+  } else {
+    callback();
+  }
 }
 
 export function ReviewQueueView({
@@ -58,23 +79,140 @@ export function ReviewQueueView({
   onAcceptIssues,
   onSendBackIssue,
 }: ReviewQueueViewProps) {
+  const isDesktopSplit = useMediaQuery("(min-width: 68rem)");
   const [rawSelectedIds, setRawSelectedIds] = useState<Set<string>>(() => new Set());
+  const [rawActiveId, setRawActiveId] = useState<string | null>(null);
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [acceptingIds, setAcceptingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [isBulkAccepting, setIsBulkAccepting] = useState(false);
   const [bannerError, setBannerError] = useState<BannerErrorState | null>(null);
-  const [sendBackTarget, setSendBackTarget] = useState<ReviewQueueItem | null>(null);
-  const [sendBackBody, setSendBackBody] = useState("");
-  const [sendBackError, setSendBackError] = useState<BannerErrorState | null>(null);
+  const [sendBackTargetId, setSendBackTargetId] = useState<string | null>(null);
+  const [sendBackSnapshot, setSendBackSnapshot] = useState<ReviewQueueItem | null>(null);
+  const [sendBackDrafts, setSendBackDrafts] = useState<Record<string, string>>({});
+  const [sendBackError, setSendBackError] = useState<{
+    title: string;
+    description?: string;
+  } | null>(null);
   const [sendBackFieldError, setSendBackFieldError] = useState<string | null>(null);
   const [isSendingBack, setIsSendingBack] = useState(false);
+
+  const rowRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const inspectorHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const emptyStateRef = useRef<HTMLDivElement | null>(null);
+  const sendBackOriginRef = useRef<"row" | "inspector">("row");
+  const resumeDrawerAfterSendBackRef = useRef(false);
+
+  const orderedItems = getOrderedReviewItems(queue);
+  const activeIssueId = resolveActiveIssueId(rawActiveId, orderedItems);
+  if (activeIssueId !== rawActiveId) setRawActiveId(activeIssueId);
+  const activeItem =
+    activeIssueId === null
+      ? null
+      : (orderedItems.find((item) => item.id === activeIssueId) ?? null);
+  const activePosition = getIssuePosition(activeIssueId, queue);
+  const prevIssueId = getAdjacentIssueId(activeIssueId, orderedItems, "prev");
+  const nextIssueId = getAdjacentIssueId(activeIssueId, orderedItems, "next");
+  const hasPrev = prevIssueId !== null;
+  const hasNext = nextIssueId !== null;
 
   const selectedIds = pruneSelectedIds(rawSelectedIds, queue);
   const selectedArray = Array.from(selectedIds);
   const isBusy = isBulkAccepting || acceptingIds.size > 0;
 
-  async function runAccept(issueIds: string[], isBulk: boolean) {
+  // Resolve send-back target by stable ID from the live queue first, falling back to
+  // the snapshot captured when the dialog opened so concurrent refetches never lose context.
+  const sendBackTarget =
+    sendBackTargetId === null
+      ? null
+      : (orderedItems.find((item) => item.id === sendBackTargetId) ??
+        (sendBackSnapshot?.id === sendBackTargetId ? sendBackSnapshot : null));
+  const sendBackBody = sendBackTargetId === null ? "" : (sendBackDrafts[sendBackTargetId] ?? "");
+
+  function registerRowRef(issueId: string, node: HTMLElement | null) {
+    if (node === null) rowRefs.current.delete(issueId);
+    else rowRefs.current.set(issueId, node);
+  }
+
+  function focusRow(issueId: string) {
+    const node = rowRefs.current.get(issueId);
+    if (node !== undefined && node.isConnected) {
+      node.focus();
+    }
+  }
+
+  function focusAfterAdvance(nextId: string | null, origin: "row" | "inspector") {
+    scheduleFocus(() => {
+      if (nextId === null) {
+        if (emptyStateRef.current?.isConnected) emptyStateRef.current.focus();
+        return;
+      }
+      if (origin === "inspector" && isDesktopSplit) {
+        if (inspectorHeadingRef.current?.isConnected) {
+          inspectorHeadingRef.current.focus();
+          return;
+        }
+      }
+      focusRow(nextId);
+    });
+  }
+
+  function selectItem(
+    issueId: string,
+    options?: { openDrawer?: boolean; focusRow?: boolean; focusInspector?: boolean },
+  ) {
+    setRawActiveId(issueId);
+    if (options?.openDrawer && !isDesktopSplit) {
+      setIsDrawerOpen(true);
+    }
+    if (options?.focusRow) {
+      scheduleFocus(() => focusRow(issueId));
+    } else if (options?.focusInspector && isDesktopSplit) {
+      scheduleFocus(() => {
+        if (inspectorHeadingRef.current?.isConnected) {
+          inspectorHeadingRef.current.focus();
+        }
+      });
+    }
+  }
+
+  function stepQueue(direction: "prev" | "next", options?: { openDrawer?: boolean }) {
+    const targetId = getAdjacentIssueId(activeIssueId, orderedItems, direction);
+    if (targetId === null) return;
+    setRawActiveId(targetId);
+    if (options?.openDrawer && !isDesktopSplit) {
+      setIsDrawerOpen(true);
+      return;
+    }
+    if (!isDrawerOpen) {
+      scheduleFocus(() => focusRow(targetId));
+    }
+  }
+
+  useAppShortcuts([
+    {
+      keys: "j",
+      isDisabled: orderedItems.length === 0,
+      onPress: () => {
+        stepQueue("next");
+      },
+    },
+    {
+      keys: "k",
+      isDisabled: orderedItems.length === 0,
+      onPress: () => {
+        stepQueue("prev");
+      },
+    },
+  ]);
+
+  async function runAccept(
+    issueIds: string[],
+    isBulk: boolean,
+    source: "queue" | "inspector" = "queue",
+  ) {
     if (issueIds.length === 0 || isBusy) return;
     setBannerError(null);
+    const continuationId = getContinuationIssueId(orderedItems, issueIds, activeIssueId);
     if (isBulk) setIsBulkAccepting(true);
     setAcceptingIds(new Set(issueIds));
     try {
@@ -84,33 +222,76 @@ export function ReviewQueueView({
         for (const id of issueIds) next.delete(id);
         return next;
       });
+      setRawActiveId(continuationId);
+      if (continuationId === null) {
+        setIsDrawerOpen(false);
+      }
+      focusAfterAdvance(continuationId, source === "inspector" ? "inspector" : "row");
     } catch (cause) {
-      setBannerError(
-        formatReviewQueueProblem(
-          cause,
-          issueIds.length === 1 ? "Could not accept issue" : "Could not accept selected issues",
-          "No issues were changed. Refresh and try again.",
-        ),
+      const problem = formatReviewQueueProblem(
+        cause,
+        issueIds.length === 1 ? "Could not accept issue" : "Could not accept selected issues",
+        "No issues were changed. Refresh and try again.",
       );
+      setBannerError({ ...problem, source });
     } finally {
       setIsBulkAccepting(false);
       setAcceptingIds(new Set());
     }
   }
 
-  function openSendBack(item: ReviewQueueItem) {
+  function openSendBack(item: ReviewQueueItem, origin: "row" | "inspector") {
     setBannerError(null);
-    setSendBackTarget(item);
-    setSendBackBody("");
+    setSendBackSnapshot(item);
+    sendBackOriginRef.current = origin;
+    resumeDrawerAfterSendBackRef.current = !isDesktopSplit && isDrawerOpen;
+    if (!isDesktopSplit && isDrawerOpen) {
+      // Keep only one role="dialog" mounted at a time on mobile/tablet.
+      setIsDrawerOpen(false);
+    }
+    setSendBackTargetId(item.id);
     setSendBackError(null);
     setSendBackFieldError(null);
   }
 
+  function clearSendBackDraft(issueId: string) {
+    setSendBackDrafts((prev) => {
+      if (!(issueId in prev)) return prev;
+      const next = { ...prev };
+      delete next[issueId];
+      return next;
+    });
+  }
+
   function handleSendBackOpenChange(nextOpen: boolean) {
     if (!nextOpen) {
-      setSendBackTarget(null);
-      setSendBackBody("");
+      const closingId = sendBackTargetId;
+      const shouldResumeDrawer = resumeDrawerAfterSendBackRef.current;
+      resumeDrawerAfterSendBackRef.current = false;
+      setSendBackSnapshot(null);
+      setSendBackTargetId(null);
       setSendBackError(null);
+      setSendBackFieldError(null);
+      if (closingId !== null) clearSendBackDraft(closingId);
+      if (shouldResumeDrawer && closingId !== null && !isDesktopSplit) {
+        setRawActiveId(closingId);
+        setIsDrawerOpen(true);
+      } else if (closingId !== null) {
+        scheduleFocus(() => {
+          if (sendBackOriginRef.current === "inspector" && isDesktopSplit) {
+            inspectorHeadingRef.current?.focus();
+          } else {
+            focusRow(closingId);
+          }
+        });
+      }
+    }
+  }
+
+  function handleSendBackCommentChange(nextValue: string) {
+    if (sendBackTargetId === null) return;
+    setSendBackDrafts((prev) => ({ ...prev, [sendBackTargetId]: nextValue }));
+    if (sendBackFieldError !== null && nextValue.trim() !== "") {
       setSendBackFieldError(null);
     }
   }
@@ -122,18 +303,31 @@ export function ReviewQueueView({
       setSendBackFieldError("Write a comment explaining what should change.");
       return;
     }
+    const targetId = sendBackTarget.id;
+    const origin = sendBackOriginRef.current;
+    const shouldResumeDrawer = resumeDrawerAfterSendBackRef.current;
+    const continuationId = getContinuationIssueId(orderedItems, [targetId], activeIssueId);
     setSendBackFieldError(null);
     setSendBackError(null);
     setIsSendingBack(true);
     try {
-      await onSendBackIssue(sendBackTarget.id, trimmed);
+      await onSendBackIssue(targetId, trimmed);
       setRawSelectedIds((prev) => {
         const next = new Set(prev);
-        next.delete(sendBackTarget.id);
+        next.delete(targetId);
         return next;
       });
-      setSendBackTarget(null);
-      setSendBackBody("");
+      clearSendBackDraft(targetId);
+      resumeDrawerAfterSendBackRef.current = false;
+      setSendBackSnapshot(null);
+      setSendBackTargetId(null);
+      setRawActiveId(continuationId);
+      if (continuationId === null) {
+        setIsDrawerOpen(false);
+      } else if (shouldResumeDrawer && !isDesktopSplit) {
+        setIsDrawerOpen(true);
+      }
+      focusAfterAdvance(continuationId, origin);
     } catch (cause) {
       setSendBackError(
         formatReviewQueueProblem(
@@ -165,8 +359,17 @@ export function ReviewQueueView({
           </Link>,
         ];
 
+  const showSplitLayout = isDesktopSplit && queue.totalCount > 0 && activeItem !== null;
+  const pageWidth = showSplitLayout ? "wide" : "reading";
+  const topBannerError =
+    bannerError !== null && (!showSplitLayout || bannerError.source === "queue")
+      ? bannerError
+      : null;
+  const inspectorBannerError =
+    bannerError !== null && bannerError.source === "inspector" ? bannerError : null;
+
   return (
-    <PageFrame width="reading">
+    <PageFrame width={pageWidth}>
       <Stack gap={5} data-review-queue-page="">
         <PageHeader
           {...(breadcrumbs === undefined ? {} : { breadcrumbs })}
@@ -181,20 +384,20 @@ export function ReviewQueueView({
               label={formatBulkAcceptLabel(selectedArray.length)}
               isLoading={isBulkAccepting}
               isDisabled={selectedArray.length === 0 || isBusy}
-              onClick={() => void runAccept(selectedArray, true)}
+              onClick={() => void runAccept(selectedArray, true, "queue")}
               data-review-bulk-accept=""
             />
           }
         />
 
-        {bannerError !== null && (
+        {topBannerError !== null && (
           <FeedbackBanner
             status="error"
             role="alert"
-            title={bannerError.title}
-            {...(bannerError.description === undefined
+            title={topBannerError.title}
+            {...(topBannerError.description === undefined
               ? {}
-              : { description: bannerError.description })}
+              : { description: topBannerError.description })}
             isDismissable
             dismissLabel="Dismiss error"
             onDismiss={() => setBannerError(null)}
@@ -203,65 +406,190 @@ export function ReviewQueueView({
 
         {queue.totalCount === 0 ? (
           <Card variant="default" padding={6} data-review-empty="">
-            <EmptyState
-              icon={<Icon icon={CheckCheck} size="lg" color="secondary" />}
-              heading="All caught up"
-              description="Issues moved to review across your accessible projects appear here."
-            />
+            <Stack ref={emptyStateRef} tabIndex={-1}>
+              <EmptyState
+                icon={<Icon icon={CheckCheck} size="lg" color="secondary" />}
+                heading="All caught up"
+                description="Issues moved to review across your accessible projects appear here."
+              />
+            </Stack>
           </Card>
         ) : (
-          <Stack gap={4}>
-            <ReviewQueueGroupCard
-              groupKey="waiting"
-              heading={formatWaitingHeading(queue.waitingOnYouCount)}
-              items={queue.waitingOnYou}
-              selectedIds={selectedIds}
-              acceptingIds={acceptingIds}
-              isBusy={isBusy}
-              emptyHeading="Nothing waiting on you"
-              emptyDescription="Issues assigned to you that are ready for review appear here."
-              showAssignee={false}
-              onToggleItem={(issueId) =>
-                setRawSelectedIds((prev) => toggleSelectedId(prev, issueId))
-              }
-              onToggleGroup={() =>
-                setRawSelectedIds((prev) => toggleGroupSelectedIds(prev, queue.waitingOnYou))
-              }
-              onAcceptItem={(issueId) => void runAccept([issueId], false)}
-              onSendBackItem={openSendBack}
-            />
+          <Stack gap={3}>
+            <Stack
+              direction="horizontal"
+              align="center"
+              justify="between"
+              gap={3}
+              wrap="wrap"
+              role="region"
+              aria-label="Review navigation"
+              data-review-toolbar=""
+            >
+              <Stack direction="horizontal" align="center" gap={2} wrap="wrap">
+                <Stack direction="horizontal" align="center" gap={1.5} data-review-nav-group="">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    label="Previous"
+                    icon={<Icon icon={ChevronLeft} />}
+                    isDisabled={!hasPrev}
+                    onClick={() => stepQueue("prev", { openDrawer: isDrawerOpen })}
+                    data-review-prev=""
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    label="Next"
+                    endContent={<Icon icon={ChevronRight} size="xsm" aria-hidden="true" />}
+                    isDisabled={!hasNext}
+                    onClick={() => stepQueue("next", { openDrawer: isDrawerOpen })}
+                    data-review-next=""
+                  />
+                </Stack>
+                {activePosition !== null && (
+                  <Text
+                    as="span"
+                    type="supporting"
+                    size="xsm"
+                    weight="medium"
+                    color="secondary"
+                    data-review-position=""
+                  >
+                    {`${formatReviewPosition(activePosition.index, activePosition.total)} · ${getReviewGroupLabel(activePosition.group)}`}
+                  </Text>
+                )}
+              </Stack>
 
-            <ReviewQueueGroupCard
-              groupKey="others"
-              heading={formatEveryoneElseHeading(queue.everyoneElseCount)}
-              items={queue.everyoneElse}
-              selectedIds={selectedIds}
-              acceptingIds={acceptingIds}
-              isBusy={isBusy}
-              emptyHeading="Nothing waiting on anyone else"
-              emptyDescription="Other teammates' review items appear here, oldest first."
-              showAssignee
-              onToggleItem={(issueId) =>
-                setRawSelectedIds((prev) => toggleSelectedId(prev, issueId))
-              }
-              onToggleGroup={() =>
-                setRawSelectedIds((prev) => toggleGroupSelectedIds(prev, queue.everyoneElse))
-              }
-              onAcceptItem={(issueId) => void runAccept([issueId], false)}
-              onSendBackItem={openSendBack}
-            />
+              <Stack direction="horizontal" align="center" gap={2} wrap="wrap">
+                {!isDesktopSplit && activeItem !== null && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    label={`Inspect ${activeItem.identifier}`}
+                    icon={<Icon icon={PanelRightOpen} />}
+                    onClick={() => setIsDrawerOpen(true)}
+                    data-review-open-inspector=""
+                  />
+                )}
+                <Stack
+                  direction="horizontal"
+                  align="center"
+                  gap={2}
+                  wrap="wrap"
+                  data-review-kbd-hints=""
+                >
+                  <Stack direction="horizontal" align="center" gap={1}>
+                    <Kbd keys="j" />
+                    <Kbd keys="k" />
+                    <Text as="span" type="supporting" size="xsm" color="secondary">
+                      Move
+                    </Text>
+                  </Stack>
+                  <Stack direction="horizontal" align="center" gap={1}>
+                    <Kbd keys="enter" />
+                    <Text as="span" type="supporting" size="xsm" color="secondary">
+                      Inspect
+                    </Text>
+                  </Stack>
+                </Stack>
+              </Stack>
+            </Stack>
+
+            <Stack
+              data-review-workbench=""
+              data-layout={showSplitLayout ? "split" : "single"}
+              gap={4}
+            >
+              <Stack gap={4} data-review-queue-list-column="">
+                <ReviewQueueGroupCard
+                  groupKey="waiting"
+                  heading={formatWaitingHeading(queue.waitingOnYouCount)}
+                  items={queue.waitingOnYou}
+                  selectedIds={selectedIds}
+                  activeIssueId={activeIssueId}
+                  acceptingIds={acceptingIds}
+                  isBusy={isBusy}
+                  isCompact={showSplitLayout}
+                  showInspectButton={!showSplitLayout}
+                  emptyHeading="Nothing waiting on you"
+                  emptyDescription="Issues assigned to you that are ready for review appear here."
+                  showAssignee={false}
+                  registerRowRef={registerRowRef}
+                  onSelectItem={(issueId) => selectItem(issueId, { openDrawer: !showSplitLayout })}
+                  onInspectItem={(issueId) =>
+                    selectItem(issueId, { openDrawer: true, focusInspector: true })
+                  }
+                  onToggleItem={(issueId) =>
+                    setRawSelectedIds((prev) => toggleSelectedId(prev, issueId))
+                  }
+                  onToggleGroup={() =>
+                    setRawSelectedIds((prev) => toggleGroupSelectedIds(prev, queue.waitingOnYou))
+                  }
+                  onAcceptItem={(issueId) => void runAccept([issueId], false, "queue")}
+                  onSendBackItem={(item) => openSendBack(item, "row")}
+                />
+
+                <ReviewQueueGroupCard
+                  groupKey="others"
+                  heading={formatEveryoneElseHeading(queue.everyoneElseCount)}
+                  items={queue.everyoneElse}
+                  selectedIds={selectedIds}
+                  activeIssueId={activeIssueId}
+                  acceptingIds={acceptingIds}
+                  isBusy={isBusy}
+                  isCompact={showSplitLayout}
+                  showInspectButton={!showSplitLayout}
+                  emptyHeading="Nothing waiting on anyone else"
+                  emptyDescription="Other teammates' review items appear here, oldest first."
+                  showAssignee
+                  registerRowRef={registerRowRef}
+                  onSelectItem={(issueId) => selectItem(issueId, { openDrawer: !showSplitLayout })}
+                  onInspectItem={(issueId) =>
+                    selectItem(issueId, { openDrawer: true, focusInspector: true })
+                  }
+                  onToggleItem={(issueId) =>
+                    setRawSelectedIds((prev) => toggleSelectedId(prev, issueId))
+                  }
+                  onToggleGroup={() =>
+                    setRawSelectedIds((prev) => toggleGroupSelectedIds(prev, queue.everyoneElse))
+                  }
+                  onAcceptItem={(issueId) => void runAccept([issueId], false, "queue")}
+                  onSendBackItem={(item) => openSendBack(item, "row")}
+                />
+              </Stack>
+
+              {activeItem !== null && (
+                <ReviewQueueInspector
+                  item={activeItem}
+                  position={activePosition}
+                  hasPrev={hasPrev}
+                  hasNext={hasNext}
+                  onPrev={() => stepQueue("prev", { openDrawer: !showSplitLayout })}
+                  onNext={() => stepQueue("next", { openDrawer: !showSplitLayout })}
+                  isAccepting={acceptingIds.has(activeItem.id)}
+                  isBusy={isBusy}
+                  onAccept={() => void runAccept([activeItem.id], false, "inspector")}
+                  onSendBack={() => openSendBack(activeItem, "inspector")}
+                  bannerError={inspectorBannerError}
+                  onDismissError={() => setBannerError(null)}
+                  headingRef={inspectorHeadingRef}
+                  variant={showSplitLayout ? "panel" : "drawer"}
+                  isDrawerOpen={isDrawerOpen && !showSplitLayout}
+                  onDrawerOpenChange={setIsDrawerOpen}
+                />
+              )}
+            </Stack>
           </Stack>
         )}
 
         <SendBackDialog
           item={sendBackTarget}
           comment={sendBackBody}
-          onCommentChange={(next) => {
-            setSendBackBody(next);
-            if (sendBackFieldError !== null && next.trim() !== "") {
-              setSendBackFieldError(null);
-            }
-          }}
+          onCommentChange={handleSendBackCommentChange}
           fieldError={sendBackFieldError}
           error={sendBackError}
           isSubmitting={isSendingBack}
@@ -274,15 +602,21 @@ export function ReviewQueueView({
 }
 
 interface ReviewQueueGroupCardProps {
-  groupKey: "waiting" | "others";
+  groupKey: ReviewQueueGroupKey;
   heading: string;
   items: readonly ReviewQueueItem[];
   selectedIds: ReadonlySet<string>;
+  activeIssueId: string | null;
   acceptingIds: ReadonlySet<string>;
   isBusy: boolean;
+  isCompact: boolean;
+  showInspectButton: boolean;
   emptyHeading: string;
   emptyDescription: string;
   showAssignee: boolean;
+  registerRowRef: (issueId: string, node: HTMLElement | null) => void;
+  onSelectItem: (issueId: string) => void;
+  onInspectItem: (issueId: string) => void;
   onToggleItem: (issueId: string) => void;
   onToggleGroup: () => void;
   onAcceptItem: (issueId: string) => void;
@@ -294,11 +628,17 @@ function ReviewQueueGroupCard({
   heading,
   items,
   selectedIds,
+  activeIssueId,
   acceptingIds,
   isBusy,
+  isCompact,
+  showInspectButton,
   emptyHeading,
   emptyDescription,
   showAssignee,
+  registerRowRef,
+  onSelectItem,
+  onInspectItem,
   onToggleItem,
   onToggleGroup,
   onAcceptItem,
@@ -321,7 +661,7 @@ function ReviewQueueGroupCard({
         >
           {selectableIds.length > 0 && (
             <CheckboxInput
-              label={`Select all in ${groupKey === "waiting" ? "Waiting on you" : "Everyone else"}`}
+              label={`Select all in ${getReviewGroupLabel(groupKey)}`}
               isLabelHidden
               size="sm"
               value={groupSelection}
@@ -361,9 +701,15 @@ function ReviewQueueGroupCard({
                 key={item.id}
                 item={item}
                 isSelected={selectedIds.has(item.id)}
+                isActive={activeIssueId === item.id}
                 isAccepting={acceptingIds.has(item.id)}
                 isBusy={isBusy}
+                isCompact={isCompact}
+                showInspectButton={showInspectButton}
                 showAssignee={showAssignee}
+                registerRowRef={registerRowRef}
+                onSelect={() => onSelectItem(item.id)}
+                onInspect={() => onInspectItem(item.id)}
                 onToggle={() => onToggleItem(item.id)}
                 onAccept={() => onAcceptItem(item.id)}
                 onSendBack={() => onSendBackItem(item)}
@@ -379,9 +725,15 @@ function ReviewQueueGroupCard({
 interface ReviewQueueRowProps {
   item: ReviewQueueItem;
   isSelected: boolean;
+  isActive: boolean;
   isAccepting: boolean;
   isBusy: boolean;
+  isCompact: boolean;
+  showInspectButton: boolean;
   showAssignee: boolean;
+  registerRowRef: (issueId: string, node: HTMLElement | null) => void;
+  onSelect: () => void;
+  onInspect: () => void;
   onToggle: () => void;
   onAccept: () => void;
   onSendBack: () => void;
@@ -390,15 +742,31 @@ interface ReviewQueueRowProps {
 function ReviewQueueRow({
   item,
   isSelected,
+  isActive,
   isAccepting,
   isBusy,
+  isCompact,
+  showInspectButton,
   showAssignee,
+  registerRowRef,
+  onSelect,
+  onInspect,
   onToggle,
   onAccept,
   onSendBack,
 }: ReviewQueueRowProps) {
-  const isStacked = useMediaQuery("(max-width: 56rem)");
+  const isNarrow = useMediaQuery("(max-width: 56rem)");
+  const isStacked = isCompact || isNarrow;
   const isAgentActor = item.actor?.agentId != null;
+
+  function handleRowKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.defaultPrevented || isImeEvent(event.nativeEvent)) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== "Enter") return;
+    if (!canInspectShortcutTarget(event.target)) return;
+    event.preventDefault();
+    onInspect();
+  }
 
   const actorMetadata = (
     <Stack direction="horizontal" align="center" gap={1.5} wrap="wrap" data-review-row-meta="">
@@ -461,6 +829,19 @@ function ReviewQueueRow({
 
   const rowActions = (
     <Stack direction="horizontal" align="center" gap={2} wrap="wrap" data-review-row-actions="">
+      {showInspectButton && !isStacked && (
+        <StackItem size="static">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            label="Preview"
+            aria-label={`Inspect ${item.identifier}`}
+            onClick={onInspect}
+            data-review-row-inspect=""
+          />
+        </StackItem>
+      )}
       <StackItem size="static">
         <Button
           type="button"
@@ -487,12 +868,25 @@ function ReviewQueueRow({
 
   const mainInfo = isStacked ? (
     <Stack gap={1} data-review-row-main="">
-      <Stack direction="horizontal" align="center" gap={2} wrap="wrap">
-        <Text as="span" type="code" size="xsm" color="secondary" textWrap="nowrap">
-          {item.identifier}
-        </Text>
-        <PriorityBadge priority={item.priority} size="sm" />
-        {item.needsInput && <StatusPill status="needs_input" size="sm" />}
+      <Stack direction="horizontal" align="center" justify="between" gap={2} wrap="wrap">
+        <Stack direction="horizontal" align="center" gap={2} wrap="wrap">
+          <Text as="span" type="code" size="xsm" color="secondary" textWrap="nowrap">
+            {item.identifier}
+          </Text>
+          <PriorityBadge priority={item.priority} size="sm" />
+          {item.needsInput && <StatusPill status="needs_input" size="sm" />}
+        </Stack>
+        {showInspectButton && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            label="Preview"
+            aria-label={`Inspect ${item.identifier}`}
+            onClick={onInspect}
+            data-review-row-inspect=""
+          />
+        )}
       </Stack>
       <Link to="/issues/$issueId" params={{ issueId: item.id }} color="primary" weight="medium">
         {item.title}
@@ -515,7 +909,10 @@ function ReviewQueueRow({
 
   return (
     <Stack
+      ref={(node: HTMLDivElement | null) => registerRowRef(item.id, node)}
       role="listitem"
+      tabIndex={isActive ? 0 : -1}
+      aria-current={isActive ? "true" : undefined}
       direction="horizontal"
       align={isStacked ? "start" : "center"}
       gap={3}
@@ -524,7 +921,9 @@ function ReviewQueueRow({
       data-review-row=""
       data-review-issue-id={item.id}
       data-selected={isSelected ? "true" : "false"}
+      data-active={isActive ? "true" : "false"}
       data-attention={item.needsInput ? "true" : "false"}
+      onKeyDown={handleRowKeyDown}
       onClick={(event) => {
         if (
           event.target instanceof Element &&
@@ -532,10 +931,7 @@ function ReviewQueueRow({
         ) {
           return;
         }
-        const link = event.currentTarget.querySelector<HTMLAnchorElement>(
-          `a[href="/issues/${item.id}"]`,
-        );
-        link?.click();
+        onSelect();
       }}
     >
       <StackItem size="static" data-review-row-check="">
@@ -582,7 +978,7 @@ export interface SendBackDialogProps {
   comment: string;
   onCommentChange: (value: string) => void;
   fieldError: string | null;
-  error: BannerErrorState | null;
+  error: { title: string; description?: string } | null;
   isSubmitting: boolean;
   onOpenChange: (isOpen: boolean) => void;
   onSubmit: () => void;
@@ -662,8 +1058,9 @@ export function SendBackDialog({
 }
 
 export function ReviewQueueLoadingState() {
+  const isDesktopSplit = useMediaQuery("(min-width: 68rem)");
   return (
-    <PageFrame width="reading">
+    <PageFrame width={isDesktopSplit ? "wide" : "reading"}>
       <Stack gap={5} data-review-queue-loading="">
         <PageHeader title="Review queue" hasDivider={false} />
         <Card padding={4}>
@@ -681,6 +1078,7 @@ export function ReviewQueueErrorState({
   error: unknown;
   onRetry?: () => void;
 }) {
+  const isDesktopSplit = useMediaQuery("(min-width: 68rem)");
   const problem = formatReviewQueueProblem(
     error,
     "Could not load the review queue",
@@ -688,7 +1086,7 @@ export function ReviewQueueErrorState({
   );
 
   return (
-    <PageFrame width="reading">
+    <PageFrame width={isDesktopSplit ? "wide" : "reading"}>
       <Stack gap={5} data-review-queue-error="">
         <PageHeader title="Review queue" hasDivider={false} />
         <FeedbackBanner

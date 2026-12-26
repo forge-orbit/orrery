@@ -1,13 +1,30 @@
-import type { Project, Workspace, WorkspaceSearchResponse } from "@orrery/contract";
+import type { IssueDetail, Project, Workspace, WorkspaceSearchResponse } from "@orrery/contract";
 import { describe, expect, it } from "vitest";
 import {
+  buildConfirmCloseSubmenuItems,
   buildEmptySearchItems,
+  buildIssueContextItems,
+  buildPrioritySubmenuItems,
+  buildProjectContextItems,
   buildSearchResultItems,
+  buildStatusSubmenuItems,
+  canContributeToProject,
+  canManageProject,
+  canSeeProjectSettings,
   extractRouteWorkspaceParams,
+  filterPaletteItems,
+  formatPalettePlaceholder,
+  formatPaletteSubtitle,
   formatProjectSummary,
   formatWorkspaceCounts,
+  getAvailablePriorityTargets,
+  getAvailableStatusTargets,
+  getIssueToggleTargetStatus,
   groupPaletteItems,
+  isIssueClosedStatus,
   LAST_WORKSPACE_STORAGE_KEY,
+  mergePaletteItems,
+  pickQuickCreateProject,
   readLastWorkspaceId,
   resolveActiveWorkspace,
   workspaceSearchQuery,
@@ -270,5 +287,286 @@ describe("SearchPalette helpers", () => {
     const active = workspaceSearchQuery("ws-shared", "  orrery  ", 10);
     expect(active.enabled).toBe(true);
     expect(active.queryKey).toEqual(["workspaces", "ws-shared", "search", "orrery", 10]);
+  });
+});
+
+function makeIssueDetail(overrides: Partial<IssueDetail> = {}): IssueDetail {
+  return {
+    id: "issue-1",
+    projectId: "proj-1",
+    number: 68,
+    identifier: "OJ-68",
+    title: "Command Palette",
+    body: "Add contextual actions",
+    status: "in_progress",
+    priority: "high",
+    sortOrder: 1000,
+    parentIssueId: null,
+    fallbackPolicyOverride: null,
+    assignee: null,
+    labels: [],
+    needsInput: false,
+    effectiveFallbackPolicy: "require_human",
+    blockedByIds: [],
+    closedAt: null,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    createdBy: {
+      humanId: "u-1",
+      email: "a@example.com",
+      displayName: "Admin",
+      avatarUrl: null,
+    },
+    updatedBy: {
+      humanId: "u-1",
+      email: "a@example.com",
+      displayName: "Admin",
+      avatarUrl: null,
+    },
+    links: [],
+    attachments: [],
+    ...overrides,
+  };
+}
+
+describe("contextual command palette helpers", () => {
+  const sharedOwner = makeWorkspace({
+    id: "ws-shared",
+    kind: "shared",
+    name: "Forge Orbit",
+    isOwner: true,
+  });
+  const sharedMember = makeWorkspace({
+    id: "ws-shared",
+    kind: "shared",
+    name: "Forge Orbit",
+    isOwner: false,
+  });
+  const manageProject = makeProject({ id: "proj-manage", key: "MNG", accessLevel: "manage" });
+  const contribProject = makeProject({ id: "proj-contrib", key: "CTR", accessLevel: "contribute" });
+  const readProject = makeProject({ id: "proj-read", key: "RO", accessLevel: "read" });
+
+  it("evaluates project permissions accurately", () => {
+    expect(canContributeToProject(manageProject)).toBe(true);
+    expect(canContributeToProject(contribProject)).toBe(true);
+    expect(canContributeToProject(readProject)).toBe(false);
+    expect(canContributeToProject(null)).toBe(false);
+
+    expect(canManageProject(manageProject)).toBe(true);
+    expect(canManageProject(contribProject)).toBe(false);
+    expect(canManageProject(readProject)).toBe(false);
+
+    expect(canSeeProjectSettings(manageProject, sharedMember)).toBe(true);
+    expect(canSeeProjectSettings(contribProject, sharedOwner)).toBe(true);
+    expect(canSeeProjectSettings(contribProject, sharedMember)).toBe(false);
+    expect(canSeeProjectSettings(readProject, sharedMember)).toBe(false);
+  });
+
+  it("picks the quick-create project respecting write access", () => {
+    expect(pickQuickCreateProject([readProject, contribProject], readProject)?.id).toBe(
+      contribProject.id,
+    );
+    expect(pickQuickCreateProject([manageProject, contribProject], contribProject)?.id).toBe(
+      contribProject.id,
+    );
+    expect(pickQuickCreateProject([readProject], readProject)).toBeNull();
+    expect(pickQuickCreateProject([], null)).toBeNull();
+  });
+
+  it("omits quick-create action when user only has read-only projects", () => {
+    const items = buildEmptySearchItems({
+      workspaces: [sharedMember],
+      activeWorkspace: sharedMember,
+      projects: [readProject],
+      counts: {},
+    });
+    expect(items.some((item) => item.id.startsWith("quick-new-issue-"))).toBe(false);
+  });
+
+  it("builds project context items according to project and workspace permissions", () => {
+    const readItems = buildProjectContextItems({
+      project: readProject,
+      activeWorkspace: sharedMember,
+    });
+    expect(readItems.some((item) => item.href === `/projects/${readProject.id}/issues/new`)).toBe(
+      false,
+    );
+    expect(
+      readItems.some((item) => item.href === `/projects/${readProject.id}/knowledge/new`),
+    ).toBe(false);
+    expect(readItems.some((item) => item.href === `/projects/${readProject.id}?tab=settings`)).toBe(
+      false,
+    );
+    expect(readItems.some((item) => item.href === `/trash/${readProject.id}`)).toBe(false);
+    expect(readItems.some((item) => item.href === `/board/${readProject.id}`)).toBe(true);
+    expect(readItems.some((item) => item.href === `/history/project/${readProject.id}`)).toBe(true);
+
+    const ownerContribItems = buildProjectContextItems({
+      project: contribProject,
+      activeWorkspace: sharedOwner,
+    });
+    expect(
+      ownerContribItems.some((item) => item.href === `/projects/${contribProject.id}/issues/new`),
+    ).toBe(true);
+    expect(
+      ownerContribItems.some((item) => item.href === `/projects/${contribProject.id}?tab=settings`),
+    ).toBe(true);
+    expect(ownerContribItems.some((item) => item.href === `/trash/${contribProject.id}`)).toBe(
+      false,
+    );
+
+    const managerItems = buildProjectContextItems({
+      project: manageProject,
+      activeWorkspace: sharedMember,
+    });
+    expect(managerItems.some((item) => item.href === `/trash/${manageProject.id}`)).toBe(true);
+  });
+
+  it("builds issue context actions according to status and write access", () => {
+    const readItems = buildIssueContextItems({
+      issue: makeIssueDetail({ status: "review" }),
+      project: readProject,
+    });
+    expect(readItems.map((item) => [item.id, item.command])).toEqual([
+      ["ctx-issue-copy-issue-1", { kind: "issue-copy-link" }],
+    ]);
+
+    const inProgressItems = buildIssueContextItems({
+      issue: makeIssueDetail({ status: "in_progress" }),
+      project: contribProject,
+    });
+    expect(inProgressItems.some((item) => item.label === "Close issue")).toBe(true);
+    expect(inProgressItems.some((item) => item.label === "Send back for changes")).toBe(false);
+    expect(inProgressItems.some((item) => item.label === "Move to status…")).toBe(true);
+    expect(inProgressItems.some((item) => item.label === "Set priority…")).toBe(true);
+    expect(inProgressItems.some((item) => item.label === "Create subtask")).toBe(true);
+
+    const reviewItems = buildIssueContextItems({
+      issue: makeIssueDetail({ status: "review" }),
+      project: contribProject,
+    });
+    expect(reviewItems.find((item) => item.label === "Send back for changes")?.command).toEqual({
+      kind: "issue-send-back",
+    });
+
+    const doneIssue = makeIssueDetail({ status: "done" });
+    const doneItems = buildIssueContextItems({
+      issue: doneIssue,
+      project: contribProject,
+    });
+    expect(doneItems.find((item) => item.label === "Reopen issue")?.command).toEqual({
+      kind: "issue-status",
+      status: "todo",
+    });
+    expect(isIssueClosedStatus("done")).toBe(true);
+    expect(isIssueClosedStatus("cancelled")).toBe(true);
+    expect(getIssueToggleTargetStatus("cancelled")).toBe("todo");
+    expect(getIssueToggleTargetStatus("todo")).toBe("done");
+  });
+
+  it("builds submenu items excluding the current status or priority", () => {
+    const issue = makeIssueDetail({ status: "todo", priority: "high" });
+    const statusItems = buildStatusSubmenuItems({ issue });
+    expect(statusItems.map((item) => item.id)).toEqual(
+      getAvailableStatusTargets("todo", [
+        "backlog",
+        "todo",
+        "in_progress",
+        "review",
+        "done",
+        "cancelled",
+      ]).map((status) => `sub-status-${status}`),
+    );
+    expect(statusItems.some((item) => item.id === "sub-status-todo")).toBe(false);
+
+    const priorityItems = buildPrioritySubmenuItems({ issue });
+    expect(priorityItems.map((item) => item.id)).toEqual(
+      getAvailablePriorityTargets("high", ["urgent", "high", "medium", "low", "none"]).map(
+        (priority) => `sub-priority-${priority}`,
+      ),
+    );
+    expect(priorityItems.some((item) => item.id === "sub-priority-high")).toBe(false);
+
+    const confirmItems = buildConfirmCloseSubmenuItems({
+      issue,
+      targetStatus: "done",
+      openSubtaskCount: 1,
+    });
+    expect(confirmItems).toHaveLength(2);
+    expect(confirmItems[0]?.description).toBe("1 open subtask will remain open");
+    expect(confirmItems[0]?.command).toEqual({ kind: "issue-confirm-close", status: "done" });
+    expect(confirmItems[1]?.command).toEqual({ kind: "back" });
+  });
+
+  it("filters locally by multi-token queries and deduplicates merged server results", () => {
+    const localItems = buildProjectContextItems({
+      project: manageProject,
+      activeWorkspace: sharedOwner,
+    });
+    expect(filterPaletteItems(localItems, "").length).toBe(localItems.length);
+    const filtered = filterPaletteItems(localItems, "project settings");
+    expect(filtered.map((item) => item.id)).toEqual([`ctx-project-settings-${manageProject.id}`]);
+
+    const serverItems = [
+      {
+        id: `res-project-${manageProject.id}`,
+        group: "Projects",
+        label: "MNG · Orrery",
+        href: `/projects/${manageProject.id}`,
+        dedupeKey: `project:${manageProject.id}`,
+      },
+      {
+        id: "res-issue-9",
+        group: "Issues",
+        label: "MNG-9 · Fix shortcut",
+        href: "/issues/i-9",
+        dedupeKey: "issue:i-9",
+      },
+    ];
+    const merged = mergePaletteItems(localItems, serverItems);
+    expect(merged.some((item) => item.id === `res-project-${manageProject.id}`)).toBe(false);
+    expect(merged.some((item) => item.id === "res-issue-9")).toBe(true);
+  });
+
+  it("formats contextual subtitles and placeholders per palette view", () => {
+    const issue = makeIssueDetail({ identifier: "OJ-68" });
+    expect(
+      formatPaletteSubtitle({
+        view: { kind: "root" },
+        activeIssue: issue,
+        activeProject: manageProject,
+        activeWorkspace: sharedOwner,
+      }),
+    ).toBe("Actions for OJ-68 · Orrery");
+    expect(
+      formatPaletteSubtitle({
+        view: { kind: "status" },
+        activeIssue: issue,
+        activeProject: manageProject,
+        activeWorkspace: sharedOwner,
+      }),
+    ).toBe("Move OJ-68 to a new status");
+    expect(
+      formatPaletteSubtitle({
+        view: { kind: "confirm-close", targetStatus: "done", openSubtaskCount: 2 },
+        activeIssue: issue,
+        activeProject: manageProject,
+        activeWorkspace: sharedOwner,
+      }),
+    ).toBe("OJ-68 still has 2 open subtasks");
+    expect(
+      formatPalettePlaceholder({
+        view: { kind: "priority" },
+        activeIssue: issue,
+        activeProject: manageProject,
+      }),
+    ).toBe("Filter priorities…");
+    expect(
+      formatPalettePlaceholder({
+        view: { kind: "root" },
+        activeIssue: null,
+        activeProject: manageProject,
+      }),
+    ).toBe("Commands in Orrery, or search workspace…");
   });
 });
