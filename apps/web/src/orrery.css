@@ -132,6 +132,22 @@ dialog[data-app-sidebar] nav > * {
   scrollbar-width: thin;
 }
 
+/* Short label tables can fit on a phone. Keep native table scrolling for long names. */
+[data-astryx-theme="direction-b"] table[data-project-labels-table] {
+  min-inline-size: 0;
+}
+
+[data-project-labels-table] :is(th, td):not(:first-child) {
+  inline-size: 1%;
+  white-space: nowrap;
+}
+
+@media (width < 24rem) {
+  [data-project-labels-table] :is(th, td) {
+    padding-inline: var(--spacing-1);
+  }
+}
+
 /* Two-column metadata can wrap in place. */
 [data-astryx-theme="direction-b"] table[data-metadata-table] {
   min-inline-size: 0;
@@ -755,6 +771,55 @@ a[data-color="primary"]:hover {
   inline-size: 100%;
   block-size: 100%;
   object-fit: contain;
+}
+
+/* Descriptive labels share a smaller scale than status and action controls. */
+[data-size="sm"]:is([data-label-id], [data-label-preview]) {
+  font-size: 0.6875rem;
+  line-height: 1.25;
+  block-size: 1.125rem;
+  padding-inline: var(--spacing-1-5);
+  max-inline-size: 100%;
+}
+
+[data-label-group],
+[data-issue-label-id],
+[data-timeline-actor],
+[data-timeline-identity] {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+[data-issue-timeline] {
+  container-type: inline-size;
+}
+
+[data-timeline-kind] {
+  overflow-wrap: anywhere;
+}
+
+[data-timeline-kind]:has(> [data-timeline-event]) {
+  display: grid;
+  grid-template-columns: fit-content(42%) minmax(0, 1fr) auto;
+  align-items: start;
+}
+
+[data-timeline-date] {
+  white-space: nowrap;
+}
+
+@container (width < 42rem) {
+  [data-timeline-kind]:has(> [data-timeline-event]) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  [data-timeline-date] {
+    grid-area: 1 / 2;
+  }
+
+  [data-timeline-event] {
+    grid-column: 1 / -1;
+  }
 }
 
 [data-agent-badge] {

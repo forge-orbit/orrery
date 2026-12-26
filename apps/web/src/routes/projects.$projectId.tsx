@@ -48,6 +48,7 @@ import {
   deleteProject,
   filterAndSortIssues,
   IssueFilterBar,
+  issueMoves,
   IssuePriorityControls,
   issuesQuery,
   type IssueSortKey,
@@ -56,7 +57,7 @@ import {
   projectAccessCandidatesQuery,
   issueStatusLabels,
   knowledgeEntriesQuery,
-  LabelPill,
+  LabelGroup,
   PriorityBadge,
   projectAccessQuery,
   projectActivityQuery,
@@ -685,6 +686,7 @@ const ProjectIssues = memo(function ProjectIssues({
   const [issueSort, setIssueSort] = useState<IssueSortKey>("priority");
   const [agentCreatedOnly, setAgentCreatedOnly] = useState(false);
   const activeSessionIssueIds = new Set(sessionsByIssue.keys());
+  const moves = issueMoves(issues);
   const issueScopeCounts = countIssueScopes(issues);
   const agentCreatedIssueCount = countAgentCreatedIssues(issues);
   const visibleIssues = filterAndSortIssues({
@@ -777,23 +779,18 @@ const ProjectIssues = memo(function ProjectIssues({
                     <Stack
                       key={issue.id}
                       role="listitem"
-                      direction="horizontal"
-                      align="center"
-                      justify="between"
-                      gap={3}
-                      paddingBlock={3}
+                      gap={1}
+                      paddingBlock={2}
                       paddingInline={4}
                       data-row-item=""
                       data-interactive="true"
                       data-row-clickable=""
-                      data-wrap-mobile="true"
                       data-issue-id={issue.id}
                       onClick={(event) => {
                         if (
-                          event.target instanceof Element &&
-                          event.target.closest(
-                            'a, button, select, input, [role="combobox"], [role="listbox"]',
-                          )
+                          !(event.target instanceof Element) ||
+                          !event.currentTarget.contains(event.target) ||
+                          event.target.closest('a, button, [role="menu"], [role="menuitem"]')
                         ) {
                           return;
                         }
@@ -803,28 +800,73 @@ const ProjectIssues = memo(function ProjectIssues({
                         link?.click();
                       }}
                     >
-                      <Stack
-                        direction="horizontal"
-                        gap={2}
-                        align="center"
-                        wrap="wrap"
-                        data-row-body=""
-                      >
-                        <Text
-                          as="span"
-                          type="supporting"
-                          size="xsm"
-                          color="secondary"
-                          data-issue-identifier={issue.identifier}
+                      <Stack direction="horizontal" justify="between" vAlign="center" gap={1}>
+                        <Stack
+                          direction="horizontal"
+                          gap={1.5}
+                          vAlign="center"
+                          wrap="wrap"
+                          data-row-body=""
                         >
-                          {issue.identifier}
-                        </Text>
-                        <Token
-                          label={issueStatusLabels[issue.status]}
-                          color={statusTokenColors[issue.status]}
-                          size="sm"
-                          data-issue-status={issue.status}
-                        />
+                          <Text
+                            as="span"
+                            type="supporting"
+                            size="xsm"
+                            color="secondary"
+                            data-issue-identifier={issue.identifier}
+                          >
+                            {issue.identifier}
+                          </Text>
+                          <Token
+                            label={issueStatusLabels[issue.status]}
+                            color={statusTokenColors[issue.status]}
+                            size="sm"
+                            data-issue-status={issue.status}
+                          />
+                          {issue.priority !== "none" && <PriorityBadge priority={issue.priority} />}
+                        </Stack>
+                        <Stack direction="horizontal" gap={1} vAlign="center" data-row-actions="">
+                          <Stack
+                            as="span"
+                            direction="horizontal"
+                            align="center"
+                            justify="center"
+                            data-issue-assignee-slot=""
+                            {...(assignee === null ? { "aria-hidden": true } : {})}
+                          >
+                            {assignee !== null && (
+                              <Stack
+                                as="span"
+                                direction="horizontal"
+                                vAlign="center"
+                                data-issue-assignee=""
+                              >
+                                <HumanAvatar
+                                  name={assignee.displayName}
+                                  avatarUrl={assignee.avatarUrl}
+                                  size="xsm"
+                                />
+                                <VisuallyHidden>{assignee.displayName}</VisuallyHidden>
+                              </Stack>
+                            )}
+                          </Stack>
+                          {showWorkingAgent && (
+                            <Stack
+                              as="span"
+                              direction="horizontal"
+                              vAlign="center"
+                              data-working-agent=""
+                            >
+                              <AgentAvatar name={run.agentName} harness={run.harness} size={18} />
+                              <VisuallyHidden>{run.agentName}</VisuallyHidden>
+                            </Stack>
+                          )}
+                          {canContribute && (
+                            <IssuePriorityControls issue={issue} moves={moves.get(issue.id)!} />
+                          )}
+                        </Stack>
+                      </Stack>
+                      <Stack hAlign="start" gap={1.5} data-row-body="">
                         <Link
                           to="/issues/$issueId"
                           params={{ issueId: issue.id }}
@@ -833,62 +875,7 @@ const ProjectIssues = memo(function ProjectIssues({
                         >
                           {issue.title}
                         </Link>
-                        {issue.labels.map((label) => (
-                          <LabelPill key={label.id} label={label} />
-                        ))}
-                      </Stack>
-                      <Stack
-                        direction="horizontal"
-                        gap={2}
-                        align="center"
-                        wrap="wrap"
-                        data-row-actions=""
-                      >
-                        {canContribute ? (
-                          <IssuePriorityControls
-                            issue={issue}
-                            issues={issues}
-                            projectId={project.id}
-                            compact
-                          />
-                        ) : (
-                          <PriorityBadge priority={issue.priority} />
-                        )}
-                        <Stack
-                          as="span"
-                          direction="horizontal"
-                          align="center"
-                          justify="center"
-                          data-issue-assignee-slot=""
-                          {...(assignee === null ? { "aria-hidden": true } : {})}
-                        >
-                          {assignee !== null && (
-                            <Stack
-                              as="span"
-                              direction="horizontal"
-                              vAlign="center"
-                              data-issue-assignee=""
-                            >
-                              <HumanAvatar
-                                name={assignee.displayName}
-                                avatarUrl={assignee.avatarUrl}
-                                size="xsm"
-                              />
-                              <VisuallyHidden>{assignee.displayName}</VisuallyHidden>
-                            </Stack>
-                          )}
-                        </Stack>
-                        {showWorkingAgent && (
-                          <Stack
-                            as="span"
-                            direction="horizontal"
-                            vAlign="center"
-                            data-working-agent=""
-                          >
-                            <AgentAvatar name={run.agentName} harness={run.harness} size={18} />
-                            <VisuallyHidden>{run.agentName}</VisuallyHidden>
-                          </Stack>
-                        )}
+                        <LabelGroup labels={issue.labels} />
                       </Stack>
                     </Stack>
                   );

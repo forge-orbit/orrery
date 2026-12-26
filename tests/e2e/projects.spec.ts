@@ -322,7 +322,10 @@ test("project tabs preserve issue controls and show updated order on return", as
   const rows = panel.locator("[data-issue-id]");
   await expect(rows).toHaveCount(2);
   const first = await rows.first().getAttribute("data-issue-id");
-  await rows.first().getByRole("button", { name: "Move down" }).click();
+  const actions = { name: /Issue actions for/ };
+  await rows.first().getByRole("button", actions).press("Enter");
+  await expect(page.getByRole("menuitem", { name: "Move up" })).toBeDisabled();
+  await page.getByRole("menuitem", { name: "Move down" }).click();
   await expect(rows.last()).toHaveAttribute("data-issue-id", first!);
   await page.getByRole("tab", { name: /Knowledge/ }).click();
   await expect(panel).toHaveId("panel-knowledge");
@@ -330,7 +333,12 @@ test("project tabs preserve issue controls and show updated order on return", as
   await issuesTab.press("Enter");
   await expect(panel).toHaveId("panel-issues");
   await expect(rows.last()).toHaveAttribute("data-issue-id", first!);
-  await expect(rows.last().getByRole("button", { name: "Move up" })).toBeEnabled();
+  await rows.last().getByRole("button", actions).click();
+  await expect(page.getByRole("menuitem", { name: "Move up" })).toBeEnabled();
+  await page.getByRole("menuitem", { name: "Urgent" }).click();
+  await expect(rows.first()).toHaveAttribute("data-issue-id", first!);
+  await expect(rows.first().locator('[data-issue-priority="urgent"]')).toBeVisible();
+  await expect(panel).toHaveId("panel-issues");
 });
 
 test("workspace and project controls fit the available width beside the sidebar", async ({

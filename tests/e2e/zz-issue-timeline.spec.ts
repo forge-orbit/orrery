@@ -192,6 +192,17 @@ test("renders one chronological timeline with grouped labels and quote reply", a
     const composer = page.locator("#issue-comment");
     await expect(composer).toHaveValue(/> First comment for the timeline\./);
     await expect(composer).toBeFocused();
+
+    for (const width of [320, 820, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(group.locator("[data-label-name]").first()).toHaveCSS("height", "18px");
+      const avatar = await group.locator("[data-avatar-state]").boundingBox();
+      const date = await group.locator("time").boundingBox();
+      expect(Math.abs(avatar!.y - date!.y)).toBeLessThan(avatar!.height);
+      expect(await group.evaluate((row) => row.scrollWidth - row.clientWidth)).toBeLessThanOrEqual(
+        1,
+      );
+    }
   } finally {
     for (const cookie of await context.cookies()) await recordSecret(cookie.value);
     await context.close();
