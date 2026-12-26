@@ -2,7 +2,7 @@ import { Link as AstryxLink, type LinkProps } from "@astryxdesign/core/Link";
 import { createLink, Link as RouterLink } from "@tanstack/react-router";
 import { createElement, type ComponentProps } from "react";
 
-function ThemedLink(props: LinkProps) {
+function ThemedLink(props: LinkProps & { title?: string }) {
   return <AstryxLink as="a" type="inherit" color="accent" {...props} />;
 }
 
