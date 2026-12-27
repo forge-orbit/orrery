@@ -682,6 +682,77 @@ export const IssueReviewVisitExitReason = z
 export type IssueReviewVisitExitReason = z.infer<typeof IssueReviewVisitExitReason>;
 
 /**
+ * How the handoff comparison for a visit was captured (#405). `captured` is a
+ * clean worktree with a final commit, `awaiting_commit` is a preserved dirty
+ * worktree, and `manual` means a human must select revisions themselves.
+ */
+export const ReviewHandoffState = z
+  .enum(["captured", "awaiting_commit", "manual"])
+  .meta({ id: "ReviewHandoffState" });
+export type ReviewHandoffState = z.infer<typeof ReviewHandoffState>;
+
+/** Why a handoff has no usable comparison. `session_ended` is an early stop. */
+export const ReviewHandoffReason = z
+  .enum(["capture_failed", "no_commit", "session_ended"])
+  .meta({ id: "ReviewHandoffReason" });
+export type ReviewHandoffReason = z.infer<typeof ReviewHandoffReason>;
+
+/** A full Git object ID: SHA-1 (40) or SHA-256 (64) lowercase hex. */
+export const ReviewHandoffCommit = z
+  .string()
+  .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+  .meta({ id: "ReviewHandoffCommit" });
+export type ReviewHandoffCommit = z.infer<typeof ReviewHandoffCommit>;
+
+/**
+ * What an implementation runner reports before its worktree is torn down.
+ * The runner never commits or pushes; a dirty worktree reports only its base
+ * and stays awaiting a human commit.
+ */
+export const ReviewHandoffCapture = z
+  .discriminatedUnion("state", [
+    z.object({
+      state: z.literal("captured"),
+      baseCommit: ReviewHandoffCommit,
+      headCommit: ReviewHandoffCommit,
+      branchName: z.string().min(1).max(255).nullable(),
+    }),
+    z.object({
+      state: z.literal("awaiting_commit"),
+      baseCommit: ReviewHandoffCommit,
+      branchName: z.string().min(1).max(255).nullable(),
+    }),
+    z.object({
+      state: z.literal("manual"),
+      reason: ReviewHandoffReason,
+    }),
+  ])
+  .meta({ id: "ReviewHandoffCapture" });
+export type ReviewHandoffCapture = z.infer<typeof ReviewHandoffCapture>;
+
+/**
+ * The stored handoff comparison linked to one Review visit and its source
+ * Dispatch. `sourceRunnerOwner` receives the dirty-handoff instruction; the
+ * server and reviewer gain no Git write permission.
+ */
+export const IssueReviewHandoff = z
+  .object({
+    id: z.string(),
+    state: ReviewHandoffState,
+    reason: ReviewHandoffReason.nullable(),
+    baseCommit: ReviewHandoffCommit.nullable(),
+    headCommit: ReviewHandoffCommit.nullable(),
+    branchName: z.string().nullable(),
+    sourceDispatchId: z.string().nullable(),
+    sourceRunnerId: z.string().nullable(),
+    sourceRunnerName: z.string().nullable(),
+    sourceRunnerOwner: Actor.nullable(),
+    capturedAt: Timestamp,
+  })
+  .meta({ id: "IssueReviewHandoff" });
+export type IssueReviewHandoff = z.infer<typeof IssueReviewHandoff>;
+
+/**
  * One continuous stay in Review. Every entry, including a human move, opens a
  * new visit that freezes the requirements revision and the discussion boundary
  * it was dispatched with.
@@ -704,6 +775,8 @@ export const IssueReviewVisit = z
     latestCommentAt: Timestamp.nullable(),
     /** True when the issue's title or body changed after this visit began. */
     requirementsChanged: z.boolean(),
+    /** The captured handoff comparison for this visit, when one exists. */
+    handoff: IssueReviewHandoff.nullable(),
   })
   .meta({ id: "IssueReviewVisit" });
 export type IssueReviewVisit = z.infer<typeof IssueReviewVisit>;

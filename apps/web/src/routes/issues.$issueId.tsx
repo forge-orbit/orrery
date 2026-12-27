@@ -51,9 +51,11 @@ import {
   IssuePriorityControls,
   issueQuery,
   issuesQuery,
+  issueReviewContextQuery,
   issueStatusLabels,
   LabelGroup,
   MentionMarkdown,
+  latestReviewVisit,
   missingProjectAccessHumanIds,
   PRIORITY_LABELS,
   projectAccessHumanIdsQuery,
@@ -64,6 +66,7 @@ import {
   removeBlockedBy,
   removeIssueLink,
   ResourceLoadError,
+  ReviewHandoffCard,
   SendBackDialog,
   Subtasks,
   subtasksOf,
@@ -339,6 +342,12 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const toast = useToast();
   const { inspector, session: inspectorSession } = Route.useSearch();
   const { data: issue } = useSuspenseQuery(issueQuery(issueId));
+  const reviewContext = useQuery({
+    ...issueReviewContextQuery(issueId),
+    enabled: issue.status === "review",
+  });
+  const reviewVisit =
+    reviewContext.data === undefined ? null : latestReviewVisit(reviewContext.data.visits);
   const { data: comments } = useSuspenseQuery(issueCommentsQuery(issueId));
   const { data: issueActivity } = useSuspenseQuery(issueActivityQuery(issueId));
   const { data: project } = useSuspenseQuery(projectQuery(issue.projectId));
@@ -790,6 +799,14 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           <Subtasks issue={issue} issues={projectIssues} canContribute={canContribute} />
         </Stack>
       </Card>
+
+      {issue.status === "review" && reviewVisit !== null && (
+        <ReviewHandoffCard
+          issueId={issue.id}
+          workspaceId={project.workspaceId}
+          visit={reviewVisit}
+        />
+      )}
 
       <Card padding={4}>
         <Stack gap={4}>

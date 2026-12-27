@@ -239,6 +239,57 @@ describe("orrery-runner against a real Orrery server (#198)", { timeout: 120_000
     const branch = str(field(worktree, "branch"));
     const listed = runGit(checkout, ["worktree", "list", "--porcelain"]).stdout;
     expect(listed).toContain(branch);
+
+    const dirtyContext = await world.api(`/api/issues/${dirtyIssue}/review-context`, {
+      cookie: world.cookie,
+    });
+    expect(dirtyContext.status).toBe(200);
+    const dirtyHandoff = recordOf(
+      field(recordOf(list(field(dirtyContext.body, "visits"))[0]), "handoff"),
+    );
+    expect(field(dirtyHandoff, "state")).toBe("awaiting_commit");
+    expect(field(dirtyHandoff, "branchName")).toBe(branch);
+    expect(str(field(dirtyHandoff, "baseCommit"))).toMatch(/^[0-9a-f]{40}$/);
+    expect(field(dirtyHandoff, "headCommit")).toBe(null);
+  });
+
+  it("captures a clean committed handoff and leaves an early agent stop for manual selection", async () => {
+    await runner.waitOnline();
+    await runner.setMode("unpushed");
+    const issueId = await world.createIssue("committed handoff");
+    await world.dispatch(issueId, runner.runnerId);
+    await until(async () => {
+      const current = (await world.sessionsOf(issueId))[0];
+      return str(field(current, "status")) === "completed" ? true : undefined;
+    });
+    const context = await world.api(`/api/issues/${issueId}/review-context`, {
+      cookie: world.cookie,
+    });
+    expect(context.status).toBe(200);
+    const visit = recordOf(list(field(context.body, "visits"))[0]);
+    const handoff = recordOf(field(visit, "handoff"));
+    expect(field(handoff, "state")).toBe("captured");
+    expect(str(field(handoff, "baseCommit"))).toMatch(/^[0-9a-f]{40}$/);
+    expect(str(field(handoff, "headCommit"))).toMatch(/^[0-9a-f]{40}$/);
+    expect(field(handoff, "sourceRunnerId")).toBe(runner.runnerId);
+    expect(str(field(handoff, "branchName"))).toMatch(/^orrery\//);
+
+    await runner.waitOnline();
+    await runner.setMode("self-stop");
+    const earlyIssueId = await world.createIssue("early agent stop");
+    await world.dispatch(earlyIssueId, runner.runnerId);
+    await until(async () => {
+      const current = (await world.sessionsOf(earlyIssueId))[0];
+      return str(field(current, "status")) === "completed" ? true : undefined;
+    });
+    const earlyContext = await world.api(`/api/issues/${earlyIssueId}/review-context`, {
+      cookie: world.cookie,
+    });
+    expect(earlyContext.status).toBe(200);
+    const earlyVisit = recordOf(list(field(earlyContext.body, "visits"))[0]);
+    const earlyHandoff = recordOf(field(earlyVisit, "handoff"));
+    expect(field(earlyHandoff, "state")).toBe("manual");
+    expect(field(earlyHandoff, "reason")).toBe("session_ended");
   });
 
   it("carries the requester prompt into the ACP turn after the preamble", async () => {

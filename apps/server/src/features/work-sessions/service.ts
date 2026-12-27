@@ -10,6 +10,7 @@ import {
   type ReadyWorkFilter,
   type ReacquireWorkSessionInput,
   type ResumeDisposition,
+  type ReviewHandoffCapture,
   type ResumeWorkSessionInput,
   type ResumeWorkSessionResult,
   type LogSessionActivityInput,
@@ -47,10 +48,13 @@ import {
   issueDependencies,
   issueLabels,
   issues,
+  issueReviewHandoffs,
+  issueReviewVisits,
   projectActivity,
   projectLabels,
   projects,
   runnerDispatches,
+  runnerHosts,
   runners,
   runs,
   workSessionActivities,
@@ -69,6 +73,7 @@ import {
   type WorkActor,
 } from "../projects/index.ts";
 import { decideReacquire, resumeDispositionFor, workSessionMachine } from "./state-machine.ts";
+import { normalizeReviewHandoff } from "./handoff.ts";
 
 export type SessionsErrorKind =
   | "not_signed_in"
@@ -85,6 +90,8 @@ export type SessionsErrorKind =
   | "session_not_active"
   | "session_not_found"
   | "review_unavailable"
+  | "handoff_requires_dispatch"
+  | "handoff_requires_review"
   | "issue_assigned_to_other_human";
 
 const messages: Record<SessionsErrorKind, string> = {
@@ -104,6 +111,10 @@ const messages: Record<SessionsErrorKind, string> = {
   session_not_found: "No such work session is in scope for the caller.",
   review_unavailable:
     "Review delegation is not enabled on this installation until every serving instance enforces it.",
+  handoff_requires_dispatch:
+    "Only a dispatch-scoped implementation runner may report a handoff comparison.",
+  handoff_requires_review:
+    "A handoff comparison can only be reported when the session stops for review.",
   issue_assigned_to_other_human:
     "This issue is assigned to another human and cannot be claimed by this agent.",
 };
@@ -180,6 +191,7 @@ export interface SessionsService {
     outcome: StopOutcome,
     sessionId?: string,
     telemetry?: SessionTelemetry,
+    handoff?: ReviewHandoffCapture,
   ): Promise<WorkSession>;
 
   requestStop(actor: WorkActor | null, issueId: string, reason?: string): Promise<WorkSession>;
@@ -1220,11 +1232,14 @@ export function createSessionsService({
       });
     },
 
-    async stop(actor, issueId, outcome, sessionId, telemetry) {
+    async stop(actor, issueId, outcome, sessionId, telemetry, handoff) {
       const sessionOutcome: WorkSessionOutcome =
         outcome === "released" ? WorkSessionStatus.enum.released : WorkSessionStatus.enum.completed;
       const issueOutcome: WorkCompletionOutcome | null =
         outcome === "released" ? null : outcome === "done" ? "done" : "review";
+      if (handoff !== undefined && issueOutcome !== "review") {
+        throw new SessionsError("handoff_requires_review");
+      }
       const nextStatus = workSessionMachine.assertTransition("active", sessionOutcome);
       const ended = await withLiveSession(actor, issueId, sessionId, async (tx, session, issue) => {
         if (issueOutcome !== null) {
@@ -1278,6 +1293,60 @@ export function createSessionsService({
           // comment must not move the requirements revision it froze (#404).
           const reviewActor: ReviewActor = { humanId: null, agentId: session.agentId };
           await recordReviewEntry(tx, issue.id, "handoff", reviewActor);
+
+          // Capture the comparison with its source Dispatch and Runner (#405)
+          // while the session's dispatch token is still live. An omitted
+          // payload means an early agent stop; nothing is invented. Review
+          // sessions publish their own report and never own an implementation
+          // handoff comparison.
+          if (handoff !== undefined && session.purpose !== WorkSessionPurpose.enum.implementation) {
+            throw new SessionsError("handoff_requires_dispatch");
+          }
+          if (session.purpose === WorkSessionPurpose.enum.implementation) {
+            const [source] = await tx
+              .select({
+                dispatchId: runnerDispatches.id,
+                runnerId: runnerDispatches.runnerId,
+                runnerName: runners.displayName,
+                ownerHumanId: runnerHosts.humanId,
+              })
+              .from(runnerDispatches)
+              .innerJoin(runners, eq(runners.id, runnerDispatches.runnerId))
+              .innerJoin(runnerHosts, eq(runnerHosts.id, runners.hostId))
+              .where(
+                and(
+                  eq(runnerDispatches.workSessionId, session.id),
+                  eq(runnerDispatches.issueId, issue.id),
+                ),
+              )
+              .limit(1);
+            if (handoff !== undefined && source === undefined) {
+              throw new SessionsError("handoff_requires_dispatch");
+            }
+            const captured = normalizeReviewHandoff(handoff);
+            const [visit] = await tx
+              .select({ id: issueReviewVisits.id })
+              .from(issueReviewVisits)
+              .where(
+                and(eq(issueReviewVisits.issueId, issue.id), isNull(issueReviewVisits.exitedAt)),
+              )
+              .limit(1);
+            if (visit === undefined) throw new Error(`issue ${issue.id} has no open Review visit`);
+            await tx.insert(issueReviewHandoffs).values({
+              id: randomUUID(),
+              visitId: visit.id,
+              sourceDispatchId: source?.dispatchId ?? null,
+              sourceRunnerId: source?.runnerId ?? null,
+              sourceRunnerName: source?.runnerName ?? null,
+              sourceRunnerOwnerHumanId: source?.ownerHumanId ?? null,
+              state: captured.state,
+              reason: captured.reason,
+              baseCommit: captured.baseCommit,
+              headCommit: captured.headCommit,
+              branchName: captured.branchName,
+              createdAt: sql`statement_timestamp()`,
+            });
+          }
         }
         const activityId = randomUUID();
         await tx.insert(projectActivity).values({

@@ -2,6 +2,7 @@ import {
   LabelFilter,
   PlanSteps,
   ReadyWorkFilter,
+  ReviewHandoffCapture,
   SessionActivityKind,
   type AgentIdentity,
   type SessionTelemetry,
@@ -78,6 +79,7 @@ export function createSessionsMcp(service: SessionsService, authenticate: AgentA
         stopOutcome(args),
         sessionFence(args),
         telemetry(args),
+        args.handoff === undefined ? undefined : ReviewHandoffCapture.parse(args.handoff),
       ),
     }),
     get_work_session: async (identity, args) => ({

@@ -10,6 +10,7 @@ import {
   DispatchCommandPayload,
   HostCredentialResponse,
   Issue,
+  IssueReviewContext,
   KnowledgeEntry,
   Problem,
   Runner,
@@ -211,6 +212,38 @@ async function createIssue(title: string) {
   });
   expect(res.status).toBe(201);
   return Issue.parse(await res.json());
+}
+
+async function acceptedHandoffDispatch(title: string) {
+  const host = await enrollHost(adminCookie);
+  const runner = await registerRunner(host.credential);
+  const issue = await createIssue(`${title}-${randomUUID()}`);
+  const created = await request(`/api/issues/${issue.id}/dispatches`, {
+    method: "POST",
+    body: { runnerId: runner.id },
+    cookie: adminCookie,
+  });
+  expect(created.status).toBe(201);
+  const dispatch = Dispatch.parse(await created.json());
+  const accepted = await request(`/api/runners/${runner.id}/dispatches/${dispatch.id}/accept`, {
+    method: "POST",
+    token: host.credential,
+  });
+  expect(accepted.status).toBe(200);
+  return {
+    issue,
+    runner,
+    dispatch,
+    acceptance: DispatchAcceptance.parse(await accepted.json()),
+  };
+}
+
+async function reviewContextOf(issueId: string) {
+  const response = await request(`/api/issues/${issueId}/review-context`, {
+    cookie: adminCookie,
+  });
+  expect(response.status).toBe(200);
+  return IssueReviewContext.parse(await response.json());
 }
 
 function createDispatch(
@@ -1825,6 +1858,152 @@ describe("delegated review purpose (#403)", () => {
     ).toMatchObject({
       code: "23505",
       constraint_name: "one_active_work_session_per_issue",
+    });
+  });
+});
+
+describe("review handoff comparison capture (#405)", () => {
+  const BASE = "a".repeat(40);
+  const HEAD = "b".repeat(40);
+
+  it("records a clean comparison with its source dispatch, runner and visit", async () => {
+    const { issue, runner, dispatch, acceptance } = await acceptedHandoffDispatch("handoff-clean");
+    const stopped = await request(`/api/issues/${issue.id}/work-sessions/stop`, {
+      method: "POST",
+      body: {
+        outcome: "review",
+        handoff: {
+          state: "captured",
+          baseCommit: BASE,
+          headCommit: HEAD,
+          branchName: "orrery/handoff-clean-abc123",
+        },
+      },
+      token: acceptance.dispatchToken,
+    });
+    expect(stopped.status).toBe(200);
+
+    const context = await reviewContextOf(issue.id);
+    expect(context.visits[0]?.source).toBe("handoff");
+    expect(context.visits[0]?.handoff).toMatchObject({
+      state: "captured",
+      reason: null,
+      baseCommit: BASE,
+      headCommit: HEAD,
+      branchName: "orrery/handoff-clean-abc123",
+      sourceDispatchId: dispatch.id,
+      sourceRunnerId: runner.id,
+      sourceRunnerName: runner.displayName,
+      sourceRunnerOwner: { humanId: adminHumanId, displayName: ADMIN_EMAIL },
+    });
+  });
+
+  it("keeps a dirty handoff awaiting commit and names the source runner owner", async () => {
+    const { issue, runner, dispatch, acceptance } = await acceptedHandoffDispatch("handoff-dirty");
+    const stopped = await request(`/api/issues/${issue.id}/work-sessions/stop`, {
+      method: "POST",
+      body: {
+        outcome: "review",
+        handoff: {
+          state: "awaiting_commit",
+          baseCommit: BASE,
+          branchName: "orrery/handoff-dirty-abc123",
+        },
+      },
+      token: acceptance.dispatchToken,
+    });
+    expect(stopped.status).toBe(200);
+
+    const context = await reviewContextOf(issue.id);
+    expect(context.visits[0]?.handoff).toMatchObject({
+      state: "awaiting_commit",
+      reason: null,
+      baseCommit: BASE,
+      headCommit: null,
+      branchName: "orrery/handoff-dirty-abc123",
+      sourceDispatchId: dispatch.id,
+      sourceRunnerId: runner.id,
+      sourceRunnerOwner: { humanId: adminHumanId },
+    });
+  });
+
+  it("records an early agent stop as manual session_ended and never invents a commit", async () => {
+    const { issue, dispatch, acceptance } = await acceptedHandoffDispatch("handoff-early");
+    const stopped = await request(`/api/issues/${issue.id}/work-sessions/stop`, {
+      method: "POST",
+      body: { outcome: "review" },
+      token: acceptance.dispatchToken,
+    });
+    expect(stopped.status).toBe(200);
+
+    const context = await reviewContextOf(issue.id);
+    expect(context.visits[0]?.handoff).toMatchObject({
+      state: "manual",
+      reason: "session_ended",
+      baseCommit: null,
+      headCommit: null,
+      sourceDispatchId: dispatch.id,
+    });
+  });
+
+  it("records the handoff comparison through MCP stop_session", async () => {
+    const { issue, dispatch, acceptance } = await acceptedHandoffDispatch("handoff-mcp");
+    const tools = await mcpTools(acceptance.dispatchToken);
+    const stop = tools.get("stop_session");
+    if (stop === undefined) throw new Error("stop_session tool missing");
+    const result = await stop({
+      issueId: issue.id,
+      outcome: "review",
+      sessionId: acceptance.session.id,
+      handoff: {
+        state: "captured",
+        baseCommit: BASE,
+        headCommit: HEAD,
+        branchName: "orrery/handoff-mcp-abc123",
+      },
+    });
+    expect(result.isError).not.toBe(true);
+    expect((await reviewContextOf(issue.id)).visits[0]?.handoff).toMatchObject({
+      state: "captured",
+      baseCommit: BASE,
+      headCommit: HEAD,
+      sourceDispatchId: dispatch.id,
+    });
+  });
+
+  it("distinguishes a capture failure from a clean worktree with no commit", async () => {
+    const failed = await acceptedHandoffDispatch("handoff-failed");
+    const failedStop = await request(`/api/issues/${failed.issue.id}/work-sessions/stop`, {
+      method: "POST",
+      body: {
+        outcome: "review",
+        handoff: { state: "manual", reason: "capture_failed" },
+      },
+      token: failed.acceptance.dispatchToken,
+    });
+    expect(failedStop.status).toBe(200);
+    expect((await reviewContextOf(failed.issue.id)).visits[0]?.handoff).toMatchObject({
+      state: "manual",
+      reason: "capture_failed",
+      baseCommit: null,
+      headCommit: null,
+    });
+
+    const empty = await acceptedHandoffDispatch("handoff-empty");
+    const emptyStop = await request(`/api/issues/${empty.issue.id}/work-sessions/stop`, {
+      method: "POST",
+      body: {
+        outcome: "review",
+        handoff: { state: "captured", baseCommit: BASE, headCommit: BASE, branchName: null },
+      },
+      token: empty.acceptance.dispatchToken,
+    });
+    expect(emptyStop.status).toBe(200);
+    expect((await reviewContextOf(empty.issue.id)).visits[0]?.handoff).toMatchObject({
+      state: "manual",
+      reason: "no_commit",
+      baseCommit: null,
+      headCommit: null,
     });
   });
 });

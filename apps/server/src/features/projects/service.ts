@@ -30,6 +30,7 @@ import {
   type IssueLink,
   type IssueRequirementsRevision,
   type IssueReviewContext,
+  type IssueReviewHandoff,
   type IssueReviewVisit,
   type MentionCandidatesResponse,
   IssueLinkKind,
@@ -89,6 +90,7 @@ import {
   issueLabels,
   issueLinks,
   issueRequirementsRevisions,
+  issueReviewHandoffs,
   issueReviewVisits,
   issues,
   knowledgeEntries,
@@ -529,6 +531,7 @@ const commentAgentAuthorOwner = alias(humans, "comment_agent_author_owner");
 const revisionCreator = alias(humans, "revision_creator");
 const revisionAgentCreator = alias(agents, "revision_agent_creator");
 const revisionAgentCreatorOwner = alias(humans, "revision_agent_creator_owner");
+const handoffRunnerOwner = alias(humans, "handoff_runner_owner");
 const linkAgentCreator = alias(agents, "link_agent_creator");
 const knowledgeAgentCreator = alias(agents, "knowledge_agent_creator");
 const knowledgeAgentEditor = alias(agents, "knowledge_agent_editor");
@@ -4142,6 +4145,67 @@ export function createProjectsService({
             ]),
           );
 
+          const handoffRows =
+            visitRows.length === 0
+              ? []
+              : await tx
+                  .select({
+                    id: issueReviewHandoffs.id,
+                    visitId: issueReviewHandoffs.visitId,
+                    state: issueReviewHandoffs.state,
+                    reason: issueReviewHandoffs.reason,
+                    baseCommit: issueReviewHandoffs.baseCommit,
+                    headCommit: issueReviewHandoffs.headCommit,
+                    branchName: issueReviewHandoffs.branchName,
+                    sourceDispatchId: issueReviewHandoffs.sourceDispatchId,
+                    sourceRunnerId: issueReviewHandoffs.sourceRunnerId,
+                    sourceRunnerName: issueReviewHandoffs.sourceRunnerName,
+                    capturedAt: issueReviewHandoffs.createdAt,
+                    ownerHumanId: issueReviewHandoffs.sourceRunnerOwnerHumanId,
+                    ownerEmail: handoffRunnerOwner.email,
+                    ownerHandle: handoffRunnerOwner.handle,
+                    ownerDeactivatedAt: handoffRunnerOwner.deactivatedAt,
+                    ownerAvatarObjectId: handoffRunnerOwner.avatarObjectId,
+                  })
+                  .from(issueReviewHandoffs)
+                  .leftJoin(
+                    handoffRunnerOwner,
+                    eq(handoffRunnerOwner.id, issueReviewHandoffs.sourceRunnerOwnerHumanId),
+                  )
+                  .where(
+                    inArray(
+                      issueReviewHandoffs.visitId,
+                      visitRows.map((row) => row.id),
+                    ),
+                  );
+          const handoffsByVisit = new Map<string, IssueReviewHandoff>();
+          for (const row of handoffRows) {
+            handoffsByVisit.set(row.visitId, {
+              id: row.id,
+              state: row.state,
+              reason: row.reason,
+              baseCommit: row.baseCommit,
+              headCommit: row.headCommit,
+              branchName: row.branchName,
+              sourceDispatchId: row.sourceDispatchId,
+              sourceRunnerId: row.sourceRunnerId,
+              sourceRunnerName: row.sourceRunnerName,
+              sourceRunnerOwner:
+                row.ownerHumanId !== null && row.ownerEmail !== null
+                  ? actorFromRow(
+                      row.ownerHumanId,
+                      row.ownerEmail,
+                      null,
+                      null,
+                      row.ownerDeactivatedAt,
+                      row.ownerAvatarObjectId,
+                      row.ownerHandle,
+                    )
+                  : null,
+              capturedAt: row.capturedAt.toISOString(),
+            });
+          }
+
           const visits: IssueReviewVisit[] = [];
           for (const row of visitRows) {
             const requirements = revisionsById.get(row.requirementsRevisionId);
@@ -4167,6 +4231,7 @@ export function createProjectsService({
               newerComments: discussion.newerComments,
               latestCommentAt: discussion.latestCommentAt,
               requirementsChanged: requirements.revision !== currentRequirements.revision,
+              handoff: handoffsByVisit.get(row.id) ?? null,
             });
           }
           return { issueId, currentRequirements, visitCount, visits };

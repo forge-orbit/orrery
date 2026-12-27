@@ -1,0 +1,239 @@
+// Review handoff comparison capture (#405; docs/adr/0016-delegated-review-sessions.md).
+// The runner reports the original base and final commit before teardown; a
+// dirty worktree stays Awaiting commit, an unchanged clean worktree and an
+// early or failed capture explain manual selection. The reviewer and server
+// never gain Git write permission. This model covers capture normalization
+// and the local-commit direction, not the later comparison preflight.
+
+const TRUST_CLEAN_ONLY: Bool;
+const PRESERVE_DIRTY_WORKTREE: Bool;
+const NAME_EARLY_EXIT: Bool;
+const NAME_CAPTURE_FAILURE: Bool;
+
+type Handoff =
+    | None
+    | Captured
+    | AwaitingCommit
+    | ManualSessionEnded
+    | ManualCaptureFailed
+    | ManualNoCommit
+
+struct State {
+    handoff: Handoff,
+    worktree_dirty: Bool,
+    has_commit: Bool,
+    base_ancestor: Bool,
+    cleanup_pruned: Bool,
+    last_action_early_exit: Bool,
+    last_action_capture_failed: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            handoff: None,
+            worktree_dirty: false,
+            has_commit: false,
+            base_ancestor: true,
+            cleanup_pruned: false,
+            last_action_early_exit: false,
+            last_action_capture_failed: false,
+        }
+    }
+
+    action write_uncommitted(self) -> State {
+        require self.handoff == None;
+        require !self.worktree_dirty;
+        Self {
+            ..self,
+            worktree_dirty: true,
+        }
+    }
+
+    action commit_work(self) -> State {
+        require self.handoff == None;
+        require self.worktree_dirty;
+        Self {
+            ..self,
+            worktree_dirty: false,
+            has_commit: true,
+        }
+    }
+
+    action diverge(self) -> State {
+        require self.handoff == None;
+        require self.has_commit;
+        Self {
+            ..self,
+            base_ancestor: false,
+        }
+    }
+
+    action capture_clean(self) -> State {
+        require self.handoff == None;
+        require !self.worktree_dirty;
+        require self.has_commit;
+        require self.base_ancestor;
+        Self {
+            ..self,
+            handoff: Captured,
+            cleanup_pruned: true,
+            last_action_early_exit: false,
+            last_action_capture_failed: false,
+        }
+    }
+
+    action capture_dirty(self) -> State {
+        require self.handoff == None;
+        require self.worktree_dirty;
+        let target = if TRUST_CLEAN_ONLY { Handoff::AwaitingCommit } else { Handoff::Captured };
+        let pruned = if PRESERVE_DIRTY_WORKTREE { false } else { true };
+        let committed = if TRUST_CLEAN_ONLY { self.has_commit } else { true };
+        Self {
+            ..self,
+            handoff: target,
+            has_commit: committed,
+            cleanup_pruned: pruned,
+            last_action_early_exit: false,
+            last_action_capture_failed: false,
+        }
+    }
+
+    action capture_unchanged(self) -> State {
+        require self.handoff == None;
+        require !self.worktree_dirty;
+        require !self.has_commit;
+        Self {
+            ..self,
+            handoff: ManualNoCommit,
+            cleanup_pruned: true,
+            last_action_early_exit: false,
+            last_action_capture_failed: false,
+        }
+    }
+
+    action capture_failed(self) -> State {
+        require self.handoff == None;
+        require self.has_commit;
+        require !self.base_ancestor;
+        let target = if NAME_CAPTURE_FAILURE {
+            Handoff::ManualCaptureFailed
+        } else {
+            Handoff::ManualSessionEnded
+        };
+        Self {
+            ..self,
+            handoff: target,
+            cleanup_pruned: false,
+            last_action_early_exit: false,
+            last_action_capture_failed: true,
+        }
+    }
+
+    action early_exit(self) -> State {
+        require self.handoff == None;
+        let target = if NAME_EARLY_EXIT {
+            Handoff::ManualSessionEnded
+        } else {
+            Handoff::ManualCaptureFailed
+        };
+        Self {
+            ..self,
+            handoff: target,
+            cleanup_pruned: false,
+            last_action_early_exit: true,
+            last_action_capture_failed: false,
+        }
+    }
+
+    action reviewer_inspect(self) -> State {
+        require self.handoff != None;
+        Self { ..self }
+    }
+
+    action next(self) -> State {
+        any {
+            self.write_uncommitted(),
+            self.commit_work(),
+            self.diverge(),
+            self.capture_clean(),
+            self.capture_dirty(),
+            self.capture_unchanged(),
+            self.capture_failed(),
+            self.early_exit(),
+            self.reviewer_inspect(),
+        }
+    }
+
+    fn captured_is_clean_committed(self) -> Bool {
+        (self.handoff == Captured)
+        ==> (!self.worktree_dirty && self.has_commit && self.base_ancestor)
+    }
+
+    fn dirty_handoff_is_preserved(self) -> Bool {
+        (self.handoff == AwaitingCommit) ==> (self.worktree_dirty && !self.cleanup_pruned)
+    }
+
+    fn early_exit_is_named(self) -> Bool {
+        self.last_action_early_exit ==> (self.handoff == ManualSessionEnded)
+    }
+
+    fn capture_failure_is_named(self) -> Bool {
+        self.last_action_capture_failed ==> (self.handoff == ManualCaptureFailed)
+    }
+
+    fn manual_handoff_has_no_comparison(self) -> Bool {
+        (
+            self.handoff == ManualSessionEnded || self.handoff == ManualCaptureFailed
+            || self.handoff == ManualNoCommit
+        )
+        ==> !self.cleanup_pruned || self.handoff == ManualNoCommit
+    }
+}
+
+model safe {
+    const TRUST_CLEAN_ONLY = true;
+    const PRESERVE_DIRTY_WORKTREE = true;
+    const NAME_EARLY_EXIT = true;
+    const NAME_CAPTURE_FAILURE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::captured_is_clean_committed,
+        State::dirty_handoff_is_preserved,
+        State::early_exit_is_named,
+        State::capture_failure_is_named,
+        State::manual_handoff_has_no_comparison,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity: a dirty worktree is captured as a clean comparison with an
+// invented final commit.
+model bug_fabricated_commit {
+    ..safe;
+    const TRUST_CLEAN_ONLY = false;
+    expect = invariant(State::captured_is_clean_committed);
+}
+
+// Sensitivity: a dirty worktree is pruned instead of preserved for a local commit.
+model bug_pruned_dirty_worktree {
+    ..safe;
+    const PRESERVE_DIRTY_WORKTREE = false;
+    expect = invariant(State::dirty_handoff_is_preserved);
+}
+
+// Sensitivity: an early agent stop is reported as a capture failure.
+model bug_early_exit_as_capture_failure {
+    ..safe;
+    const NAME_EARLY_EXIT = false;
+    expect = invariant(State::early_exit_is_named);
+}
+
+// Sensitivity: a capture failure is reported as an early stop.
+model bug_capture_failure_as_early_exit {
+    ..safe;
+    const NAME_CAPTURE_FAILURE = false;
+    expect = invariant(State::capture_failure_is_named);
+}

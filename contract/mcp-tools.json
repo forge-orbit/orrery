@@ -7626,7 +7626,7 @@
   },
   {
     "name": "stop_session",
-    "description": "Complete or release the live session this agent holds for an issue. Requires a live session. `outcome` defaults to `review`: the issue moves to the non-terminal review handoff with closedAt null. `outcome: done` closes the issue (closedAt set, unblocking dependents) and requires Contribute or Manage; `outcome: released` gives up the claim and returns an in_progress issue to todo. Pass sessionId to fence a delayed completion from an interrupted session: it is refused rather than completing a newer session. Optionally report final cumulative inputTokens, outputTokens and costUsdMicros; each provided value overwrites the session's total and an omitted one is preserved.",
+    "description": "Complete or release the live session this agent holds for an issue. Requires a live session. `outcome` defaults to `review`: the issue moves to the non-terminal review handoff with closedAt null. `outcome: done` closes the issue (closedAt set, unblocking dependents) and requires Contribute or Manage; `outcome: released` gives up the claim and returns an in_progress issue to todo. Pass sessionId to fence a delayed completion from an interrupted session: it is refused rather than completing a newer session. Optionally report final cumulative inputTokens, outputTokens and costUsdMicros; each provided value overwrites the session's total and an omitted one is preserved. A dispatch-scoped runner may include the optional `handoff` comparison captured before teardown: captured commits, an awaiting-commit dirty worktree, or a manual-capture reason. It never commits or pushes.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$ref": "#/$defs/StopWorkSessionInput",
@@ -7669,6 +7669,9 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200
+            },
+            "handoff": {
+              "$ref": "#/$defs/ReviewHandoffCapture"
             }
           },
           "required": [
@@ -7689,6 +7692,103 @@
           "enum": [
             "review",
             "done"
+          ]
+        },
+        "ReviewHandoffCapture": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "const": "captured"
+                },
+                "baseCommit": {
+                  "$ref": "#/$defs/ReviewHandoffCommit"
+                },
+                "headCommit": {
+                  "$ref": "#/$defs/ReviewHandoffCommit"
+                },
+                "branchName": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "baseCommit",
+                "headCommit",
+                "branchName"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "const": "awaiting_commit"
+                },
+                "baseCommit": {
+                  "$ref": "#/$defs/ReviewHandoffCommit"
+                },
+                "branchName": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "baseCommit",
+                "branchName"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "const": "manual"
+                },
+                "reason": {
+                  "$ref": "#/$defs/ReviewHandoffReason"
+                }
+              },
+              "required": [
+                "state",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "ReviewHandoffCommit": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+        },
+        "ReviewHandoffReason": {
+          "type": "string",
+          "enum": [
+            "capture_failed",
+            "no_commit",
+            "session_ended"
           ]
         }
       }

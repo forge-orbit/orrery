@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Timestamp } from "./common.ts";
-import { Issue } from "./projects.ts";
+import { Issue, ReviewHandoffCapture } from "./projects.ts";
 
 
 
@@ -203,6 +203,8 @@ export const StopWorkSessionInput = SessionTelemetry.extend({
     .union([WorkSessionOutcome, WorkCompletionOutcome])
     .default("completed"),
   sessionId: SessionFence.optional(),
+  /** Runner-captured handoff comparison, reported before teardown (#405). */
+  handoff: ReviewHandoffCapture.optional(),
 }).meta({ id: "StopWorkSessionInput" });
 export type StopWorkSessionInput = z.infer<typeof StopWorkSessionInput>;
 export type StopOutcome = z.infer<typeof StopWorkSessionInput>["outcome"];
