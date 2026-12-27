@@ -489,7 +489,8 @@ test.describe("Live Session Studio", () => {
         page.locator("[data-stream-row][data-stream-category='diagnostic']"),
       ).toHaveCount(8);
 
-      await page.getByText("All", { exact: true }).click();
+      const allStreams = page.getByRole("radio", { name: "All", exact: true });
+      await allStreams.click();
       await expect(page.locator('[data-stream-seq="2"]')).toHaveAttribute(
         "data-stream-open",
         "false",
@@ -508,7 +509,7 @@ test.describe("Live Session Studio", () => {
       await page.getByText("Thoughts", { exact: true }).click();
       await expect(page.locator("[data-stream-row]")).toHaveCount(1);
       await expect(page.locator("[data-stream-row][data-stream-category='thought']")).toBeVisible();
-      await page.getByText("All", { exact: true }).click();
+      await allStreams.click();
 
       for (const kind of [
         "acp_not_installed",

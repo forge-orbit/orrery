@@ -200,6 +200,7 @@ describe("Theme parity and contrast", () => {
             ["on-accent on accent", onAccent, accent],
             ["on-accent on accent hover", onAccent, accentHover],
             ["agent on canvas", agent, canvas],
+            ["agent on sidebar", agent, sidebar],
             ["agent on agent-fill", agent, agentFill],
             ["attention-text on canvas", attentionText, canvas],
             ["attention-text on attention-fill", attentionText, attentionFill],

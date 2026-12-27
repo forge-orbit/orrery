@@ -491,6 +491,28 @@ for (const hasTouch of [false, true]) {
   test.describe(hasTouch ? "touch" : "desktop", () => {
     test.use({ hasTouch, viewport: { width: hasTouch ? 390 : 1440, height: 900 } });
 
+    test("sidebar tab preloads keep the query out of the project ID", async ({ page }) => {
+      const created = await api.post(`/api/workspaces/${personalWorkspaceId}/projects`, {
+        data: { name: `Tab navigation ${hasTouch ? "touch" : "desktop"}` },
+      });
+      expect(created.status()).toBe(201);
+      const projectId = requiredText(field(await created.json(), "id"), "project id");
+      await page.context().addCookies((await api.storageState()).cookies);
+      await page.setViewportSize({ width: 820, height: 900 });
+      const invalidRequests: string[] = [];
+      page.on("request", (outgoing) => {
+        const { pathname } = new URL(outgoing.url());
+        if (pathname.startsWith(`/api/projects/${projectId}%3F`)) invalidRequests.push(pathname);
+      });
+      await page.goto(`/projects/${projectId}`);
+      const sidebar = page.locator(`[data-project-nav="${projectId}"]`);
+      const knowledge = sidebar.getByRole("link", { name: "Knowledge" });
+      if (hasTouch) await knowledge.tap();
+      else await knowledge.click();
+      await expect(page.getByRole("tabpanel")).toHaveId("panel-knowledge");
+      expect(invalidRequests).toEqual([]);
+    });
+
     test("actions share a height across authentication, project rows, headers and dialogs", async ({
       page,
     }) => {
@@ -498,16 +520,17 @@ for (const hasTouch of [false, true]) {
         data: { name: `Button sizing ${hasTouch ? "touch" : "desktop"}` },
       });
       expect(project.status()).toBe(201);
-      const height = hasTouch ? "36px" : "32px";
+      const height = hasTouch ? "44px" : "32px";
       await page.goto("/signin");
       await expect(page.getByRole("button", { name: "Sign in" })).toHaveCSS("height", height);
       await page.context().addCookies((await api.storageState()).cookies);
       await page.goto(`/workspaces/${personalWorkspaceId}`);
       const create = page.getByRole("button", { name: "New project", exact: true });
       await expect(create).toHaveCSS("height", height);
-      if (hasTouch) {
-        await expect(page.getByRole("tab", { name: /Projects/ })).toHaveCSS("min-height", "44px");
-      }
+      await expect(page.getByRole("tab", { name: /Projects/ })).toHaveCSS(
+        "height",
+        hasTouch ? "44px" : "36px",
+      );
       await expect(
         page.getByRole("tabpanel").getByRole("link", { name: "Board", exact: true }).first(),
       ).toHaveCSS("height", height);

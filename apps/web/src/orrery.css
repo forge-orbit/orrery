@@ -5,7 +5,8 @@
 
 :root {
   --orrery-control-size: 2rem;
-  --gutter: clamp(1rem, 3.5vw, 3.25rem);
+  --orrery-segment-size: 1.75rem;
+  --gutter: clamp(1rem, 3vw, 2.5rem);
 }
 
 @layer orrery-base {
@@ -181,6 +182,20 @@ dialog[data-app-sidebar] nav > * {
   inline-size: 16rem;
 }
 
+/* On short screens the pinned workspace and account controls crowd out the project tree. */
+@media (max-height: 32rem) {
+  nav[data-app-sidebar] {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  nav[data-app-sidebar] > * {
+    position: static;
+    flex: none;
+    overflow: visible;
+  }
+}
+
 [data-mobile-header-brand] {
   min-inline-size: 0;
   overflow: hidden;
@@ -251,7 +266,8 @@ dialog[data-app-sidebar] nav > * {
   padding-inline: var(--spacing-2);
 }
 
-[data-workspace-switcher-trigger] > :last-child {
+[data-workspace-switcher-trigger] > :first-child > :last-child,
+[data-sidebar-search] > :first-child > :last-child {
   margin-inline-start: auto;
 }
 
@@ -273,10 +289,6 @@ dialog[data-app-sidebar] nav > * {
   text-align: start;
   font-weight: 400;
   padding-inline: var(--spacing-2);
-}
-
-[data-sidebar-search] > :last-child {
-  margin-inline-start: auto;
 }
 
 [data-sidebar-search]:hover {
@@ -359,14 +371,20 @@ dialog[data-app-sidebar] nav > * {
   }
 }
 
-/* Keep desktop sidebar rhythm aligned with tablet spacing (36px rows, relaxed gaps). */
 [data-app-sidebar] :is(a, button:not([role="radio"])) {
-  min-block-size: 2.25rem;
+  min-block-size: var(--orrery-control-size);
 }
 
-/* Single-line Item labels inside the 36px anchor column need vertical centering. */
-[data-sidebar-agent-row] > a {
+[data-sidebar-agent-row] > a,
+[data-sidebar-account-link] > a {
   justify-content: center;
+}
+
+[data-app-sidebar] a:has(:is([data-sidebar-hub-link], [data-sidebar-projects-link])) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-inline-size: var(--orrery-control-size);
 }
 
 /* Keep full 40-char commit SHAs and 64-char catalog revisions inside narrow cards/dialogs. */
@@ -379,12 +397,10 @@ dialog[data-app-sidebar] nav > * {
 
 [data-sidebar-footer] {
   border-block-start: 1px solid var(--orrery-border);
-  padding-block-start: var(--spacing-2);
 }
 
-[data-sidebar-footer] [role="radio"] {
-  inline-size: 1.75rem;
-  block-size: 1.75rem;
+[data-appearance-picker] [role="radio"] {
+  inline-size: var(--orrery-segment-size);
   padding: 0;
   justify-content: center;
 }
@@ -392,39 +408,25 @@ dialog[data-app-sidebar] nav > * {
 @media (pointer: coarse) {
   :root {
     --orrery-control-size: 2.75rem;
-  }
-
-  [data-tab-bar-scroll] [role="tab"] {
-    min-block-size: 2.75rem;
-  }
-
-  [data-app-sidebar] :is(a, button:not([role="radio"])) {
-    min-block-size: 2.75rem;
-  }
-
-  [data-sidebar-footer] [role="radio"] {
-    inline-size: 2.75rem;
-    block-size: 2.75rem;
+    --orrery-segment-size: var(--orrery-control-size);
   }
 
   [data-app-sidebar] button[aria-label]:not([role="radio"]) {
     min-inline-size: var(--orrery-control-size);
   }
-
-  [data-app-sidebar] [data-align="center"] > a {
-    justify-content: center;
-  }
-
-  [data-app-sidebar] a:has(:is([data-sidebar-hub-link], [data-sidebar-projects-link])) {
-    display: inline-flex;
-    align-items: center;
-  }
 }
 
 /* Workspaces directory (Screen 13) */
-[data-workspace-grid] {
+[data-workspace-grid],
+[data-workspace-projects-grid],
+[data-agent-cards-grid] {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: var(--spacing-3);
+  min-inline-size: 0;
+}
+
+[data-workspace-grid] {
   gap: var(--spacing-4);
 }
 
@@ -433,7 +435,6 @@ dialog[data-app-sidebar] nav > * {
   border: 1px solid var(--orrery-border);
   border-radius: var(--orrery-panel-radius);
   background: var(--orrery-surface);
-  box-shadow: var(--orrery-shadow-card);
   transition: border-color 120ms ease;
 }
 
@@ -540,13 +541,6 @@ dialog[data-app-sidebar] nav > * {
 [data-my-work-composer] {
   min-inline-size: 0;
   flex-wrap: wrap;
-}
-
-[data-agent-cards-grid] {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--spacing-3);
-  min-inline-size: 0;
 }
 
 [data-watch-live-button] {
@@ -777,6 +771,17 @@ a[data-color="primary"]:hover {
   flex: 1 1 20rem;
   min-inline-size: 0;
   overflow-wrap: anywhere;
+}
+
+[data-page-actions] a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--orrery-control-size);
+}
+
+/* Keep issue keys and supporting metadata readable alongside 14px body text. */
+:is([data-type="supporting"], [data-type="code"]):is([data-size="2xs"], [data-size="xsm"]) {
+  font-size: var(--font-size-sm);
 }
 
 [data-page-frame] {
@@ -1446,7 +1451,6 @@ a[data-color="primary"]:hover {
   border: 1px solid var(--orrery-border);
   border-radius: var(--orrery-panel-radius);
   background: var(--orrery-surface);
-  box-shadow: var(--orrery-shadow-card);
   overflow: hidden;
 }
 
@@ -1476,15 +1480,9 @@ tr[data-row-clickable]:hover > td {
   align-items: start;
 }
 
-[data-workspace-projects-grid] {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--spacing-3);
-}
-
 [data-form-pair-grid] {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
   gap: var(--spacing-3);
 }
 
@@ -1624,19 +1622,6 @@ tr[data-row-clickable]:hover > td {
 @media (max-width: 48rem) {
   [data-board-column-inner] {
     min-block-size: 9rem;
-  }
-
-  [data-workspace-grid] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  [data-workspace-projects-grid] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  [data-form-pair-grid] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  [data-agent-cards-grid] {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   [data-notifications-page] [data-notification-row] {
@@ -1802,7 +1787,6 @@ tr[data-row-clickable]:hover > td {
   border: 1px solid var(--orrery-border);
   border-radius: var(--orrery-panel-radius);
   background: var(--orrery-surface);
-  box-shadow: var(--orrery-shadow-card);
 }
 
 [data-review-inspector-shell] {

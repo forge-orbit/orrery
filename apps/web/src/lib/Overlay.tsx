@@ -316,6 +316,7 @@ export function OverlayDialog({
   return (
     <Dialog
       isOpen={isOpen}
+      aria-label={title}
       onOpenChange={handleOpenChange}
       width={width}
       maxHeight={maxHeight}

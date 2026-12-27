@@ -520,13 +520,7 @@ function RootSearchPalette({
   );
 }
 
-function SidebarLinks({
-  onNavigate,
-  onOpenSearch,
-}: {
-  onNavigate?: () => void;
-  onOpenSearch?: () => void;
-}) {
+function SidebarLinks({ onOpenSearch }: { onOpenSearch: () => void }) {
   const { closeMobileNav } = useAppShellMobile();
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const tab = useLocation({ select: (loc) => loc.search.tab });
@@ -560,7 +554,6 @@ function SidebarLinks({
   });
 
   const isAdmin = adminInvitations !== undefined && adminInvitations !== null;
-  const clickProp = onNavigate === undefined ? {} : { onClick: onNavigate };
   const inboxCount = myWork?.needsInputQuestions.length ?? 0;
   const reviewCount = reviewQueue?.totalCount ?? 0;
   const activeSessions = myWork?.activeAgentSessions ?? [];
@@ -581,7 +574,7 @@ function SidebarLinks({
           <SearchPaletteTrigger
             onClick={() => {
               closeMobileNav();
-              onOpenSearch?.();
+              onOpenSearch();
             }}
           />
         </Stack>
@@ -595,7 +588,6 @@ function SidebarLinks({
           icon={CircleCheck}
           isSelected={pathname.startsWith("/my-work")}
           size="sm"
-          {...clickProp}
         />
         <SideNavItem
           label="Inbox"
@@ -608,7 +600,6 @@ function SidebarLinks({
               <Badge label={inboxCount > 99 ? "99+" : inboxCount} variant="neutral" />
             ) : undefined
           }
-          {...clickProp}
         />
         <SideNavItem
           label="Review queue"
@@ -621,7 +612,6 @@ function SidebarLinks({
               <Badge label={reviewCount > 99 ? "99+" : reviewCount} variant="neutral" />
             ) : undefined
           }
-          {...clickProp}
         />
         <SideNavItem
           label="Notifications"
@@ -638,7 +628,6 @@ function SidebarLinks({
               />
             ) : undefined
           }
-          {...clickProp}
         />
       </SideNavSection>
 
@@ -657,7 +646,7 @@ function SidebarLinks({
                 params={{ workspaceId: activeWorkspace.id }}
                 search={{ tab: "agents" }}
                 color="inherit"
-                {...clickProp}
+                onClick={closeMobileNav}
               >
                 <Text as="span" type="supporting" weight="medium" data-sidebar-hub-link="">
                   Hub
@@ -718,7 +707,7 @@ function SidebarLinks({
                           {statusLabel}
                         </Text>
                       }
-                      {...clickProp}
+                      onClickCapture={closeMobileNav}
                     />
                   );
                 })}
@@ -737,7 +726,7 @@ function SidebarLinks({
                 search={{ tab: "projects" }}
                 color="inherit"
                 aria-label="Manage projects"
-                {...clickProp}
+                onClick={closeMobileNav}
               >
                 <Text
                   as="span"
@@ -761,7 +750,6 @@ function SidebarLinks({
                       index === 0 &&
                       (pathname === "/" || pathname === `/workspaces/${activeWorkspace.id}`)
                     }
-                    {...(onNavigate === undefined ? {} : { onNavigate })}
                   />
                 ))}
               </Stack>
@@ -788,7 +776,6 @@ function SidebarLinks({
                   : tab === undefined || tab === "projects")
               }
               size="sm"
-              {...clickProp}
             />
           </SideNavSection>
         </>
@@ -809,7 +796,6 @@ function SidebarLinks({
               icon={Mail}
               isSelected={pathname.startsWith("/settings/smtp")}
               size="sm"
-              {...clickProp}
             />
             <SideNavItem
               label="Installation history"
@@ -817,7 +803,6 @@ function SidebarLinks({
               icon={Clock}
               isSelected={pathname.startsWith("/history/installation")}
               size="sm"
-              {...clickProp}
             />
           </SideNavSection>
         </Stack>
@@ -827,14 +812,13 @@ function SidebarLinks({
 }
 
 function SidebarFooter({
-  onNavigate,
   onOpenShortcuts,
   showAppearance = true,
 }: {
-  onNavigate?: () => void;
   onOpenShortcuts?: () => void;
   showAppearance?: boolean;
 }) {
+  const { closeMobileNav } = useAppShellMobile();
   const { data: session } = useQuery(sessionQuery);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -845,7 +829,7 @@ function SidebarFooter({
       // Mark the cached session signed out before navigating; clearing the cache
       // now would make the sidebar and current route refetch as the session ends.
       queryClient.setQueryData<Session>(sessionQuery.queryKey, { signedIn: false });
-      onNavigate?.();
+      closeMobileNav();
       toast({ body: "Signed out." });
       await navigate({ to: "/signin", replace: true });
       queryClient.clear();
@@ -854,7 +838,6 @@ function SidebarFooter({
       toast({ body: error.message, type: "error" });
     },
   });
-  const clickProp = onNavigate === undefined ? {} : { onClick: onNavigate };
 
   return (
     <footer data-sidebar-footer="">
@@ -870,7 +853,10 @@ function SidebarFooter({
                 label="Keyboard shortcuts"
                 icon={<Icon icon={Keyboard} />}
                 data-shortcuts-trigger=""
-                onClick={onOpenShortcuts}
+                onClick={() => {
+                  closeMobileNav();
+                  onOpenShortcuts();
+                }}
               />
             )}
           </Stack>
@@ -885,7 +871,7 @@ function SidebarFooter({
                 labelLines={1}
                 descriptionLines={1}
                 data-sidebar-account-link=""
-                {...clickProp}
+                onClickCapture={closeMobileNav}
                 startContent={
                   <HumanAvatar
                     name={session.displayName ?? session.email}

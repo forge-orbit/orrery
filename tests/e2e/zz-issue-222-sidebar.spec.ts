@@ -66,12 +66,95 @@ test("the workspace switcher dismisses mobile navigation after selecting a desti
   await expect(drawer).toBeHidden();
 });
 
+for (const hasTouch of [false, true]) {
+  test.describe(hasTouch ? "touch navigation" : "mouse navigation", () => {
+    test.use({ hasTouch });
+
+    test("sizes the same sidebar for the input device at tablet and desktop widths", async ({
+      page,
+    }) => {
+      const login = await page.request.post("/api/auth/login", {
+        data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+      });
+      expect(login.status()).toBe(200);
+      await page.goto("/my-work");
+      const sidebar = page.locator("[data-app-sidebar]:visible");
+      const size = hasTouch ? "44px" : "32px";
+      for (const width of [820, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect(sidebar).toHaveCSS("width", "256px");
+        await expect(sidebar.getByRole("link", { name: "My work" })).toHaveCSS("height", size);
+        await expect(sidebar.getByRole("button", { name: "Search or jump to" })).toHaveCSS(
+          "height",
+          size,
+        );
+        const shortcuts = sidebar.getByRole("button", { name: "Keyboard shortcuts" });
+        await expect(shortcuts).toHaveCSS("width", size);
+        await expect(shortcuts).toHaveCSS("height", size);
+        const account = sidebar.locator("[data-sidebar-account-link]");
+        await expect(account).toBeInViewport();
+        const avatar = await account.locator("[data-avatar-state]").boundingBox();
+        const name = await account.locator("[data-sidebar-account-name]").boundingBox();
+        expect(
+          Math.abs(avatar!.y + avatar!.height / 2 - name!.y - name!.height / 2),
+        ).toBeLessThanOrEqual(3);
+      }
+    });
+  });
+}
+
 test.describe("touch mobile drawer controls", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
-  test("keeps the sidebar appearance switcher compact and icon buttons square on touch", async ({
+  test("reveals the destination when opening workspace links, shortcuts and account", async ({
     page,
   }) => {
+    const login = await page.request.post("/api/auth/login", {
+      data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+    });
+    expect(login.status()).toBe(200);
+    await page.goto("/my-work");
+    const open = page.getByRole("button", { name: "Open navigation" });
+    const drawer = page.locator("dialog[data-app-sidebar]");
+    for (const [name, tab] of [
+      ["Hub", "Agents"],
+      ["Manage projects", "Projects"],
+    ] as const) {
+      await open.tap();
+      await drawer.getByRole("link", { name }).tap();
+      await expect(drawer).toBeHidden();
+      await expect(page.getByRole("tab", { name: new RegExp(tab), selected: true })).toBeVisible();
+    }
+    await open.tap();
+    await drawer.getByRole("button", { name: "Keyboard shortcuts" }).tap();
+    await expect(drawer).toBeHidden();
+    await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await open.tap();
+    await drawer.locator("[data-sidebar-account-link] a").tap();
+    await expect(drawer).toBeHidden();
+    await expect(page).toHaveURL(/\/account$/);
+  });
+
+  test("lets the account footer scroll away on short landscape screens", async ({ page }) => {
+    const login = await page.request.post("/api/auth/login", {
+      data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+    });
+    expect(login.status()).toBe(200);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.goto("/my-work");
+    const sidebar = page.locator("nav[data-app-sidebar]");
+    const notifications = sidebar.getByRole("link", { name: /Notifications/ });
+    await expect(notifications).toBeInViewport({ ratio: 1 });
+    const account = sidebar.locator("[data-sidebar-account-link]");
+    await account.scrollIntoViewIfNeeded();
+    await expect(account).toBeInViewport({ ratio: 1 });
+    await expect(notifications).not.toBeInViewport();
+    await account.tap();
+    await expect(page).toHaveURL(/\/account$/);
+  });
+
+  test("matches the account appearance picker and keeps touch targets square", async ({ page }) => {
     const login = await page.request.post("/api/auth/login", {
       data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
     });
@@ -99,8 +182,8 @@ test.describe("touch mobile drawer controls", () => {
     await darkSegment.click();
     const darkBox = await darkSegment.boundingBox();
     expect(darkBox).not.toBeNull();
-    expect(darkBox!.height).toBeLessThan(34);
-    expect(darkBox!.width).toBeGreaterThanOrEqual(darkBox!.height);
+    expect(darkBox!.height).toBe(44);
+    expect(darkBox!.width).toBe(darkBox!.height);
 
     const signOutBox = await drawer.getByRole("button", { name: "Sign out" }).boundingBox();
     expect(signOutBox).not.toBeNull();
