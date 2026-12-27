@@ -7,7 +7,6 @@ import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import type { Notification, NotificationKind } from "@orrery/contract";
 import type { ReactNode } from "react";
-import { useRef } from "react";
 import { ApiProblemError } from "../../lib/api.ts";
 import { EmptyState } from "../../lib/EmptyState.tsx";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
@@ -68,7 +67,6 @@ export function NotificationRow({
   onRead: (id: string) => void | Promise<void>;
   isReadPending: boolean;
 }) {
-  const linkRef = useRef<HTMLAnchorElement>(null);
   const unread = notification.readAt === null;
   const kind = kindMeta[notification.kind];
   const time = relativeTime(notification.createdAt);
@@ -85,10 +83,6 @@ export function NotificationRow({
       data-notification-id={notification.id}
       data-notification-kind={notification.kind}
       data-unread={unread ? "true" : "false"}
-      onClick={(event) => {
-        if (event.target instanceof Element && event.target.closest("a, button")) return;
-        linkRef.current?.click();
-      }}
     >
       <StackItem size="static" data-notification-dot={unread ? notification.kind : "read"}>
         <StatusDot
@@ -99,7 +93,6 @@ export function NotificationRow({
 
       <StackItem size="fill" data-notification-body="">
         <Link
-          ref={linkRef}
           to="/issues/$issueId"
           params={{ issueId: notification.issue.id }}
           {...(notification.kind === "review_result" ? { hash: "review-history" } : {})}

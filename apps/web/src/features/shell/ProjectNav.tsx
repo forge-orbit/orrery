@@ -70,6 +70,17 @@ export function ProjectNav({
             >
               {project.name}
             </Text>
+            {hasActiveAgent && (
+              <Text
+                as="span"
+                type="supporting"
+                weight="medium"
+                data-sidebar-agent-pill="agent"
+                aria-label={`${project.activeAgentCount} active ${project.activeAgentCount === 1 ? "agent" : "agents"}`}
+              >
+                {`${project.activeAgentCount} active`}
+              </Text>
+            )}
           </Stack>
         }
       >

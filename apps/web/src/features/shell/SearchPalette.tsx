@@ -1355,7 +1355,7 @@ export function SearchPalette({
               description={
                 isSearchMode
                   ? "Try a different command, issue key, title, knowledge term, or agent name."
-                  : "Create a workspace or project to get started."
+                  : "Create a workspace or project to populate quick navigation."
               }
             />
           ) : (
@@ -1364,7 +1364,7 @@ export function SearchPalette({
                 <Stack key={group} role="region" aria-label={group} gap={1}>
                   <Stack paddingInline={2}>
                     <Text as="span" type="supporting" weight="semibold" color="secondary">
-                      {group.toUpperCase()}
+                      {group}
                     </Text>
                   </Stack>
                   <Stack gap={0.5}>

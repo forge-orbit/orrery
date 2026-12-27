@@ -132,7 +132,7 @@ function createMentionPlugin(actors: readonly MentionActor[]) {
         next.push({
           type: "link",
           url: mentionUrl(actor),
-          title: `${label} — ${actor.type === "agent" ? "Agent" : "Human"}`,
+          title: `${label} (${actor.type === "agent" ? "Agent" : "Human"})`,
           children: [{ type: "text", value: raw }],
         });
         cursor = start + raw.length;

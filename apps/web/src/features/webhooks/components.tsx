@@ -360,7 +360,7 @@ export function WebhooksSection({
               title={
                 revealedSecret.reason === "created"
                   ? "Copy this signing secret now"
-                  : "Signing secret rotated — copy the new secret now"
+                  : "Signing secret rotated: copy the new secret now"
               }
               description={`Shown once for ${revealedSecret.url}. It cannot be recovered later; use it to verify X-Orrery-Signature-256.`}
               collapsible={false}
@@ -868,7 +868,7 @@ function WebhookForm({
                   <CheckboxInput
                     key={project.id}
                     size="sm"
-                    label={`${project.key} — ${project.name}`}
+                    label={`${project.key}: ${project.name}`}
                     value={projectIds.includes(project.id)}
                     onChange={(checked) => toggleProject(project.id, checked)}
                   />
@@ -876,7 +876,7 @@ function WebhookForm({
               )}
               {projectIds.length === 0 && (
                 <Text as="p" display="block" type="supporting">
-                  No projects selected — this webhook will not match any activity until a project is
+                  No projects selected: this webhook will not match any activity until a project is
                   selected or All projects is enabled.
                 </Text>
               )}
@@ -917,7 +917,7 @@ function WebhookForm({
               ))}
               {events.length === 0 && (
                 <Text as="p" display="block" type="supporting">
-                  No events selected — this webhook will not match any activity until at least one
+                  No events selected: this webhook will not match any activity until at least one
                   event is selected or All events is enabled.
                 </Text>
               )}

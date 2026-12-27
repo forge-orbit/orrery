@@ -26,7 +26,6 @@ import { ApiProblemError } from "../lib/api.ts";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { TextField } from "../lib/fields.tsx";
 import { Link } from "../lib/Link.tsx";
-import { StatusPill } from "../lib/StatusPill.tsx";
 import { formatDateTime, formatFullDateTime } from "../lib/time.ts";
 
 export const Route = createFileRoute("/device")({
@@ -113,9 +112,6 @@ function DeviceCodeEntryForm({
   return (
     <Stack as="main" gap={5} data-device-page="">
       <Stack gap={1.5}>
-        <Stack direction="horizontal" align="center" gap={1.5} wrap="wrap">
-          <StatusPill status="backlog" label="CLI & Runner Auth" size="sm" hasIcon={false} />
-        </Stack>
         <Heading level={1} color="inherit">
           Approve Runner host
         </Heading>
@@ -272,7 +268,7 @@ function ValidDeviceApproval({ code }: { code: string }) {
         <Banner
           status="success"
           title="Runner host approved"
-          description="Return to your terminal — login will finish automatically. The credential is stored only on that machine."
+          description="Return to your terminal. Login will finish automatically, and the credential is stored only on that machine."
           collapsible={false}
         />
 
@@ -338,14 +334,6 @@ function ValidDeviceApproval({ code }: { code: string }) {
   return (
     <Stack as="main" gap={5} data-device-page="">
       <Stack gap={2}>
-        <Stack direction="horizontal" align="center" gap={1.5} wrap="wrap">
-          <StatusPill
-            status="active_agent"
-            label="Code prefilled from CLI"
-            size="sm"
-            hasIcon={false}
-          />
-        </Stack>
         <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap" data-device-handoff="">
           <Stack direction="horizontal" gap={1.5} vAlign="center" data-device-endpoint="">
             <Icon icon={Terminal} size="xsm" color="accent" />
@@ -366,8 +354,8 @@ function ValidDeviceApproval({ code }: { code: string }) {
           Approve Runner host
         </Heading>
         <Text as="p" display="block" type="supporting" color="secondary">
-          Confirm the code below matches your terminal. Approval binds this Runner host to your
-          account across this installation.
+          Prefilled from your CLI. Confirm the code below matches your terminal. Approval binds this
+          Runner host to your account across this installation.
         </Text>
       </Stack>
 
@@ -445,13 +433,13 @@ function ValidDeviceApproval({ code }: { code: string }) {
             <Stack direction="horizontal" gap={1.5} vAlign="center">
               <Icon icon="check" size="xsm" color="accent" />
               <Text type="supporting" color="secondary">
-                Outbound-only connection — no inbound ports opened
+                Outbound-only connection (no inbound ports opened)
               </Text>
             </Stack>
             <Stack direction="horizontal" gap={1.5} vAlign="center">
               <Icon icon="check" size="xsm" color="accent" />
               <Text type="supporting" color="secondary">
-                Short-lived single-issue tokens — no workspace API key on disk
+                Short-lived single-issue tokens (no workspace API key on disk)
               </Text>
             </Stack>
             <Stack direction="horizontal" gap={1.5} vAlign="center">

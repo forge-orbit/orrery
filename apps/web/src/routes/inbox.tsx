@@ -657,7 +657,7 @@ function QuestionCard({
               <Text as="span" type="code" size="xsm" color="secondary">
                 {question.projectKey}-{question.issueNumber}
               </Text>
-              {` — ${question.question}`}
+              {`: ${question.question}`}
             </Text>
           </Stack>
 

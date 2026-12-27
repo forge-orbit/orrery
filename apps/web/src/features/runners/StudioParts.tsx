@@ -5,7 +5,16 @@ import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
-import { Bot, Brain, CircleAlert, FilePenLine, Terminal, Activity } from "lucide-react";
+import {
+  Bot,
+  Brain,
+  CheckCircle2,
+  Circle,
+  CircleAlert,
+  FilePenLine,
+  Terminal,
+  Activity,
+} from "lucide-react";
 import { MetadataList } from "@astryxdesign/core/MetadataList";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
@@ -430,8 +439,14 @@ export function ContextRail({
                         data-plan-done={String(item.done)}
                         data-plan-status={status}
                       >
+                        <Icon
+                          icon={item.done ? CheckCircle2 : Circle}
+                          size="xsm"
+                          color={item.done ? "accent" : "secondary"}
+                          aria-hidden="true"
+                        />
                         <Text type="body" size="sm" color="inherit">
-                          {item.done ? "✓" : "○"} {item.label}
+                          {item.label}
                         </Text>
                         <Token
                           label={status}

@@ -34,6 +34,12 @@ export type AgentLogoProps = {
   fallback?: AgentLogoFallback | undefined;
 };
 
+const logoSizePx = {
+  sm: 20,
+  md: 24,
+  lg: 32,
+} as const;
+
 const monogramTextSize = {
   sm: "3xs",
   md: "2xs",
@@ -119,6 +125,8 @@ export function AgentLogo({
       <img
         src={src}
         alt={accessibleLabel}
+        width={logoSizePx[size]}
+        height={logoSizePx[size]}
         decoding="async"
         data-agent-logo-img=""
         data-agent-logo-key={key}

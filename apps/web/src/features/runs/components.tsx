@@ -379,13 +379,6 @@ export function RunsSection({ workspaceId }: { workspaceId: string }) {
                     data-ended-reason={run.endedReason ?? ""}
                     data-harness={run.harness ?? "unknown"}
                     data-model={run.model ?? "unknown"}
-                    data-row-clickable=""
-                    onClick={(event) => {
-                      if (event.target instanceof Element && event.target.closest("a, button")) {
-                        return;
-                      }
-                      setSelectedId(run.id);
-                    }}
                   >
                     <TableCell data-nowrap="">
                       <Stack gap={0}>

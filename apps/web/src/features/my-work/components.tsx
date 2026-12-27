@@ -334,7 +334,7 @@ function QuestionFocusCard({
               <Text as="span" type="code" size="xsm" color="secondary">
                 {question.issueIdentifier}
               </Text>
-              {` · ${question.projectName} · ${question.workspaceName} — ${question.question} · Asked `}
+              {` · ${question.projectName} · ${question.workspaceName}: ${question.question} · Asked `}
               <time dateTime={question.createdAt} title={formatFullDateTime(question.createdAt)}>
                 {timeAgo(question.createdAt)}
               </time>
