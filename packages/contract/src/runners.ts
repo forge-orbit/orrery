@@ -441,6 +441,17 @@ export function reviewInspectionEligibility(
 }
 
 /**
+ * Shared refusal detail for requested check ids that are not in the Runner's
+ * declared allowlist (#416). The server eligibility check and the Runner's
+ * executor use the same wording so a refusal does not depend on where it was
+ * produced.
+ */
+export function unknownReviewChecksDetail(unknown: readonly string[]): string {
+  const shown = unknown.slice(0, 5);
+  return `This Runner has no approved check${unknown.length === 1 ? "" : "s"} named ${shown.map((id) => `'${id}'`).join(", ")}${unknown.length > shown.length ? ", ..." : ""}.`;
+}
+
+/**
  * Read one Harness's typed verification support (#416). Verification is
  * independent of the reviewer model, but a review session still inspects the
  * pinned change, so an ineligible inspection refuses verification too: a Runner
@@ -545,11 +556,10 @@ export function reviewVerificationEligibility(
   } else {
     const unknown = [...new Set(requestedCheckIds)].filter((id) => !declared.includes(id));
     if (unknown.length > 0) {
-      const shown = unknown.slice(0, 5);
       return {
         supported: false,
         reason: "review_check_not_allowed",
-        detail: `This Runner has no approved check${unknown.length === 1 ? "" : "s"} named ${shown.map((id) => `'${id}'`).join(", ")}${unknown.length > shown.length ? ", ..." : ""}.`,
+        detail: unknownReviewChecksDetail(unknown),
       };
     }
   }

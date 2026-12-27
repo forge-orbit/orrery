@@ -4,6 +4,7 @@ import {
   ProjectActivityType,
   WorkSessionStatus,
   WorkSessionPurpose,
+  dispatchCredentialSplit,
   sessionWriteAllowed,
   type ActiveWorkSession,
   type AgentIdentity,
@@ -1263,6 +1264,13 @@ export function createSessionsService({
         outcome === "released" ? null : outcome === "done" ? "done" : "review";
       if (handoff !== undefined && issueOutcome !== "review") {
         throw new SessionsError("handoff_requires_review");
+      }
+      if (
+        handoff !== undefined &&
+        actor !== null &&
+        dispatchCredentialSplit(actor.identity).kind !== "implementation-worker"
+      ) {
+        throw new SessionsError("handoff_requires_dispatch");
       }
       const nextStatus = workSessionMachine.assertTransition("active", sessionOutcome);
       const ended = await withLiveSession(

@@ -2136,7 +2136,7 @@ export const reviewAttemptContexts = pgTable(
     uniqueIndex("one_review_attempt_context_per_dispatch").on(t.dispatchId),
     check(
       "review_attempt_contexts_sha_format",
-      sql`${t.baseSha} ~ '^[0-9a-f]{40}$' and ${t.headSha} ~ '^[0-9a-f]{40}$'`,
+      sql`${t.baseSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' and ${t.headSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'`,
     ),
     index("review_attempt_contexts_issue_created").on(t.issueId, t.createdAt),
   ],

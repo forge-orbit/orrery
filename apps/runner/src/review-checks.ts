@@ -13,6 +13,7 @@ import {
   ReviewCheckId,
   ReviewCheckLimits as ReviewCheckLimitsSchema,
   ReviewCheckOutcome as ReviewCheckOutcomeSchema,
+  unknownReviewChecksDetail,
   type ReviewCheckDeclaration,
   type ReviewCapabilityRefusal,
   type ReviewCheckLimits,
@@ -34,7 +35,7 @@ import {
   type ConfinementBackend,
 } from "./confinement.ts";
 import { configDirectory, dataDirectory, stateDirectory } from "./paths.ts";
-import { exportReviewTree } from "./review-export.ts";
+import { exportReviewTree, ReviewExportError } from "./review-export.ts";
 import { runHardenedGit } from "./review-git.ts";
 
 /**
@@ -710,10 +711,9 @@ function selectChecks(
   const known = new Set(config.checks.map((check) => check.id));
   const unknown = [...new Set(requested)].filter((id) => !known.has(id));
   if (unknown.length > 0) {
-    const shown = unknown.slice(0, 5);
     throw new ReviewCheckRefusalError(
       "review_check_not_allowed",
-      `This Runner has no approved check${unknown.length === 1 ? "" : "s"} named ${shown.map((id) => `'${id}'`).join(", ")}${unknown.length > shown.length ? ", ..." : ""}.`,
+      unknownReviewChecksDetail(unknown),
     );
   }
   // Declared order, so evidence is stable no matter how the request is ordered.
@@ -871,7 +871,17 @@ export async function runReviewChecks(
   let cleanup: ReviewCheckRunResult["cleanup"] = "removed";
   try {
     const wrapperPath = await writeCheckWrapper(runDir);
-    const exported = await exportReviewTree(options.repoPath, options.head, workDir);
+    let exported: Awaited<ReturnType<typeof exportReviewTree>>;
+    try {
+      exported = await exportReviewTree(options.repoPath, options.head, workDir, {
+        maxBytes: limits.maxWorkBytes,
+      });
+    } catch (error) {
+      if (error instanceof ReviewExportError && error.reason === "too_large") {
+        throw new ReviewCheckRefusalError("review_verification_unsupported", error.message);
+      }
+      throw error;
+    }
     if (exported.bytes > limits.maxWorkBytes) {
       throw new ReviewCheckRefusalError(
         "review_verification_unsupported",

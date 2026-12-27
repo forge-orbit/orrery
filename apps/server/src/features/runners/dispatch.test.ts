@@ -395,6 +395,9 @@ afterEach(async () => {
       "knowledge_entries",
       "issues",
       "project_access_grants",
+      "agent_api_key_projects",
+      "agent_key_events",
+      "agent_api_keys",
       "projects",
       "workspace_memberships",
       "browser_sessions",
@@ -1886,7 +1889,6 @@ describe("review handoff comparison capture (#405)", () => {
       token: acceptance.dispatchToken,
     });
     expect(stopped.status).toBe(200);
-
     const context = await reviewContextOf(issue.id);
     expect(context.visits[0]?.source).toBe("handoff");
     expect(context.visits[0]?.handoff).toMatchObject({
@@ -1900,6 +1902,45 @@ describe("review handoff comparison capture (#405)", () => {
       sourceRunnerName: runner.displayName,
       sourceRunnerOwner: { humanId: adminHumanId, displayName: ADMIN_EMAIL },
     });
+  });
+
+  it("refuses a handoff comparison from the same agent's general API key", async () => {
+    const { issue, acceptance } = await acceptedHandoffDispatch("handoff-general-key");
+    const keyResponse = await request("/api/agents/keys", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        agentId: defaultAgentId,
+        workspaceId,
+        validity: "never",
+        projects: [{ projectId, level: "contribute" }],
+      },
+    });
+    expect(keyResponse.status).toBe(201);
+    const generalKey = field(await keyResponse.json(), "secret");
+    if (typeof generalKey !== "string") throw new Error("agent key secret missing");
+
+    const refused = await request(`/api/issues/${issue.id}/work-sessions/stop`, {
+      method: "POST",
+      body: {
+        outcome: "review",
+        handoff: {
+          state: "captured",
+          baseCommit: BASE,
+          headCommit: HEAD,
+          branchName: "orrery/handoff-general-key",
+        },
+      },
+      token: generalKey,
+    });
+    await expectProblem(refused, 409, "handoff_requires_dispatch");
+
+    const stopped = await request(`/api/issues/${issue.id}/work-sessions/stop`, {
+      method: "POST",
+      body: { outcome: "review" },
+      token: acceptance.dispatchToken,
+    });
+    expect(stopped.status).toBe(200);
   });
 
   it("keeps a dirty handoff awaiting commit and names the source runner owner", async () => {

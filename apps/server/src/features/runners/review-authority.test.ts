@@ -204,6 +204,18 @@ describe("private review acceptance path (#408)", () => {
     expect(supervisor.dispatchRole).toBe("supervisor");
   });
 
+  it("accepts full SHA-256 commit ids in the pinned context", async () => {
+    const issueId = await reviewIssue();
+    const baseSha256 = "c".repeat(64);
+    const headSha256 = "d".repeat(64);
+    const attempt = await world.seedReviewAttempt(issueId, runnerId, {
+      baseSha: baseSha256,
+      headSha: headSha256,
+    });
+    expect(attempt.baseSha).toBe(baseSha256);
+    expect(attempt.headSha).toBe(headSha256);
+  });
+
   it("denies implementation powers to the reviewer credential", async () => {
     const issueId = await reviewIssue();
     const attempt = await world.seedReviewAttempt(issueId, runnerId, { baseSha, headSha });

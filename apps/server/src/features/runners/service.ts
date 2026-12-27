@@ -1841,7 +1841,7 @@ export interface ReviewAttemptSeed {
   };
 }
 
-const fullCommitSha = /^[0-9a-f]{40}$/;
+const fullCommitSha = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Fields a Dispatch token is minted for; the role chooses which half of review authority it carries. */
 interface AttemptTokenScope {

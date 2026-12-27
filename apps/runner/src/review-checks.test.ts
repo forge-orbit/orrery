@@ -541,6 +541,26 @@ describe.skipIf(!confined)("real check isolation", () => {
     expect(tmpLog.total).toBeLessThanOrEqual(8 * 1024 * 1024);
   }, 60_000);
 
+  it("refuses a pinned export larger than maxWorkBytes before any check starts", async () => {
+    const { repo } = makeRepo();
+    writeFileSync(join(repo, "large.bin"), Buffer.alloc(17 * 1024 * 1024, 7));
+    const head = commit(repo, "large");
+    await expect(
+      runReviewChecks({
+        repoPath: repo,
+        head,
+        checkRoot: makeRoot("orrery-review-checks-large-export-"),
+        config: config([check("pass", ["pass.mjs"])]),
+        limits: { maxWorkBytes: 16 * 1024 * 1024 },
+        backend: requireBackend(),
+        prlimitPath: requirePrlimit(),
+      }),
+    ).rejects.toMatchObject({
+      name: "ReviewCheckRefusalError",
+      reason: "review_verification_unsupported",
+    });
+  }, 60_000);
+
   it("kills a check tree that exceeds the process budget and leaves no descendants", async () => {
     const { repo, head } = makeRepo();
     const checkRoot = makeRoot("orrery-review-checks-processes-");

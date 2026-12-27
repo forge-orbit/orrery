@@ -13911,6 +13911,7 @@ def check_m55(facts: dict[str, Any]) -> CheckResult:
         "packages/contract/src/runners.ts",
         "db/migrations/0082_red_sumo.sql",
         "db/migrations/0083_review_attempt_context_immutability.sql",
+        "db/migrations/0084_zippy_grim_reaper.sql",
         "apps/server/src/features/runners/review-authority.test.ts",
     ]
     g = {k: v for k, v in facts.items() if k.startswith("m55_")}

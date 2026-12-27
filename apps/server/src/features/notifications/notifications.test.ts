@@ -588,10 +588,8 @@ describe("notifications", () => {
     );
     expect(await notificationsService.prune()).toBe(1);
 
-    await database.db
-      .update(issues)
-      .set({ status: "todo", closedAt: null })
-      .where(eq(issues.id, issue.id));
+    // Leave Review through the real transition so the visit closes before a second review.
+    await projectsFeature.service.updateIssue(humanActor(f.owner), issue.id, { status: "todo" });
     await claim(f, issue.id);
     await sessions.stop({ kind: "agent", identity: f.identity }, issue.id, "review");
     await database.db.execute(
@@ -828,10 +826,7 @@ describe("notifications", () => {
       const issue = await newIssue(f);
       await claim(f, issue.id);
       await sessions.stop({ kind: "agent", identity: f.identity }, issue.id, "review");
-      await database.db
-        .update(issues)
-        .set({ status: "todo", closedAt: null })
-        .where(eq(issues.id, issue.id));
+      await projectsFeature.service.updateIssue(humanActor(f.owner), issue.id, { status: "todo" });
     }
     const first = await notificationsService.list(humanActor(f.owner), { limit: 1 });
     expect(first.items).toHaveLength(1);
