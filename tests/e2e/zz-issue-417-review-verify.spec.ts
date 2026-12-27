@@ -272,7 +272,9 @@ test("interrupting verification during an isolated check cancels it, cleans up a
     await page.locator("[data-issue-send-back]").click();
     const sendBack = page.getByRole("dialog");
     await expect(sendBack).toContainText("Acting now will cancel it");
-    await sendBack.getByLabel("Feedback").fill("Stop the slow verification check.");
+    await sendBack
+      .getByRole("textbox", { name: /^Feedback/ })
+      .fill("Stop the slow verification check.");
     await sendBack
       .getByRole("button", { name: "Send back and cancel review", exact: true })
       .click();

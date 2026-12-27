@@ -148,6 +148,41 @@ async function routeReviewReports(page: Page, issueId: string, reports: readonly
       body: JSON.stringify(reports),
     });
   });
+  await page.route(`**/api/issues/${issueId}/review-status`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        issueId,
+        currentRequirements: { id: "rev-2", revision: 2 },
+        openVisit: {
+          id: "visit-2",
+          sequence: 2,
+          requirementsRevisionId: "rev-2",
+          discussionBoundary: "2026-12-27T10:00:00.000Z",
+        },
+        currentComparison: {
+          baseSha: "a".repeat(40),
+          headSha: "b".repeat(40),
+          source: "confirmation",
+        },
+        reports: reports.map((report) => ({
+          report,
+          freshness: {
+            state: "current",
+            reasons: [],
+            sameVisit: true,
+            comparisonChanged: false,
+            requirementsChanged: false,
+            newerDiscussion: false,
+            newerCommentCount: 0,
+          },
+        })),
+        latestAttempt: null,
+        reviewersDisagree: false,
+      }),
+    });
+  });
 }
 
 async function commentBodies(issueId: string): Promise<string[]> {
@@ -281,9 +316,9 @@ test("quotes selected findings into editable Send back feedback without creating
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByText("Review findings")).toBeVisible();
 
-    const blocker = dialog.getByRole("checkbox", { name: /blocker-1/ });
-    const nit = dialog.getByRole("checkbox", { name: /nit-2/ });
-    const feedback = dialog.getByRole("textbox", { name: /Feedback/ });
+    const blocker = dialog.getByRole("button", { name: /Insert blocker-1/ });
+    const nit = dialog.getByRole("button", { name: /Insert nit-2/ });
+    const feedback = dialog.getByRole("textbox", { name: /^Feedback/ });
     await blocker.click();
     await expect(feedback).toHaveValue(
       new RegExp(`\\[blocker-1\\]\\(#review-${reportId}-finding-blocker-1\\)`),
@@ -345,13 +380,12 @@ test("refuses a finding quote that would exceed the feedback limit", async ({ br
     await page.goto(`/issues/${issueId}`);
     await page.locator("[data-issue-send-back]").click();
     const dialog = page.getByRole("dialog");
-    const feedback = dialog.getByRole("textbox", { name: /Feedback/ });
-    await dialog.getByRole("checkbox", { name: /large-1/ }).click();
-    await dialog.getByRole("checkbox", { name: /large-2/ }).click();
+    const feedback = dialog.getByRole("textbox", { name: /^Feedback/ });
+    await dialog.getByRole("button", { name: /Insert large-1/ }).click();
+    await dialog.getByRole("button", { name: /Insert large-2/ }).click();
     const twoQuotes = await feedback.inputValue();
-    await dialog.getByRole("checkbox", { name: /large-3/ }).click();
-    await expect(dialog.getByText("Feedback is limited to 20,000 characters.")).toBeVisible();
-    await expect(dialog.getByRole("checkbox", { name: /large-3/ })).not.toBeChecked();
+    await expect(dialog.getByText("This quote exceeds the feedback limit.")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: /Insert large-3/ })).toBeDisabled();
     expect(await feedback.inputValue()).toBe(twoQuotes);
     expect(twoQuotes).toContain(`#review-${reportId}-finding-large-1`);
     expect(twoQuotes).not.toContain(`#review-${reportId}-finding-large-3`);
@@ -432,9 +466,9 @@ test("shows the interruption warning in Send back and handles a stale attempt co
     const dialog = page.getByRole("dialog");
     await expect(dialog.locator('[data-review-interruption="running"]')).toBeVisible();
     await expect(dialog).toContainText("A review is running. Acting now will cancel it.");
-    const feedback = dialog.getByRole("textbox", { name: /Feedback/ });
+    const feedback = dialog.getByRole("textbox", { name: /^Feedback/ });
     await feedback.fill("Keep my draft when the attempt is stale.");
-    await dialog.getByRole("button", { name: "Send back" }).click();
+    await dialog.getByRole("button", { name: "Send back and cancel review" }).click();
 
     await expect(dialog.getByText("Could not send back issue")).toBeVisible();
     await expect(dialog).toContainText("no longer matches");
