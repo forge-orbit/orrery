@@ -16,9 +16,11 @@ import {
   notifications,
   projectAccessGrants,
   projectActivity,
+  reviewAttemptContexts,
   reviewAttemptTerminations,
   reviewCheckReports,
   reviewReports,
+  issueReviewVisits,
   runnerDispatches,
   workSessions,
   workspaceMemberships,
@@ -509,6 +511,75 @@ describe("durable review reports (#410)", () => {
     );
     expect((await reportsOf(raceIssue)).body).toHaveLength(1);
     expect(await notificationsFor(world.adminHumanId, raceIssue)).toHaveLength(1);
+  });
+
+  it("pins the attempt's newer requirements revision without changing the visit snapshot", async () => {
+    const issueId = await createIssueIn(world.projectId, "revision-pin");
+    await moveToReviewIn(world.projectId, issueId);
+    const [entryVisit] = await world.database.db
+      .select({
+        id: issueReviewVisits.id,
+        requirementsRevisionId: issueReviewVisits.requirementsRevisionId,
+      })
+      .from(issueReviewVisits)
+      .where(and(eq(issueReviewVisits.issueId, issueId), eq(issueReviewVisits.sequence, 1)));
+    const editedTitle = `Edited requirements ${randomUUID().slice(0, 8)}`;
+    const edited = await world.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { title: editedTitle, body: "Newer requirements body." },
+    });
+    expect(edited.status).toBe(200);
+    const [visitAfterEdit] = await world.database.db
+      .select({ requirementsRevisionId: issueReviewVisits.requirementsRevisionId })
+      .from(issueReviewVisits)
+      .where(eq(issueReviewVisits.id, entryVisit!.id));
+    expect(visitAfterEdit?.requirementsRevisionId).toBe(entryVisit!.requirementsRevisionId);
+
+    const attempt = await seedAttempt(issueId);
+    const [context] = await world.database.db
+      .select({
+        reviewVisitId: reviewAttemptContexts.reviewVisitId,
+        requirementsRevisionId: reviewAttemptContexts.requirementsRevisionId,
+      })
+      .from(reviewAttemptContexts)
+      .where(eq(reviewAttemptContexts.dispatchId, attempt.dispatchId));
+    expect(context?.reviewVisitId).toBe(entryVisit!.id);
+    expect(context?.requirementsRevisionId).not.toBe(entryVisit!.requirementsRevisionId);
+    expect(attempt.requirementsRevisionId).toBe(context?.requirementsRevisionId);
+
+    const submitted = await submitReport(attempt.reviewerToken, issueId, reportBody({}));
+    expect(submitted.status).toBe(201);
+    const snapshot = recordOf(field(recordOf(submitted.body), "snapshot")) ?? {};
+    expect(field(snapshot, "requirementsRevisionId")).toBe(context?.requirementsRevisionId);
+    expect(field(snapshot, "requirementsRevision")).toBe(2);
+    expect(field(snapshot, "requirementsTitle")).toBe(editedTitle);
+    expect(field(snapshot, "requirementsBody")).toBe("Newer requirements body.");
+    const [stored] = await world.database.db
+      .select({
+        requirementsRevisionId: reviewReports.requirementsRevisionId,
+        requirementsTitle: reviewReports.requirementsTitle,
+        requirementsBody: reviewReports.requirementsBody,
+      })
+      .from(reviewReports)
+      .where(eq(reviewReports.dispatchId, attempt.dispatchId));
+    expect(stored?.requirementsRevisionId).toBe(context?.requirementsRevisionId);
+    expect(stored?.requirementsTitle).toBe(editedTitle);
+    expect(stored?.requirementsBody).toBe("Newer requirements body.");
+
+    // A later edit changes the issue requirements but never the stored report snapshot.
+    const later = await world.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { title: `Later title ${randomUUID().slice(0, 8)}` },
+    });
+    expect(later.status).toBe(200);
+    const listed = await reportsOf(issueId);
+    expect(listed.status).toBe(200);
+    const reread = recordOf(field(recordOf(list(listed.body)[0]), "snapshot")) ?? {};
+    expect(field(reread, "requirementsTitle")).toBe(editedTitle);
+    expect(field(reread, "requirementsBody")).toBe("Newer requirements body.");
+    expect(field(reread, "requirementsRevision")).toBe(2);
   });
 
   it("accepts MCP report submission and rejects unknown authority", async () => {

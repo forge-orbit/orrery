@@ -5421,6 +5421,12 @@ def extract_code_facts() -> dict[str, Any]:
         and 'ws."lease_expires_at" > statement_timestamp()' in m58_integrity
         and 'c."mode" = \'verify\'' in m58_integrity
         and 'OR NEW."mode" IS DISTINCT FROM OLD."mode"' in m58_integrity
+        and 'CREATE OR REPLACE FUNCTION "require_review_attempt_context_matches_visit"()' in m58_integrity
+        and 'entry."id" = v."requirements_revision_id"' in m58_integrity
+        and 'r."issue_id" = v."issue_id"' in m58_integrity
+        and 'r."revision" >= entry."revision"' in m58_integrity
+        and 'v."exited_at" IS NULL' in m58_integrity
+        and 'v."requirements_revision_id" = NEW."requirements_revision_id"' not in m58_integrity
     )
     m58_contract_validation = (
         'export const ReviewReportSubmission = z' in m58_contract
@@ -5466,6 +5472,9 @@ def extract_code_facts() -> dict[str, Any]:
         and "requirementsTitle: revision.title" in m58_submit_fn
         and "requirementsBody: revision.body" in m58_submit_fn
         and "onSessionEnd?.(report.workSessionId)" in m58_submit_fn
+        and "captureRequirementsRevision(tx, input.issueId" in m55_seed_fn
+        and "requirementsRevisionId: attemptRequirements.id" in m55_seed_fn
+        and "pins the attempt's newer requirements revision" in m58_test
     )
     m58_trusted_checks = (
         "async reportReviewChecks(" in runners_src

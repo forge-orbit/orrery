@@ -158,3 +158,34 @@ $$;
 CREATE TRIGGER "review_attempt_terminations_immutable"
 BEFORE UPDATE ON "review_attempt_terminations"
 FOR EACH ROW EXECUTE FUNCTION "reject_review_termination_change"();
+--> statement-breakpoint
+-- #410 reminder: a visit's requirements_revision_id stays the immutable entry
+-- snapshot, but a later attempt in the same visit may pin a newer revision of
+-- the same issue (after a title/body edit). Keep the visit-open and review
+-- dispatch checks, and allow any revision of the issue at or after the entry one.
+CREATE OR REPLACE FUNCTION "require_review_attempt_context_matches_visit"() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM "issue_review_visits" v
+    INNER JOIN "issue_requirements_revisions" entry
+      ON entry."id" = v."requirements_revision_id"
+    INNER JOIN "issue_requirements_revisions" r
+      ON r."id" = NEW."requirements_revision_id"
+     AND r."issue_id" = v."issue_id"
+     AND r."revision" >= entry."revision"
+    INNER JOIN "runner_dispatches" d
+      ON d."id" = NEW."dispatch_id"
+     AND d."issue_id" = v."issue_id"
+     AND d."purpose" = 'review'
+    WHERE v."id" = NEW."review_visit_id"
+      AND v."issue_id" = NEW."issue_id"
+      AND v."exited_at" IS NULL
+  ) THEN
+    RAISE EXCEPTION 'review attempt context must match its visit and a current requirements revision of a review dispatch'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
