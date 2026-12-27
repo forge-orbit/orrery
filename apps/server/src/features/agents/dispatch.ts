@@ -68,6 +68,7 @@ const reviewerTools = new Set([
   "list_issue_questions",
   "log_session_activity",
   "report_progress",
+  "submit_review_report",
 ]);
 
 export interface DispatchTarget {
@@ -159,6 +160,8 @@ const readIssueRules: readonly RestRule[] = [
     method: "GET",
     pattern: new RegExp(`^/api/issues/${issue}/work-sessions/${session}/activities$`),
   },
+  { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/review-reports$`) },
+  { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/review-attempts$`) },
 ];
 
 const readProjectRules: readonly RestRule[] = [
@@ -199,6 +202,7 @@ const reviewerRestRules: readonly RestRule[] = [
     pattern: new RegExp(`^/api/issues/${issue}/work-sessions/activities$`),
   },
   { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/work-sessions/progress$`) },
+  { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/work-sessions/report$`) },
   ...readProjectRules,
 ];
 

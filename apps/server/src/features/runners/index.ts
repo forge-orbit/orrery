@@ -18,7 +18,7 @@ export {
   cancelReviewAttemptsForProjectHuman,
   readReviewInterruptions,
 } from "./review-interruption.ts";
-export { enqueueCommandForIssue } from "./outbox.ts";
+export { enqueueCancelForDispatch, enqueueCommandForIssue } from "./outbox.ts";
 export type { IssueCommandInput } from "./outbox.ts";
 export {
   assessReviewIssueEligibility,

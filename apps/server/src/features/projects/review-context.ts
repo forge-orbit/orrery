@@ -5,7 +5,14 @@ import type {
   IssueStatus,
 } from "@orrery/contract";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { issueRequirementsRevisions, issues, issueReviewVisits } from "../../db/schema.ts";
+import {
+  issueRequirementsRevisions,
+  issues,
+  issueReviewVisits,
+  reviewAttemptTerminations,
+  reviewCheckReports,
+  reviewReports,
+} from "../../db/schema.ts";
 import type { DbTransaction } from "../../platform/db.ts";
 
 /**
@@ -191,14 +198,22 @@ export function reviewExitReason(status: IssueStatus): IssueReviewVisitExitReaso
   return "moved";
 }
 
-/** Purge removes retained requirements and visit context with the issue. */
+/**
+ * Purge removes retained requirements, visit context and review reports with
+ * the issue. Snapshots (requirements revisions), reports, trusted check
+ * evidence and attempt termination rows never outlive a purged issue.
+ */
 export async function deleteReviewContext(
   tx: DbTransaction,
   issueIds: readonly string[],
 ): Promise<void> {
   if (issueIds.length === 0) return;
-  await tx.delete(issueReviewVisits).where(inArray(issueReviewVisits.issueId, [...issueIds]));
+  const ids = [...issueIds];
+  await tx.delete(reviewReports).where(inArray(reviewReports.issueId, ids));
+  await tx.delete(reviewCheckReports).where(inArray(reviewCheckReports.issueId, ids));
+  await tx.delete(reviewAttemptTerminations).where(inArray(reviewAttemptTerminations.issueId, ids));
+  await tx.delete(issueReviewVisits).where(inArray(issueReviewVisits.issueId, ids));
   await tx
     .delete(issueRequirementsRevisions)
-    .where(inArray(issueRequirementsRevisions.issueId, [...issueIds]));
+    .where(inArray(issueRequirementsRevisions.issueId, ids));
 }

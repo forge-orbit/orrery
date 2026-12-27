@@ -26,6 +26,10 @@ import {
 import { AskForInputInput, InboxResponse, IssueQuestionParams, QuestionResponse } from "./questions.ts";
 import { RunReportInput, RunReportResponse } from "./runs.ts";
 import {
+  ReviewReport,
+  SubmitReviewReportInput,
+} from "./review-reports.ts";
+import {
   ClaimWorkSessionInput,
   GetWorkSessionInput,
   ListSessionActivitiesInput,
@@ -437,11 +441,20 @@ export const projectTools: readonly ToolContract[] = [
 
 export const runTools: readonly ToolContract[] = [runCheckin];
 
+const submitReviewReport = {
+  name: "submit_review_report",
+  description:
+    "Publish the one durable report of the live Review attempt this reviewer credential holds. Supply the recommendation (`recommend_approval`, `request_changes` with at least one finding, or `inconclusive` with at least one limitation), summary, limitations and findings with severity, evidence, suggested action and optional revision-relative path/line. Runner-observed checks come from the trusted Runner host channel and cannot be supplied here. The publication atomically ends the session, invalidates the credential and records one deduplicated notification; a duplicate submission is refused rather than replacing the report.",
+  input: SubmitReviewReportInput,
+  output: z.object({ report: ReviewReport }),
+};
+
 export const sessionTools: readonly ToolContract[] = [
   claimIssue,
   renewClaim,
   reportProgress,
   stopSession,
+  submitReviewReport,
   getWorkSession,
   resumeWorkSession,
   reacquireWorkSession,

@@ -180,12 +180,14 @@ export async function cancelDispatchesForRunners(
   reason: string,
 ): Promise<number> {
   if (runnerIds.length === 0) return 0;
-  const dispatches = await tx
+  const initialDispatches = await tx
     .select({
       id: runnerDispatches.id,
       runnerId: runnerDispatches.runnerId,
       dispatchAttemptId: runnerDispatches.dispatchAttemptId,
       issueId: runnerDispatches.issueId,
+      state: runnerDispatches.state,
+      purpose: runnerDispatches.purpose,
     })
     .from(runnerDispatches)
     .where(
@@ -195,6 +197,12 @@ export async function cancelDispatchesForRunners(
       ),
     )
     .orderBy(asc(runnerDispatches.id));
+  // #410: an uncertain review Dispatch still awaits explicit human resolution;
+  // host/member revocation revokes credentials and ends the session but never
+  // auto-settles the uncertain attempt itself.
+  const dispatches = initialDispatches.filter(
+    (row) => !(row.purpose === "review" && row.state === "uncertain"),
+  );
   if (dispatches.length === 0) return 0;
 
   // runners (ascending) are locked by allocateCommandSeqs; now lock every
@@ -213,7 +221,11 @@ export async function cancelDispatchesForRunners(
   // dispatches that are still open — `ended` is absorbing and must never be
   // re-ended or receive a fresh cancel command.
   const stillOpen = await tx
-    .select({ id: runnerDispatches.id, state: runnerDispatches.state })
+    .select({
+      id: runnerDispatches.id,
+      state: runnerDispatches.state,
+      purpose: runnerDispatches.purpose,
+    })
     .from(runnerDispatches)
     .where(
       inArray(
@@ -223,7 +235,11 @@ export async function cancelDispatchesForRunners(
     );
   const openStateById = new Map(
     stillOpen
-      .filter((row) => (activeStates as readonly string[]).includes(row.state))
+      .filter(
+        (row) =>
+          (activeStates as readonly string[]).includes(row.state) &&
+          !(row.purpose === "review" && row.state === "uncertain"),
+      )
       .map((row) => [row.id, row.state]),
   );
   const openDispatches = dispatches.filter((row) => openStateById.has(row.id));
@@ -270,6 +286,63 @@ export async function cancelDispatchesForRunners(
       ),
     );
   return openDispatches.length;
+}
+
+/**
+ * #409/#410: queue one cancel command for an active/uncertain review Dispatch
+ * before a transaction-wide release ends it. Skips pending/ended Dispatch rows
+ * and reuses an existing unacknowledged cancel so retries stay idempotent.
+ */
+export async function enqueueCancelForDispatch(
+  tx: DbTransaction,
+  input: {
+    runnerId: string;
+    dispatchId: string;
+    dispatchAttemptId: string;
+    issueId: string;
+    reason: string;
+  },
+): Promise<void> {
+  const seqs = await allocateCommandSeqs(tx, [input.runnerId]);
+  await lockDispatchRows(tx, [input.dispatchId]);
+  const [fresh] = await tx
+    .select({
+      id: runnerDispatches.id,
+      state: runnerDispatches.state,
+      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
+      issueId: runnerDispatches.issueId,
+    })
+    .from(runnerDispatches)
+    .where(eq(runnerDispatches.id, input.dispatchId))
+    .limit(1);
+  if (fresh === undefined || fresh.state === "pending" || fresh.state === "ended") return;
+  const [pendingCancel] = await tx
+    .select({ id: runnerCommands.id })
+    .from(runnerCommands)
+    .where(
+      and(
+        eq(runnerCommands.dispatchAttemptId, fresh.dispatchAttemptId),
+        eq(runnerCommands.kind, "cancel"),
+        isNull(runnerCommands.ackedAt),
+        gt(runnerCommands.expiresAt, sql`statement_timestamp()`),
+      ),
+    )
+    .limit(1);
+  if (pendingCancel !== undefined) return;
+  const payload: CancelCommandPayload = {
+    dispatchId: fresh.id,
+    dispatchAttemptId: fresh.dispatchAttemptId,
+    issueId: fresh.issueId,
+    reason: input.reason,
+  };
+  await insertRunnerCommand(tx, {
+    runnerId: input.runnerId,
+    dispatch: { id: fresh.id, dispatchAttemptId: fresh.dispatchAttemptId },
+    seq: seqs.next(input.runnerId),
+    kind: "cancel",
+    payload,
+    dispatchLocked: true,
+  });
 }
 
 /**

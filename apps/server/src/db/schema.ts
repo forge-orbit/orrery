@@ -20,6 +20,11 @@ import {
   type ReviewPreflightFile,
   ReviewPreflightSource,
   ReviewPreflightState,
+  ReviewMode,
+  type ReviewCheckOutcome,
+  type ReviewFindingInput,
+  type ReviewRecommendation,
+  type ReviewTerminationReason,
   IssueStatus,
   type IssueActivityDetail,
   MAX_PLAN_STEP_TITLE_LENGTH,
@@ -2137,6 +2142,8 @@ export const reviewAttemptContexts = pgTable(
     /** Exact Git object ids of the comparison, rounded to full commits. */
     baseSha: text("base_sha").notNull(),
     headSha: text("head_sha").notNull(),
+    /** The advertised mode the attempt was accepted with (#410). */
+    mode: text("mode").$type<ReviewMode>().notNull().default("inspect"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -2144,6 +2151,10 @@ export const reviewAttemptContexts = pgTable(
     check(
       "review_attempt_contexts_sha_format",
       sql`${t.baseSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' and ${t.headSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'`,
+    ),
+    check(
+      "review_attempt_contexts_mode",
+      sql`${t.mode} in (${sql.raw(sqlLiteralList(ReviewMode))})`,
     ),
     index("review_attempt_contexts_issue_created").on(t.issueId, t.createdAt),
   ],
@@ -2400,5 +2411,167 @@ export const reviewPreflightConfirmations = pgTable(
     ),
     index("review_preflight_confirmations_issue_created").on(t.issueId, t.createdAt),
     index("review_preflight_confirmations_visit_created").on(t.reviewVisitId, t.createdAt),
+  ],
+);
+
+/**
+ * One immutable report per Review attempt (#410). The reviewer supplies the
+ * assessment and the trusted Runner host reports observed checks separately;
+ * publication freezes the observed checks into the report row together with
+ * the pinned target, requirements revision, visit, reviewer surface and mode.
+ * Trash hides reports with the issue; purge and workspace deletion cascade.
+ */
+export const reviewReports = pgTable(
+  "review_reports",
+  {
+    id: text("id").primaryKey(),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    dispatchId: text("dispatch_id")
+      .notNull()
+      .references(() => runnerDispatches.id, { onDelete: "cascade" }),
+    workSessionId: text("work_session_id")
+      .notNull()
+      .references(() => workSessions.id, { onDelete: "cascade" }),
+    reviewVisitId: text("review_visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    requirementsRevision: integer("requirements_revision").notNull(),
+    requirementsTitle: text("requirements_title").notNull(),
+    requirementsBody: text("requirements_body").notNull(),
+    discussionCutoffAt: timestamp("discussion_cutoff_at", { withTimezone: true }).notNull(),
+    baseSha: text("base_sha").notNull(),
+    headSha: text("head_sha").notNull(),
+    mode: text("mode").$type<ReviewMode>().notNull(),
+    recommendation: text("recommendation").$type<ReviewRecommendation>().notNull(),
+    summary: text("summary").notNull(),
+    limitations: jsonb("limitations").$type<string[]>().notNull(),
+    findings: jsonb("findings").$type<ReviewFindingInput[]>().notNull(),
+    observedChecks: jsonb("observed_checks").$type<ReviewCheckOutcome[]>().notNull(),
+    runnerChecksReported: boolean("runner_checks_reported").notNull().default(false),
+    reviewerAgentId: text("reviewer_agent_id").notNull(),
+    reviewerAgentName: text("reviewer_agent_name").notNull(),
+    reviewerHarness: text("reviewer_harness"),
+    reviewerModel: text("reviewer_model"),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_report_per_session").on(t.workSessionId),
+    uniqueIndex("one_review_report_per_dispatch").on(t.dispatchId),
+    check(
+      "review_reports_sha_format",
+      sql`${t.baseSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' and ${t.headSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'`,
+    ),
+    check("review_reports_mode", sql`${t.mode} in (${sql.raw(sqlLiteralList(ReviewMode))})`),
+    check(
+      "review_reports_recommendation",
+      sql`${t.recommendation} in (${sql.raw(
+        sqlLiteralList({
+          options: ["recommend_approval", "request_changes", "inconclusive"] as const,
+        }),
+      )})`,
+    ),
+    check(
+      "review_reports_summary_length",
+      sql`char_length(${t.summary}) between 1 and ${sql.raw("8000")}`,
+    ),
+    check("review_reports_requirements_revision_positive", sql`${t.requirementsRevision} > 0`),
+    check(
+      "review_reports_limitations_shape",
+      sql`jsonb_typeof(${t.limitations}) = 'array' and jsonb_array_length(${t.limitations}) <= 20`,
+    ),
+    check(
+      "review_reports_findings_shape",
+      sql`jsonb_typeof(${t.findings}) = 'array' and jsonb_array_length(${t.findings}) <= 50`,
+    ),
+    check(
+      "review_reports_observed_checks_shape",
+      sql`jsonb_typeof(${t.observedChecks}) = 'array' and jsonb_array_length(${t.observedChecks}) <= 32`,
+    ),
+    check(
+      "review_reports_request_changes_has_finding",
+      sql`${t.recommendation} <> 'request_changes' or jsonb_array_length(${t.findings}) > 0`,
+    ),
+    check(
+      "review_reports_inconclusive_has_limitation",
+      sql`${t.recommendation} <> 'inconclusive' or jsonb_array_length(${t.limitations}) > 0`,
+    ),
+    check(
+      "review_reports_approval_no_blocker",
+      sql`${t.recommendation} <> 'recommend_approval' or not jsonb_path_exists(${t.findings}, '$[*] ? (@.severity == "blocker")')`,
+    ),
+    index("review_reports_issue_submitted").on(t.issueId, t.submittedAt),
+  ],
+);
+
+/**
+ * Trusted Runner component's observed check report (#410), written through the
+ * host credential and distinct from the reviewer's report submission. One
+ * immutable row per Review attempt; publication copies it into the report.
+ */
+export const reviewCheckReports = pgTable(
+  "review_check_reports",
+  {
+    id: text("id").primaryKey(),
+    dispatchId: text("dispatch_id")
+      .notNull()
+      .references(() => runnerDispatches.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    workSessionId: text("work_session_id")
+      .notNull()
+      .references(() => workSessions.id, { onDelete: "cascade" }),
+    runnerId: text("runner_id")
+      .notNull()
+      .references(() => runners.id, { onDelete: "cascade" }),
+    checks: jsonb("checks").$type<ReviewCheckOutcome[]>().notNull(),
+    reportedAt: timestamp("reported_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_check_report_per_dispatch").on(t.dispatchId),
+    check(
+      "review_check_reports_checks_shape",
+      sql`jsonb_typeof(${t.checks}) = 'array' and jsonb_array_length(${t.checks}) <= 32`,
+    ),
+    index("review_check_reports_issue_reported").on(t.issueId, t.reportedAt),
+  ],
+);
+
+/**
+ * Why a Review attempt ended without a report (#410). Unique per dispatch so
+ * concurrent expiry or release paths record one result and one notification.
+ */
+export const reviewAttemptTerminations = pgTable(
+  "review_attempt_terminations",
+  {
+    id: text("id").primaryKey(),
+    dispatchId: text("dispatch_id")
+      .notNull()
+      .references(() => runnerDispatches.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    workSessionId: text("work_session_id").references(() => workSessions.id, {
+      onDelete: "cascade",
+    }),
+    reason: text("reason").$type<ReviewTerminationReason>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_termination_per_dispatch").on(t.dispatchId),
+    check(
+      "review_attempt_terminations_reason",
+      sql`${t.reason} in (${sql.raw(
+        sqlLiteralList({
+          options: ["failed", "cancelled", "expired"] as const,
+        }),
+      )})`,
+    ),
+    index("review_attempt_terminations_issue_created").on(t.issueId, t.createdAt),
   ],
 );

@@ -26,7 +26,9 @@ import { createLogger } from "../../platform/log.ts";
 import { migrate } from "../../platform/migrate.ts";
 import { createFeatures } from "../index.ts";
 import type { Feature } from "../../platform/feature.ts";
+import type { ReviewMode } from "@orrery/contract";
 import type { RunnersFeature } from "./index.ts";
+import type { SessionsFeature } from "../work-sessions/index.ts";
 
 const BOOTSTRAP_SECRET = "live-runner-bootstrap-secret-1234567890";
 const ADMIN_EMAIL = "live-runner@example.com";
@@ -382,6 +384,7 @@ export interface LiveReviewAttempt {
   readonly discussionCutoffAt: string;
   readonly baseSha: string;
   readonly headSha: string;
+  readonly mode: ReviewMode;
 }
 
 export interface LivePendingReviewAttempt {
@@ -790,7 +793,7 @@ export class LiveRunnerWorld {
   async seedReviewAttempt(
     issueId: string,
     runnerId: string,
-    target: { baseSha: string; headSha: string },
+    target: { baseSha: string; headSha: string; mode?: ReviewMode },
   ): Promise<LiveReviewAttempt> {
     const runners = this.features.find(
       (feature): feature is RunnersFeature => feature.name === "runners",
@@ -801,6 +804,7 @@ export class LiveRunnerWorld {
       issueId,
       baseSha: target.baseSha,
       headSha: target.headSha,
+      ...(target.mode === undefined ? {} : { mode: target.mode }),
     });
     return {
       dispatchId: seeded.dispatch.id,
@@ -814,6 +818,7 @@ export class LiveRunnerWorld {
       discussionCutoffAt: seeded.context.discussionCutoffAt,
       baseSha: seeded.context.baseSha,
       headSha: seeded.context.headSha,
+      mode: seeded.context.mode,
     };
   }
 
@@ -845,6 +850,15 @@ export class LiveRunnerWorld {
       baseSha: seeded.context.baseSha,
       headSha: seeded.context.headSha,
     };
+  }
+
+  /** Run the work-session sweep (lease expiry, rollups) deterministically. */
+  async sweepSessions(): Promise<void> {
+    const sessions = this.features.find(
+      (feature): feature is SessionsFeature => feature.name === "work-sessions",
+    );
+    if (sessions === undefined) throw new Error("the work-sessions feature was not wired");
+    await sessions.service.sweep();
   }
 
   async issue(issueId: string): Promise<Record<string, unknown>> {

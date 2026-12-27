@@ -1,6 +1,6 @@
 import type {
   ExpectedReview,
-  ReviewAttemptState,
+  OpenReviewAttemptState,
   ReviewAttemptSummary,
   ReviewCancellation,
   ReviewConflict,
@@ -11,6 +11,7 @@ import { WorkSessionPurpose, WorkSessionStatus } from "@orrery/contract";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import type { DbTransaction } from "../../platform/db.ts";
 import { lockRows } from "../../platform/locks.ts";
+
 import {
   dispatchTokens,
   issueReviewVisits,
@@ -20,6 +21,9 @@ import {
   runnerDispatches,
   workSessions,
 } from "../../db/schema.ts";
+import type { NotifyActivity } from "../notifications/index.ts";
+import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
+import { recordReviewAttemptOutcome } from "../work-sessions/index.ts";
 import { allocateCommandSeqs, insertRunnerCommand, lockDispatchRows } from "./outbox.ts";
 
 const openStates = ["pending", "active", "uncertain"] as const;
@@ -30,13 +34,13 @@ function openStateOf(state: string): OpenReviewState {
   throw new Error(`dispatch state ${state} is not an open review state`);
 }
 
-function attemptState(state: OpenReviewState): ReviewAttemptState {
+function attemptState(state: OpenReviewState): OpenReviewAttemptState {
   if (state === "pending") return "queued";
   if (state === "active") return "running";
   return "uncertain";
 }
 
-function warningFor(state: ReviewAttemptState): string {
+function warningFor(state: OpenReviewAttemptState): string {
   if (state === "queued") return "A review is queued. Acting now will cancel it.";
   if (state === "running") return "A review is running. Acting now will cancel it.";
   return "A review attempt is uncertain. Acting now will cancel it.";
@@ -141,10 +145,10 @@ export function buildReviewConflict(
 export async function endReviewWorkSessions(
   tx: DbTransaction,
   sessionIds: readonly (string | null)[],
-): Promise<void> {
+): Promise<{ expired: Set<string>; released: Set<string> }> {
   const ids = [...new Set(sessionIds.filter((id): id is string => id !== null))].toSorted();
-  if (ids.length === 0) return;
-  await tx
+  if (ids.length === 0) return { expired: new Set(), released: new Set() };
+  const expiredRows = await tx
     .update(workSessions)
     .set({
       status: WorkSessionStatus.enum.expired,
@@ -157,8 +161,9 @@ export async function endReviewWorkSessions(
         eq(workSessions.status, WorkSessionStatus.enum.active),
         lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
       ),
-    );
-  await tx
+    )
+    .returning({ id: workSessions.id });
+  const releasedRows = await tx
     .update(workSessions)
     .set({
       status: WorkSessionStatus.enum.released,
@@ -171,7 +176,12 @@ export async function endReviewWorkSessions(
         eq(workSessions.status, WorkSessionStatus.enum.active),
         gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
       ),
-    );
+    )
+    .returning({ id: workSessions.id });
+  return {
+    expired: new Set(expiredRows.map((row) => row.id)),
+    released: new Set(releasedRows.map((row) => row.id)),
+  };
 }
 
 type OpenReviewDispatch = {
@@ -182,6 +192,7 @@ type OpenReviewDispatch = {
   state: OpenReviewState;
   requestedByHumanId: string;
   workSessionId: string | null;
+  agentId: string;
 };
 
 function toOpenReviewDispatch(row: {
@@ -192,6 +203,7 @@ function toOpenReviewDispatch(row: {
   state: string;
   requestedByHumanId: string;
   workSessionId: string | null;
+  agentId: string;
 }): OpenReviewDispatch {
   return {
     id: row.id,
@@ -201,6 +213,7 @@ function toOpenReviewDispatch(row: {
     state: openStateOf(row.state),
     requestedByHumanId: row.requestedByHumanId,
     workSessionId: row.workSessionId,
+    agentId: row.agentId,
   };
 }
 
@@ -212,6 +225,7 @@ const openDispatchColumns = {
   state: runnerDispatches.state,
   requestedByHumanId: runnerDispatches.requestedByHumanId,
   workSessionId: runnerDispatches.workSessionId,
+  agentId: runnerDispatches.agentId,
 };
 
 async function openReviewDispatchesForIssues(
@@ -264,10 +278,16 @@ function cancellationFor(
  * the dispatch rows read after that lock; this helper locks runners,
  * dispatches, commands, tokens and finally Work sessions in the global order.
  */
+type CancelReviewDeps = {
+  notifyActivity?: NotifyActivity | undefined;
+  onActivity?: EnqueueWebhookActivity | undefined;
+};
+
 async function cancelLockedDispatches(
   tx: DbTransaction,
   rows: readonly OpenReviewDispatch[],
   reason: string,
+  deps: CancelReviewDeps = {},
 ): Promise<ReviewCancellation[]> {
   if (rows.length === 0) return [];
   const dispatchIds = rows.map((row) => row.id).toSorted();
@@ -375,10 +395,31 @@ async function cancelLockedDispatches(
       and(inArray(runnerDispatches.id, ids), inArray(runnerDispatches.state, [...openStates])),
     );
 
-  await endReviewWorkSessions(
+  const endedSessions = await endReviewWorkSessions(
     tx,
     locked.map((row) => row.workSessionId),
   );
+
+  // #410: cancellation is durable termination history, never just a vanished
+  // session. A queued attempt records a null-session cancellation; a leased
+  // live session records cancelled, a lapsed lease records expired (and is the
+  // only cancellation path allowed to notify, matching automatic expiry).
+  for (const row of locked) {
+    const terminationReason =
+      row.workSessionId !== null && endedSessions.expired.has(row.workSessionId)
+        ? "expired"
+        : "cancelled";
+    await recordReviewAttemptOutcome(tx, {
+      dispatchId: row.id,
+      issueId: row.issueId,
+      workSessionId: row.workSessionId,
+      agentId: row.agentId,
+      reason: terminationReason,
+      notify: deps.notifyActivity,
+      onActivity: deps.onActivity,
+      notifyResult: terminationReason === "expired",
+    });
+  }
 
   const cancellations: ReviewCancellation[] = [];
   for (const row of locked) {
@@ -407,6 +448,8 @@ export async function cancelReviewAttempts(
     issueIds: readonly string[];
     reason: string;
     keepRequestedByHumanId?: string | null | undefined;
+    notifyActivity?: NotifyActivity | undefined;
+    onActivity?: EnqueueWebhookActivity | undefined;
   },
 ): Promise<ReviewCancellation[]> {
   const issueIds = [...new Set(input.issueIds)].toSorted();
@@ -422,13 +465,22 @@ export async function cancelReviewAttempts(
       ? true
       : row.requestedByHumanId !== input.keepRequestedByHumanId,
   );
-  return cancelLockedDispatches(tx, rows, input.reason);
+  return cancelLockedDispatches(tx, rows, input.reason, {
+    notifyActivity: input.notifyActivity,
+    onActivity: input.onActivity,
+  });
 }
 
 /** Interrupt the review attempts requested by one human for one project. */
 export async function cancelReviewAttemptsForProjectHuman(
   tx: DbTransaction,
-  input: { projectId: string; humanId: string; reason: string },
+  input: {
+    projectId: string;
+    humanId: string;
+    reason: string;
+    notifyActivity?: NotifyActivity | undefined;
+    onActivity?: EnqueueWebhookActivity | undefined;
+  },
 ): Promise<ReviewCancellation[]> {
   const initial = await tx
     .select({ issueId: runnerDispatches.issueId })
@@ -465,7 +517,10 @@ export async function cancelReviewAttemptsForProjectHuman(
     )
     .orderBy(asc(runnerDispatches.id));
   const rows = rowsRaw.map(toOpenReviewDispatch);
-  return cancelLockedDispatches(tx, rows, input.reason);
+  return cancelLockedDispatches(tx, rows, input.reason, {
+    notifyActivity: input.notifyActivity,
+    onActivity: input.onActivity,
+  });
 }
 
 /** End any live review Work session linked to these runners' dispatches. */

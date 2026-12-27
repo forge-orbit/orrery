@@ -88,6 +88,12 @@ export interface ActivityNotificationInput {
   actorAgentId?: string | null;
   /** Handles struck from a Markdown body; only Humans with live Read access are notified. */
   mentionHandles?: readonly string[];
+  /**
+   * Explicit result recipients (#410: requester and current assignee). When
+   * supplied these replace the default assignee/owner/creator audience; every
+   * recipient is still live-filtered for active account and project Read.
+   */
+  recipientHumanIds?: readonly string[];
 }
 
 /**
@@ -252,28 +258,32 @@ const createForActivity: NotifyActivity = async (tx, input) => {
   }
 
   const recipients = new Set<string>();
-  if (!isMention && input.actorAgentId !== null && input.actorAgentId !== undefined) {
-    const [owner] = await tx
-      .select({ humanId: agents.humanId })
-      .from(agents)
-      .where(eq(agents.id, input.actorAgentId))
-      .limit(1);
-    if (owner !== undefined) recipients.add(owner.humanId);
+  if (input.recipientHumanIds !== undefined) {
+    for (const humanId of input.recipientHumanIds) recipients.add(humanId);
+  } else {
+    if (!isMention && input.actorAgentId !== null && input.actorAgentId !== undefined) {
+      const [owner] = await tx
+        .select({ humanId: agents.humanId })
+        .from(agents)
+        .where(eq(agents.id, input.actorAgentId))
+        .limit(1);
+      if (owner !== undefined) recipients.add(owner.humanId);
+    }
+    // An `issue_mentioned` notification is only for the handles actually written:
+    // an unmentioned assignee must never receive one.
+    if (!isMention && issue.assigneeHumanId !== null) {
+      recipients.add(issue.assigneeHumanId);
+    }
+    // A handoff with no human assignee also notifies the issue's human creator (if any).
+    if (
+      input.kind === "handoff" &&
+      issue.assigneeHumanId === null &&
+      issue.createdByHumanId !== null
+    ) {
+      recipients.add(issue.createdByHumanId);
+    }
+    for (const humanId of mentionedIds) recipients.add(humanId);
   }
-  // An `issue_mentioned` notification is only for the handles actually written:
-  // an unmentioned assignee must never receive one.
-  if (!isMention && issue.assigneeHumanId !== null) {
-    recipients.add(issue.assigneeHumanId);
-  }
-  // A handoff with no human assignee also notifies the issue's human creator (if any).
-  if (
-    input.kind === "handoff" &&
-    issue.assigneeHumanId === null &&
-    issue.createdByHumanId !== null
-  ) {
-    recipients.add(issue.createdByHumanId);
-  }
-  for (const humanId of mentionedIds) recipients.add(humanId);
 
   // Never notify the human who caused the event, even when they mentioned themselves.
   // An agent's owner is not auto-added for a mention, so an explicit @mention of that

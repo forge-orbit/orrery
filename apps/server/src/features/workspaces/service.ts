@@ -65,6 +65,9 @@ import {
   projectTransferAuthorizations,
   projects,
   questions,
+  reviewAttemptTerminations,
+  reviewCheckReports,
+  reviewReports,
   runnerDispatches,
   runners,
   runs,
@@ -2628,8 +2631,46 @@ export function createWorkspacesService({
           }
         }
 
-        // 4. Work session activities, work sessions (cascades stream chunks), and runs
-        // (cascades run_model_changes and run_children).
+        // 4. Review report retention rows, work session activities, work sessions
+        // (cascades stream chunks), and runs (cascades run_model_changes and run_children).
+        if (workspaceIssueIds.length > 0 || targetSessionIds.length > 0) {
+          await tx
+            .delete(reviewReports)
+            .where(
+              or(
+                ...(workspaceIssueIds.length > 0
+                  ? [inArray(reviewReports.issueId, workspaceIssueIds)]
+                  : []),
+                ...(targetSessionIds.length > 0
+                  ? [inArray(reviewReports.workSessionId, targetSessionIds)]
+                  : []),
+              ),
+            );
+          await tx
+            .delete(reviewCheckReports)
+            .where(
+              or(
+                ...(workspaceIssueIds.length > 0
+                  ? [inArray(reviewCheckReports.issueId, workspaceIssueIds)]
+                  : []),
+                ...(targetSessionIds.length > 0
+                  ? [inArray(reviewCheckReports.workSessionId, targetSessionIds)]
+                  : []),
+              ),
+            );
+          await tx
+            .delete(reviewAttemptTerminations)
+            .where(
+              or(
+                ...(workspaceIssueIds.length > 0
+                  ? [inArray(reviewAttemptTerminations.issueId, workspaceIssueIds)]
+                  : []),
+                ...(targetSessionIds.length > 0
+                  ? [inArray(reviewAttemptTerminations.workSessionId, targetSessionIds)]
+                  : []),
+              ),
+            );
+        }
         if (targetSessionIds.length > 0 || workspaceRunIds.length > 0) {
           const activityClauses = [];
           if (targetSessionIds.length > 0) {

@@ -3,7 +3,7 @@
 // ending the session, retiring queued work and enqueueing an active-runner
 // cancellation are the guards; stopping a review alone keeps the issue in
 // Review. Publication versus cancellation is serialized by the shared lock
-// ordering added in this slice (M58).
+// ordering added in this slice (M59).
 
 const FENCE_TOKENS: Bool;
 const END_SESSION: Bool;

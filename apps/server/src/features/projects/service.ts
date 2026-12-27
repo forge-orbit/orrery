@@ -2090,12 +2090,20 @@ export type CancelReviewAttempts = (
     issueIds: readonly string[];
     reason: string;
     keepRequestedByHumanId?: string | null | undefined;
+    notifyActivity?: NotifyActivity | undefined;
+    onActivity?: EnqueueWebhookActivity | undefined;
   },
 ) => Promise<ReviewCancellation[]>;
 
 export type CancelReviewAttemptsForProjectHuman = (
   tx: DbTransaction,
-  input: { projectId: string; humanId: string; reason: string },
+  input: {
+    projectId: string;
+    humanId: string;
+    reason: string;
+    notifyActivity?: NotifyActivity | undefined;
+    onActivity?: EnqueueWebhookActivity | undefined;
+  },
 ) => Promise<ReviewCancellation[]>;
 
 export interface ProjectsDeps {
@@ -3042,6 +3050,8 @@ export function createProjectsService({
         const cancelledReviews = await cancelReviewAttempts(tx, {
           issueIds: acceptedIds,
           reason: "accepted",
+          notifyActivity,
+          onActivity,
         });
         for (const issue of validated) {
           await recordActivity(tx, {
@@ -3113,7 +3123,12 @@ export function createProjectsService({
           })
           .where(eq(issues.id, issueId));
         await closeReviewVisit(tx, issueId, "sent_back");
-        await cancelReviewAttempts(tx, { issueIds: [issueId], reason: "sent_back" });
+        await cancelReviewAttempts(tx, {
+          issueIds: [issueId],
+          reason: "sent_back",
+          notifyActivity,
+          onActivity,
+        });
         await recordActivity(tx, {
           projectId: issue.projectId,
           type: "issue_commented",
@@ -4123,6 +4138,8 @@ export function createProjectsService({
             projectId,
             humanId: target.humanId,
             reason: "access_revoked",
+            notifyActivity,
+            onActivity,
           });
         }
 
@@ -4200,6 +4217,8 @@ export function createProjectsService({
           projectId,
           humanId,
           reason: "access_revoked",
+          notifyActivity,
+          onActivity,
         });
         await recordAccessEvent(tx, {
           projectId,
@@ -4227,6 +4246,8 @@ export function createProjectsService({
           projectId,
           humanId,
           reason: "member_removed",
+          notifyActivity,
+          onActivity,
         });
       }
     },
@@ -5206,12 +5227,16 @@ export function createProjectsService({
           await cancelReviewAttempts(tx, {
             issueIds: [issueId],
             reason: reviewExitReason(status),
+            notifyActivity,
+            onActivity,
           });
         } else if (reassignsReview) {
           await cancelReviewAttempts(tx, {
             issueIds: [issueId],
             reason: "reassigned",
             keepRequestedByHumanId: assigneeHumanId,
+            notifyActivity,
+            onActivity,
           });
         }
 

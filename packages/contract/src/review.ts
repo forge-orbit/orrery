@@ -19,16 +19,16 @@ export const ReviewTarget = z
 export type ReviewTarget = z.infer<typeof ReviewTarget>;
 
 /** The UI-facing status of an open (queued, running or uncertain) review attempt. */
-export const ReviewAttemptState = z
+export const OpenReviewAttemptState = z
   .enum(["queued", "running", "uncertain"])
-  .meta({ id: "ReviewAttemptState" });
-export type ReviewAttemptState = z.infer<typeof ReviewAttemptState>;
+  .meta({ id: "OpenReviewAttemptState" });
+export type OpenReviewAttemptState = z.infer<typeof OpenReviewAttemptState>;
 
 export const ReviewAttemptSummary = z
   .object({
     dispatchId: z.string(),
     dispatchAttemptId: z.string(),
-    state: ReviewAttemptState,
+    state: OpenReviewAttemptState,
     visitId: z.string(),
     requestedByHumanId: z.string(),
     target: ReviewTarget.nullable(),

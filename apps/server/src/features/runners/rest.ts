@@ -36,6 +36,9 @@ import {
   ReconnectResponse,
   RegisterRunnerRequest,
   ResolveUncertainRequest,
+  ReviewReportStatus,
+  ReviewRunnerCheckReport,
+  ReviewRunnerCheckReportRequest,
   RevokeRunnerHostResponse,
   Runner,
   RunnerCommandsResponse,
@@ -522,6 +525,52 @@ const readStream = createRoute({
   },
 });
 
+const reviewEvidenceErrors = {
+  400: problem("The observed check report is invalid"),
+  401: problem("The Runner host credential is invalid or was revoked"),
+  403: problem("The Runner host cannot report checks to this project"),
+  404: problem("No such Runner or review Dispatch is accessible"),
+  409: problem("The review attempt is not a live verification attempt or evidence conflicts"),
+};
+
+const readReviewStatusRoute = createRoute({
+  method: "get",
+  path: "/api/runners/{runnerId}/dispatches/{dispatchId}/review-status",
+  summary: "Reconcile the outcome of a Review attempt after a lost report reply",
+  description:
+    "Runner host credential only. Reports the attempt's queued, running, failed, cancelled, expired, uncertain or reported state, its distinct termination reason and the immutable report when published. Used to recover from a lost publication reply after the reviewer credential is revoked; issue Trash masks the attempt and report.",
+  request: { params: DispatchAcceptParams },
+  responses: {
+    200: {
+      description: "The review attempt status and report if published",
+      content: { "application/json": { schema: ReviewReportStatus } },
+    },
+    ...reviewEvidenceErrors,
+  },
+});
+
+const reportReviewChecksRoute = createRoute({
+  method: "post",
+  path: "/api/runners/{runnerId}/dispatches/{dispatchId}/review-checks",
+  summary: "Report trusted Runner-observed checks for a verification attempt",
+  description:
+    "Runner host credential only and distinct from the reviewer credential: the server records bounded check outcomes (id, label, status, duration, timeout/limit flags and optional short skip reason/detail), never raw logs. Accepted only for a live verification-mode review attempt. Replaying identical outcomes is idempotent; different outcomes conflict and never replace the first report. Inspection-mode attempts stay Tests not run.",
+  request: {
+    params: DispatchAcceptParams,
+    body: {
+      content: { "application/json": { schema: ReviewRunnerCheckReportRequest } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: "The recorded runner-observed checks",
+      content: { "application/json": { schema: ReviewRunnerCheckReport } },
+    },
+    ...reviewEvidenceErrors,
+  },
+});
+
 const autoClaimErrors = {
   400: problem("The auto-claim request is invalid"),
   401: problem("The Runner host credential is invalid or was revoked"),
@@ -750,6 +799,9 @@ const statusFor = {
   review_preflight_conflict: 409,
   review_target_mismatch: 409,
   review_confirmation_obsolete: 409,
+  review_evidence_not_allowed: 409,
+  review_evidence_conflict: 409,
+  review_completion_forbidden: 409,
 } as const satisfies Record<RunnersErrorKind, Status>;
 
 function runnersProblem<S extends Status>(c: Context, status: S, error: RunnersError) {
@@ -802,6 +854,15 @@ function targetsFailure(c: Context, error: unknown) {
   return runnersProblem(c, status, error);
 }
 
+function reviewEvidenceFailure(c: Context, error: unknown) {
+  if (!(error instanceof RunnersError)) throw error;
+  const status = statusFor[error.kind];
+  if (status !== 400 && status !== 401 && status !== 403 && status !== 404 && status !== 409) {
+    throw error;
+  }
+  return runnersProblem(c, status, error);
+}
+
 function streamFailure(c: Context, error: unknown) {
   if (error instanceof RunnersError && error.kind === "stream_rate_limited") {
     c.header("Retry-After", String(error.retryAfter ?? 60));
@@ -839,6 +900,8 @@ export const routes = [
   ackCommands,
   ingestStream,
   readStream,
+  readReviewStatusRoute,
+  reportReviewChecksRoute,
   autoClaim,
   createRunnerDispatch,
   resolveIssue,
@@ -1159,6 +1222,27 @@ export function createRunnersRest(service: RunnersService, sessionReader: Sessio
       );
     } catch (error) {
       return failure(c, error);
+    }
+  });
+
+  app.openapi(readReviewStatusRoute, async (c) => {
+    try {
+      const { runnerId, dispatchId } = c.req.valid("param");
+      return c.json(await service.readReviewStatus(bearer(c), runnerId, dispatchId), 200);
+    } catch (error) {
+      return reviewEvidenceFailure(c, error);
+    }
+  });
+
+  app.openapi(reportReviewChecksRoute, async (c) => {
+    try {
+      const { runnerId, dispatchId } = c.req.valid("param");
+      return c.json(
+        await service.reportReviewChecks(bearer(c), runnerId, dispatchId, c.req.valid("json")),
+        200,
+      );
+    } catch (error) {
+      return reviewEvidenceFailure(c, error);
     }
   });
 
