@@ -26,12 +26,14 @@ SET "check_ids" = COALESCE(
   ARRAY['legacy-verification']
 )
 WHERE c."mode" = 'verify' AND cardinality(c."check_ids") = 0;--> statement-breakpoint
+ALTER TABLE "review_reports" DISABLE TRIGGER USER;--> statement-breakpoint
 UPDATE "review_reports" r
 SET "check_ids" = COALESCE(
   (SELECT c."check_ids" FROM "review_attempt_contexts" c WHERE c."dispatch_id" = r."dispatch_id" AND cardinality(c."check_ids") > 0),
   ARRAY['legacy-verification']
 )
 WHERE r."mode" = 'verify' AND cardinality(r."check_ids") = 0;--> statement-breakpoint
+ALTER TABLE "review_reports" ENABLE TRIGGER USER;--> statement-breakpoint
 ALTER TABLE "review_attempt_contexts" ADD CONSTRAINT "review_attempt_contexts_check_ids" CHECK (cardinality("review_attempt_contexts"."check_ids") <= 32
         and array_position("review_attempt_contexts"."check_ids", null) is null
         and (
