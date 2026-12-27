@@ -1,0 +1,576 @@
+/**
+ * #417: delegated Review verification integration. The separate
+ * ORRERY_REVIEW_VERIFICATION gate, owner-approved immutable check selection,
+ * capability recheck at dispatch/accept, trusted check evidence report metadata
+ * and the M63 Spock trace are exercised against the real server, Postgres and
+ * Runner host credential boundary.
+ */
+import { randomBytes, randomUUID } from "node:crypto";
+import { desc, eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  DispatchAcceptance,
+  ReviewPreflight,
+  ReviewTargetConfirmation,
+  type HarnessCatalog,
+  type ReviewCheckLimits,
+  type ReviewCheckRunSummary,
+} from "@orrery/contract";
+import { createTrace } from "vitest-spock";
+import {
+  reviewAttemptContexts,
+  reviewCheckReports,
+  reviewReports,
+  runnerDispatches,
+  runners,
+} from "../../db/schema.ts";
+import { field, LiveRunnerWorld, str, type LiveEnrollment } from "./live-runner-fixture.ts";
+
+let world: LiveRunnerWorld;
+let enrollment: LiveEnrollment;
+let runnerId: string;
+let workspaceId: string;
+let projectId: string;
+const harnessId = "verify-harness";
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+const recordOf = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null
+    ? Object.fromEntries(Object.entries(value))
+    : undefined;
+const modelId = "verify-model";
+const baseSha = "1".repeat(40);
+const headSha = "2".repeat(40);
+
+const limits: ReviewCheckLimits = {
+  timeoutMs: 60_000,
+  maxOutputBytes: 65_536,
+  maxCpuSeconds: 60,
+  maxAddressSpaceBytes: 1_073_741_824,
+  maxFileSizeBytes: 16_777_216,
+  maxOpenFiles: 256,
+  maxWorkBytes: 67_108_864,
+  maxTmpBytes: 16_777_216,
+  maxProcesses: 64,
+  maxRunMs: 120_000,
+};
+
+function verificationSupport(
+  options: {
+    supported?: boolean;
+    denialVerified?: boolean;
+    checks?: Array<{ id: string; label: string }>;
+  } = {},
+) {
+  return {
+    version: 1 as const,
+    supported: options.supported ?? true,
+    mode: "isolated_checks" as const,
+    backend: "bubblewrap" as const,
+    network: "isolated" as const,
+    denialVerified: options.denialVerified ?? true,
+    checks: options.checks ?? [
+      { id: "unit", label: "Unit tests" },
+      { id: "services", label: "Service tests" },
+    ],
+    limits,
+  };
+}
+
+function reviewCatalog(options: Parameters<typeof verificationSupport>[0] = {}): HarnessCatalog {
+  const probedAt = new Date().toISOString();
+  return {
+    probedAt,
+    reviewSupport: {
+      version: 1,
+      targetResolution: { version: 1, supported: true },
+    },
+    harnesses: [
+      {
+        id: harnessId,
+        displayName: "Verification fixture harness",
+        defaultModel: modelId,
+        models: [{ id: modelId, reasoningDiscovery: "known", supportedEfforts: ["low"] }],
+        probedAt,
+        reviewSupport: {
+          version: 1,
+          inspection: {
+            version: 1,
+            supported: true,
+            mode: "tool_only",
+            backend: "bubblewrap",
+            network: "isolated",
+            denialVerified: true,
+          },
+          verification: verificationSupport(options),
+        },
+      },
+    ],
+  };
+}
+
+async function setCatalog(catalog: HarnessCatalog): Promise<void> {
+  await world.database.db
+    .update(runners)
+    .set({ harnessCatalog: catalog })
+    .where(eq(runners.id, runnerId));
+}
+
+async function newReviewIssue(): Promise<string> {
+  const created = await world.api(`/api/projects/${projectId}/issues`, {
+    method: "POST",
+    cookie: world.cookie,
+    body: { title: `verify-review-${randomUUID()}` },
+  });
+  expect(created.status).toBe(201);
+  const issueId = str(field(created.body, "id"));
+  const moved = await world.api(`/api/issues/${issueId}`, {
+    method: "PATCH",
+    cookie: world.cookie,
+    body: { status: "review" },
+  });
+  expect(moved.status).toBe(200);
+  return issueId;
+}
+
+async function confirmPair(issueId: string): Promise<ReviewTargetConfirmation> {
+  const preview = await world.api(`/api/issues/${issueId}/review-preflight`, {
+    method: "POST",
+    cookie: world.cookie,
+    body: { runnerId, target: { kind: "manual", base: baseSha, head: headSha } },
+  });
+  expect(preview.status).toBe(201);
+  const pending = ReviewPreflight.parse(preview.body);
+  const result = await world.api(
+    `/api/runners/${runnerId}/review-preflights/${pending.id}/result`,
+    {
+      method: "POST",
+      token: enrollment.credential,
+      body: {
+        state: "resolved",
+        baseCommit: baseSha,
+        headCommit: headSha,
+        fileCount: 1,
+        additions: 1,
+        deletions: 0,
+        files: [
+          { path: "feature.txt", status: "modified", additions: 1, deletions: 0, binary: false },
+        ],
+      },
+    },
+  );
+  expect(result.status).toBe(200);
+  const resolved = ReviewPreflight.parse(result.body);
+  const confirmed = await world.api(
+    `/api/issues/${issueId}/review-preflight/${resolved.id}/confirm`,
+    {
+      method: "POST",
+      cookie: world.cookie,
+      body: {
+        runnerId,
+        reviewVisitId: resolved.reviewVisitId,
+        requirementsRevisionId: resolved.requirementsRevisionId,
+        baseCommit: baseSha,
+        headCommit: headSha,
+      },
+    },
+  );
+  expect(confirmed.status).toBe(200);
+  return ReviewTargetConfirmation.parse(confirmed.body);
+}
+
+async function createDispatch(
+  issueId: string,
+  confirmationId: string,
+  overrides: Record<string, unknown> = {},
+) {
+  return world.api(`/api/issues/${issueId}/dispatches`, {
+    method: "POST",
+    cookie: world.cookie,
+    body: {
+      runnerId,
+      purpose: "review",
+      reviewConfirmationId: confirmationId,
+      harness: harnessId,
+      model: modelId,
+      mode: "verify",
+      checkIds: ["unit"],
+      ...overrides,
+    },
+  });
+}
+
+async function acceptDispatch(dispatchId: string) {
+  return world.api(`/api/runners/${runnerId}/dispatches/${dispatchId}/accept`, {
+    method: "POST",
+    token: enrollment.credential,
+  });
+}
+
+async function hostChecks(
+  dispatchId: string,
+  body: Record<string, unknown>,
+  token = enrollment.credential,
+) {
+  return world.api(`/api/runners/${runnerId}/dispatches/${dispatchId}/review-checks`, {
+    method: "POST",
+    token,
+    body,
+  });
+}
+
+async function dispatchCount(issueId: string): Promise<number> {
+  const rows = await world.database.db
+    .select({ id: runnerDispatches.id })
+    .from(runnerDispatches)
+    .where(eq(runnerDispatches.issueId, issueId));
+  return rows.length;
+}
+
+const checkOutcome = (overrides: Record<string, unknown> = {}) => ({
+  id: "unit",
+  label: "Unit tests",
+  status: "passed",
+  durationMs: 12,
+  timedOut: false,
+  outputExceeded: false,
+  processLimitExceeded: false,
+  ...overrides,
+});
+
+async function observeVerificationTrace(issueId: string) {
+  const [context] = await world.database.db
+    .select()
+    .from(reviewAttemptContexts)
+    .where(eq(reviewAttemptContexts.issueId, issueId))
+    .orderBy(desc(reviewAttemptContexts.createdAt))
+    .limit(1);
+  const [dispatch] = await world.database.db
+    .select()
+    .from(runnerDispatches)
+    .where(eq(runnerDispatches.issueId, issueId))
+    .orderBy(desc(runnerDispatches.createdAt))
+    .limit(1);
+  const [evidence] = await world.database.db
+    .select()
+    .from(reviewCheckReports)
+    .where(eq(reviewCheckReports.issueId, issueId))
+    .orderBy(desc(reviewCheckReports.reportedAt))
+    .limit(1);
+  const [report] = await world.database.db
+    .select()
+    .from(reviewReports)
+    .where(eq(reviewReports.issueId, issueId))
+    .limit(1);
+  const requested_mode = context?.mode === "verify" ? "Verify" : "Inspect";
+  const selected = (context?.checkIds.length ?? 0) > 0;
+  const selection_frozen = context?.mode === "verify";
+  const attempt =
+    report !== undefined
+      ? "Reported"
+      : context === undefined && dispatch === undefined
+        ? "Idle"
+        : dispatch?.state === "pending"
+          ? "Queued"
+          : dispatch?.state === "active"
+            ? "Running"
+            : dispatch?.state === "ended"
+              ? "Failed"
+              : "Idle";
+  const checks_executed = evidence !== undefined;
+  const verifyLive = requested_mode === "Verify" && attempt !== "Idle";
+  return {
+    gate: "Open",
+    capability: "Ready",
+    catalog_changed: false,
+    requested_mode,
+    selected,
+    selection_frozen,
+    attempt,
+    effective_mode: requested_mode,
+    dispatched_ok: verifyLive || (requested_mode === "Inspect" && attempt !== "Idle"),
+    claimed_ready: requested_mode === "Verify" && (attempt === "Running" || attempt === "Reported"),
+    checks_executed,
+    executed_ready: checks_executed,
+    trusted_evidence_separate: report !== undefined && report.observedChecks.length > 0,
+    cleanup_done: attempt === "Reported" || attempt === "Failed",
+  };
+}
+
+beforeAll(async () => {
+  world = await LiveRunnerWorld.start({
+    reviewInspection: true,
+    reviewVerification: true,
+    integrationReviewAttempts: false,
+  });
+  const workspace = await world.api("/api/workspaces", {
+    method: "POST",
+    cookie: world.cookie,
+    body: { name: `verification-${randomUUID().slice(0, 6)}` },
+  });
+  if (workspace.status !== 201) throw new Error(`workspace creation failed: ${workspace.status}`);
+  workspaceId = str(field(workspace.body, "id"));
+  const project = await world.api(`/api/workspaces/${workspaceId}/projects`, {
+    method: "POST",
+    cookie: world.cookie,
+    body: { name: "verification", key: `V${randomUUID().slice(0, 5).toUpperCase()}` },
+  });
+  if (project.status !== 201) throw new Error(`project creation failed: ${project.status}`);
+  projectId = str(field(project.body, "id"));
+  enrollment = await world.enroll("verify-host");
+  const registered = await world.api("/api/runners/register", {
+    method: "POST",
+    token: enrollment.credential,
+    body: {
+      workspaceId,
+      projectId,
+      agentId: world.agentId,
+      repoFingerprint: randomBytes(32).toString("hex"),
+      capabilities: [],
+      harnessCatalog: reviewCatalog(),
+    },
+  });
+  if (registered.status !== 201) throw new Error(`register failed: ${registered.status}`);
+  runnerId = str(field(registered.body, "id"));
+  const beat = await world.api(`/api/runners/${runnerId}/heartbeat`, {
+    method: "POST",
+    token: enrollment.credential,
+    body: { activeSlotCount: 0 },
+  });
+  if (beat.status !== 200) throw new Error(`heartbeat failed: ${beat.status}`);
+}, 180_000);
+
+afterAll(async () => {
+  await world?.close();
+});
+
+describe("review verification wiring (#417)", () => {
+  it("advertises the separate verification gate on health and preflight state", async () => {
+    for (const path of ["/healthz", "/readyz"]) {
+      const response = await fetch(`${world.baseUrl}${path}`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        reviewRelease: { protocolVersion: 1, inspectionEnabled: true, verificationEnabled: true },
+      });
+    }
+    const issueId = await newReviewIssue();
+    const state = await world.api(`/api/issues/${issueId}/review-preflight`, {
+      cookie: world.cookie,
+    });
+    expect(state.status).toBe(200);
+    expect(field(state.body, "verificationEnabled")).toBe(true);
+  });
+
+  it("validates exact selections, refuses unknown/empty/duplicate check ids and records canonical order", async () => {
+    await setCatalog(reviewCatalog());
+    const issueId = await newReviewIssue();
+    const confirmation = await confirmPair(issueId);
+
+    const empty = await createDispatch(issueId, confirmation.id, { checkIds: [] });
+    expect(empty.status).toBe(409);
+    expect(field(empty.body, "code")).toBe("review_check_required");
+    const unknown = await createDispatch(issueId, confirmation.id, {
+      checkIds: ["unit", "not-approved"],
+    });
+    expect(unknown.status).toBe(409);
+    expect(field(unknown.body, "code")).toBe("review_check_not_allowed");
+    expect(String(field(unknown.body, "detail"))).toContain("not-approved");
+    const duplicate = await createDispatch(issueId, confirmation.id, {
+      checkIds: ["unit", "unit"],
+    });
+    expect(duplicate.status).toBe(409);
+    expect(field(duplicate.body, "code")).toBe("review_check_not_allowed");
+    const inspectWithChecks = await createDispatch(issueId, confirmation.id, {
+      mode: "inspect",
+      checkIds: ["unit"],
+    });
+    expect(inspectWithChecks.status).toBe(409);
+    expect(field(inspectWithChecks.body, "code")).toBe("review_check_not_allowed");
+    expect(await dispatchCount(issueId)).toBe(0);
+
+    const created = await createDispatch(issueId, confirmation.id, {
+      checkIds: ["services", "unit"],
+    });
+    expect(created.status).toBe(201);
+    const dispatchId = str(field(created.body, "id"));
+    const accepted = await acceptDispatch(dispatchId);
+    expect(accepted.status).toBe(200);
+    const acceptance = DispatchAcceptance.parse(accepted.body);
+    expect(acceptance.review?.context.mode).toBe("verify");
+    expect(acceptance.review?.context.checkIds).toEqual(["unit", "services"]);
+
+    const attempts = await world.api(`/api/issues/${issueId}/review-attempts`, {
+      cookie: world.cookie,
+    });
+    expect(attempts.status).toBe(200);
+    const attempt = (Array.isArray(attempts.body) ? attempts.body : []).find(
+      (entry) => field(entry, "dispatchId") === dispatchId,
+    );
+    expect(attempt).toBeDefined();
+    expect(field(attempt, "mode")).toBe("verify");
+    expect(field(attempt, "checkIds")).toEqual(["unit", "services"]);
+  });
+
+  it("refuses capability changes at dispatch and rechecks again at acceptance without downgrade", async () => {
+    const issueId = await newReviewIssue();
+    const confirmation = await confirmPair(issueId);
+
+    await setCatalog(reviewCatalog({ denialVerified: false }));
+    const unverified = await createDispatch(issueId, confirmation.id, {
+      checkIds: ["unit"],
+    });
+    expect(unverified.status).toBe(409);
+    expect(field(unverified.body, "code")).toBe("review_verification_unverified");
+    expect(await dispatchCount(issueId)).toBe(0);
+
+    await setCatalog(reviewCatalog({ checks: [{ id: "services", label: "Service tests" }] }));
+    const missingCheck = await createDispatch(issueId, confirmation.id, {
+      checkIds: ["unit"],
+    });
+    expect(missingCheck.status).toBe(409);
+    expect(field(missingCheck.body, "code")).toBe("review_check_not_allowed");
+    expect(await dispatchCount(issueId)).toBe(0);
+
+    // Queue validly, then the catalog changes before the Runner claims.
+    await setCatalog(reviewCatalog());
+    const queued = await createDispatch(issueId, confirmation.id, {
+      checkIds: ["unit"],
+    });
+    expect(queued.status).toBe(201);
+    const dispatchId = str(field(queued.body, "id"));
+    await setCatalog(reviewCatalog({ denialVerified: false }));
+    const refused = await acceptDispatch(dispatchId);
+    expect(refused.status).toBe(409);
+    expect(field(refused.body, "code")).toBe("review_verification_unverified");
+    const [dispatch] = await world.database.db
+      .select()
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, dispatchId));
+    expect(dispatch?.state).toBe("ended");
+    expect(dispatch?.workSessionId).toBeNull();
+    const attempts = await world.api(`/api/issues/${issueId}/review-attempts`, {
+      cookie: world.cookie,
+    });
+    const attempt = (Array.isArray(attempts.body) ? attempts.body : []).find(
+      (entry) => field(entry, "dispatchId") === dispatchId,
+    );
+    expect(field(attempt, "state")).toBe("failed");
+  });
+
+  it("records bounded trusted check-run metadata separately from reviewer text", async () => {
+    await setCatalog(reviewCatalog());
+    const issueId = await newReviewIssue();
+    const confirmation = await confirmPair(issueId);
+    const created = await createDispatch(issueId, confirmation.id, {
+      checkIds: ["unit", "services"],
+    });
+    expect(created.status).toBe(201);
+    const dispatchId = str(field(created.body, "id"));
+    const accepted = await acceptDispatch(dispatchId);
+    expect(accepted.status).toBe(200);
+    const acceptance = DispatchAcceptance.parse(accepted.body);
+    const reviewer = acceptance.review;
+    if (reviewer === undefined) throw new Error("missing review acceptance context");
+
+    const run: ReviewCheckRunSummary = {
+      backend: "bubblewrap",
+      network: "isolated",
+      limits,
+      exported: { files: 3, bytes: 1234 },
+    };
+    const checks = [
+      checkOutcome(),
+      checkOutcome({
+        id: "services",
+        label: "Service tests",
+        status: "skipped",
+        durationMs: 0,
+        skipReason: "service_unavailable",
+        detail: "postgres is not provided to the check sandbox.",
+      }),
+    ];
+    const reported = await hostChecks(dispatchId, { checks, run });
+    expect(reported.status).toBe(200);
+    expect(field(reported.body, "run")).toEqual(run);
+    expect(field(reported.body, "checks")).toEqual(checks);
+
+    const changedRun = await hostChecks(dispatchId, {
+      checks,
+      run: { ...run, exported: { files: 4, bytes: 1234 } },
+    });
+    expect(changedRun.status).toBe(409);
+    expect(field(changedRun.body, "code")).toBe("review_evidence_conflict");
+
+    const submitted = await world.api(`/api/issues/${issueId}/work-sessions/report`, {
+      method: "POST",
+      token: reviewer.reviewerToken,
+      body: {
+        sessionId: acceptance.session.id,
+        recommendation: "inconclusive",
+        summary: "Trusted checks recorded separately from this reviewer text.",
+        limitations: ["Service integration tests were skipped by the isolated Runner."],
+        findings: [],
+        observedChecks: [checkOutcome({ id: "forged-agent-claim" })],
+        runnerChecksReported: false,
+      },
+    });
+    expect(submitted.status).toBe(201);
+    const report = recordOf(submitted.body);
+    if (report === undefined) throw new Error("missing report body");
+    expect(field(report, "mode")).toBe("verify");
+    expect(field(report, "checkIds")).toEqual(["unit", "services"]);
+    expect(field(report, "observedCheckRun")).toEqual(run);
+    expect(field(report, "testsNotRun")).toBe(false);
+    expect(field(report, "runnerChecksReported")).toBe(true);
+    const observed = list(field(report, "observedChecks")).map((entry) => recordOf(entry) ?? {});
+    expect(observed.map((entry) => entry.id)).toEqual(["unit", "services"]);
+    expect(observed[1]?.skipReason).toBe("service_unavailable");
+  });
+
+  it("conforms the real verify dispatch lifecycle to spec/review_verification.spock", async () => {
+    await setCatalog(reviewCatalog());
+    const issueId = await newReviewIssue();
+    const trace = createTrace(await observeVerificationTrace(issueId));
+    const confirmation = await confirmPair(issueId);
+    const created = await createDispatch(issueId, confirmation.id, {
+      checkIds: ["unit"],
+    });
+    expect(created.status).toBe(201);
+    const dispatchId = str(field(created.body, "id"));
+    trace.step("dispatch_verify", await observeVerificationTrace(issueId));
+
+    const accepted = await acceptDispatch(dispatchId);
+    expect(accepted.status).toBe(200);
+    const acceptance = DispatchAcceptance.parse(accepted.body);
+    const reviewer = acceptance.review;
+    if (reviewer === undefined) throw new Error("missing review acceptance context");
+    trace.step("claim", await observeVerificationTrace(issueId));
+
+    const run: ReviewCheckRunSummary = {
+      backend: "bubblewrap",
+      network: "isolated",
+      limits,
+      exported: { files: 2, bytes: 256 },
+    };
+    const recorded = await hostChecks(dispatchId, { checks: [checkOutcome()], run });
+    expect(recorded.status).toBe(200);
+    trace.step("execute_checks", await observeVerificationTrace(issueId));
+
+    const submitted = await world.api(`/api/issues/${issueId}/work-sessions/report`, {
+      method: "POST",
+      token: reviewer.reviewerToken,
+      body: {
+        sessionId: acceptance.session.id,
+        recommendation: "recommend_approval",
+        summary: "Trusted verification completed.",
+        limitations: [],
+        findings: [],
+      },
+    });
+    expect(submitted.status).toBe(201);
+    trace.step("publish_report", await observeVerificationTrace(issueId));
+    await expect(trace).toConformTo("spec/review_verification.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+});

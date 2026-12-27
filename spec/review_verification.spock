@@ -1,0 +1,439 @@
+// Delegated Review isolated verification (#417; M63). A separate rollout gate
+// and proven per-harness capability must hold at dispatch, claim and
+// execution. The human's exact owner-approved check selection is frozen on
+// the attempt; catalog or capability changes refuse instead of silently
+// downgrading to inspection or another check set. Trusted Runner check
+// observations stay separate from the reviewer's text; terminal attempts clean
+// up their temporary check sandboxes.
+
+const HONOR_GATE: Bool;
+const HONOR_CAPABILITY: Bool;
+const REQUIRE_SELECTION: Bool;
+const NO_DOWNGRADE: Bool;
+const RECHECK_BEFORE_CLAIM: Bool;
+const RECHECK_BEFORE_EXECUTION: Bool;
+const CHECK_EVIDENCE_SEPARATE: Bool;
+const IMMUTABLE_SELECTION: Bool;
+const CLEANUP_ON_TERMINAL: Bool;
+
+type Mode =
+    | Inspect
+    | Verify
+
+type GateState =
+    | Open
+    | Closed
+
+type Capability =
+    | Ready
+    | Unavailable
+
+type AttemptState =
+    | Idle
+    | Queued
+    | Running
+    | Reported
+    | Failed
+    | Cancelled
+
+struct State {
+    gate: GateState,
+    capability: Capability,
+    catalog_changed: Bool,
+    requested_mode: Mode,
+    selected: Bool,
+    selection_frozen: Bool,
+    attempt: AttemptState,
+    effective_mode: Mode,
+    dispatched_ok: Bool,
+    claimed_ready: Bool,
+    checks_executed: Bool,
+    executed_ready: Bool,
+    trusted_evidence_separate: Bool,
+    cleanup_done: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            gate: GateState::Open,
+            capability: Capability::Ready,
+            catalog_changed: false,
+            requested_mode: Mode::Inspect,
+            selected: false,
+            selection_frozen: false,
+            attempt: AttemptState::Idle,
+            effective_mode: Mode::Inspect,
+            dispatched_ok: false,
+            claimed_ready: false,
+            checks_executed: false,
+            executed_ready: false,
+            trusted_evidence_separate: false,
+            cleanup_done: false,
+        }
+    }
+
+    // Default inspection dispatch: no check selection is stored.
+    action dispatch_inspect(self) -> State {
+        require self.attempt == AttemptState::Idle;
+        require self.requested_mode == Mode::Inspect;
+        require self.gate == GateState::Open || !HONOR_GATE;
+        Self {
+            ..self,
+            requested_mode: Mode::Inspect,
+            selected: false,
+            selection_frozen: false,
+            attempt: AttemptState::Queued,
+            effective_mode: Mode::Inspect,
+            dispatched_ok: true,
+        }
+    }
+
+    // Verification dispatch requires an open verification gate, proven
+    // capability and an explicit human selection of approved checks.
+    action dispatch_verify(self) -> State {
+        require self.attempt == AttemptState::Idle;
+        require self.requested_mode == Mode::Inspect;
+        let gate_ok = if HONOR_GATE { self.gate == GateState::Open } else { true };
+        let capability_ok = if HONOR_CAPABILITY {
+            self.capability == Capability::Ready
+        } else {
+            true
+        };
+        require gate_ok;
+        require capability_ok;
+        let accepted = self.gate == GateState::Open && self.capability == Capability::Ready;
+        Self {
+            ..self,
+            requested_mode: Mode::Verify,
+            selected: true,
+            selection_frozen: true,
+            attempt: AttemptState::Queued,
+            effective_mode: Mode::Verify,
+            dispatched_ok: accepted,
+            claimed_ready: false,
+            checks_executed: false,
+            executed_ready: false,
+            trusted_evidence_separate: false,
+            cleanup_done: false,
+        }
+    }
+
+    // Sensitivity seam: a verify Dispatch without any selected check must be
+    // refused before queueing.
+    action dispatch_verify_empty(self) -> State {
+        require self.attempt == AttemptState::Idle;
+        require self.requested_mode == Mode::Inspect;
+        require !REQUIRE_SELECTION;
+        Self {
+            ..self,
+            requested_mode: Mode::Verify,
+            selected: false,
+            selection_frozen: true,
+            attempt: AttemptState::Queued,
+            effective_mode: Mode::Verify,
+            dispatched_ok: false,
+            claimed_ready: false,
+            checks_executed: false,
+            executed_ready: false,
+            trusted_evidence_separate: false,
+            cleanup_done: false,
+        }
+    }
+
+    action close_gate(self) -> State {
+        require self.gate == GateState::Open;
+        Self {
+            ..self,
+            gate: GateState::Closed,
+        }
+    }
+
+    action revoke_capability(self) -> State {
+        require self.capability == Capability::Ready;
+        Self {
+            ..self,
+            capability: Capability::Unavailable,
+        }
+    }
+
+    action change_catalog(self) -> State {
+        require !self.catalog_changed;
+        Self {
+            ..self,
+            catalog_changed: true,
+        }
+    }
+
+    action change_selection(self) -> State {
+        require self.requested_mode == Mode::Verify;
+        require self.attempt == AttemptState::Queued || self.attempt == AttemptState::Running;
+        require !IMMUTABLE_SELECTION;
+        Self {
+            ..self,
+            selected: false,
+            selection_frozen: false,
+        }
+    }
+
+    // Claim rechecks the gate, capability, frozen selection and unchanged
+    // catalog. A failed recheck never silently downgrades to inspection.
+    action claim(self) -> State {
+        require self.attempt == AttemptState::Queued;
+        let ready_now = self.gate == GateState::Open
+        && self.capability == Capability::Ready
+        && self.selected
+        && !self.catalog_changed;
+        let gate_ok = if self.effective_mode == Mode::Inspect {
+            true
+        } else {
+            if RECHECK_BEFORE_CLAIM { ready_now } else { true }
+        };
+        require gate_ok;
+        let claimed = if self.effective_mode == Mode::Inspect { true } else { ready_now };
+        let effective_next = if self.requested_mode == Mode::Verify
+        && !NO_DOWNGRADE
+        && self.effective_mode == Mode::Verify
+        && !ready_now {
+            Mode::Inspect
+        } else {
+            self.effective_mode
+        };
+        Self {
+            ..self,
+            attempt: AttemptState::Running,
+            effective_mode: effective_next,
+            claimed_ready: claimed,
+        }
+    }
+
+    action refuse_at_claim(self) -> State {
+        require self.attempt == AttemptState::Queued;
+        require self.requested_mode == Mode::Verify;
+        require self.effective_mode == Mode::Verify;
+        let ready_now = self.gate == GateState::Open
+        && self.capability == Capability::Ready
+        && self.selected
+        && !self.catalog_changed;
+        require !ready_now;
+        Self {
+            ..self,
+            attempt: AttemptState::Failed,
+            cleanup_done: CLEANUP_ON_TERMINAL,
+        }
+    }
+
+    // Execution rechecks the same preconditions immediately before running
+    // any repository command in the isolated check sandbox.
+    action execute_checks(self) -> State {
+        require self.attempt == AttemptState::Running;
+        require self.effective_mode == Mode::Verify;
+        let ready_now = self.gate == GateState::Open
+        && self.capability == Capability::Ready
+        && self.selected
+        && !self.catalog_changed;
+        let may_execute = if RECHECK_BEFORE_EXECUTION { ready_now } else { true };
+        require may_execute;
+        Self {
+            ..self,
+            checks_executed: true,
+            executed_ready: ready_now,
+        }
+    }
+
+    action publish_report(self) -> State {
+        require self.attempt == AttemptState::Running;
+        let verify_may_publish = if self.effective_mode == Mode::Inspect {
+            true
+        } else {
+            if CHECK_EVIDENCE_SEPARATE { self.checks_executed } else { true }
+        };
+        require verify_may_publish;
+        let trusted = if self.effective_mode == Mode::Verify {
+            if CHECK_EVIDENCE_SEPARATE { self.checks_executed } else { true }
+        } else {
+            false
+        };
+        Self {
+            ..self,
+            attempt: AttemptState::Reported,
+            trusted_evidence_separate: trusted,
+            cleanup_done: CLEANUP_ON_TERMINAL,
+        }
+    }
+
+    action fail_running(self) -> State {
+        require self.attempt == AttemptState::Running;
+        Self {
+            ..self,
+            attempt: AttemptState::Failed,
+            cleanup_done: CLEANUP_ON_TERMINAL,
+        }
+    }
+
+    action cancel_attempt(self) -> State {
+        require self.attempt == AttemptState::Queued || self.attempt == AttemptState::Running;
+        Self {
+            ..self,
+            attempt: AttemptState::Cancelled,
+            trusted_evidence_separate: false,
+            cleanup_done: CLEANUP_ON_TERMINAL,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.dispatch_inspect(),
+            self.dispatch_verify(),
+            self.dispatch_verify_empty(),
+            self.close_gate(),
+            self.revoke_capability(),
+            self.change_catalog(),
+            self.change_selection(),
+            self.claim(),
+            self.refuse_at_claim(),
+            self.execute_checks(),
+            self.publish_report(),
+            self.fail_running(),
+            self.cancel_attempt(),
+        }
+    }
+
+    fn verify_dispatch_guards(self) -> Bool {
+        (self.requested_mode == Mode::Verify && self.attempt != AttemptState::Idle)
+        ==> self.dispatched_ok
+    }
+
+    fn verify_selection_frozen_and_selected(self) -> Bool {
+        (self.requested_mode == Mode::Verify && self.attempt != AttemptState::Idle)
+        ==> (self.selected && self.selection_frozen)
+    }
+
+    fn verify_attempt_no_downgrade(self) -> Bool {
+        (self.requested_mode == Mode::Verify && self.attempt != AttemptState::Idle)
+        ==> self.effective_mode == Mode::Verify
+    }
+
+    fn verify_claim_was_ready(self) -> Bool {
+        (
+            self.requested_mode == Mode::Verify
+            && (self.attempt == AttemptState::Running || self.attempt == AttemptState::Reported)
+        )
+        ==> self.claimed_ready
+    }
+
+    fn verify_checks_were_ready(self) -> Bool {
+        self.checks_executed ==> (self.executed_ready && self.effective_mode == Mode::Verify)
+    }
+
+    fn verify_trusted_evidence_separate(self) -> Bool {
+        (self.requested_mode == Mode::Verify && self.attempt == AttemptState::Reported)
+        ==> (
+            self.checks_executed && self.trusted_evidence_separate
+            && self.effective_mode == Mode::Verify
+        )
+    }
+
+    fn terminal_cleans_up(self) -> Bool {
+        (
+            self.attempt == AttemptState::Reported || self.attempt == AttemptState::Failed
+            || self.attempt == AttemptState::Cancelled
+        )
+        ==> self.cleanup_done
+    }
+
+    fn inspect_never_runs_checks(self) -> Bool {
+        self.requested_mode == Mode::Inspect
+        ==> (!self.checks_executed && !self.trusted_evidence_separate)
+    }
+}
+
+model safe {
+    const HONOR_GATE = true;
+    const HONOR_CAPABILITY = true;
+    const REQUIRE_SELECTION = true;
+    const NO_DOWNGRADE = true;
+    const RECHECK_BEFORE_CLAIM = true;
+    const RECHECK_BEFORE_EXECUTION = true;
+    const CHECK_EVIDENCE_SEPARATE = true;
+    const IMMUTABLE_SELECTION = true;
+    const CLEANUP_ON_TERMINAL = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::verify_dispatch_guards,
+        State::verify_selection_frozen_and_selected,
+        State::verify_attempt_no_downgrade,
+        State::verify_claim_was_ready,
+        State::verify_checks_were_ready,
+        State::verify_trusted_evidence_separate,
+        State::terminal_cleans_up,
+        State::inspect_never_runs_checks,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity: verification may queue while the separate gate is closed.
+model bug_gate_closed_dispatch {
+    ..safe;
+    const HONOR_GATE = false;
+    expect = invariant(State::verify_dispatch_guards);
+}
+
+// Sensitivity: verification may queue without proven isolated capability.
+model bug_missing_capability_dispatch {
+    ..safe;
+    const HONOR_CAPABILITY = false;
+    expect = invariant(State::verify_dispatch_guards);
+}
+
+// Sensitivity: verification may queue with no explicitly selected checks.
+model bug_empty_selection {
+    ..safe;
+    const REQUIRE_SELECTION = false;
+    expect = invariant(State::verify_dispatch_guards);
+}
+
+// Sensitivity: a refused recheck silently downgrades to inspection.
+model bug_silent_downgrade {
+    ..safe;
+    const NO_DOWNGRADE = false;
+    const RECHECK_BEFORE_CLAIM = false;
+    expect = invariant(State::verify_attempt_no_downgrade);
+}
+
+// Sensitivity: claim succeeds after gate/capability/catalog changed.
+model bug_claim_without_recheck {
+    ..safe;
+    const RECHECK_BEFORE_CLAIM = false;
+    expect = invariant(State::verify_claim_was_ready);
+}
+
+// Sensitivity: execution runs after gate/capability/catalog changed.
+model bug_execute_without_recheck {
+    ..safe;
+    const RECHECK_BEFORE_EXECUTION = false;
+    expect = invariant(State::verify_checks_were_ready);
+}
+
+// Sensitivity: reviewer text counts as trusted verification evidence.
+model bug_agent_claims_trusted {
+    ..safe;
+    const CHECK_EVIDENCE_SEPARATE = false;
+    expect = invariant(State::verify_trusted_evidence_separate);
+}
+
+// Sensitivity: the selected check set can change after dispatch.
+model bug_mutable_selection {
+    ..safe;
+    const IMMUTABLE_SELECTION = false;
+    expect = invariant(State::verify_selection_frozen_and_selected);
+}
+
+// Sensitivity: cancelled attempts leave their isolated check sandbox behind.
+model bug_cleanup_skipped {
+    ..safe;
+    const CLEANUP_ON_TERMINAL = false;
+    expect = invariant(State::terminal_cleans_up);
+}

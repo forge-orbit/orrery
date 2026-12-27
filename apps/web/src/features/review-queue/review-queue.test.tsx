@@ -149,6 +149,7 @@ function makeAttempt(overrides: Partial<ReviewAttempt> = {}): ReviewAttempt {
     reviewVisitId: "visit-1",
     requirementsRevisionId: "rev-1",
     mode: "inspect",
+    checkIds: [],
     queuedAt: nowIso,
     acceptedAt: nowIso,
     endedAt: null,

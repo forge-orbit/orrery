@@ -389,6 +389,7 @@ export interface LiveReviewAttempt {
   readonly baseSha: string;
   readonly headSha: string;
   readonly mode: ReviewMode;
+  readonly checkIds: string[];
 }
 
 export interface LivePendingReviewAttempt {
@@ -409,6 +410,8 @@ export interface LivePendingReviewAttempt {
 export interface LiveRunnerWorldOptions {
   /** Open the production review rollout gate (ORRERY_REVIEW_INSPECTION). */
   reviewInspection?: boolean;
+  /** Open the separate verification rollout gate (ORRERY_REVIEW_VERIFICATION). */
+  reviewVerification?: boolean;
   /** Enable legacy private fixture seeds (#408). Defaults to true. */
   integrationReviewAttempts?: boolean;
 }
@@ -460,6 +463,7 @@ export class LiveRunnerWorld {
         // Keep local object storage out of the repository checkout.
         ORRERY_DATA_DIR: join(root, "data"),
         ...(options.reviewInspection === true ? { ORRERY_REVIEW_INSPECTION: "true" } : {}),
+        ...(options.reviewVerification === true ? { ORRERY_REVIEW_VERIFICATION: "true" } : {}),
       });
       database = createDb(config.DATABASE_URL);
       await migrate(database.sql, MIGRATIONS);
@@ -811,7 +815,7 @@ export class LiveRunnerWorld {
   async seedReviewAttempt(
     issueId: string,
     runnerId: string,
-    target: { baseSha: string; headSha: string; mode?: ReviewMode },
+    target: { baseSha: string; headSha: string; mode?: ReviewMode; checkIds?: string[] },
   ): Promise<LiveReviewAttempt> {
     const runners = this.features.find(
       (feature): feature is RunnersFeature => feature.name === "runners",
@@ -823,6 +827,7 @@ export class LiveRunnerWorld {
       baseSha: target.baseSha,
       headSha: target.headSha,
       ...(target.mode === undefined ? {} : { mode: target.mode }),
+      ...(target.checkIds === undefined ? {} : { checkIds: target.checkIds }),
     });
     return {
       dispatchId: seeded.dispatch.id,
@@ -837,6 +842,7 @@ export class LiveRunnerWorld {
       baseSha: seeded.context.baseSha,
       headSha: seeded.context.headSha,
       mode: seeded.context.mode,
+      checkIds: seeded.context.checkIds,
     };
   }
 

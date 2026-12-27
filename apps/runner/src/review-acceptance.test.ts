@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { SupervisionConfig } from "./config.ts";
 import type { ConfinementBackend, ConfinementProof } from "./confinement.ts";
 import type { HarnessDefinition } from "./harnesses.ts";
+import type { ReviewChecksConfig } from "./review-checks.ts";
 import { ReviewAcceptanceError, verifyReviewDispatchBeforeClaim } from "./review-acceptance.ts";
 
 const roots: string[] = [];
@@ -74,6 +75,58 @@ const hiddenInspection: HarnessReviewSupport = {
   },
 };
 
+const verificationLimits = {
+  timeoutMs: 60_000,
+  maxOutputBytes: 65_536,
+  maxCpuSeconds: 60,
+  maxAddressSpaceBytes: 1_073_741_824,
+  maxFileSizeBytes: 16_777_216,
+  maxOpenFiles: 256,
+  maxWorkBytes: 67_108_864,
+  maxTmpBytes: 16_777_216,
+  maxProcesses: 64,
+  maxRunMs: 120_000,
+};
+
+const hiddenVerification: HarnessReviewSupport = {
+  ...hiddenInspection,
+  verification: {
+    version: 1,
+    supported: true,
+    mode: "isolated_checks",
+    backend: "bubblewrap",
+    network: "isolated",
+    denialVerified: true,
+    checks: [{ id: "unit", label: "Unit tests" }],
+    limits: verificationLimits,
+  },
+};
+
+const checksConfig: ReviewChecksConfig = {
+  checks: [
+    {
+      id: "unit",
+      label: "Unit tests",
+      command: "/usr/bin/true",
+      args: [],
+      env: {},
+      timeoutMs: 60_000,
+      requiresNetwork: false,
+      requiredServices: [],
+    },
+  ],
+  runtimePaths: [],
+  path: undefined,
+  limits: verificationLimits,
+};
+
+const checkProof = {
+  backend: "bubblewrap" as const,
+  verifiedAt: new Date().toISOString(),
+  checks: [],
+  verified: true,
+};
+
 function proto(harnessId = "review-stub"): HarnessDefinition {
   return {
     id: harnessId,
@@ -116,7 +169,7 @@ function commandFor(
     purpose: "review",
     harness: "review-stub",
     model: "model-a",
-    review: { baseSha: base, headSha: head, mode: "inspect" },
+    review: { baseSha: base, headSha: head, mode: "inspect", checkIds: [] },
     ...overrides,
   });
 }
@@ -197,7 +250,7 @@ describe("verifyReviewDispatchBeforeClaim", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("refuses a review command without its pinned pair or with a non-inspect mode", async () => {
+  it("refuses a review command without its pinned pair or a verify selection", async () => {
     const repo = makeRepo();
     const missing = await refusalOf(() =>
       verifyReviewDispatchBeforeClaim({
@@ -206,15 +259,33 @@ describe("verifyReviewDispatchBeforeClaim", () => {
       }),
     );
     expect(missing.reason).toBe("review_target_required");
-    const verify = await refusalOf(() =>
+    const emptySelection = await refusalOf(() =>
       verifyReviewDispatchBeforeClaim({
         ...optionsFor(repo),
         command: commandFor(repo.base, repo.head, {
-          review: { baseSha: repo.base, headSha: repo.head, mode: "verify" },
+          review: { baseSha: repo.base, headSha: repo.head, mode: "verify", checkIds: [] },
         }),
       }),
     );
-    expect(verify.reason).toBe("review_verification_unsupported");
+    expect(emptySelection.reason).toBe("review_check_not_allowed");
+    const unsupported = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...optionsFor(repo),
+        command: commandFor(repo.base, repo.head, {
+          review: { baseSha: repo.base, headSha: repo.head, mode: "verify", checkIds: ["unit"] },
+        }),
+      }),
+    );
+    expect(unsupported.reason).toBe("review_verification_unsupported");
+    const inspectWithChecks = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...optionsFor(repo),
+        command: commandFor(repo.base, repo.head, {
+          review: { baseSha: repo.base, headSha: repo.head, mode: "inspect", checkIds: ["unit"] },
+        }),
+      }),
+    );
+    expect(inspectWithChecks.reason).toBe("review_check_not_allowed");
   });
 
   it("refuses missing/non-tool-only Harness and missing/unknown models before resolution", async () => {
@@ -254,7 +325,7 @@ describe("verifyReviewDispatchBeforeClaim", () => {
         reviewSupport: {},
       }),
     );
-    expect(unsupported.reason).toBe("review_inspection_unsupported");
+    expect(unsupported.reason).toBe("review_support_missing");
     const failedProof = await refusalOf(() =>
       verifyReviewDispatchBeforeClaim({
         ...optionsFor(repo),
@@ -269,6 +340,86 @@ describe("verifyReviewDispatchBeforeClaim", () => {
     );
     expect(failedProof.reason).toBe("review_inspection_unverified");
     expect(failedProof.message).toContain("denial proof failed");
+  });
+
+  it("accepts verify only after re-proving the selected catalog and check isolation", async () => {
+    const repo = makeRepo();
+    let inspectionProofs = 0;
+    let checkProofs = 0;
+    await expect(
+      verifyReviewDispatchBeforeClaim({
+        ...optionsFor(repo),
+        command: commandFor(repo.base, repo.head, {
+          review: { baseSha: repo.base, headSha: repo.head, mode: "verify", checkIds: ["unit"] },
+        }),
+        reviewSupport: { "review-stub": hiddenVerification },
+        reviewChecks: checksConfig,
+        prlimitPath: "/usr/bin/prlimit",
+        prove: async () => {
+          inspectionProofs += 1;
+          return {
+            backend: "bubblewrap",
+            verifiedAt: new Date().toISOString(),
+            checks: [],
+            verified: true,
+          };
+        },
+        proveChecks: async (checkOptions) => {
+          checkProofs += 1;
+          expect(checkOptions.limits.maxProcesses).toBe(64);
+          return checkProof;
+        },
+      }),
+    ).resolves.toBeUndefined();
+    expect(inspectionProofs).toBe(1);
+    expect(checkProofs).toBe(1);
+  });
+
+  it("refuses verify when the local catalog or check-isolation proof changed", async () => {
+    const repo = makeRepo();
+    const verifyCommand = commandFor(repo.base, repo.head, {
+      review: { baseSha: repo.base, headSha: repo.head, mode: "verify", checkIds: ["unit"] },
+    });
+    const base = {
+      ...optionsFor(repo),
+      command: verifyCommand,
+      reviewSupport: { "review-stub": hiddenVerification },
+      reviewChecks: checksConfig,
+      prlimitPath: "/usr/bin/prlimit",
+    };
+    const unknown = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({ ...base, reviewChecks: undefined }),
+    );
+    expect(unknown.reason).toBe("review_verification_unsupported");
+    const changed = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...base,
+        reviewChecks: {
+          ...checksConfig,
+          checks: [{ ...checksConfig.checks[0]!, label: "Changed label" }],
+        },
+      }),
+    );
+    expect(changed.reason).toBe("review_check_not_allowed");
+    const failedProof = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...base,
+        proveChecks: async () => ({
+          ...checkProof,
+          verified: false,
+          failure: "socket allowed",
+        }),
+      }),
+    );
+    expect(failedProof.reason).toBe("review_verification_unverified");
+    expect(failedProof.message).toContain("socket allowed");
+    const removedCheck = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...base,
+        reviewChecks: { ...checksConfig, checks: [] },
+      }),
+    );
+    expect(removedCheck.reason).toBe("review_verification_unsupported");
   });
 
   it("refuses a missing commit or missing required unchanged content", async () => {

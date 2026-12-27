@@ -13,6 +13,7 @@ import { adapterForHarness, type AdapterResolver } from "./adapter.ts";
 import { OrreryClient, RunnerRequestError } from "./client.ts";
 import type { SupervisionConfig } from "./config.ts";
 import { ephemeralMcpConfig } from "./config.ts";
+import type { ConfinementBackend } from "./confinement.ts";
 import {
   harnessLockKey,
   HarnessLocks,
@@ -21,6 +22,11 @@ import {
   type HarnessDefinition,
 } from "./harnesses.ts";
 import { McpAuthError, RunnerMcpClient } from "./mcp-client.ts";
+import type {
+  ReviewCheckRunOptions,
+  ReviewCheckRunResult,
+  ReviewChecksConfig,
+} from "./review-checks.ts";
 import { superviseReviewDispatch } from "./review-supervision.ts";
 import { createStreamSpool, spoolDirectory, type StreamSpool } from "./spool.ts";
 import type { Slot, SlotController, SlotPool } from "./slots.ts";
@@ -55,6 +61,14 @@ export interface SupervisionOptions {
   reviewSupport?: Record<string, HarnessReviewSupport> | undefined;
   /** Local registry snapshot used to resolve review Harnesses (#411). */
   harnessDefinitions?: readonly HarnessDefinition[] | undefined;
+  /** Current owner-approved check catalog for verification (#417); defaults to checks.json. */
+  reviewChecks?: ReviewChecksConfig | undefined;
+  /** Test seam: replace the isolated check executor. */
+  checkExecutor?: ((options: ReviewCheckRunOptions) => Promise<ReviewCheckRunResult>) | undefined;
+  /** Backend already detected at startup, used by verification check runs. */
+  checkBackend?: ConfinementBackend | undefined;
+  /** Test seam: replace prlimit discovery for verification checks. */
+  prlimitPath?: string | undefined;
   /** Called as soon as the controller exists, before any local work starts. */
   onController?: ((controller: SlotController) => void) | undefined;
 }

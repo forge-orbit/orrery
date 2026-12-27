@@ -107,23 +107,37 @@ local recheck to call before starting a verify session. It returns the resolved
 `review_verification_unsupported`, `review_verification_unverified`,
 `review_verification_mode_unsupported`, `review_check_not_allowed`, or the inspection refusals.
 
-## #417 wiring
+## #417 wiring (implemented)
 
-1. At dispatch preflight, read `reviewSupport.verification` with
-   `reviewVerificationEligibility` (contract) and persist the selected check ids on the review
-   attempt. Refuse an unsupported or unverified Runner; never fall back to inspection.
-2. On the Runner, call `assertCheckVerification` before creating the reviewer session.
-3. After the pinned target is resolved and before (or alongside) the reviewer prompt, call
-   `runReviewChecks({ repoPath, head: target.head.commit, checkIds, signal })`.
-4. Stream `onProgress` into the existing attempt stream; on human cancellation abort the same
-   signal that ends the reviewer session.
-5. Put `result.checks` and `result.limits`/`exported` into the report's runner-observed section.
-   Put `result.logs` nowhere except local owner-only storage; report size bounds still apply.
-6. A refused or failed proof is a failed attempt, not an inconclusive report. The reviewer can
-   still submit an inspection-only report only if the human asked for inspection; never switch
-   modes implicitly.
-7. Keep `reclaimAbandonedReviewChecks()` on Runner startup (already wired) so a SIGKILLed check
-   environment is removed before new work.
+1. At dispatch preflight, the server reads `reviewSupport.verification` with
+   `reviewVerificationEligibility` (contract), requires an explicit nonempty selection of
+   approved check ids, and persists them in canonical declared order on the review attempt
+   context. It refuses unsupported or unverified capability and never falls back to inspection.
+2. On the Runner, `verifyReviewDispatchBeforeClaim` calls `assertCheckVerification`, reloads
+   the local `checks.json`, checks the selected labels and re-proves both confinement and check
+   isolation before calling `acceptDispatch`.
+3. After acceptance, the review supervisor rechecks the capability/catalog/selection, then
+   calls `runReviewChecks({ repoPath, head: context.headSha, checkIds, signal })` before
+   starting the confined reviewer model. The model never supplies a command and no shell,
+   network, socket, credential or shared Git state is exposed to the check sandbox.
+4. `onProgress` streams started/finished events into the attempt stream; human cancellation
+   aborts the same signal, which kills the running check and removes its environment.
+5. The trusted Runner component reports `result.checks` plus bounded run metadata
+   (`backend`, `network`, effective `limits`, exported size) over the host-credential
+   `/review-checks` route. Raw `result.logs` stay owner-only and are never sent. The server
+   requires the reported ids to equal the frozen selected set, stores the evidence once
+   immutably, and copies it into the published report's runner-observed section separately
+   from the reviewer's text. Reports include selected `checkIds` and disclose skipped/unrun
+   checks.
+6. A refused or failed proof is a failed attempt, not an inconclusive report, and never
+   switches modes implicitly. The reviewer still inspects only the pinned comparison with the
+   trusted observations in its prompt; the model cannot claim arbitrary tests as trusted.
+7. `reclaimAbandonedReviewChecks()` remains on Runner startup, removing SIGKILLed check
+   environments before new work.
+8. The verification gate `ORRERY_REVIEW_VERIFICATION` defaults off; health exposes
+   `verificationEnabled`, and `scripts/check-review-release.mjs --verification` requires both
+   gates open on every serving instance. CI e2e enables it and the browser suite exercises
+   success, interruption, inspection-only refusal, restart cleanup and M63.
 
 ## Known limits
 

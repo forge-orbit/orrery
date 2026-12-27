@@ -23,6 +23,9 @@ services:
       # Delegated Review inspection rollout gate (#411/#415); off unless enabled on every
       # serving instance. See docs/guides/delegated-review-rollout.md.
       ORRERY_REVIEW_INSPECTION: ${ORRERY_REVIEW_INSPECTION:-false}
+      # Separate default-off verification rollout gate (#417); requires inspection enabled and
+      # proven bubblewrap/prlimit check isolation on every Runner host.
+      ORRERY_REVIEW_VERIFICATION: ${ORRERY_REVIEW_VERIFICATION:-false}
       # Object storage (ADR-0008). The default driver needs no extra services: blobs
       # live under ORRERY_DATA_DIR/objects, backed by the named `orrery-data` volume.
       # Set ORRERY_STORAGE_DRIVER=s3 in .env and start `--profile storage` (or point

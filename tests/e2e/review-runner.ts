@@ -2,7 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { APIRequestContext } from "@playwright/test";
 import { recordSecret } from "./admin.ts";
@@ -72,6 +72,11 @@ function git(cwd: string, args: readonly string[]): string {
   return result.stdout.trim();
 }
 
+export interface ReviewCheckFixture {
+  readonly id: string;
+  readonly label: string;
+}
+
 export interface ReviewRunnerFixture {
   readonly workspaceId: string;
   readonly workspaceName: string;
@@ -87,6 +92,10 @@ export interface ReviewRunnerFixture {
   readonly baseCommit: string;
   readonly headCommit: string;
   readonly root: string;
+  readonly stateDir: string;
+  readonly configDir: string;
+  readonly checks: readonly ReviewCheckFixture[];
+  readonly verificationSupported: boolean;
   stop(): Promise<void>;
   cleanup(): Promise<void>;
 }
@@ -94,6 +103,10 @@ export interface ReviewRunnerFixture {
 export interface StartReviewRunnerOptions {
   readonly hostDisplayName?: string;
   readonly workspaceName?: string;
+  /** Write an owner-approved checks.json; false starts an inspection-only Runner (#417). */
+  readonly checks?: boolean | undefined;
+  /** Seed a dead check run marker before startup to prove abandoned-sandbox reclaim (#417). */
+  readonly staleCheckRun?: boolean | undefined;
 }
 
 /**
@@ -114,17 +127,41 @@ export async function startReviewRunnerFixture(
   const worktrees = join(root, "worktrees");
   const configDir = join(root, "config");
   const dataDir = join(configDir, "data");
+  const stateDir = join(root, "state");
   const workspaceName = options.workspaceName ?? `Review e2e ${suffix}`;
+  const withChecks = options.checks !== false;
   let child: ChildProcess | undefined;
   let fixture: ReviewRunnerFixture | undefined;
   try {
     await mkdir(repo, { recursive: true });
     await mkdir(worktrees, { recursive: true });
     await mkdir(dataDir, { recursive: true });
+    await mkdir(stateDir, { recursive: true });
+    if (options.staleCheckRun === true) {
+      const staleDir = join(stateDir, "review-checks", "stale-abandoned-run");
+      await mkdir(staleDir, { recursive: true });
+      await writeFile(
+        join(staleDir, "run.json"),
+        JSON.stringify({
+          version: 1,
+          pid: 999_999,
+          startedAt: new Date(Date.now() - 60_000).toISOString(),
+          head: "0".repeat(40),
+        }),
+      );
+    }
     git(repo, ["init", "-q"]);
     git(repo, ["config", "user.email", "review-e2e@example.com"]);
     git(repo, ["config", "user.name", "Review E2E"]);
     await writeFile(join(repo, "README.md"), "initial\n");
+    await writeFile(
+      join(repo, "review-check-pass.mjs"),
+      "process.stdout.write(process.env.ORRERY_URL ? 'leaked-env' : 'approved check passed\\n');\nprocess.exit(0);\n",
+    );
+    await writeFile(
+      join(repo, "review-check-slow.mjs"),
+      "await new Promise((resolve) => setTimeout(resolve, 7000));\nprocess.stdout.write('slow approved check passed\\n');\n",
+    );
     git(repo, ["add", "."]);
     git(repo, ["commit", "-qm", "initial"]);
     const baseCommit = git(repo, ["rev-parse", "HEAD"]);
@@ -206,6 +243,49 @@ export async function startReviewRunnerFixture(
         ],
       }),
     );
+    if (withChecks) {
+      await writeFile(
+        join(configDir, "checks.json"),
+        JSON.stringify({
+          runtimePaths: [],
+          path: [dirname(process.execPath)],
+          limits: {
+            timeoutMs: 120_000,
+            maxOutputBytes: 4_194_304,
+            maxCpuSeconds: 300,
+            maxAddressSpaceBytes: 4_294_967_296,
+            maxFileSizeBytes: 67_108_864,
+            maxOpenFiles: 1024,
+            maxWorkBytes: 536_870_912,
+            maxTmpBytes: 268_435_456,
+            maxProcesses: 64,
+            maxRunMs: 600_000,
+          },
+          checks: [
+            {
+              id: "unit",
+              label: "Unit tests",
+              command: process.execPath,
+              args: ["review-check-pass.mjs"],
+            },
+            {
+              id: "services",
+              label: "Service integration tests",
+              command: process.execPath,
+              args: ["review-check-pass.mjs"],
+              requiredServices: ["postgres"],
+            },
+            {
+              id: "slow",
+              label: "Slow bounded check",
+              command: process.execPath,
+              args: ["review-check-slow.mjs"],
+              timeoutMs: 30_000,
+            },
+          ],
+        }),
+      );
+    }
 
     const runnerName = `${RUNNER_NAME_PREFIX}-${suffix}`;
     const inherited = { ...process.env };
@@ -251,6 +331,7 @@ export async function startReviewRunnerFixture(
           ...inherited,
           ORRERY_URL: baseUrl,
           ORRERY_RUNNER_CONFIG_DIR: configDir,
+          ORRERY_RUNNER_STATE_DIR: stateDir,
           STUB_ACP_SLEEP_MS: "10",
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -286,7 +367,13 @@ export async function startReviewRunnerFixture(
       }
     }
 
-    let catalog = { harnessDisplayName: HARNESS_DISPLAY_NAME, modelId: "", modelLabel: "" };
+    let catalog = {
+      harnessDisplayName: HARNESS_DISPLAY_NAME,
+      modelId: "",
+      modelLabel: "",
+      checks: [] as ReviewCheckFixture[],
+      verificationSupported: false,
+    };
     while (catalog.modelId === "") {
       if (runningChild.exitCode !== null || runningChild.signalCode !== null) {
         throw new Error(
@@ -310,6 +397,13 @@ export async function startReviewRunnerFixture(
           const inspection = recordOf(
             field(recordOf(field(harness, "reviewSupport")), "inspection"),
           );
+          const verification = recordOf(
+            field(recordOf(field(harness, "reviewSupport")), "verification"),
+          );
+          const verificationChecks = list(field(verification, "checks")).map((entry) => ({
+            id: stringOr(field(entry, "id")),
+            label: stringOr(field(entry, "label")),
+          }));
           const models = list(field(harness, "models"));
           const defaultModelId = stringOr(field(harness, "defaultModel"));
           const modelEntry = recordOf(
@@ -319,16 +413,25 @@ export async function startReviewRunnerFixture(
             defaultModelId !== "" ? defaultModelId : stringOr(field(modelEntry, "id"));
           const modelLabelValue = stringOr(field(modelEntry, "label"));
           const modelLabel = modelLabelValue !== "" ? modelLabelValue : modelId;
+          const verificationReady =
+            field(verification, "supported") === true &&
+            field(verification, "denialVerified") === true &&
+            field(verification, "backend") === "bubblewrap" &&
+            field(verification, "network") === "isolated" &&
+            verificationChecks.length > 0;
           if (
             field(target, "supported") === true &&
             field(inspection, "supported") === true &&
             field(inspection, "denialVerified") === true &&
-            modelId !== ""
+            modelId !== "" &&
+            (!withChecks || verificationReady)
           ) {
             catalog = {
               harnessDisplayName: stringOr(field(harness, "displayName"), HARNESS_DISPLAY_NAME),
               modelId,
               modelLabel,
+              checks: verificationChecks,
+              verificationSupported: verificationReady,
             };
             break;
           }
@@ -352,6 +455,10 @@ export async function startReviewRunnerFixture(
       baseCommit,
       headCommit,
       root,
+      stateDir,
+      configDir,
+      checks: catalog.checks,
+      verificationSupported: catalog.verificationSupported,
       async stop() {
         await terminateChild(runningChild);
       },

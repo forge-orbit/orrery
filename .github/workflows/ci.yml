@@ -91,6 +91,9 @@ jobs:
       # Exercise the delegated-review inspection rollout guard in the throwaway
       # stack; production keeps it off by default until #415 releases it.
       ORRERY_REVIEW_INSPECTION: "true"
+      # Exercise the separate default-off verification gate in the throwaway
+      # stack; real browsers and the production Runner prove checks in isolation.
+      ORRERY_REVIEW_VERIFICATION: "true"
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -118,6 +121,8 @@ jobs:
       # serving instance and reports the expected review release protocol.
       - name: Verify the review inspection release gate
         run: node scripts/check-review-release.mjs --instance http://localhost:8080
+      - name: Verify the separate review verification release gate
+        run: node scripts/check-review-release.mjs --verification --instance http://localhost:8080
       - name: Install the browser for the Playwright specs
         run: pnpm --filter @orrery/e2e exec playwright install --with-deps chromium
       - name: REST and browser checks, including a restart

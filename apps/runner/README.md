@@ -186,7 +186,15 @@ Requirements and limits:
   mixed-version fleet before opt-in, then `node scripts/check-review-release.mjs --instance
   <url>...` to prove every serving instance has the gate enabled. See
   [the rollout and recovery runbook](https://github.com/forge-orbit/orrery/blob/main/docs/guides/delegated-review-rollout.md).
-  The prompt asks the Harness for one JSON review report in a fenced block; the Runner
+- Isolated verification is a separate default-off gate, `ORRERY_REVIEW_VERIFICATION=true`,
+  requiring `ORRERY_REVIEW_INSPECTION=true` and an owner-approved `checks.json` on each
+  verification Runner host. The UI offers `Verify with tests` only when the gate is open and
+  the selected Harness advertises proven checks; the human confirms the exact check list. The
+  Runner rechecks capability/catalog and re-proves isolation before claim and before
+  execution, refusing rather than downgrading. Check results are reported over the
+  host-credential `/review-checks` route and shown separately from reviewer text. Verify both
+  gates with `node scripts/check-review-release.mjs --verification --instance <url>...`.
+- The prompt asks the Harness for one JSON review report in a fenced block; the Runner
   validates it, reports progress, publishes with the reviewer credential and reconciles a lost
   reply through the authenticated runner status route.
 - A native Harness must declare the directories holding its own shared libraries in

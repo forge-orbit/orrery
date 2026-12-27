@@ -233,6 +233,22 @@ export const ReviewCheckLimits = z
   .meta({ id: "ReviewCheckLimits" });
 export type ReviewCheckLimits = z.infer<typeof ReviewCheckLimits>;
 
+/** Bounded, report-safe metadata for one isolated check execution (#416/#417). */
+export const ReviewCheckRunSummary = z
+  .object({
+    backend: ReviewConfinementBackend,
+    network: ReviewInspectionNetwork,
+    limits: ReviewCheckLimits,
+    exported: z
+      .object({
+        files: z.int().nonnegative(),
+        bytes: z.int().nonnegative(),
+      })
+      .meta({ id: "ReviewCheckExportSummary" }),
+  })
+  .meta({ id: "ReviewCheckRunSummary" });
+export type ReviewCheckRunSummary = z.infer<typeof ReviewCheckRunSummary>;
+
 /**
  * A Harness's verification support: a separate executor runs the declared
  * checks against a fresh export of the pinned head. `supported` is only true
@@ -823,6 +839,8 @@ export const ReviewPreflightStateResponse = z
     eligibility: ReviewPreflightEligibility,
     runners: z.array(ReviewPreflightRunnerOption).max(64),
     preflights: z.array(ReviewPreflight).max(20),
+    /** Separate default-off rollout gate for isolated verification (#417). */
+    verificationEnabled: z.boolean().default(false),
   })
   .meta({ id: "ReviewPreflightStateResponse" });
 export type ReviewPreflightStateResponse = z.infer<typeof ReviewPreflightStateResponse>;
@@ -933,6 +951,8 @@ export const ReviewInstructionContext = z
     baseSha: ReviewHandoffCommit,
     headSha: ReviewHandoffCommit,
     mode: ReviewMode,
+    /** Exact selected check ids for verify; empty for inspection. */
+    checkIds: z.array(ReviewCheckId).max(32).default([]),
     handoff: ReviewContextHandoff.nullable(),
     implementation: ReviewImplementationSummary.nullable(),
   })
@@ -1303,6 +1323,8 @@ export const CreateDispatchRequest = z
     reviewConfirmationId: z.string().trim().min(1).max(200).optional(),
     /** Review execution mode; inspection is the default and verification is gated separately. */
     mode: ReviewMode.optional(),
+    /** Exact owner-approved checks selected for a verify Dispatch (#417). */
+    checkIds: z.array(ReviewCheckId).max(32).optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "CreateDispatchRequest" });
@@ -1363,6 +1385,8 @@ export const RunnerDispatchRequest = z
     reviewConfirmationId: z.string().trim().min(1).max(200).optional(),
     /** Review execution mode; inspection is the default and verification is gated separately. */
     mode: ReviewMode.optional(),
+    /** Exact owner-approved checks selected for a verify Dispatch (#417). */
+    checkIds: z.array(ReviewCheckId).max(32).optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "RunnerDispatchRequest" });
@@ -1466,7 +1490,12 @@ export const ReviewDispatchRefusalReason = z
     "review_model_unavailable",
     "review_inspection_unsupported",
     "review_inspection_unverified",
+    "review_support_missing",
+    "review_support_version_unsupported",
     "review_verification_unsupported",
+    "review_verification_unverified",
+    "review_verification_mode_unsupported",
+    "review_check_not_allowed",
   ])
   .meta({ id: "ReviewDispatchRefusalReason" });
 export type ReviewDispatchRefusalReason = z.infer<typeof ReviewDispatchRefusalReason>;
@@ -1536,6 +1565,8 @@ export const ReviewDispatchCommand = z
     baseSha: ReviewHandoffCommit,
     headSha: ReviewHandoffCommit,
     mode: ReviewMode,
+    /** Exact selected check ids for verify; empty for inspection. */
+    checkIds: z.array(ReviewCheckId).max(32).default([]),
   })
   .meta({ id: "ReviewDispatchCommand" });
 export type ReviewDispatchCommand = z.infer<typeof ReviewDispatchCommand>;

@@ -167,12 +167,14 @@ async function moveToReviewIn(projectId: string, issueId: string): Promise<void>
 
 async function seedAttempt(
   issueId: string,
-  options: { runner?: string; mode?: "inspect" | "verify" } = {},
+  options: { runner?: string; mode?: "inspect" | "verify"; checkIds?: string[] } = {},
 ): Promise<LiveReviewAttempt> {
+  const mode = options.mode ?? "inspect";
   return world.seedReviewAttempt(issueId, options.runner ?? runnerId, {
     baseSha,
     headSha,
-    ...(options.mode === undefined ? {} : { mode: options.mode }),
+    mode,
+    checkIds: options.checkIds ?? (mode === "verify" ? ["unit"] : []),
   });
 }
 
@@ -605,8 +607,9 @@ describe("durable review reports (#410)", () => {
   it("keeps trusted runner-observed checks distinct and reports missing coverage", async () => {
     const issueId = await createIssueIn(world.projectId, "verify");
     await moveToReviewIn(world.projectId, issueId);
-    const attempt = await seedAttempt(issueId, { mode: "verify" });
+    const attempt = await seedAttempt(issueId, { mode: "verify", checkIds: ["unit", "e2e"] });
     expect(attempt.mode).toBe("verify");
+    expect(attempt.checkIds).toEqual(["unit", "e2e"]);
 
     const rawMarker = `RAW-LOG-${randomUUID()}`;
     const checks = [
@@ -620,6 +623,14 @@ describe("durable review reports (#410)", () => {
         detail: "Browser service did not start.",
       }),
     ];
+    // Unselected checks are refused; the trusted set cannot be widened.
+    const extra = await hostChecks(attempt.dispatchId, [
+      checks[0]!,
+      check({ id: "late", label: "Not selected" }),
+    ]);
+    expect(extra.status).toBe(409);
+    expect(field(extra.body, "code")).toBe("review_evidence_not_allowed");
+
     const reported = await hostChecks(attempt.dispatchId, [
       { ...checks[0], logs: rawMarker, secret: rawMarker },
       checks[1]!,
@@ -666,6 +677,8 @@ describe("durable review reports (#410)", () => {
     expect(submitted.status).toBe(201);
     const report = recordOf(submitted.body) ?? {};
     expect(field(report, "mode")).toBe("verify");
+    expect(field(report, "checkIds")).toEqual(["unit", "e2e"]);
+    expect(field(report, "observedCheckRun")).toBeNull();
     expect(field(report, "testsNotRun")).toBe(false);
     expect(field(report, "runnerChecksReported")).toBe(true);
     const observed = list(field(report, "observedChecks"));
@@ -1052,6 +1065,14 @@ describe("durable review reports (#410)", () => {
       world.database
         .sql`update review_attempt_contexts set mode = 'verify' where dispatch_id = ${attempt.dispatchId}`,
     ).rejects.toThrow(/review attempt context is immutable/);
+    await expect(
+      world.database
+        .sql`update review_attempt_contexts set check_ids = array['other']::text[] where dispatch_id = ${attempt.dispatchId}`,
+    ).rejects.toThrow(/review attempt context is immutable/);
+    await expect(
+      world.database
+        .sql`update review_reports set check_ids = array['other']::text[] where id = ${reportId}`,
+    ).rejects.toThrow(/review report is immutable/);
 
     const checkIssue = await createIssueIn(world.projectId, "check-trigger");
     await moveToReviewIn(world.projectId, checkIssue);

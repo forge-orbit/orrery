@@ -1,15 +1,35 @@
-import type { HarnessReviewSupport } from "@orrery/contract";
+import {
+  unknownReviewChecksDetail,
+  type HarnessReviewSupport,
+  type ReviewCheckOutcome,
+} from "@orrery/contract";
 import type { AcpStdioClient } from "./acp.ts";
 import { acpStreamUpdate } from "./acp-stream.ts";
 import { adapterForHarness } from "./adapter.ts";
 import { OrreryClient, RunnerRequestError } from "./client.ts";
+import {
+  loadReviewChecksConfig,
+  ReviewCheckRefusalError,
+  runReviewChecks,
+  type ReviewCheckRunResult,
+  type ReviewChecksConfig,
+} from "./review-checks.ts";
 import { buildReviewPrompt, parseReviewReportText } from "./review-prompt.ts";
 import { publishReviewReport } from "./review-publish.ts";
 import { startConfinedInspection, type ConfinedInspection } from "./review-inspection.ts";
+import { assertCheckVerification, ReviewCapabilityError } from "./review-support.ts";
 import { createStreamSpool, spoolDirectory, type StreamSpool } from "./spool.ts";
 import type { SlotController } from "./slots.ts";
 import type { SupervisionOptions } from "./supervise.ts";
 import { resolveHarness, type HarnessDefinition } from "./harnesses.ts";
+
+function sameCheckSelection(left: readonly string[], right: readonly string[]): boolean {
+  return (
+    left.length === right.length &&
+    new Set(left).size === left.length &&
+    left.every((id) => right.includes(id))
+  );
+}
 
 type PromptRaceResult =
   | { kind: "prompt"; value: unknown }
@@ -59,11 +79,14 @@ async function racePrompt(
 }
 
 /**
- * #411: supervise a live review-purpose Dispatch. The model runs only inside
- * the confined tool-only inspection sandbox; the Runner renews the lease with
- * the attempt-bound supervisor credential, publishes the report with the
- * reviewer credential, reconciles a lost reply through the host status route
- * and releases a failed/aborted attempt without changing the issue status.
+ * #411, #417: supervise a live review-purpose Dispatch. In verify mode the
+ * Runner first rechecks the selected checks and capability locally, executes
+ * only those owner-approved checks in the isolated sandbox, reports trusted
+ * outcomes separately, then spawns the tool-only inspection model with the
+ * same pinned trees. It renews the lease with the attempt-bound supervisor
+ * credential, publishes the report with the reviewer credential, reconciles a
+ * lost reply through the host status route and releases a failed/aborted
+ * attempt without changing the issue status.
  */
 export async function superviseReviewDispatch(
   options: SupervisionOptions,
@@ -257,14 +280,18 @@ export async function superviseReviewDispatch(
       pinned === undefined ||
       pinned.baseSha !== review.context.baseSha ||
       pinned.headSha !== review.context.headSha ||
-      pinned.mode !== review.context.mode
+      pinned.mode !== review.context.mode ||
+      !sameCheckSelection(pinned.checkIds, review.context.checkIds)
     ) {
-      throw new Error("The accepted review comparison does not match the command's pinned pair.");
-    }
-    if (review.context.mode !== "inspect") {
       throw new Error(
-        `Review mode '${review.context.mode}' is not enabled on this Runner; only confined inspection is supported.`,
+        "The accepted review comparison or check selection does not match the command's pinned values.",
       );
+    }
+    if (review.context.mode === "inspect" && review.context.checkIds.length > 0) {
+      throw new Error("Inspection attempts must not select checks.");
+    }
+    if (review.context.mode === "verify" && review.context.checkIds.length === 0) {
+      throw new Error("Verification requires at least one explicitly selected approved check.");
     }
     const requestedHarness = command.harness ?? dispatch.harness ?? config.defaults.harness;
     if (requestedHarness === undefined) {
@@ -281,6 +308,57 @@ export async function superviseReviewDispatch(
     }
     const supportMap = options.reviewSupport;
     const support: HarnessReviewSupport | undefined = supportMap?.[harness.id];
+
+    // Recheck capability, catalog and selection locally before executing any
+    // check: the queue-time advertisement is not a promise about this moment,
+    // and a changed capability/catalog refuses instead of silently downgrading.
+    let checksConfig: ReviewChecksConfig | undefined;
+    if (review.context.mode === "verify") {
+      try {
+        assertCheckVerification(support, harness.id, "isolated_checks", review.context.checkIds);
+      } catch (error) {
+        const detail =
+          error instanceof ReviewCapabilityError
+            ? error.detail
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        throw new Error(`Verification refused before execution: ${detail}`, { cause: error });
+      }
+      try {
+        checksConfig = options.reviewChecks ?? loadReviewChecksConfig();
+      } catch (error) {
+        throw new Error(
+          `Verification refused before execution: the local checks.json is invalid: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      if (checksConfig === undefined || checksConfig.checks.length === 0) {
+        throw new Error(
+          "Verification refused before execution: no approved checks are configured locally (checks.json).",
+        );
+      }
+      const declarations = new Map(checksConfig.checks.map((check) => [check.id, check.label]));
+      const unknown = review.context.checkIds.filter((id) => !declarations.has(id));
+      if (unknown.length > 0) {
+        throw new Error(
+          `Verification refused before execution: ${unknownReviewChecksDetail(unknown)}`,
+        );
+      }
+      const advertised = new Map(
+        (support?.verification?.checks ?? []).map((check) => [check.id, check.label]),
+      );
+      const changed = review.context.checkIds.filter(
+        (id) => advertised.get(id) !== declarations.get(id),
+      );
+      if (changed.length > 0) {
+        throw new Error(
+          `Verification refused before execution: the locally approved check catalog changed for ${changed
+            .map((id) => `'${id}'`)
+            .join(", ")}.`,
+        );
+      }
+    }
 
     watchdog = setInterval(() => {
       if (renewing || revoked || stopRenewal) return;
@@ -309,8 +387,77 @@ export async function superviseReviewDispatch(
 
     if (cancelledAlready) throw new Error("review cancelled before inspection start");
     await progress(
-      `Reviewing pinned comparison ${review.context.baseSha.slice(0, 12)}..${review.context.headSha.slice(0, 12)} in inspect mode (tests not run).`,
+      review.context.mode === "verify"
+        ? `Verifying pinned comparison ${review.context.baseSha.slice(0, 12)}..${review.context.headSha.slice(0, 12)} in verify mode (${review.context.checkIds.length} approved check(s)).`
+        : `Reviewing pinned comparison ${review.context.baseSha.slice(0, 12)}..${review.context.headSha.slice(0, 12)} in inspect mode (tests not run).`,
     );
+    if (cancelledAlready) throw new Error("review cancelled before inspection start");
+
+    let checkResult: ReviewCheckRunResult | undefined;
+    if (review.context.mode === "verify" && checksConfig !== undefined) {
+      const labels = new Map(checksConfig.checks.map((check) => [check.id, check.label]));
+      try {
+        checkResult = await (options.checkExecutor ?? runReviewChecks)({
+          repoPath: options.repoPath,
+          head: review.context.headSha,
+          checkIds: review.context.checkIds,
+          config: checksConfig,
+          ...(options.checkBackend === undefined ? {} : { backend: options.checkBackend }),
+          ...(options.prlimitPath === undefined ? {} : { prlimitPath: options.prlimitPath }),
+          signal: dispatchAbort.signal,
+          onProgress: (event) => {
+            const label = labels.get(event.id) ?? event.id;
+            if (event.kind === "started") {
+              void progress(`Running approved check ${label} in isolation.`);
+            } else {
+              void progress(`Approved check ${label} finished: ${event.status ?? "unknown"}.`);
+            }
+          },
+        });
+      } catch (error) {
+        if (error instanceof ReviewCheckRefusalError) {
+          throw new Error(`Check execution refused (${error.reason}): ${error.message}`, {
+            cause: error,
+          });
+        }
+        throw error;
+      }
+      if (cancelledAlready || checkResult.cancelled) {
+        throw new Error("review cancelled during verification checks");
+      }
+      if (checkResult.cleanup !== "removed") {
+        write("Verification check cleanup did not remove every temporary directory.");
+      }
+      if (review.context.mode === "verify" && checkResult.head !== review.context.headSha) {
+        throw new Error("Verification checks ran against a different head commit.");
+      }
+      await progress("Reporting trusted check observations.");
+      const reportRequest = {
+        checks: checkResult.checks.map((outcome) => ({ ...outcome })),
+        run: {
+          backend: checkResult.backend,
+          network: checkResult.network,
+          limits: checkResult.limits,
+          exported: checkResult.exported,
+        },
+      };
+      try {
+        await statusClient.reportReviewChecks(dispatch.runnerId, dispatch.id, reportRequest);
+      } catch (error) {
+        if (error instanceof RunnerRequestError && error.status === 401) {
+          revoked = true;
+          write("Runner host credential revoked while reporting check observations.");
+          requestCancel("revoked");
+        } else if (error instanceof RunnerRequestError && error.status === 409) {
+          write("Review session is no longer live; check observations were refused.");
+          requestCancel("review_ended");
+        }
+        throw error;
+      }
+      write(
+        `Reported trusted check observations (${checkResult.checks.length}) from isolated sandbox backend=${checkResult.backend}.`,
+      );
+    }
     if (cancelledAlready) throw new Error("review cancelled before inspection start");
 
     inspection = await startConfinedInspection({
@@ -345,7 +492,18 @@ export async function superviseReviewDispatch(
       );
     }
 
-    const prompt = buildReviewPrompt(review.context, inspection.target);
+    const checkOutcomes: readonly ReviewCheckOutcome[] = checkResult?.checks ?? [];
+    const prompt = buildReviewPrompt(
+      review.context,
+      inspection.target,
+      checkResult === undefined
+        ? undefined
+        : {
+            backend: checkResult.backend,
+            network: checkResult.network,
+            outcomes: checkOutcomes,
+          },
+    );
     turnText = "";
     let outcome = await racePrompt(
       inspection.acp,

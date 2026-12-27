@@ -12,6 +12,7 @@ import {
   ReviewPreflight,
   ReviewReport,
   ReviewReportStatus,
+  ReviewRunnerCheckReport,
   Runner,
   RunnerCommandsResponse,
   RunnerOfflineResponse,
@@ -29,6 +30,7 @@ import {
   type RefuseDispatchRequest,
   type RegisterRunnerRequest,
   type ReviewPreflightResultRequest,
+  type ReviewRunnerCheckReportRequest,
   type RunnerDispatchRequest,
   type SubmitReviewReportBody,
 } from "@orrery/contract";
@@ -314,6 +316,20 @@ export class OrreryClient {
     return ReviewReportStatus.parse(
       await this.request(
         `/api/runners/${encodeURIComponent(runnerId)}/dispatches/${encodeURIComponent(dispatchId)}/review-status`,
+      ),
+    );
+  }
+
+  /** Host-credential trusted check evidence for a live verify attempt (#417). */
+  async reportReviewChecks(
+    runnerId: string,
+    dispatchId: string,
+    input: ReviewRunnerCheckReportRequest,
+  ): Promise<ReviewRunnerCheckReport> {
+    return ReviewRunnerCheckReport.parse(
+      await this.request(
+        `/api/runners/${encodeURIComponent(runnerId)}/dispatches/${encodeURIComponent(dispatchId)}/review-checks`,
+        { method: "POST", body: JSON.stringify(input) },
       ),
     );
   }

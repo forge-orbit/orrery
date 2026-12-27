@@ -503,9 +503,10 @@ describe("production review delegation (#411)", { timeout: 180_000 }, () => {
       harness: "review-stub",
       model: reviewModel,
       mode: "verify",
+      checkIds: ["unit"],
     });
     expect(verify.status).toBe(409);
-    expect(str(field(verify.body, "code"))).toBe("review_unavailable");
+    expect(str(field(verify.body, "code"))).toBe("review_verification_unavailable");
 
     const badModel = await createReviewDispatch(issueId, {
       runnerId: runner.runnerId,

@@ -418,12 +418,16 @@ async function onPrompt(id: unknown): Promise<void> {
     ]
       .filter((part) => part !== "")
       .join(" ");
+    const verifyMode = /^Mode: verify with tests\./m.test(lastPromptText);
+    const limitation = verifyMode
+      ? "Only the trusted Runner-approved checks recorded separately were executed; no other tests ran."
+      : "Tests not run: inspection mode does not execute repository code.";
     const report =
       reviewBehavior === "approve"
         ? {
             recommendation: "recommend_approval",
             summary: `${summary} Approved after inspecting the pinned comparison.`,
-            limitations: ["Tests not run: inspection mode does not execute repository code."],
+            limitations: [limitation],
             findings: [],
           }
         : reviewBehavior === "inconclusive"
@@ -431,7 +435,7 @@ async function onPrompt(id: unknown): Promise<void> {
               recommendation: "inconclusive",
               summary: `${summary} Inconclusive: the pinned evidence was not enough to decide.`,
               limitations: [
-                "Tests not run: inspection mode does not execute repository code.",
+                limitation,
                 "Missing evidence: the comparison does not show runtime behavior.",
               ],
               findings: [],
@@ -439,7 +443,7 @@ async function onPrompt(id: unknown): Promise<void> {
           : {
               recommendation: "request_changes",
               summary,
-              limitations: ["Tests not run: inspection mode does not execute repository code."],
+              limitations: [limitation],
               findings: [
                 {
                   id: "stub-finding",

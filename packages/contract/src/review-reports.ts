@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Timestamp } from "./common.ts";
 import { ReviewMode } from "./review.ts";
-import { ReviewCheckOutcome } from "./runners.ts";
+import { ReviewCheckId, ReviewCheckOutcome, ReviewCheckRunSummary } from "./runners.ts";
 
 /**
  * Durable delegated-review reports (#401, #410).
@@ -237,12 +237,16 @@ export const ReviewReport = z
     workSessionId: z.string(),
     snapshot: ReviewReportSnapshot,
     mode: ReviewMode,
+    /** Exact owner-approved check ids selected for this attempt (#417). */
+    checkIds: z.array(ReviewCheckId).max(MAX_REVIEW_CHECKS).default([]),
     recommendation: ReviewRecommendation,
     summary: z.string(),
     limitations: z.array(z.string()),
     findings: z.array(ReviewFinding),
     reviewer: ReviewReportReviewer,
     observedChecks: z.array(ReviewCheckOutcome),
+    /** Bounded isolation/limits metadata of the trusted check run (#416/#417). */
+    observedCheckRun: ReviewCheckRunSummary.nullable().default(null),
     runnerChecksReported: z.boolean(),
     /** True for inspection, where repository tests are never executed. */
     testsNotRun: z.boolean(),
@@ -289,6 +293,8 @@ export const ReviewAttempt = z
     reviewVisitId: z.string().nullable(),
     requirementsRevisionId: z.string().nullable(),
     mode: ReviewMode.nullable(),
+    /** Exact selected check ids for a verify attempt; empty for inspection (#417). */
+    checkIds: z.array(ReviewCheckId).max(MAX_REVIEW_CHECKS).default([]),
     queuedAt: Timestamp,
     acceptedAt: Timestamp.nullable(),
     endedAt: Timestamp.nullable(),
@@ -322,6 +328,8 @@ export const ReviewRunnerCheckReportRequest = z
       .refine((checks) => new Set(checks.map((check) => check.id)).size === checks.length, {
         message: "Each check id must appear once.",
       }),
+    /** Isolation backend, effective limits and export size observed by the Runner. */
+    run: ReviewCheckRunSummary.optional(),
   })
   .meta({ id: "ReviewRunnerCheckReportRequest" });
 export type ReviewRunnerCheckReportRequest = z.infer<
@@ -335,6 +343,7 @@ export const ReviewRunnerCheckReport = z
     runnerId: z.string(),
     reportedAt: Timestamp,
     checks: z.array(ReviewCheckOutcome),
+    run: ReviewCheckRunSummary.nullable().default(null),
   })
   .meta({ id: "ReviewRunnerCheckReport" });
 export type ReviewRunnerCheckReport = z.infer<typeof ReviewRunnerCheckReport>;

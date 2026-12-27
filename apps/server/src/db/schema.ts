@@ -21,7 +21,9 @@ import {
   ReviewPreflightSource,
   ReviewPreflightState,
   ReviewMode,
+  type ReviewCheckId,
   type ReviewCheckOutcome,
+  type ReviewCheckRunSummary,
   type ReviewFindingInput,
   type ReviewRecommendation,
   type ReviewTerminationReason,
@@ -2149,6 +2151,12 @@ export const reviewAttemptContexts = pgTable(
     headSha: text("head_sha").notNull(),
     /** The advertised mode the attempt was accepted with (#410). */
     mode: text("mode").$type<ReviewMode>().notNull().default("inspect"),
+    /** Exact selected owner-approved check ids for a verify attempt (#417). */
+    checkIds: text("check_ids")
+      .array()
+      .$type<ReviewCheckId[]>()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -2160,6 +2168,19 @@ export const reviewAttemptContexts = pgTable(
     check(
       "review_attempt_contexts_mode",
       sql`${t.mode} in (${sql.raw(sqlLiteralList(ReviewMode))})`,
+    ),
+    check(
+      "review_attempt_contexts_check_ids",
+      sql`cardinality(${t.checkIds}) <= 32
+        and array_position(${t.checkIds}, null) is null
+        and (
+          (${t.mode} = 'inspect' and cardinality(${t.checkIds}) = 0)
+          or (
+            ${t.mode} = 'verify'
+            and cardinality(${t.checkIds}) between 1 and 32
+            and array_to_string(${t.checkIds}, ',') ~ '^[a-z0-9][a-z0-9_-]{0,63}(,[a-z0-9][a-z0-9_-]{0,63})*$'
+          )
+        )`,
     ),
     index("review_attempt_contexts_issue_created").on(t.issueId, t.createdAt),
   ],
@@ -2452,11 +2473,19 @@ export const reviewReports = pgTable(
     baseSha: text("base_sha").notNull(),
     headSha: text("head_sha").notNull(),
     mode: text("mode").$type<ReviewMode>().notNull(),
+    /** Exact selected owner-approved check ids confirmed for this attempt (#417). */
+    checkIds: text("check_ids")
+      .array()
+      .$type<ReviewCheckId[]>()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     recommendation: text("recommendation").$type<ReviewRecommendation>().notNull(),
     summary: text("summary").notNull(),
     limitations: jsonb("limitations").$type<string[]>().notNull(),
     findings: jsonb("findings").$type<ReviewFindingInput[]>().notNull(),
     observedChecks: jsonb("observed_checks").$type<ReviewCheckOutcome[]>().notNull(),
+    /** Trusted check-run isolation/limits metadata frozen at publication (#417). */
+    observedCheckRun: jsonb("observed_check_run").$type<ReviewCheckRunSummary | null>(),
     runnerChecksReported: boolean("runner_checks_reported").notNull().default(false),
     reviewerAgentId: text("reviewer_agent_id").notNull(),
     reviewerAgentName: text("reviewer_agent_name").notNull(),
@@ -2472,6 +2501,23 @@ export const reviewReports = pgTable(
       sql`${t.baseSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' and ${t.headSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'`,
     ),
     check("review_reports_mode", sql`${t.mode} in (${sql.raw(sqlLiteralList(ReviewMode))})`),
+    check(
+      "review_reports_check_ids",
+      sql`cardinality(${t.checkIds}) <= 32
+        and array_position(${t.checkIds}, null) is null
+        and (
+          (${t.mode} = 'inspect' and cardinality(${t.checkIds}) = 0)
+          or (
+            ${t.mode} = 'verify'
+            and cardinality(${t.checkIds}) between 1 and 32
+            and array_to_string(${t.checkIds}, ',') ~ '^[a-z0-9][a-z0-9_-]{0,63}(,[a-z0-9][a-z0-9_-]{0,63})*$'
+          )
+        )`,
+    ),
+    check(
+      "review_reports_observed_check_run_shape",
+      sql`${t.observedCheckRun} is null or jsonb_typeof(${t.observedCheckRun}) = 'object'`,
+    ),
     check(
       "review_reports_recommendation",
       sql`${t.recommendation} in (${sql.raw(
@@ -2535,6 +2581,7 @@ export const reviewCheckReports = pgTable(
       .notNull()
       .references(() => runners.id, { onDelete: "cascade" }),
     checks: jsonb("checks").$type<ReviewCheckOutcome[]>().notNull(),
+    run: jsonb("run").$type<ReviewCheckRunSummary | null>(),
     reportedAt: timestamp("reported_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -2542,6 +2589,10 @@ export const reviewCheckReports = pgTable(
     check(
       "review_check_reports_checks_shape",
       sql`jsonb_typeof(${t.checks}) = 'array' and jsonb_array_length(${t.checks}) <= 32`,
+    ),
+    check(
+      "review_check_reports_run_shape",
+      sql`${t.run} is null or jsonb_typeof(${t.run}) = 'object'`,
     ),
     index("review_check_reports_issue_reported").on(t.issueId, t.reportedAt),
   ],

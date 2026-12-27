@@ -81,6 +81,7 @@ function state(
       },
     ],
     preflights: [],
+    verificationEnabled: false,
     ...overrides,
   };
 }

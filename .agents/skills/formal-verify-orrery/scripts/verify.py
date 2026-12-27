@@ -5118,7 +5118,7 @@ def extract_code_facts() -> dict[str, Any]:
         in m54_runner_dispatch_fn
         and "if (input.reviewConfirmationId === undefined) {" in m54_create_dispatch_fn
         and 'throw new RunnersError("review_confirmation_required");' in m54_create_dispatch_fn
-        and "assertReviewHarnessCapability(" in m54_create_dispatch_fn
+        and "reviewSelectionForCapability(" in m54_create_dispatch_fn
         and "Choose a reviewer model explicitly" in runners_src
         and "const validation = await validateReviewConfirmation(tx, deps, {" in m54_create_dispatch_fn
         and "preflightConfirmationId: input.reviewContext.confirmationId," in m54_insert_row_fn
@@ -5133,7 +5133,7 @@ def extract_code_facts() -> dict[str, Any]:
         and "const purpose = input.purpose ??" in m54_runner_dispatch_fn
         and "if (input.reviewConfirmationId === undefined) {" in m54_runner_dispatch_fn
         and "const validation = await validateReviewConfirmation(tx, deps, {" in m54_runner_dispatch_fn
-        and "assertReviewHarnessCapability(" in m54_runner_dispatch_fn
+        and "reviewSelectionForCapability(" in m54_runner_dispatch_fn
         and "purpose: WorkSessionPurpose.enum.implementation,"
         in m54_auto_claim_fn
     )
@@ -5239,6 +5239,7 @@ def extract_code_facts() -> dict[str, Any]:
         and 'discussionCutoffAt: timestamp("discussion_cutoff_at"' in m55_context_schema
         and 'baseSha: text("base_sha").notNull(),' in m55_context_schema
         and 'headSha: text("head_sha").notNull(),' in m55_context_schema
+        and 'checkIds: text("check_ids")' in m55_context_schema
         and 'uniqueIndex("one_review_attempt_context_per_dispatch")' in m55_context_schema
         and '"review_attempt_contexts_sha_format"' in m55_context_schema
     )
@@ -5277,7 +5278,10 @@ def extract_code_facts() -> dict[str, Any]:
         and "service.refuseDispatch(" in runners_rest_src
         and "export async function verifyReviewDispatchBeforeClaim(" in m54_review_acceptance_src
         and "if (command.purpose !== \"review\") return;" in m54_review_acceptance_src
-        and 'pinned.mode !== "inspect"' in m54_review_acceptance_src
+        and 'pinned.mode === "inspect" && pinned.checkIds.length > 0' in m54_review_acceptance_src
+        and 'pinned.mode === "verify" && pinned.checkIds.length === 0'
+        in m54_review_acceptance_src
+        and "assertCheckVerification(" in m54_review_acceptance_src
         and "resolveReviewTarget(options.repoPath, {" in m54_review_acceptance_src
         and "verifyPinnedReviewContent(options.repoPath, {" in m54_review_acceptance_src
         and 'assertConfinedInspection(support, harness.id, "tool_only")' in m54_review_acceptance_src
@@ -5437,7 +5441,8 @@ def extract_code_facts() -> dict[str, Any]:
         and "ignoreWorkSessionId: existingSession.id," in m54_accept_fn
         and "discussionCutoffAt: await databaseStatementTime(tx)," in runners_src
         and "preflightConfirmationId" in m55_context_schema
-        and '!== "inspect"' in runners_src
+        and "const reviewVerificationGateEnabled = () =>" in runners_src
+        and "reviewVerificationGateEnabled()," in m54_accept_fn
         and "reviewerToken = await insertAttemptToken(tx, scope, \"reviewer\");" in runners_src
         and "supervisorToken = await insertAttemptToken(tx, scope, \"supervisor\");" in runners_src
         and "review: { reviewerToken, supervisorToken, context: reviewInstructions },"

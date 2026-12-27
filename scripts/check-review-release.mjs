@@ -33,6 +33,7 @@ async function inspectInstance(raw, options) {
     instance: raw,
     protocolVersion: null,
     inspectionEnabled: false,
+    verificationEnabled: false,
     problems: [],
   };
   if (invalid !== undefined) return { ...baseResult, problems: [invalid] };
@@ -57,6 +58,10 @@ async function inspectInstance(raw, options) {
       typeof release === "object" &&
       release !== null &&
       Reflect.get(release, "inspectionEnabled") === true;
+    const verificationEnabled =
+      typeof release === "object" &&
+      release !== null &&
+      Reflect.get(release, "verificationEnabled") === true;
     const problems = [];
     const status =
       typeof body === "object" && body !== null ? Reflect.get(body, "status") : undefined;
@@ -77,7 +82,12 @@ async function inspectInstance(raw, options) {
         "all-instance gate: review inspection is disabled; set ORRERY_REVIEW_INSPECTION=true on every serving instance",
       );
     }
-    return { instance: raw, protocolVersion, inspectionEnabled, problems };
+    if (!options.protocolOnly && options.verification && !verificationEnabled) {
+      problems.push(
+        "all-instance gate: review verification is disabled; set ORRERY_REVIEW_VERIFICATION=true on every serving instance after its isolation prerequisites are proven",
+      );
+    }
+    return { instance: raw, protocolVersion, inspectionEnabled, verificationEnabled, problems };
   } catch (error) {
     return { ...baseResult, problems: [`unreachable: ${errorMessage(error)}`] };
   }
@@ -86,6 +96,7 @@ async function inspectInstance(raw, options) {
 export async function checkReviewRelease({
   instances,
   protocolOnly = false,
+  verification = false,
   expectedProtocol = REVIEW_RELEASE_PROTOCOL_VERSION,
   fetchImpl = fetch,
   timeoutMs = TIMEOUT_MS,
@@ -97,7 +108,7 @@ export async function checkReviewRelease({
       problems: ["at least one --instance URL is required"],
     };
   }
-  const options = { protocolOnly, expectedProtocol, fetchImpl, timeoutMs };
+  const options = { protocolOnly, verification, expectedProtocol, fetchImpl, timeoutMs };
   const results = await Promise.all(
     instances.map((instance) => inspectInstance(instance, options)),
   );
@@ -110,10 +121,15 @@ export async function checkReviewRelease({
 function parseArgs(argv) {
   const instances = [];
   let protocolOnly = false;
+  let verification = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--protocol-only") {
       protocolOnly = true;
+      continue;
+    }
+    if (arg === "--verification") {
+      verification = true;
       continue;
     }
     if (arg === "--instance") {
@@ -133,7 +149,7 @@ function parseArgs(argv) {
     }
     throw new Error(`unknown argument: ${arg}`);
   }
-  return { instances, protocolOnly };
+  return { instances, protocolOnly, verification };
 }
 
 if (import.meta.main) {
@@ -143,7 +159,7 @@ if (import.meta.main) {
   } catch (error) {
     console.error(`error: ${errorMessage(error)}`);
     console.error(
-      "Usage: node scripts/check-review-release.mjs --instance <url> [--instance <url> ...] [--protocol-only]",
+      "Usage: node scripts/check-review-release.mjs --instance <url> [--instance <url> ...] [--protocol-only] [--verification]",
     );
     process.exit(1);
   }
@@ -151,12 +167,14 @@ if (import.meta.main) {
   for (const entry of result.results) {
     const version = entry.protocolVersion === null ? "unknown" : String(entry.protocolVersion);
     console.log(
-      `${entry.instance}: protocol=${version} inspectionEnabled=${String(entry.inspectionEnabled)}`,
+      `${entry.instance}: protocol=${version} inspectionEnabled=${String(entry.inspectionEnabled)} verificationEnabled=${String(entry.verificationEnabled)}`,
     );
   }
   if (!result.ok) {
     for (const problem of result.problems) console.error(`error: ${problem}`);
     process.exit(1);
   }
-  console.log(`Review release check passed for ${result.results.length} serving instance(s).`);
+  console.log(
+    `Review release check passed for ${result.results.length} serving instance(s)${args.verification ? " including verification gate" : ""}.`,
+  );
 }

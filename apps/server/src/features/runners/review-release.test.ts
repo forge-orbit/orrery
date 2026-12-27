@@ -259,7 +259,11 @@ describe("review inspection release checks (#415)", () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
         status: "ok",
-        reviewRelease: { protocolVersion: 1, inspectionEnabled: true },
+        reviewRelease: {
+          protocolVersion: 1,
+          inspectionEnabled: true,
+          verificationEnabled: false,
+        },
       });
     }
   });

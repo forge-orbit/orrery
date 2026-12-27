@@ -37,11 +37,16 @@
           },
           "inspectionEnabled": {
             "type": "boolean"
+          },
+          "verificationEnabled": {
+            "type": "boolean",
+            "default": false
           }
         },
         "default": {
           "protocolVersion": 0,
-          "inspectionEnabled": false
+          "inspectionEnabled": false,
+          "verificationEnabled": false
         },
         "required": [
           "protocolVersion",
@@ -2456,6 +2461,14 @@
           "mode": {
             "$ref": "#/components/schemas/ReviewMode"
           },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32,
+            "default": []
+          },
           "queuedAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -2559,6 +2572,10 @@
           "verify",
           null
         ]
+      },
+      "ReviewCheckId": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
       },
       "ReviewQueueRecommendation": {
         "type": "object",
@@ -6028,6 +6045,14 @@
           "mode": {
             "$ref": "#/components/schemas/ReviewMode"
           },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32,
+            "default": []
+          },
           "recommendation": {
             "$ref": "#/components/schemas/ReviewRecommendation"
           },
@@ -6054,6 +6079,9 @@
             "items": {
               "$ref": "#/components/schemas/ReviewCheckOutcome"
             }
+          },
+          "observedCheckRun": {
+            "$ref": "#/components/schemas/ReviewCheckRunSummary"
           },
           "runnerChecksReported": {
             "type": "boolean"
@@ -6273,10 +6301,6 @@
           "processLimitExceeded"
         ]
       },
-      "ReviewCheckId": {
-        "type": "string",
-        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
-      },
       "ReviewCheckStatus": {
         "type": "string",
         "enum": [
@@ -6294,6 +6318,129 @@
           "tool_unavailable",
           "cancelled",
           "budget_exhausted"
+        ]
+      },
+      "ReviewCheckRunSummary": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "backend": {
+            "$ref": "#/components/schemas/ReviewConfinementBackend"
+          },
+          "network": {
+            "$ref": "#/components/schemas/ReviewInspectionNetwork"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ReviewCheckLimits"
+          },
+          "exported": {
+            "$ref": "#/components/schemas/ReviewCheckExportSummary"
+          }
+        },
+        "default": null,
+        "required": [
+          "backend",
+          "network",
+          "limits",
+          "exported"
+        ]
+      },
+      "ReviewConfinementBackend": {
+        "type": "string",
+        "enum": [
+          "bubblewrap"
+        ]
+      },
+      "ReviewInspectionNetwork": {
+        "type": "string",
+        "enum": [
+          "isolated"
+        ]
+      },
+      "ReviewCheckLimits": {
+        "type": "object",
+        "properties": {
+          "timeoutMs": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 900000
+          },
+          "maxOutputBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 16777216
+          },
+          "maxCpuSeconds": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 900
+          },
+          "maxAddressSpaceBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 17179869184
+          },
+          "maxFileSizeBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 1073741824
+          },
+          "maxOpenFiles": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 65536
+          },
+          "maxWorkBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 8589934592
+          },
+          "maxTmpBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 4294967296
+          },
+          "maxProcesses": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 1024
+          },
+          "maxRunMs": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 3600000
+          }
+        },
+        "required": [
+          "timeoutMs",
+          "maxOutputBytes",
+          "maxCpuSeconds",
+          "maxAddressSpaceBytes",
+          "maxFileSizeBytes",
+          "maxOpenFiles",
+          "maxWorkBytes",
+          "maxTmpBytes",
+          "maxProcesses",
+          "maxRunMs"
+        ]
+      },
+      "ReviewCheckExportSummary": {
+        "type": "object",
+        "properties": {
+          "files": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "files",
+          "bytes"
         ]
       },
       "SubmitReviewReportBody": {
@@ -8613,18 +8760,6 @@
           "tool_only"
         ]
       },
-      "ReviewConfinementBackend": {
-        "type": "string",
-        "enum": [
-          "bubblewrap"
-        ]
-      },
-      "ReviewInspectionNetwork": {
-        "type": "string",
-        "enum": [
-          "isolated"
-        ]
-      },
       "ReviewVerificationSupport": {
         "type": "object",
         "properties": {
@@ -8691,73 +8826,6 @@
         "required": [
           "id",
           "label"
-        ]
-      },
-      "ReviewCheckLimits": {
-        "type": "object",
-        "properties": {
-          "timeoutMs": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 900000
-          },
-          "maxOutputBytes": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 16777216
-          },
-          "maxCpuSeconds": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 900
-          },
-          "maxAddressSpaceBytes": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 17179869184
-          },
-          "maxFileSizeBytes": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 1073741824
-          },
-          "maxOpenFiles": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 65536
-          },
-          "maxWorkBytes": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 8589934592
-          },
-          "maxTmpBytes": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 4294967296
-          },
-          "maxProcesses": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 1024
-          },
-          "maxRunMs": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 3600000
-          }
-        },
-        "required": [
-          "timeoutMs",
-          "maxOutputBytes",
-          "maxCpuSeconds",
-          "maxAddressSpaceBytes",
-          "maxFileSizeBytes",
-          "maxOpenFiles",
-          "maxWorkBytes",
-          "maxTmpBytes",
-          "maxProcesses",
-          "maxRunMs"
         ]
       },
       "ReviewSupport": {
@@ -9368,6 +9436,13 @@
           "mode": {
             "$ref": "#/components/schemas/ReviewMode"
           },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32
+          },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"
           },
@@ -9429,6 +9504,10 @@
               "$ref": "#/components/schemas/ReviewPreflight"
             },
             "maxItems": 20
+          },
+          "verificationEnabled": {
+            "type": "boolean",
+            "default": false
           }
         },
         "required": [
@@ -10196,6 +10275,14 @@
           "mode": {
             "$ref": "#/components/schemas/ReviewMode"
           },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32,
+            "default": []
+          },
           "handoff": {
             "$ref": "#/components/schemas/ReviewContextHandoff"
           },
@@ -10351,7 +10438,12 @@
           "review_model_unavailable",
           "review_inspection_unsupported",
           "review_inspection_unverified",
-          "review_verification_unsupported"
+          "review_support_missing",
+          "review_support_version_unsupported",
+          "review_verification_unsupported",
+          "review_verification_unverified",
+          "review_verification_mode_unsupported",
+          "review_check_not_allowed"
         ]
       },
       "RunnerCommandsResponse": {
@@ -10509,6 +10601,14 @@
           },
           "mode": {
             "$ref": "#/components/schemas/ReviewMode"
+          },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32,
+            "default": []
           }
         },
         "required": [
@@ -11439,6 +11539,9 @@
             "items": {
               "$ref": "#/components/schemas/ReviewCheckOutcome"
             }
+          },
+          "run": {
+            "$ref": "#/components/schemas/ReviewCheckRunSummary"
           }
         },
         "required": [
@@ -11458,6 +11561,9 @@
               "$ref": "#/components/schemas/ReviewCheckOutcome"
             },
             "maxItems": 32
+          },
+          "run": {
+            "$ref": "#/components/schemas/ReviewCheckRunSummary"
           }
         },
         "required": [
@@ -11517,6 +11623,13 @@
           },
           "mode": {
             "$ref": "#/components/schemas/ReviewMode"
+          },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32
           },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"

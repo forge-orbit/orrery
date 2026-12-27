@@ -11,6 +11,8 @@ export interface SystemDeps {
   checkStorage: () => Promise<HealthResult>;
   /** `ORRERY_REVIEW_INSPECTION`: the default-off delegated-review rollout gate. */
   reviewInspectionEnabled?: boolean | undefined;
+  /** `ORRERY_REVIEW_VERIFICATION`: the separate default-off verification gate (#417). */
+  reviewVerificationEnabled?: boolean | undefined;
 }
 
 export interface SystemService {
@@ -22,10 +24,12 @@ export function createSystemService({
   ping,
   checkStorage,
   reviewInspectionEnabled = false,
+  reviewVerificationEnabled = false,
 }: SystemDeps): SystemService {
   const reviewRelease: ReviewReleaseInfo = {
     protocolVersion: REVIEW_RELEASE_PROTOCOL_VERSION,
     inspectionEnabled: reviewInspectionEnabled,
+    verificationEnabled: reviewVerificationEnabled,
   };
   return {
     health: () => ({ status: "ok", version, reviewRelease }),

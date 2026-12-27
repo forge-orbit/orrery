@@ -7,6 +7,7 @@ function appWith(
   db: "up" | "down",
   storage: "up" | "down" = "up",
   reviewInspectionEnabled = false,
+  reviewVerificationEnabled = false,
 ) {
   const ping = db === "up" ? async () => {} : async () => Promise.reject(new Error("db down"));
   const checkStorage =
@@ -15,7 +16,14 @@ function appWith(
       : async () => ({ ok: false as const, reason: "object storage is not writable" });
   const log = createLogger("error");
   return createApp({
-    features: [createSystemFeature({ ping, checkStorage, reviewInspectionEnabled })],
+    features: [
+      createSystemFeature({
+        ping,
+        checkStorage,
+        reviewInspectionEnabled,
+        reviewVerificationEnabled,
+      }),
+    ],
     publicUrl: "http://orrery.test",
     log,
   });
@@ -50,7 +58,11 @@ describe("health", () => {
       const res = await appWith("up").request(path);
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({
-        reviewRelease: { protocolVersion: 1, inspectionEnabled: false },
+        reviewRelease: {
+          protocolVersion: 1,
+          inspectionEnabled: false,
+          verificationEnabled: false,
+        },
       });
     }
   });
@@ -59,7 +71,23 @@ describe("health", () => {
     const res = await appWith("up", "up", true).request("/healthz");
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
-      reviewRelease: { protocolVersion: 1, inspectionEnabled: true },
+      reviewRelease: {
+        protocolVersion: 1,
+        inspectionEnabled: true,
+        verificationEnabled: false,
+      },
+    });
+  });
+
+  it("advertises the separate verification gate only when enabled", async () => {
+    const res = await appWith("up", "up", true, true).request("/healthz");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      reviewRelease: {
+        protocolVersion: 1,
+        inspectionEnabled: true,
+        verificationEnabled: true,
+      },
     });
   });
 });

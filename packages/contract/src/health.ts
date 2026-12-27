@@ -12,6 +12,8 @@ export const ReviewReleaseInfo = z
   .object({
     protocolVersion: z.number().int().nonnegative(),
     inspectionEnabled: z.boolean(),
+    /** Separate default-off rollout gate for isolated verification (#417). */
+    verificationEnabled: z.boolean().default(false),
   })
   .meta({ id: "ReviewReleaseInfo" });
 
@@ -24,7 +26,11 @@ export const Health = z
      * protocol 0 with the gate off, so clients stay compatible while release
      * checks still detect a mixed-version fleet.
      */
-    reviewRelease: ReviewReleaseInfo.default({ protocolVersion: 0, inspectionEnabled: false }),
+    reviewRelease: ReviewReleaseInfo.default({
+      protocolVersion: 0,
+      inspectionEnabled: false,
+      verificationEnabled: false,
+    }),
   })
   .meta({ id: "Health" });
 

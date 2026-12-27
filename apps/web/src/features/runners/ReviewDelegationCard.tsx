@@ -1,9 +1,11 @@
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Layout, LayoutContent, LayoutFooter } from "@astryxdesign/core/Layout";
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
@@ -12,6 +14,7 @@ import { Token } from "@astryxdesign/core/Token";
 import {
   reviewInspectionEligibility,
   type ActiveWorkSession,
+  type ReviewMode,
   type ReviewPreflight,
   type ReviewPreflightStateResponse,
   type WorkspaceRunnersFleet,
@@ -29,6 +32,12 @@ import {
   workspaceRunnersQuery,
 } from "./queries.ts";
 import { reviewPreflightIsCurrent } from "./review-preflight.ts";
+import {
+  reviewDelegationModeSummary,
+  reviewHarnessVerification,
+  reviewVerificationModeAvailable,
+  reviewVerificationSelection,
+} from "./review-delegation.ts";
 
 export interface ReviewImplementationInfo {
   agentName?: string | null | undefined;
@@ -138,6 +147,8 @@ export function ReviewDelegationForm({
   const [harnessChoice, setHarnessChoice] = useState("");
   const [modelChoice, setModelChoice] = useState("");
   const [effortChoice, setEffortChoice] = useState("");
+  const [modeChoice, setModeChoice] = useState<ReviewMode>("inspect");
+  const [checkChoices, setCheckChoices] = useState<string[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
 
   const confirmed = state.preflights.filter(
@@ -179,6 +190,14 @@ export function ReviewDelegationForm({
   const staleHarness = harnessChoice !== "" && selectedHarness === undefined;
   const models = selectedHarness?.entry.models ?? [];
   const selectedModel = models.find((model) => model.id === modelChoice);
+  const harnessVerification = reviewHarnessVerification(selectedHarness?.entry.reviewSupport);
+  const verificationAvailable = reviewVerificationModeAvailable(
+    state.verificationEnabled,
+    harnessVerification,
+  );
+  const selectedCheckIds = reviewVerificationSelection(harnessVerification.checks, checkChoices);
+  const verificationReady =
+    modeChoice === "inspect" || (verificationAvailable && selectedCheckIds.length > 0);
   const staleModel =
     modelChoice !== "" && selectedHarness !== undefined && selectedModel === undefined;
   const modelRequired = models.length > 0;
@@ -240,6 +259,30 @@ export function ReviewDelegationForm({
       "The selected model is no longer offered by this Harness. Choose another model.",
     );
   }
+  if (modeChoice === "verify") {
+    if (!state.verificationEnabled) {
+      addReason(
+        "review_verification_unavailable",
+        "Verification is disabled on this installation. Choose Inspect explicitly to continue without checks.",
+      );
+    } else if (!harnessVerification.available) {
+      addReason(
+        "review_verification_unavailable",
+        harnessVerification.detail ??
+          "This Harness has not advertised proven isolated verification. Choose Inspect explicitly or select another Harness.",
+      );
+    } else if (harnessVerification.checks.length === 0) {
+      addReason(
+        "review_verification_unavailable",
+        "This Runner has no owner-approved checks configured for verification.",
+      );
+    } else if (selectedCheckIds.length === 0) {
+      addReason(
+        "review_check_required",
+        "Choose at least one approved check to run in isolation before delegating verification.",
+      );
+    }
+  }
 
   const ready =
     canDelegate &&
@@ -253,6 +296,7 @@ export function ReviewDelegationForm({
     selectedHarness !== undefined &&
     !staleHarness &&
     !staleModel &&
+    verificationReady &&
     (!modelRequired || selectedModel !== undefined);
 
   const nextStep = !canDelegate
@@ -265,7 +309,11 @@ export function ReviewDelegationForm({
           ? "Choose a review-capable Harness and model for this Runner."
           : modelRequired && selectedModel === undefined
             ? "Choose the reviewer model."
-            : undefined;
+            : modeChoice === "verify" && !verificationAvailable
+              ? "Verification is unavailable for this selection. Choose Inspect explicitly if you want a review without checks."
+              : modeChoice === "verify" && selectedCheckIds.length === 0
+                ? "Choose the exact approved checks to verify."
+                : undefined;
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -283,7 +331,8 @@ export function ReviewDelegationForm({
         harness: selectedHarness.entry.id,
         ...(modelChoice === "" ? {} : { model: modelChoice }),
         ...(effectiveEffort === "" ? {} : { effort: effectiveEffort }),
-        mode: "inspect",
+        mode: modeChoice,
+        ...(modeChoice === "verify" ? { checkIds: selectedCheckIds } : {}),
       });
     },
     onError: async () => {
@@ -347,9 +396,10 @@ export function ReviewDelegationForm({
         </Stack>
 
         <Text as="p" display="block" type="supporting" color="secondary">
-          Start a fresh, confined, tool-only inspection of one confirmed comparison. Need input on
-          the issue or a pending handoff first? Waiting work stays separate from the selected
-          comparison.
+          Start a fresh, confined review of one confirmed comparison. Inspection is read-only (tests
+          not run); Verify with tests runs only the exact owner-approved checks you choose in an
+          isolated sandbox. Need input on the issue or a pending handoff first? Waiting work stays
+          separate from the selected comparison.
         </Text>
 
         {implementationLine !== null && (
@@ -407,6 +457,8 @@ export function ReviewDelegationForm({
                 setHarnessChoice("");
                 setModelChoice("");
                 setEffortChoice("");
+                setModeChoice("inspect");
+                setCheckChoices([]);
                 setDialogOpen(false);
                 mutation.reset();
               }}
@@ -425,7 +477,11 @@ export function ReviewDelegationForm({
                   }`}
                 </Text>
                 <Text as="p" display="block" type="supporting" size="sm" color="secondary">
-                  {"Mode Inspect (Tests not run)"}
+                  {reviewDelegationModeSummary(
+                    modeChoice,
+                    harnessVerification.checks,
+                    selectedCheckIds,
+                  )}
                 </Text>
               </Stack>
             )}
@@ -455,6 +511,8 @@ export function ReviewDelegationForm({
                       const entry = reviewHarnesses.find((item) => item.entry.id === next);
                       setModelChoice(entry?.entry.defaultModel ?? entry?.entry.models[0]?.id ?? "");
                       setEffortChoice("");
+                      setCheckChoices([]);
+                      setDialogOpen(false);
                       mutation.reset();
                     }}
                     isDisabled={
@@ -491,6 +549,83 @@ export function ReviewDelegationForm({
                     data-review-delegation-model=""
                   />
                 </StackItem>
+              </Stack>
+            )}
+
+            {selectedHarness !== undefined && (
+              <Stack gap={2} data-review-delegation-mode-control="">
+                <SegmentedControl
+                  label="Review mode"
+                  size="sm"
+                  value={modeChoice}
+                  onChange={(value) => {
+                    if (value === "verify" && !verificationAvailable) return;
+                    setModeChoice(value === "verify" ? "verify" : "inspect");
+                    setDialogOpen(false);
+                    mutation.reset();
+                  }}
+                  isDisabled={mutation.isPending}
+                >
+                  <SegmentedControlItem value="inspect" label="Inspect (Tests not run)" />
+                  <SegmentedControlItem
+                    value="verify"
+                    label="Verify with tests"
+                    isDisabled={!verificationAvailable || mutation.isPending}
+                  />
+                </SegmentedControl>
+                {!state.verificationEnabled && (
+                  <Text
+                    as="p"
+                    display="block"
+                    type="supporting"
+                    size="xsm"
+                    color="secondary"
+                    data-review-delegation-verification-disabled=""
+                  >
+                    Verification is disabled by this installation. Inspect remains available without
+                    checks.
+                  </Text>
+                )}
+                {state.verificationEnabled && !harnessVerification.available && (
+                  <Text
+                    as="p"
+                    display="block"
+                    type="supporting"
+                    size="xsm"
+                    color="secondary"
+                    data-review-delegation-verification-unavailable=""
+                  >
+                    {`Verification is unavailable for this Harness: ${
+                      harnessVerification.detail ?? "isolated checks were not proven."
+                    }`}
+                  </Text>
+                )}
+                {modeChoice === "verify" && verificationAvailable && (
+                  <Stack gap={1} data-review-delegation-checks="">
+                    <Text as="p" display="block" type="supporting" size="sm" color="secondary">
+                      Approved checks (choose exactly what the isolated Runner will execute)
+                    </Text>
+                    {harnessVerification.checks.map((check) => (
+                      <Stack key={check.id} data-review-delegation-check={check.id}>
+                        <CheckboxInput
+                          label={check.label}
+                          description={check.id}
+                          value={selectedCheckIds.includes(check.id)}
+                          onChange={(checked) => {
+                            setCheckChoices((previous) =>
+                              checked
+                                ? [...previous.filter((id) => id !== check.id), check.id]
+                                : previous.filter((id) => id !== check.id),
+                            );
+                            setDialogOpen(false);
+                            mutation.reset();
+                          }}
+                          isDisabled={mutation.isPending}
+                        />
+                      </Stack>
+                    ))}
+                  </Stack>
+                )}
               </Stack>
             )}
 
@@ -615,9 +750,44 @@ export function ReviewDelegationForm({
                         }${effectiveEffort === "" ? "" : ` · Effort ${effortLabel(effectiveEffort)}`}`}
                       </Text>
                       <Text as="p" display="block" type="supporting" size="sm" color="secondary">
-                        Mode Inspect (Tests not run). This starts a fresh review run in an isolated
-                        confinement with no implementation conversation, commands, network or host
-                        access.
+                        {reviewDelegationModeSummary(
+                          modeChoice,
+                          harnessVerification.checks,
+                          selectedCheckIds,
+                        )}
+                      </Text>
+                      {modeChoice === "verify" && verificationAvailable && (
+                        <Stack gap={1} data-review-delegation-dialog-checks="">
+                          <Text
+                            as="p"
+                            display="block"
+                            type="supporting"
+                            size="sm"
+                            color="secondary"
+                          >
+                            {`Isolated checks selected (${selectedCheckIds.length}):`}
+                          </Text>
+                          {harnessVerification.checks
+                            .filter((check) => selectedCheckIds.includes(check.id))
+                            .map((check) => (
+                              <Text
+                                key={check.id}
+                                as="p"
+                                display="block"
+                                type="supporting"
+                                size="sm"
+                                color="primary"
+                                data-review-delegation-dialog-check={check.id}
+                              >
+                                {`${check.label} (${check.id}) · backend ${harnessVerification.backend ?? "bubblewrap"} · network isolated`}
+                              </Text>
+                            ))}
+                        </Stack>
+                      )}
+                      <Text as="p" display="block" type="supporting" size="sm" color="secondary">
+                        {modeChoice === "verify"
+                          ? "This starts a fresh review run in an isolated confinement with no implementation conversation, commands outside the approved checks, network or host access. The trusted Runner observations stay separate from the reviewer's assessment."
+                          : "Mode Inspect (Tests not run). This starts a fresh review run in an isolated confinement with no implementation conversation, commands, network or host access."}
                       </Text>
                     </Stack>
                   )}

@@ -58,6 +58,18 @@ function disabled() {
   };
 }
 
+function verificationEnabled() {
+  return {
+    status: "ok",
+    version: "test",
+    reviewRelease: {
+      protocolVersion: 1,
+      inspectionEnabled: true,
+      verificationEnabled: true,
+    },
+  };
+}
+
 function legacy() {
   return { status: "ok", version: "old" };
 }
@@ -117,6 +129,19 @@ describe("check-review-release", () => {
     assert.equal(result.ok, false);
     assert.match(result.problems.join("\n"), /all-instance gate/);
     assert.match(result.problems.join("\n"), new RegExp(closed.replaceAll(".", "\\.")));
+  });
+
+  it("requires the separate verification gate only when asked for it", async () => {
+    const open = await serveHealth(enabled());
+    const verification = await checkReviewRelease({ instances: [open], verification: true });
+    assert.equal(verification.ok, false);
+    assert.match(verification.problems.join("\n"), /review verification is disabled/);
+
+    const enabledVerification = await serveHealth(verificationEnabled());
+    const passed = await runCli(["--verification", "--instance", enabledVerification]);
+    assert.equal(passed.status, 0, passed.stderr);
+    assert.match(passed.stdout, /verificationEnabled=true/);
+    assert.match(passed.stdout, /including verification gate/);
   });
 
   it("checks protocol version across the fleet without requiring the gate yet", async () => {

@@ -457,8 +457,12 @@ model and the server never supply a command, argument or environment.
   effective limits and `denialVerified`. It is only `supported` after a real denial probe
   passes; an unconfigured or unverified Runner keeps inspection available and refuses
   verification instead of downgrading it.
-- The user-facing verify mode is wired in the delegated-review follow-up (#417); until then
-  the capability is advertised but no app control selects it.
+- The explicit `Verify with tests` UI mode is available only when the separate server gate
+  `ORRERY_REVIEW_VERIFICATION=true` is open and the selected Harness advertises verified
+  checks; the human must tick the exact approved checks and confirm the selection. If the
+  catalog/capability changes before claim or execution, the attempt is refused rather than
+  downgraded. Trusted Runner check outcomes are shown separately from the reviewer's text and
+  missing/skipped checks are disclosed.
 
 > Verification runs repository code from the pinned head. Treat the approved checks and the
 > toolchain paths as trusted configuration, and keep the host free of secrets reachable by them.

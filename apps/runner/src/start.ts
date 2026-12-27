@@ -595,6 +595,9 @@ export async function start(options: StartOptions): Promise<void> {
                 defaultModelFor: (harnessId) => verifiedDefaultModel(publisher.current, harnessId),
                 reviewSupport: reviewSupport.harnesses,
                 harnessDefinitions: localDefinitions(),
+                ...(reviewSupport.backend === undefined
+                  ? {}
+                  : { checkBackend: reviewSupport.backend }),
                 onController: options.onController,
               });
               pending.add(running);

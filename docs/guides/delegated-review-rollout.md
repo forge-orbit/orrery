@@ -4,8 +4,9 @@ Delegated review lets a human ask a Runner to inspect a pinned comparison of a R
 without giving the reviewer implementation powers. This guide is the operator runbook for
 releasing **inspection** safely, refusing a mixed-version fleet, preparing a real local
 tool-only Harness, and rolling back or recovering. Isolated verification checks (`Verify with
-tests`) are a separate follow-up release (#417) and stay unavailable through the user-facing
-controls; do not enable them as part of this rollout.
+tests`) have their own separate default-off gate, `ORRERY_REVIEW_VERIFICATION`, and their own
+owner-approved `checks.json` rollout below. Do not enable verification as part of the initial
+inspection rollout; inspection must be live and healthy on every serving instance first.
 
 ## 1. Preconditions and the all-instance gate
 
@@ -21,9 +22,9 @@ guard is off; older servers do not. Review delegation must therefore stay unavai
   refuses review preflight/dispatch for them and never sends a review or preflight command to
   them.
 - `/healthz` and `/readyz` advertise the additive release protocol:
-  `reviewRelease: { "protocolVersion": 1, "inspectionEnabled": <gate> }`. An older server omits
-  the field, which new clients treat as protocol `0` with the gate off, so a mixed-version
-  fleet is detectable.
+  `reviewRelease: { "protocolVersion": 1, "inspectionEnabled": <gate>, "verificationEnabled":
+  <verification gate> }`. An older server omits the field, which new clients treat as protocol
+  `0` with both gates off, so a mixed-version fleet is detectable.
 
 ### Upgrade steps
 
@@ -76,12 +77,60 @@ guard is off; older servers do not. Review delegation must therefore stay unavai
 
 ### CI check on the test deployment
 
-The `e2e` CI job builds the real Docker image with `ORRERY_REVIEW_INSPECTION=true`, installs
-bubblewrap for the host-side Runner, and runs
-`node scripts/check-review-release.mjs --instance http://localhost:8080` before the browser
-suite. The browser suite then drives the real production Runner CLI through the operator
-`harnesses.json` path, real device-code enrollment, real Postgres and a disposable Git
-repository — no simulated Runner or intercepted API routes are used for the review journey.
+The `e2e` CI job builds the real Docker image with `ORRERY_REVIEW_INSPECTION=true` and
+`ORRERY_REVIEW_VERIFICATION=true`, installs bubblewrap and `prlimit` for the host-side Runner,
+and runs both release checks before the browser suite:
+
+```sh
+node scripts/check-review-release.mjs --instance http://localhost:8080
+node scripts/check-review-release.mjs --verification --instance http://localhost:8080
+```
+
+The browser suite then drives the real production Runner CLI through the operator
+`harnesses.json` and `checks.json` paths, real device-code enrollment, real Postgres and a
+disposable Git repository — no simulated Runner or intercepted API routes are used for the
+review or verification journeys.
+
+### Verification gate (`ORRERY_REVIEW_VERIFICATION`)
+
+Verification is a **separate** default-off gate and requires inspection to be live and
+`ORRERY_REVIEW_VERIFICATION=true` on every serving instance. Never open it partially. Before
+opening it:
+
+1. **Prepare each verification Runner host.** Install bubblewrap and `util-linux` (`prlimit`),
+   enable unprivileged user namespaces, and write an owner-approved
+   `$ORRERY_RUNNER_CONFIG_DIR/checks.json` using only absolute tool paths and fixed arguments
+   (see [Local runner](./local-runner.md#fixed-verification-checks)). Startup proves the check
+   sandbox denial probe before advertising `reviewSupport.verification`; an unconfigured,
+   unverified or older Runner keeps inspection available and refuses verification with no
+   downgrade.
+2. **Upgrade serving instances and Runners.** The review protocol version stays `1`; the
+   additive health field `verificationEnabled` distinguishes older servers (`false` default).
+   The new UI offers `Verify with tests` only when the installation gate is open, the selected
+   Harness advertises proven isolated checks and at least one check is explicitly selected.
+   The server rechecks capability/catalog on dispatch and acceptance; the Runner rechecks
+   catalog, selection and isolation proof before claim and immediately before execution.
+   Any change refuses the attempt instead of silently running inspection or a different check
+   set.
+3. **Enable the gate on every serving instance at once.** Set
+   `ORRERY_REVIEW_VERIFICATION=true` alongside `ORRERY_REVIEW_INSPECTION=true`, recreate all
+   instances, then verify both gates:
+
+   ```sh
+   node scripts/check-review-release.mjs --verification \
+     --instance https://orrery-a.example.com \
+     --instance https://orrery-b.example.com
+   ```
+
+   `--verification` requires protocol `1`, `inspectionEnabled: true` and
+   `verificationEnabled: true` on every listed instance. A disabled instance reports an
+   `all-instance gate` failure naming that URL. The command exits non-zero on any failure.
+4. **Confirm the exact check selection as a human.** The delegate dialog lists the selected
+   check ids, labels, isolation backend and network policy; the confirmation sends that exact
+   list. The frozen selection is stored on the attempt and immutable; check outcomes come
+   from the Runner host credential and are shown separately from the reviewer's assessment.
+   A check needing network or services is reported `skipped` with a reason, never silently
+   passed or run unconfined.
 
 ## 2. Prepare a Runner host and a real local review Harness
 
@@ -174,11 +223,26 @@ As a project contributor/owner:
 
 ## 4. Disable, roll back and recover
 
+### Disable verification first
+
+1. Set `ORRERY_REVIEW_VERIFICATION=false` (or remove it) on **every** serving instance and
+   restart/recreate all of them, leaving inspection enabled if needed. Existing verification
+   attempts are refused or cancelled; no silent downgrade to inspection occurs for a request
+   that asked for verification.
+2. Confirm `/healthz` reports `verificationEnabled: false`; the `--verification` gate check is
+   expected to fail with an `all-instance gate` error naming the URL, while the inspection gate
+   check still passes.
+3. Interrupt active verification attempts through the UI (or revoke the Runner host) so the
+   Runner aborts the same signal that kills the check sandbox and removes its temporary
+   directories. Abandoned check directories are also reclaimed on Runner startup. Do not
+   delete review rows by hand; failed attempts keep their termination reason and no report.
+
 ### Disable inspection immediately
 
 1. Set `ORRERY_REVIEW_INSPECTION=false` (or remove it) on **every** serving instance and
    restart/recreate all of them. Keep the server version in place; do not mix in an older
-   server while review data or in-flight reviews exist.
+   server while review data or in-flight reviews exist. Disable
+   `ORRERY_REVIEW_VERIFICATION` too; the server requires the inspection gate for review.
 2. Confirm each instance's `/healthz` reports the gate off. `--protocol-only` still passes
    (all instances remain protocol 1); the gate check is expected to fail with an
    `all-instance gate` error while disabled.
@@ -221,6 +285,7 @@ the rollback remain in Postgres and reappear after re-upgrading and re-enabling.
 | Formal models and traces | `pnpm spock`, `python3 .agents/skills/formal-verify-orrery/scripts/verify.py` |
 | Release-check script unit tests | `node --test scripts/check-review-release.test.mjs` |
 | Real Postgres, live Runner, denial and legacy baseline | `pnpm test` |
-| Real browser + production Runner + retention | `pnpm test:e2e` with `ORRERY_REVIEW_INSPECTION=true` and bubblewrap installed |
+| Real browser + production Runner + retention | `pnpm test:e2e` with `ORRERY_REVIEW_INSPECTION=true`, `ORRERY_REVIEW_VERIFICATION=true`, bubblewrap and `prlimit` installed |
 | Fleet protocol before gate | `node scripts/check-review-release.mjs --protocol-only --instance <url>...` |
-| Fleet gate after opt-in | `node scripts/check-review-release.mjs --instance <url>...` |
+| Fleet inspection gate after opt-in | `node scripts/check-review-release.mjs --instance <url>...` |
+| Fleet verification gate after opt-in | `node scripts/check-review-release.mjs --verification --instance <url>...` |

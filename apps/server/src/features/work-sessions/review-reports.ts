@@ -70,6 +70,7 @@ export function toReviewReport(row: ReviewReportRow, snapshot: ReportSnapshotFie
       discussionCutoffAt: row.discussionCutoffAt.toISOString(),
     },
     mode,
+    checkIds: row.checkIds,
     recommendation: ReviewRecommendation.parse(row.recommendation),
     summary: row.summary,
     limitations: row.limitations,
@@ -81,6 +82,7 @@ export function toReviewReport(row: ReviewReportRow, snapshot: ReportSnapshotFie
       model: row.reviewerModel,
     },
     observedChecks,
+    observedCheckRun: row.observedCheckRun,
     runnerChecksReported: row.runnerChecksReported,
     testsNotRun: mode === "inspect",
     missingContent,
@@ -125,6 +127,7 @@ type AttemptRow = {
   reviewVisitId: string | null;
   requirementsRevisionId: string | null;
   mode: string | null;
+  checkIds: string[] | null;
 };
 
 function toReviewAttempt(row: AttemptRow): ReviewAttempt {
@@ -171,6 +174,7 @@ function toReviewAttempt(row: AttemptRow): ReviewAttempt {
     reviewVisitId: row.reviewVisitId,
     requirementsRevisionId: row.requirementsRevisionId,
     mode: row.mode === null ? null : ReviewMode.parse(row.mode),
+    checkIds: row.checkIds ?? [],
     queuedAt: row.queuedAt.toISOString(),
     acceptedAt: row.acceptedAt?.toISOString() ?? null,
     endedAt: row.endedAt?.toISOString() ?? null,
@@ -199,6 +203,7 @@ const attemptColumns = {
   reviewVisitId: reviewAttemptContexts.reviewVisitId,
   requirementsRevisionId: reviewAttemptContexts.requirementsRevisionId,
   mode: reviewAttemptContexts.mode,
+  checkIds: reviewAttemptContexts.checkIds,
 };
 
 function selectAttempts(tx: DbTransaction) {

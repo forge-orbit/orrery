@@ -659,6 +659,20 @@
       "when": 1798386364904,
       "tag": "0093_loud_angel",
       "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1798391467353,
+      "tag": "0094_good_black_bolt",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1798391477593,
+      "tag": "0095_review_verification_wiring",
+      "breakpoints": true
     }
   ]
 }

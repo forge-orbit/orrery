@@ -59,6 +59,10 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
     : report.observedChecks.length === 0
       ? "No runner-observed checks reported"
       : `Runner-observed checks: ${summarizeObservedChecks(report.observedChecks)}`;
+  const selectedCheckLabels = report.checkIds.map((id) => {
+    const observed = report.observedChecks.find((check) => check.id === id);
+    return observed === undefined ? id : `${observed.label} (${id})`;
+  });
 
   return (
     <Card padding={4}>
@@ -135,6 +139,24 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
           </Text>
         </Stack>
 
+        {report.checkIds.length > 0 && (
+          <Stack gap={1} data-review-report-selected-checks="">
+            <Heading level={3} color="inherit">
+              Selected checks
+            </Heading>
+            <Text
+              as="p"
+              display="block"
+              type="supporting"
+              size="xsm"
+              color="secondary"
+              data-review-report-check-ids={report.checkIds.join(",")}
+            >
+              {selectedCheckLabels.join(", ")}
+            </Text>
+          </Stack>
+        )}
+
         <Stack gap={2} data-review-report-observed-checks="">
           <Heading level={3} color="inherit">
             Runner-observed checks
@@ -142,6 +164,24 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
           <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
             {checksLabel}
           </Text>
+          {report.observedCheckRun !== null && (
+            <Text
+              as="p"
+              display="block"
+              type="supporting"
+              size="xsm"
+              color="secondary"
+              data-review-report-check-run=""
+              data-review-report-check-backend={report.observedCheckRun.backend}
+            >
+              {`Trusted isolated run: backend ${report.observedCheckRun.backend} · network ${report.observedCheckRun.network} · ${report.observedCheckRun.exported.files} exported file(s), ${report.observedCheckRun.exported.bytes} bytes`}
+            </Text>
+          )}
+          {!report.testsNotRun && (
+            <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
+              These results were recorded by the trusted Runner separately from the reviewer's text.
+            </Text>
+          )}
           {report.testsNotRun ? (
             <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
               Inspection mode does not execute repository code, so no tests were run.

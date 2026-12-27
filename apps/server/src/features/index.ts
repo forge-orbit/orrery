@@ -326,6 +326,7 @@ export function createFeatures(
     projectAccessAtLeast,
     integrationReviewAttempts: options.integrationReviewAttempts ?? false,
     reviewInspectionEnabled: config.ORRERY_REVIEW_INSPECTION,
+    reviewVerificationEnabled: config.ORRERY_REVIEW_VERIFICATION,
     notifyActivity: notifications.notifyActivity,
     onActivity: webhooks.enqueueForActivity,
     claimWorkSession: (tx, identity, input) =>
@@ -348,6 +349,7 @@ export function createFeatures(
       ping: database.ping,
       checkStorage: () => storage.checkHealth(),
       reviewInspectionEnabled: config.ORRERY_REVIEW_INSPECTION,
+      reviewVerificationEnabled: config.ORRERY_REVIEW_VERIFICATION,
     }),
     accounts,
     avatars,

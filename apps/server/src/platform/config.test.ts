@@ -34,6 +34,18 @@ describe("loadConfig: delegated review rollout guard", () => {
   });
 });
 
+describe("loadConfig: delegated review verification gate", () => {
+  it("defaults off separately and accepts true", () => {
+    expect(loadConfig(baseEnv).ORRERY_REVIEW_VERIFICATION).toBe(false);
+    expect(
+      loadConfig({ ...baseEnv, ORRERY_REVIEW_VERIFICATION: "true" }).ORRERY_REVIEW_VERIFICATION,
+    ).toBe(true);
+    expect(() => loadConfig({ ...baseEnv, ORRERY_REVIEW_VERIFICATION: "maybe" })).toThrow(
+      /ORRERY_REVIEW_VERIFICATION/,
+    );
+  });
+});
+
 describe("loadConfig: object storage", () => {
   it("defaults to the local driver under a data directory", () => {
     const config = loadConfig(baseEnv);

@@ -1,8 +1,9 @@
-import type {
-  DispatchCommandPayload,
-  HarnessCatalog,
-  HarnessReviewSupport,
-  ReviewDispatchRefusalReason,
+import {
+  unknownReviewChecksDetail,
+  type DispatchCommandPayload,
+  type HarnessCatalog,
+  type HarnessReviewSupport,
+  type ReviewDispatchRefusalReason,
 } from "@orrery/contract";
 import {
   detectConfinementBackend,
@@ -12,21 +13,35 @@ import {
 } from "./confinement.ts";
 import type { SupervisionConfig } from "./config.ts";
 import { resolveHarness, type HarnessDefinition } from "./harnesses.ts";
+import {
+  loadReviewChecksConfig,
+  proveCheckIsolation,
+  resolvePrlimit,
+  type ReviewCheckIsolationOptions,
+  type ReviewCheckIsolationProof,
+  type ReviewChecksConfig,
+} from "./review-checks.ts";
 import { verifyPinnedReviewContent, ReviewExportError } from "./review-export.ts";
 import { resolveReviewTarget, ReviewTargetError } from "./review-git.ts";
-import { assertConfinedInspection, ReviewCapabilityError } from "./review-support.ts";
+import {
+  assertCheckVerification,
+  assertConfinedInspection,
+  ReviewCapabilityError,
+} from "./review-support.ts";
 
 /**
- * Local pre-claim revalidation for a Review Dispatch (#401, #411).
+ * Local pre-claim revalidation for a Review Dispatch (#401, #411, #417).
  *
- * The Server already checked the human's eligibility, the confirmed pair and
- * the Runner's advertised capability before queueing. The Runner is still the
- * only party that can prove the pinned Git objects/content, the local Harness
- * and model, the typed support and the confinement denial proof are true on
- * THIS host at acceptance time. A refusal therefore happens before
- * `acceptDispatch` is called, so no Run, Work session or attempt credential is
- * ever created; the caller reports it through the authenticated host refusal
- * channel and acknowledges the command so it is never auto-retried.
+ * The Server already checked the human's eligibility, the confirmed pair, the
+ * exact selected checks and the Runner's advertised capability before queueing.
+ * The Runner is still the only party that can prove the pinned Git
+ * objects/content, the local Harness and model, the typed support, the current
+ * owner-approved check catalog and the confinement/check-isolation denial
+ * proofs are true on THIS host at acceptance time. A refusal therefore happens
+ * before `acceptDispatch` is called, so no Run, Work session or attempt
+ * credential is ever created; the caller reports it through the authenticated
+ * host refusal channel and acknowledges the command so it is never
+ * auto-retried.
  */
 export class ReviewAcceptanceError extends Error {
   readonly reason: ReviewDispatchRefusalReason;
@@ -52,15 +67,84 @@ export interface ReviewAcceptanceCheckOptions {
   /** Test seam: replace the real confinement denial proof. */
   prove?: ((backend: ConfinementBackend) => Promise<ConfinementProof>) | undefined;
   proofTimeoutMs?: number | undefined;
+  /** Current owner-approved checks; defaults to loading checks.json fresh. */
+  reviewChecks?: ReviewChecksConfig | undefined;
+  /** Test seam for prlimit discovery. */
+  prlimitPath?: string | undefined;
+  /** Test seam: replace the real check-isolation denial proof. */
+  proveChecks?:
+    | ((options: ReviewCheckIsolationOptions) => Promise<ReviewCheckIsolationProof>)
+    | undefined;
+  checksProofTimeoutMs?: number | undefined;
 }
 
 const fullCommitSha = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 function refusalReason(error: ReviewCapabilityError): ReviewDispatchRefusalReason {
-  if (error.reason === "review_inspection_unverified") return "review_inspection_unverified";
-  if (error.reason === "review_verification_unverified") return "review_inspection_unverified";
-  if (error.reason === "review_target_resolution_unsupported") return "review_target_unavailable";
-  return "review_inspection_unsupported";
+  switch (error.reason) {
+    case "review_inspection_unverified":
+      return "review_inspection_unverified";
+    case "review_inspection_unsupported":
+    case "review_inspection_mode_unsupported":
+      return "review_inspection_unsupported";
+    case "review_verification_unsupported":
+      return "review_verification_unsupported";
+    case "review_verification_unverified":
+      return "review_verification_unverified";
+    case "review_verification_mode_unsupported":
+      return "review_verification_mode_unsupported";
+    case "review_check_not_allowed":
+      return "review_check_not_allowed";
+    case "review_support_missing":
+      return "review_support_missing";
+    case "review_support_version_unsupported":
+      return "review_support_version_unsupported";
+    case "review_target_resolution_unsupported":
+      return "review_target_unavailable";
+    default:
+      return "review_inspection_unsupported";
+  }
+}
+
+function loadCurrentChecks(
+  options: ReviewAcceptanceCheckOptions,
+  support: HarnessReviewSupport | undefined,
+  checkIds: readonly string[],
+): ReviewChecksConfig {
+  let checks: ReviewChecksConfig | undefined;
+  try {
+    checks = options.reviewChecks ?? loadReviewChecksConfig();
+  } catch (error) {
+    throw new ReviewAcceptanceError(
+      "review_verification_unsupported",
+      `The local checks.json is invalid: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  if (checks === undefined || checks.checks.length === 0) {
+    throw new ReviewAcceptanceError(
+      "review_verification_unsupported",
+      "No approved checks are configured locally (checks.json), so verification cannot run.",
+    );
+  }
+  const declarations = new Map(checks.checks.map((check) => [check.id, check.label]));
+  const unknown = checkIds.filter((id) => !declarations.has(id));
+  if (unknown.length > 0) {
+    throw new ReviewAcceptanceError("review_check_not_allowed", unknownReviewChecksDetail(unknown));
+  }
+  const advertised = new Map(
+    (support?.verification?.checks ?? []).map((check) => [check.id, check.label]),
+  );
+  const changed = checkIds.filter((id) => advertised.get(id) !== declarations.get(id));
+  if (changed.length > 0) {
+    throw new ReviewAcceptanceError(
+      "review_check_not_allowed",
+      `The locally approved check catalog changed for ${changed
+        .map((id) => `'${id}'`)
+        .join(", ")}; select the checks again before review.`,
+    );
+  }
+  return checks;
 }
 
 /**
@@ -81,10 +165,16 @@ export async function verifyReviewDispatchBeforeClaim(
       "A Review Dispatch command must carry its pinned comparison pair.",
     );
   }
-  if (pinned.mode !== "inspect") {
+  if (pinned.mode === "inspect" && pinned.checkIds.length > 0) {
     throw new ReviewAcceptanceError(
-      "review_verification_unsupported",
-      `Review mode '${pinned.mode}' is not enabled on this Runner; only confined inspection is supported.`,
+      "review_check_not_allowed",
+      "Inspection commands must not select checks; choose verify with tests to run checks.",
+    );
+  }
+  if (pinned.mode === "verify" && pinned.checkIds.length === 0) {
+    throw new ReviewAcceptanceError(
+      "review_check_not_allowed",
+      "Verification requires at least one explicitly selected approved check.",
     );
   }
   if (!fullCommitSha.test(pinned.baseSha) || !fullCommitSha.test(pinned.headSha)) {
@@ -123,16 +213,30 @@ export async function verifyReviewDispatchBeforeClaim(
   }
 
   const support = options.reviewSupport?.[harness.id];
-  let eligibility: ReturnType<typeof assertConfinedInspection>;
+  let eligibility: { backend: "bubblewrap" };
+  let checksConfig: ReviewChecksConfig | undefined;
   try {
-    eligibility = assertConfinedInspection(support, harness.id, "tool_only");
+    if (pinned.mode === "verify") {
+      eligibility = assertCheckVerification(
+        support,
+        harness.id,
+        "isolated_checks",
+        pinned.checkIds,
+      );
+      checksConfig = loadCurrentChecks(options, support, pinned.checkIds);
+    } else {
+      eligibility = assertConfinedInspection(support, harness.id, "tool_only");
+    }
   } catch (error) {
+    if (error instanceof ReviewAcceptanceError) throw error;
     if (error instanceof ReviewCapabilityError) {
       throw new ReviewAcceptanceError(refusalReason(error), error.detail, { cause: error });
     }
     throw new ReviewAcceptanceError(
-      "review_inspection_unsupported",
-      `Harness '${harness.id}' cannot run a confined review inspection.`,
+      pinned.mode === "verify"
+        ? "review_verification_unsupported"
+        : "review_inspection_unsupported",
+      `Harness '${harness.id}' cannot run the requested review mode.`,
       { cause: error },
     );
   }
@@ -227,5 +331,40 @@ export async function verifyReviewDispatchBeforeClaim(
       "review_inspection_unverified",
       proof.failure ?? "The confinement denial proof did not pass on this Runner.",
     );
+  }
+
+  if (pinned.mode === "verify" && checksConfig !== undefined) {
+    const prlimitPath = options.prlimitPath ?? resolvePrlimit();
+    if (prlimitPath === undefined) {
+      throw new ReviewAcceptanceError(
+        "review_verification_unsupported",
+        "prlimit (util-linux) is required to bound check resources and is not available on this Runner.",
+      );
+    }
+    let checkProof: ReviewCheckIsolationProof;
+    try {
+      checkProof = await (
+        options.proveChecks ??
+        ((checkOptions: ReviewCheckIsolationOptions) => proveCheckIsolation(checkOptions))
+      )({
+        backend,
+        config: checksConfig,
+        limits: checksConfig.limits,
+        prlimitPath,
+        timeoutMs: options.checksProofTimeoutMs ?? 30_000,
+      });
+    } catch (error) {
+      throw new ReviewAcceptanceError(
+        "review_verification_unverified",
+        `The check isolation proof could not run: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+    if (!checkProof.verified) {
+      throw new ReviewAcceptanceError(
+        "review_verification_unverified",
+        checkProof.failure ?? "The check isolation proof did not pass on this Runner.",
+      );
+    }
   }
 }
