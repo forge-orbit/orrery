@@ -1,5 +1,4 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runnerHosts } from "../../db/schema.ts";
@@ -89,8 +88,8 @@ describe("live Runner checkouts (#402)", { timeout: 180_000 }, () => {
     expect(str(field(a, "repoFingerprint"))).toBe(primary.fingerprint);
     expect(str(field(b, "repoFingerprint"))).toBe(peer.fingerprint);
     expect(primary.fingerprint).not.toBe(peer.fingerprint);
-    expect(list(field(a, "capabilities"))).toEqual([]);
-    expect(list(field(b, "capabilities"))).toEqual([]);
+    expect(field(a, "capabilities")).toEqual([]);
+    expect(field(b, "capabilities")).toEqual([]);
     expect(str(field(a, "presence"))).toBe("online");
     expect(str(field(b, "presence"))).toBe("online");
 
@@ -124,8 +123,7 @@ describe("live Runner checkouts (#402)", { timeout: 180_000 }, () => {
 
   it("restarts a Runner without enrolling again or changing its identity", async () => {
     const runnerId = runnerB.runnerId;
-    const credentialFile = join(enrollmentB.configDir, "runner-credential.json");
-    const credentialBefore = await readFile(credentialFile, "utf8");
+    const credentialBefore = await readFile(enrollmentB.credentialPath, "utf8");
 
     await runnerB.stop();
     expect(runnerB.child.exitCode).not.toBeNull();
@@ -140,7 +138,7 @@ describe("live Runner checkouts (#402)", { timeout: 180_000 }, () => {
     const restarted = (await world.fleet()).find((item) => str(field(item, "id")) === runnerId);
     expect(str(field(restarted, "hostId"))).toBe(enrollmentB.hostId);
     expect(str(field(restarted, "presence"))).toBe("online");
-    expect(await readFile(credentialFile, "utf8")).toBe(credentialBefore);
+    expect(await readFile(enrollmentB.credentialPath, "utf8")).toBe(credentialBefore);
     const hosts = await world.database.db
       .select()
       .from(runnerHosts)
@@ -184,7 +182,7 @@ describe("live Runner checkouts (#402)", { timeout: 180_000 }, () => {
     const fleet = await world.fleet();
     const legacyRunner = fleet.find((item) => str(field(item, "id")) === legacy.runnerId);
     expect(str(field(legacyRunner, "repoFingerprint"))).toBe(legacyCheckout.fingerprint);
-    expect(list(field(legacyRunner, "capabilities"))).toEqual([]);
+    expect(field(legacyRunner, "capabilities")).toEqual([]);
     expect(str(field(legacyRunner, "presence"))).toBe("online");
 
     const issueId = await world.createIssue("existing todo work on a legacy runner");

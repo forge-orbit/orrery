@@ -55,6 +55,12 @@ const requiredString = (value: unknown, label: string): string => {
   return value;
 };
 
+/** Runner-level probe commands carried null dispatch ids at the pinned revision. */
+const nullableString = (value: unknown, label: string): string | null => {
+  if (value === null) return null;
+  return requiredString(value, label);
+};
+
 const requiredNumber = (value: unknown, label: string): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     throw new LegacyProtocolError(`${label} is not a number`);
@@ -67,10 +73,18 @@ const sha256 = (value: string): string => createHash("sha256").update(value).dig
 export interface LegacyCommand {
   readonly seq: number;
   readonly kind: string;
-  readonly dispatchId: string;
-  readonly dispatchAttemptId: string;
+  /** Null for runner-level probe commands in the pinned revision. */
+  readonly dispatchId: string | null;
+  readonly dispatchAttemptId: string | null;
   readonly expiresAt: string;
   readonly payload: Record<string, unknown>;
+}
+
+/** A dispatch command always carries both ids. */
+export interface LegacyDispatchCommand extends LegacyCommand {
+  readonly kind: "dispatch";
+  readonly dispatchId: string;
+  readonly dispatchAttemptId: string;
 }
 
 export interface LegacyAcceptance {
@@ -223,11 +237,20 @@ export class LegacyRunnerClient {
         );
       }
       if (!this.seenCommandKinds.includes(kind)) this.seenCommandKinds.push(kind);
+      const dispatchId = nullableString(command.dispatchId, "command.dispatchId");
+      const dispatchAttemptId = nullableString(
+        command.dispatchAttemptId,
+        "command.dispatchAttemptId",
+      );
+      const probe = kind === "probe_model" || kind === "probe_catalog";
+      if (!probe && (dispatchId === null || dispatchAttemptId === null)) {
+        throw new LegacyProtocolError(`${kind} command is missing its dispatch ids`);
+      }
       return {
         seq: requiredNumber(command.seq, "command.seq"),
         kind,
-        dispatchId: requiredString(command.dispatchId, "command.dispatchId"),
-        dispatchAttemptId: requiredString(command.dispatchAttemptId, "command.dispatchAttemptId"),
+        dispatchId,
+        dispatchAttemptId,
         expiresAt: requiredString(command.expiresAt, "command.expiresAt"),
         payload: requiredRecord(command.payload, "command.payload"),
       };
@@ -244,12 +267,24 @@ export class LegacyRunnerClient {
   }
 
   /** Wait for the next dispatch command this Runner is expected to accept. */
-  async waitForDispatch(timeoutMs = 20_000): Promise<LegacyCommand> {
+  async waitForDispatch(timeoutMs = 20_000): Promise<LegacyDispatchCommand> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const commands = await this.poll();
       const dispatch = commands.find((command) => command.kind === "dispatch");
-      if (dispatch !== undefined) return dispatch;
+      if (dispatch !== undefined) {
+        if (dispatch.dispatchId === null || dispatch.dispatchAttemptId === null) {
+          throw new LegacyProtocolError("dispatch command is missing its dispatch ids");
+        }
+        return {
+          seq: dispatch.seq,
+          kind: "dispatch",
+          dispatchId: dispatch.dispatchId,
+          dispatchAttemptId: dispatch.dispatchAttemptId,
+          expiresAt: dispatch.expiresAt,
+          payload: dispatch.payload,
+        };
+      }
       await new Promise<void>((resolve) => {
         setTimeout(resolve, 50);
       });

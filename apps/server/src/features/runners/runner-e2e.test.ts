@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runnerCommands, runnerDispatches } from "../../db/schema.ts";
 import {
@@ -6,6 +5,7 @@ import {
   list,
   LiveRunnerWorld,
   recordOf,
+  runGit,
   str,
   until,
   type LiveCheckout,
@@ -66,11 +66,6 @@ beforeAll(async () => {
     checkout,
     enrollment,
     name: "e2e-runner",
-    concurrency: 1,
-    heartbeatMs: 100,
-    leaseRenewMs: 40,
-    cancelGraceMs: 500,
-    sleepMs: 220,
   });
 }, 180_000);
 
@@ -131,9 +126,7 @@ describe("orrery-runner against a real Orrery server (#198)", { timeout: 120_000
     const branch = str(field(worktree, "branch"));
     expect(branch).toMatch(/^orrery\//);
     expect(field(worktree, "preserved")).toBe(false);
-    const listed = spawnSync("git", ["-C", checkout.repo, "worktree", "list", "--porcelain"], {
-      encoding: "utf8",
-    }).stdout;
+    const listed = runGit(checkout, ["worktree", "list", "--porcelain"]).stdout;
     expect(listed).not.toContain(branch);
   });
 
@@ -244,9 +237,7 @@ describe("orrery-runner against a real Orrery server (#198)", { timeout: 120_000
     expect(field(worktree, "dirty")).toBe(true);
     expect(field(worktree, "preserved")).toBe(true);
     const branch = str(field(worktree, "branch"));
-    const listed = spawnSync("git", ["-C", checkout.repo, "worktree", "list", "--porcelain"], {
-      encoding: "utf8",
-    }).stdout;
+    const listed = runGit(checkout, ["worktree", "list", "--porcelain"]).stdout;
     expect(listed).toContain(branch);
   });
 

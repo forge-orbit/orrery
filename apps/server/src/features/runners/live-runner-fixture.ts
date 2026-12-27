@@ -116,6 +116,8 @@ export function hasCommit(checkout: LiveCheckout, sha: string): boolean {
 export interface LiveEnrollment {
   readonly displayName: string;
   readonly configDir: string;
+  /** `0600` credential at the ADR-0014 data path under the config directory. */
+  readonly credentialPath: string;
   readonly credential: string;
   readonly hostId: string;
   readonly humanId: string;
@@ -138,6 +140,7 @@ export interface StartLiveRunnerOptions {
   enrollment: LiveEnrollment;
   /** Runner display name; unique per project so waits can identify the row. */
   name: string;
+  // Timings below default to values tuned for live supervision assertions.
   concurrency?: number;
   heartbeatMs?: number;
   leaseRenewMs?: number;
@@ -233,8 +236,10 @@ export class LiveRunnerProcess {
   /** Wait until this process re-registers and the server derives it as online. */
   async ready(timeoutMs = 20_000): Promise<void> {
     const registered = await until(async () => {
-      if (this.child.exitCode !== null) {
-        throw new Error(`runner process exited with code ${this.child.exitCode}\n${this.output}`);
+      if (this.hasExited()) {
+        throw new Error(
+          `runner process exited with code ${this.exitDescription()}\n${this.output}`,
+        );
       }
       // The CLI prints this after `POST /api/runners/register` commits, so a
       // restart never mistakes the previous process's still-fresh row for the
@@ -266,8 +271,10 @@ export class LiveRunnerProcess {
 
   private async awaitOnline(timeoutMs: number): Promise<void> {
     await until(async () => {
-      if (this.child.exitCode !== null) {
-        throw new Error(`runner process exited with code ${this.child.exitCode}\n${this.output}`);
+      if (this.hasExited()) {
+        throw new Error(
+          `runner process exited with code ${this.exitDescription()}\n${this.output}`,
+        );
       }
       const found = (await this.world.fleet()).find(
         (item) => str(field(item, "id")) === this.runnerId,
@@ -279,14 +286,25 @@ export class LiveRunnerProcess {
     }, timeoutMs);
   }
 
+  /** True for a normal exit or a signal death; `exitCode` is null for the latter. */
+  private hasExited(): boolean {
+    return this.child.exitCode !== null || this.child.signalCode !== null;
+  }
+
+  private exitDescription(): string {
+    if (this.child.exitCode !== null) return String(this.child.exitCode);
+    return this.child.signalCode === null ? "unknown" : `signal ${this.child.signalCode}`;
+  }
+
   /** SIGTERM, then SIGKILL if the process outlives its grace period. */
   async stop(timeoutMs = 10_000): Promise<void> {
-    if (this.child.exitCode !== null) return;
+    if (this.hasExited()) return;
     this.child.kill("SIGTERM");
     const exited = await new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         resolve(false);
       }, timeoutMs);
+      timer.unref();
       this.child.once("exit", () => {
         clearTimeout(timer);
         resolve(true);
@@ -295,14 +313,16 @@ export class LiveRunnerProcess {
     if (!exited) {
       this.child.kill("SIGKILL");
       await new Promise<void>((resolve) => {
-        if (this.child.exitCode !== null) {
+        if (this.hasExited()) {
           resolve();
           return;
         }
+        const timer = setTimeout(resolve, 2_000);
+        timer.unref();
         this.child.once("exit", () => {
+          clearTimeout(timer);
           resolve();
         });
-        setTimeout(resolve, 2_000);
       });
     }
   }
@@ -382,24 +402,37 @@ export class LiveRunnerWorld {
 
   static async start(): Promise<LiveRunnerWorld> {
     const root = await mkdtemp(join(tmpdir(), "orrery-live-runner-"));
-    const pg = await new PostgreSqlContainer("postgres:18").start();
-    const baseUrl = `http://127.0.0.1:${await freePort()}`;
-    const config = loadConfig({
-      DATABASE_URL: pg.getConnectionUri(),
-      PUBLIC_URL: baseUrl,
-      BOOTSTRAP_SECRET,
-      LOG_LEVEL: "error",
-      // Keep local object storage out of the repository checkout.
-      ORRERY_DATA_DIR: join(root, "data"),
-    });
-    const database = createDb(config.DATABASE_URL);
-    await migrate(database.sql, MIGRATIONS);
-    const features = createFeatures(database, config, createLogger("error"));
-    const app = createApp({ features, publicUrl: baseUrl, log: createLogger("error") });
-    const server = serve({ fetch: app.fetch, port: Number(new URL(baseUrl).port) });
-    const world = new LiveRunnerWorld(root, baseUrl, database, pg, server);
-    await world.bootstrap();
-    return world;
+    let pg: StartedPostgreSqlContainer | undefined;
+    let database: Database | undefined;
+    let server: ReturnType<typeof serve> | undefined;
+    try {
+      pg = await new PostgreSqlContainer("postgres:18").start();
+      const baseUrl = `http://127.0.0.1:${await freePort()}`;
+      const config = loadConfig({
+        DATABASE_URL: pg.getConnectionUri(),
+        PUBLIC_URL: baseUrl,
+        BOOTSTRAP_SECRET,
+        LOG_LEVEL: "error",
+        // Keep local object storage out of the repository checkout.
+        ORRERY_DATA_DIR: join(root, "data"),
+      });
+      database = createDb(config.DATABASE_URL);
+      await migrate(database.sql, MIGRATIONS);
+      const features = createFeatures(database, config, createLogger("error"));
+      const app = createApp({ features, publicUrl: baseUrl, log: createLogger("error") });
+      server = serve({ fetch: app.fetch, port: Number(new URL(baseUrl).port) });
+      const world = new LiveRunnerWorld(root, baseUrl, database, pg, server);
+      await world.bootstrap();
+      return world;
+    } catch (error) {
+      // A half-started world must not leak a container, server, pool or temp
+      // directory when `beforeAll` fails before a world is returned.
+      server?.close();
+      await database?.sql.end().catch(() => {});
+      await pg?.stop().catch(() => {});
+      await rm(root, { recursive: true, force: true }).catch(() => {});
+      throw error;
+    }
   }
 
   private async bootstrap(): Promise<void> {
@@ -552,7 +585,8 @@ export class LiveRunnerWorld {
   /** Enroll a real Runner host through the device-code flow. */
   async enroll(displayName: string): Promise<LiveEnrollment> {
     const configDir = join(this.root, `config-${displayName}`);
-    await mkdir(configDir, { recursive: true });
+    const dataDir = join(configDir, "data");
+    await mkdir(dataDir, { recursive: true });
     const verifier = randomBytes(32).toString("hex");
     const created = await this.api("/api/runners/device-codes", {
       method: "POST",
@@ -581,8 +615,11 @@ export class LiveRunnerWorld {
     }
     const credential = str(field(exchanged.body, "credential"));
     const hostId = str(field(exchanged.body, "hostId"));
+    // ADR-0014: with ORRERY_RUNNER_CONFIG_DIR set and no explicit data-dir
+    // override, Runner data (including the credential) lives in <config>/data.
+    const credentialPath = join(dataDir, "runner-credential.json");
     await writeFile(
-      join(configDir, "runner-credential.json"),
+      credentialPath,
       JSON.stringify({
         server: this.baseUrl,
         hostId,
@@ -592,7 +629,14 @@ export class LiveRunnerWorld {
       }),
       { mode: 0o600 },
     );
-    return { displayName, configDir, credential, hostId, humanId: this.adminHumanId };
+    return {
+      displayName,
+      configDir,
+      credentialPath,
+      credential,
+      hostId,
+      humanId: this.adminHumanId,
+    };
   }
 
   /** Spawn the production Runner CLI bound to one checkout and enrollment. */
