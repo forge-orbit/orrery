@@ -574,6 +574,10 @@ export async function releaseIssueWorkSessions(
       ),
     );
 
+  // End each review Dispatch before ending its work session: the canonical
+  // lock order is issue -> runner dispatch -> dispatch token -> work session.
+  for (const session of activeReviewSessions) await endReviewDispatch(tx, session.dispatchId);
+
   workSessionMachine.assertTransition("active", WorkSessionStatus.enum.expired);
   await tx
     .update(workSessions)
@@ -590,11 +594,15 @@ export async function releaseIssueWorkSessions(
       ),
     );
 
-  workSessionMachine.assertTransition("active", liveOutcome);
+  // A review attempt can never be completed by an issue decision: it has no
+  // report, so the completion-requires-report trigger forbids it. Always
+  // release live review sessions; live implementation sessions follow the
+  // caller's outcome.
+  workSessionMachine.assertTransition("active", WorkSessionStatus.enum.released);
   await tx
     .update(workSessions)
     .set({
-      status: liveOutcome,
+      status: WorkSessionStatus.enum.released,
       endedAt: sql`statement_timestamp()`,
       updatedAt: sql`statement_timestamp()`,
     })
@@ -603,28 +611,77 @@ export async function releaseIssueWorkSessions(
         eq(workSessions.issueId, issueId),
         eq(workSessions.status, WorkSessionStatus.enum.active),
         gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+        eq(workSessions.purpose, WorkSessionPurpose.enum.review),
       ),
     );
+
+  workSessionMachine.assertTransition("active", liveOutcome);
+  if (liveOutcome === WorkSessionStatus.enum.released) {
+    await tx
+      .update(workSessions)
+      .set({
+        status: WorkSessionStatus.enum.released,
+        endedAt: sql`statement_timestamp()`,
+        updatedAt: sql`statement_timestamp()`,
+      })
+      .where(
+        and(
+          eq(workSessions.issueId, issueId),
+          eq(workSessions.status, WorkSessionStatus.enum.active),
+          gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+        ),
+      );
+  } else {
+    await tx
+      .update(workSessions)
+      .set({
+        status: liveOutcome,
+        endedAt: sql`statement_timestamp()`,
+        updatedAt: sql`statement_timestamp()`,
+      })
+      .where(
+        and(
+          eq(workSessions.issueId, issueId),
+          eq(workSessions.status, WorkSessionStatus.enum.active),
+          gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+          eq(workSessions.purpose, WorkSessionPurpose.enum.implementation),
+        ),
+      );
+  }
 
   // A review attempt ended by an issue decision leaves Review without a
   // report; record its distinct reason so history never reads it as approval.
   for (const session of activeReviewSessions) {
-    const recorded = await recordReviewTermination(tx, {
+    await recordReviewTermination(tx, {
       dispatchId: session.dispatchId,
       issueId,
       workSessionId: session.sessionId,
       reason: session.live ? "cancelled" : "expired",
     });
-    if (recorded) await endReviewDispatch(tx, session.dispatchId);
   }
 }
 
 /** Revoke attempt credentials and end a terminal review Dispatch. */
 async function endReviewDispatch(tx: DbTransaction, dispatchId: string): Promise<void> {
-  await tx
-    .update(dispatchTokens)
-    .set({ revokedAt: sql`statement_timestamp()` })
-    .where(and(eq(dispatchTokens.dispatchId, dispatchId), isNull(dispatchTokens.revokedAt)));
+  await lockRows(
+    tx,
+    tx
+      .select({ id: runnerDispatches.id })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, dispatchId))
+      .limit(1),
+    runnerDispatches,
+    { strength: "update" },
+  );
+  await lockRows(
+    tx,
+    tx
+      .select({ id: dispatchTokens.id })
+      .from(dispatchTokens)
+      .where(eq(dispatchTokens.dispatchId, dispatchId)),
+    dispatchTokens,
+    { strength: "update" },
+  );
   await tx
     .update(runnerDispatches)
     .set({
@@ -633,6 +690,10 @@ async function endReviewDispatch(tx: DbTransaction, dispatchId: string): Promise
       needsHumanResolution: false,
     })
     .where(and(eq(runnerDispatches.id, dispatchId), ne(runnerDispatches.state, "ended")));
+  await tx
+    .update(dispatchTokens)
+    .set({ revokedAt: sql`statement_timestamp()` })
+    .where(and(eq(dispatchTokens.dispatchId, dispatchId), isNull(dispatchTokens.revokedAt)));
 }
 
 async function lockIssue(tx: DbTransaction, issueId: string) {
@@ -684,7 +745,7 @@ export async function revertIssueToTodo(tx: DbTransaction, issueId: string): Pro
     .where(and(eq(issues.id, issueId), eq(issues.status, "in_progress")));
 }
 
-async function recordReviewAttemptEnd(
+async function recordReviewAttemptOutcome(
   tx: DbTransaction,
   input: {
     dispatchId: string;
@@ -738,7 +799,6 @@ async function recordReviewAttemptEnd(
     createdAt: sql`statement_timestamp()`,
   });
   await input.onActivity(tx, activityId);
-  await endReviewDispatch(tx, input.dispatchId);
   if (!input.notifyResult) return true;
 
   const [dispatch] = await tx
@@ -789,6 +849,29 @@ async function expireStale(
         .where(eq(issues.id, issueId))
         .limit(1)
     )[0]?.projectId;
+  const lapsedReview = await tx
+    .select({
+      sessionId: workSessions.id,
+      dispatchId: runnerDispatches.id,
+      dispatchState: runnerDispatches.state,
+    })
+    .from(workSessions)
+    .innerJoin(runnerDispatches, eq(runnerDispatches.workSessionId, workSessions.id))
+    .where(
+      and(
+        eq(workSessions.issueId, issueId),
+        eq(workSessions.status, WorkSessionStatus.enum.active),
+        eq(workSessions.purpose, WorkSessionPurpose.enum.review),
+        lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+      ),
+    );
+  for (const row of lapsedReview) {
+    // An uncertain Dispatch already awaits human resolution; automatic lease
+    // expiry must not settle it as ended.
+    if (row.dispatchState === "uncertain") continue;
+    await endReviewDispatch(tx, row.dispatchId);
+  }
+
   const expired = await tx
     .update(workSessions)
     .set({
@@ -816,14 +899,10 @@ async function expireStale(
     (row) => row.purpose !== WorkSessionPurpose.enum.review,
   );
   for (const row of reviewExpired) {
-    const [dispatch] = await tx
-      .select({ id: runnerDispatches.id })
-      .from(runnerDispatches)
-      .where(eq(runnerDispatches.workSessionId, row.id))
-      .limit(1);
-    if (dispatch === undefined) continue;
-    await recordReviewAttemptEnd(tx, {
-      dispatchId: dispatch.id,
+    const source = lapsedReview.find((item) => item.sessionId === row.id);
+    if (source === undefined || source.dispatchState === "uncertain") continue;
+    await recordReviewAttemptOutcome(tx, {
+      dispatchId: source.dispatchId,
       issueId,
       workSessionId: row.id,
       ...(projectId === undefined ? {} : { projectId }),
@@ -1479,6 +1558,17 @@ export function createSessionsService({
             if (fresh?.status !== "in_progress") throw new SessionsError("issue_blocked");
           }
 
+          let reviewDispatchId: string | undefined;
+          if (session.purpose === WorkSessionPurpose.enum.review) {
+            const [source] = await tx
+              .select({ id: runnerDispatches.id })
+              .from(runnerDispatches)
+              .where(eq(runnerDispatches.workSessionId, session.id))
+              .limit(1);
+            reviewDispatchId = source?.id;
+            if (reviewDispatchId !== undefined) await endReviewDispatch(tx, reviewDispatchId);
+          }
+
           const [updated] = await tx
             .update(workSessions)
             .set({
@@ -1497,28 +1587,24 @@ export function createSessionsService({
             .returning(sessionColumns);
           if (updated === undefined) return undefined;
 
-          if (session.purpose === WorkSessionPurpose.enum.review) {
-            const [source] = await tx
-              .select({ id: runnerDispatches.id })
-              .from(runnerDispatches)
-              .where(eq(runnerDispatches.workSessionId, session.id))
-              .limit(1);
-            if (source !== undefined) {
-              // A human stop request marks a deliberate cancellation; any other
-              // release is an attempt that exited without a report.
-              const reason: ReviewTerminationReason =
-                session.stopRequestedAt !== null ? "cancelled" : "failed";
-              await recordReviewAttemptEnd(tx, {
-                dispatchId: source.id,
-                issueId: issue.id,
-                workSessionId: session.id,
-                agentId: session.agentId,
-                reason,
-                notify: notifyActivity,
-                onActivity,
-                notifyResult: reason === "failed",
-              });
-            }
+          if (
+            session.purpose === WorkSessionPurpose.enum.review &&
+            reviewDispatchId !== undefined
+          ) {
+            // A human stop request marks a deliberate cancellation; any other
+            // release is an attempt that exited without a report.
+            const reason: ReviewTerminationReason =
+              session.stopRequestedAt !== null ? "cancelled" : "failed";
+            await recordReviewAttemptOutcome(tx, {
+              dispatchId: reviewDispatchId,
+              issueId: issue.id,
+              workSessionId: session.id,
+              agentId: session.agentId,
+              reason,
+              notify: notifyActivity,
+              onActivity,
+              notifyResult: reason === "failed",
+            });
           }
 
           if (issueOutcome === null) {
@@ -2195,6 +2281,20 @@ export function createSessionsService({
           const observedChecks = checkReport?.checks ?? [];
           const runnerChecksReported = checkReport !== undefined;
 
+          // Canonical row-lock order: issue (already held) -> runner dispatch
+          // -> dispatch token -> work session -> report row.
+          await endReviewDispatch(tx, dispatch.id);
+          await lockRows(
+            tx,
+            tx
+              .select({ id: workSessions.id })
+              .from(workSessions)
+              .where(eq(workSessions.id, session.id))
+              .limit(1),
+            workSessions,
+            { strength: "update" },
+          );
+
           const [inserted] = await tx
             .insert(reviewReports)
             .values({
@@ -2219,8 +2319,8 @@ export function createSessionsService({
               runnerChecksReported,
               reviewerAgentId: session.agentId,
               reviewerAgentName: agent?.name ?? session.agentId,
-              reviewerHarness: dispatch.harness ?? run?.harness ?? null,
-              reviewerModel: dispatch.model ?? run?.model ?? null,
+              reviewerHarness: run?.harness ?? dispatch.harness ?? null,
+              reviewerModel: run?.model ?? dispatch.model ?? null,
               submittedAt: sql`statement_timestamp()`,
             })
             .returning();
@@ -2245,21 +2345,6 @@ export function createSessionsService({
             )
             .returning({ id: workSessions.id });
           if (completed === undefined) throw new SessionsError("session_required");
-
-          await tx
-            .update(dispatchTokens)
-            .set({ revokedAt: sql`statement_timestamp()` })
-            .where(
-              and(eq(dispatchTokens.dispatchId, dispatch.id), isNull(dispatchTokens.revokedAt)),
-            );
-          await tx
-            .update(runnerDispatches)
-            .set({
-              state: "ended",
-              endedAt: sql`statement_timestamp()`,
-              needsHumanResolution: false,
-            })
-            .where(eq(runnerDispatches.id, dispatch.id));
 
           const reportView = toReviewReport(inserted, {
             reviewVisitSequence: visit.sequence,

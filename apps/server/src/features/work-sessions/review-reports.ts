@@ -5,6 +5,7 @@ import {
   ReviewMode,
   ReviewRecommendation,
   ReviewTerminationReason,
+  reviewFindingLink,
   WorkSessionPurpose,
   type ReviewAttempt,
   type ReviewFinding,
@@ -31,7 +32,7 @@ interface ReportSnapshotFields {
   reviewVisitSequence: number;
 }
 
-export function toReviewFinding(finding: ReviewFindingInput): ReviewFinding {
+export function toReviewFinding(reportId: string, finding: ReviewFindingInput): ReviewFinding {
   return {
     id: finding.id,
     severity: finding.severity,
@@ -39,7 +40,7 @@ export function toReviewFinding(finding: ReviewFindingInput): ReviewFinding {
     suggestedAction: finding.suggestedAction,
     ...(finding.path === undefined ? {} : { path: finding.path }),
     ...(finding.line === undefined ? {} : { line: finding.line }),
-    link: `#finding-${finding.id}`,
+    link: reviewFindingLink(reportId, finding.id),
   };
 }
 
@@ -72,7 +73,7 @@ export function toReviewReport(row: ReviewReportRow, snapshot: ReportSnapshotFie
     recommendation: ReviewRecommendation.parse(row.recommendation),
     summary: row.summary,
     limitations: row.limitations,
-    findings: row.findings.map(toReviewFinding),
+    findings: row.findings.map((finding) => toReviewFinding(row.id, finding)),
     reviewer: {
       agentId: row.reviewerAgentId,
       name: row.reviewerAgentName,

@@ -5366,11 +5366,16 @@ def extract_code_facts() -> dict[str, Any]:
     m58_release_fn = slice_between(
         sess_src,
         "export async function releaseIssueWorkSessions(",
-        "async function recordReviewAttemptEnd(",
+        "async function endReviewDispatch(",
+    )
+    m58_dispatch_fn = slice_between(
+        sess_src,
+        "async function endReviewDispatch(",
+        "async function lockIssue(",
     )
     m58_end_fn = slice_between(
         sess_src,
-        "async function recordReviewAttemptEnd(",
+        "async function recordReviewAttemptOutcome(",
         "async function expireStale(",
     )
     m58_expire_fn = slice_between(
@@ -5455,9 +5460,10 @@ def extract_code_facts() -> dict[str, Any]:
         and "runnerChecksReported = checkReport !== undefined" in m58_submit_fn
         and "status: WorkSessionStatus.enum.completed" in m58_submit_fn
         and "liveLease" in m58_submit_fn
-        and "update(dispatchTokens)" in m58_submit_fn
-        and "revokedAt: sql`statement_timestamp()`" in m58_submit_fn
-        and 'state: "ended"' in m58_submit_fn
+        and "await endReviewDispatch(tx, dispatch.id)" in m58_submit_fn
+        and "lockRows(" in m58_submit_fn
+        and "run?.harness ?? dispatch.harness ?? null" in m58_submit_fn
+        and "run?.model ?? dispatch.model ?? null" in m58_submit_fn
         and "ProjectActivityType.enum.issue_review_report" in m58_submit_fn
         and 'kind: "review_result"' in m58_submit_fn
         and "reviewReportNotificationSummary(reportView)" in m58_submit_fn
@@ -5472,6 +5478,8 @@ def extract_code_facts() -> dict[str, Any]:
         "async reportReviewChecks(" in runners_src
         and "authenticateHostRunnerForDeps" in m58_checks_fn
         and "ReviewRunnerCheckReportRequest.parse(input)" in m58_checks_fn
+        and "lockRows(" in m58_checks_fn
+        and "const [lockedIssue]" in m58_checks_fn
         and 'context.mode !== "verify"' in m58_checks_fn
         and 'throw new RunnersError("review_evidence_not_allowed")' in m58_checks_fn
         and 'throw new RunnersError("review_evidence_conflict")' in m58_checks_fn
@@ -5498,22 +5506,27 @@ def extract_code_facts() -> dict[str, Any]:
         and 'state = "cancelled"' in m58_review_mod
         and 'state = "failed"' in m58_review_mod
         and "terminationReason = ReviewTerminationReason.parse(row.terminationReason)" in m58_review_mod
-        and "recordReviewAttemptEnd(" in m58_expire_fn
+        and "recordReviewAttemptOutcome(" in m58_expire_fn
         and 'reason: "expired"' in m58_expire_fn
         and 'notifyResult: true' in m58_expire_fn
-        and "recordReviewAttemptEnd(" in m58_stop_fn
+        and "endReviewDispatch(tx, row.dispatchId)" in m58_expire_fn
+        and 'row.dispatchState === "uncertain"' in m58_expire_fn
+        and "recordReviewAttemptOutcome(" in m58_stop_fn
+        and "endReviewDispatch(tx, reviewDispatchId)" in m58_stop_fn
         and 'session.stopRequestedAt !== null ? "cancelled" : "failed"' in m58_stop_fn
         and 'notifyResult: reason === "failed"' in m58_stop_fn
         and "recordReviewTermination(tx," in m58_release_fn
         and 'session.live ? "cancelled" : "expired"' in m58_release_fn
-        and "endReviewDispatch(tx, input.dispatchId)" in m58_end_fn
+        and "endReviewDispatch(tx, session.dispatchId)" in m58_release_fn
+        and "update(runnerDispatches)" in m58_dispatch_fn
+        and 'state: "ended"' in m58_dispatch_fn
+        and "update(dispatchTokens)" in m58_dispatch_fn
+        and "revokedAt: sql`statement_timestamp()`" in m58_dispatch_fn
         and "ProjectActivityType.enum.issue_review_expired" in m58_end_fn
         and "ProjectActivityType.enum.issue_review_cancelled" in m58_end_fn
         and "ProjectActivityType.enum.issue_review_failed" in m58_end_fn
         and "failed without a report — no reviewer assessment was produced." in m58_end_fn
         and "expired without a report — no reviewer assessment was produced." in m58_end_fn
-        and "update(dispatchTokens)" in m58_release_fn
-        and 'state: "ended"' in m58_release_fn
     )
     m58_read_api_visibility = (
         'path: "/api/issues/{issueId}/work-sessions/report"' in m58_rest
@@ -5571,7 +5584,9 @@ def extract_code_facts() -> dict[str, Any]:
         and "Inspection mode does not execute repository code" in m58_web
         and "report.missingContent" in m58_web
         and "finding.link" in m58_web
-        and "id={`finding-${finding.id}`}" in m58_web
+        and "reviewFindingAnchor(report.id, finding.id)" in m58_web
+        and "reviewFindingAnchor" in m58_contract
+        and "reviewFindingLink" in m58_contract
         and "summarizeObservedChecks(report.observedChecks)" in m58_web
         and "data-review-report-mode" in m58_web
         and "ReviewReportView" in m58_web_index

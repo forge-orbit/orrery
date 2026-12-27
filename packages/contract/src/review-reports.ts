@@ -88,12 +88,22 @@ export const ReviewFindingInput = z
   .meta({ id: "ReviewFindingInput" });
 export type ReviewFindingInput = z.infer<typeof ReviewFindingInput>;
 
+/** Stable element id for one finding, unique across independent reports. */
+export function reviewFindingAnchor(reportId: string, findingId: string): string {
+  return `review-${reportId}-finding-${findingId}`;
+}
+
+/** Stable link within one report; namespaced by report id for multi-report pages. */
+export function reviewFindingLink(reportId: string, findingId: string): string {
+  return `#${reviewFindingAnchor(reportId, findingId)}`;
+}
+
 /** Stored finding with its stable report-local anchor link. */
 export const ReviewFinding = z
   .object({
     ...ReviewFindingFields,
-    /** Stable link within this report: `#finding-<id>`. */
-    link: z.string().min(1).max(80),
+    /** Stable link within this report: `#review-<reportId>-finding-<id>`. */
+    link: z.string().min(1).max(200),
   })
   .meta({ id: "ReviewFinding" });
 export type ReviewFinding = z.infer<typeof ReviewFinding>;

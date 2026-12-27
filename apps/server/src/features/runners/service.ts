@@ -4359,6 +4359,20 @@ export function createRunnersService(deps: RunnersDeps) {
           throw new RunnersError("review_evidence_not_allowed");
         }
         if (dispatch.workSessionId === null) throw new RunnersError("dispatch_not_pending");
+        // Serialize trusted evidence with report publication: both lock the
+        // issue first (then work session), so checks cannot race publication
+        // after the report snapshot was read. Canonical order: issue -> work session.
+        const [lockedIssue] = await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(and(eq(issues.id, dispatch.issueId), isNull(issues.deletedAt)))
+            .limit(1),
+          issues,
+          { strength: "update" },
+        );
+        if (lockedIssue === undefined) throw new RunnersError("dispatch_not_found");
         const [context] = await tx
           .select({ mode: reviewAttemptContexts.mode })
           .from(reviewAttemptContexts)
@@ -4367,14 +4381,19 @@ export function createRunnersService(deps: RunnersDeps) {
         if (context === undefined || context.mode !== "verify") {
           throw new RunnersError("review_evidence_not_allowed");
         }
-        const [session] = await tx
-          .select({
-            id: workSessions.id,
-            live: sql<boolean>`${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
-          })
-          .from(workSessions)
-          .where(eq(workSessions.id, dispatch.workSessionId))
-          .limit(1);
+        const [session] = await lockRows(
+          tx,
+          tx
+            .select({
+              id: workSessions.id,
+              live: sql<boolean>`${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
+            })
+            .from(workSessions)
+            .where(eq(workSessions.id, dispatch.workSessionId))
+            .limit(1),
+          workSessions,
+          { strength: "update" },
+        );
         if (session === undefined || !session.live) throw new RunnersError("dispatch_not_pending");
         const [existing] = await tx
           .select()

@@ -46,7 +46,7 @@ const baseReport = (overrides: Partial<ReviewReport> = {}): ReviewReport => {
         suggestedAction: "Reject the second publication.",
         path: "apps/server/src/features/review.ts",
         line: 42,
-        link: "#finding-blocker-1",
+        link: "#review-report-1-finding-blocker-1",
       },
     ],
     reviewer: {
@@ -138,10 +138,10 @@ describe("ReviewReportView (#410)", () => {
     expect(markup).toContain('data-review-check="e2e"');
   });
 
-  it("links findings by their stable report-local anchor and shows path and line", () => {
+  it("links findings by a report-id-namespaced anchor and shows path and line", () => {
     const markup = renderToStaticMarkup(<ReviewReportView report={baseReport({})} />);
-    expect(markup).toContain('id="finding-blocker-1"');
-    expect(markup).toContain('href="#finding-blocker-1"');
+    expect(markup).toContain('id="review-report-1-finding-blocker-1"');
+    expect(markup).toContain('href="#review-report-1-finding-blocker-1"');
     expect(markup).toContain("apps/server/src/features/review.ts:42");
     expect(markup).toContain("Suggested action: Reject the second publication.");
     expect(markup).toContain("Visit #2");
@@ -149,6 +149,37 @@ describe("ReviewReportView (#410)", () => {
     expect(markup).toContain("Fix the review flow");
     expect(markup).toContain("Body of requirements");
     expect(markup).toContain("aaaaaaa..bbbbbbb");
+  });
+
+  it("keeps concurrent reports' finding anchors distinct", () => {
+    const first = baseReport({
+      id: "report-a",
+      findings: [
+        {
+          ...baseReport({}).findings[0]!,
+          link: "#review-report-a-finding-blocker-1",
+        },
+      ],
+    });
+    const second = baseReport({
+      id: "report-b",
+      findings: [
+        {
+          ...baseReport({}).findings[0]!,
+          link: "#review-report-b-finding-blocker-1",
+        },
+      ],
+    });
+    const markup = renderToStaticMarkup(
+      <>
+        <ReviewReportView report={first} />
+        <ReviewReportView report={second} />
+      </>,
+    );
+    expect(markup).toContain('id="review-report-a-finding-blocker-1"');
+    expect(markup).toContain('id="review-report-b-finding-blocker-1"');
+    expect(markup).toContain('href="#review-report-a-finding-blocker-1"');
+    expect(markup).toContain('href="#review-report-b-finding-blocker-1"');
   });
 
   it("shows no-observed-checks messaging for verify attempts without runner evidence", () => {

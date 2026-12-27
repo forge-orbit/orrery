@@ -431,7 +431,9 @@ describe("durable review reports (#410)", () => {
     expect(typeof field(reviewer, "name")).toBe("string");
     const storedFindings = list(field(report, "findings"));
     expect(storedFindings).toHaveLength(1);
-    expect(field(storedFindings[0], "link")).toBe("#finding-blocker-1");
+    expect(field(storedFindings[0], "link")).toBe(
+      `#review-${str(field(report, "id"))}-finding-blocker-1`,
+    );
     expect(field(storedFindings[0], "path")).toBe("apps/server/review.ts");
     expect(field(storedFindings[0], "line")).toBe(12);
 
@@ -669,6 +671,44 @@ describe("durable review reports (#410)", () => {
     expect(status.status).toBe(200);
     expect(field(status.body, "state")).toBe("reported");
     expect(recordOf(field(status.body, "report"))).not.toBeNull();
+
+    // Trusted evidence can no longer change after publication completed the attempt.
+    const late = await hostChecks(attempt.dispatchId, [check({ id: "late" })]);
+    expect(late.status).toBe(409);
+    expect(field(late.body, "code")).toBe("dispatch_not_pending");
+    const [storedChecks] = await world.database.db
+      .select({ checks: reviewCheckReports.checks })
+      .from(reviewCheckReports)
+      .where(eq(reviewCheckReports.dispatchId, attempt.dispatchId));
+    expect(storedChecks?.checks).toHaveLength(2);
+  });
+
+  it("releases a live review when an agent completes the issue without a report", async () => {
+    const issueId = await createIssueIn(world.projectId, "complete-review");
+    await moveToReviewIn(world.projectId, issueId);
+    const attempt = await seedAttempt(issueId);
+    const generalKey = await world.createAgentKey();
+    const done = await world.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      token: generalKey,
+      body: { status: "done" },
+    });
+    expect(done.status).toBe(200);
+    expect(await world.issueStatus(issueId)).toBe("done");
+    const [sessionRow] = await world.database.db
+      .select({ status: workSessions.status })
+      .from(workSessions)
+      .where(eq(workSessions.id, attempt.sessionId));
+    expect(sessionRow?.status).toBe("released");
+    const [dispatchRow] = await world.database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, attempt.dispatchId));
+    expect(dispatchRow?.state).toBe("ended");
+    const attemptState = recordOf(list((await attemptsOf(issueId)).body)[0]) ?? {};
+    expect(field(attemptState, "state")).toBe("cancelled");
+    expect(field(attemptState, "terminationReason")).toBe("cancelled");
+    expect((await reportsOf(issueId)).body).toEqual([]);
   });
 
   it("records failed, cancelled, expired, uncertain and queued attempts distinctly", async () => {
@@ -781,6 +821,36 @@ describe("durable review reports (#410)", () => {
         .select()
         .from(reviewAttemptTerminations)
         .where(eq(reviewAttemptTerminations.dispatchId, uncertainAttempt.dispatchId)),
+    ).toHaveLength(0);
+
+    // Automatic lease expiry does not settle an uncertain Dispatch either.
+    await world.database.sql`
+      update work_sessions set lease_expires_at = statement_timestamp() - interval '1 minute'
+      where id = ${uncertainAttempt.sessionId}
+    `;
+    await world.sweepSessions();
+    const [uncertainAfter] = await world.database.db
+      .select({
+        state: runnerDispatches.state,
+        needsHumanResolution: runnerDispatches.needsHumanResolution,
+      })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, uncertainAttempt.dispatchId));
+    expect(uncertainAfter?.state).toBe("uncertain");
+    expect(uncertainAfter?.needsHumanResolution).toBe(true);
+    const uncertainAfterState = recordOf(list((await attemptsOf(uncertainIssue)).body)[0]) ?? {};
+    expect(field(uncertainAfterState, "state")).toBe("uncertain");
+    expect(field(uncertainAfterState, "terminationReason")).toBeNull();
+    expect(
+      await world.database.db
+        .select()
+        .from(reviewAttemptTerminations)
+        .where(eq(reviewAttemptTerminations.dispatchId, uncertainAttempt.dispatchId)),
+    ).toHaveLength(0);
+    expect(
+      (await notificationsFor(world.adminHumanId, uncertainIssue)).filter(
+        (row) => row.kind === "review_result",
+      ),
     ).toHaveLength(0);
 
     // Queued: a pending review-purpose dispatch without an accepted session.

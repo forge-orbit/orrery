@@ -5,6 +5,7 @@ import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import {
+  reviewFindingAnchor,
   summarizeObservedChecks,
   type ReviewCheckOutcome,
   type ReviewReport,
@@ -88,7 +89,7 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
         </Stack>
 
         {report.missingContent.length > 0 && (
-          <Stack gap={1} data-review-report-missing>
+          <Stack gap={1} data-review-report-missing="">
             <Heading level={3} color="inherit">
               Missing content
             </Heading>
@@ -107,7 +108,7 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
           </Stack>
         )}
 
-        <Stack gap={1} data-review-report-snapshot>
+        <Stack gap={1} data-review-report-snapshot="">
           <Heading level={3} color="inherit">
             Assessed snapshot
           </Heading>
@@ -120,19 +121,15 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
           <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
             {`Discussion boundary ${formatFullDateTime(report.snapshot.discussionCutoffAt)}`}
           </Text>
-          <details>
-            <summary>
-              <Text as="span" type="supporting" size="xsm" color="secondary">
-                Requirements snapshot
-              </Text>
-            </summary>
-            <Text as="p" display="block" size="sm" color="primary">
-              {report.snapshot.requirementsBody}
-            </Text>
-          </details>
+          <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
+            Requirements snapshot
+          </Text>
+          <Text as="p" display="block" size="sm" color="primary">
+            {report.snapshot.requirementsBody}
+          </Text>
         </Stack>
 
-        <Stack gap={2} data-review-report-observed-checks>
+        <Stack gap={2} data-review-report-observed-checks="">
           <Heading level={3} color="inherit">
             Runner-observed checks
           </Heading>
@@ -148,7 +145,7 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
               The trusted runner did not report observed test results for this attempt.
             </Text>
           ) : (
-            <Stack gap={2} data-review-report-check-list>
+            <Stack gap={2} data-review-report-check-list="">
               {report.observedChecks.map((check) => (
                 <Stack key={check.id} gap={1} data-review-check={check.id}>
                   <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
@@ -187,7 +184,7 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
           )}
         </Stack>
 
-        <Stack gap={2} data-review-report-findings>
+        <Stack gap={2} data-review-report-findings="">
           <Heading level={3} color="inherit">
             Reviewer findings
           </Heading>
@@ -196,13 +193,13 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
               No findings were recorded.
             </Text>
           ) : (
-            <Stack gap={3} data-review-report-finding-list>
+            <Stack gap={3} data-review-report-finding-list="">
               {report.findings.map((finding) => {
                 const location = findingLocation(finding);
                 return (
                   <Stack
                     key={finding.id}
-                    id={`finding-${finding.id}`}
+                    id={reviewFindingAnchor(report.id, finding.id)}
                     gap={1}
                     data-review-finding={finding.id}
                   >
@@ -241,7 +238,7 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
         </Stack>
 
         {report.limitations.length > 0 && (
-          <Stack gap={1} data-review-report-limitations>
+          <Stack gap={1} data-review-report-limitations="">
             <Heading level={3} color="inherit">
               Reviewer limitations
             </Heading>

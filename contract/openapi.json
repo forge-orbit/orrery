@@ -5680,7 +5680,7 @@
           "link": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 80
+            "maxLength": 200
           }
         },
         "required": [
