@@ -570,8 +570,18 @@ const reacquireKinds = [
   "review_unavailable",
 ] as const;
 const currentKinds = writeKinds;
-const listActivitiesKinds = ["not_signed_in", "issue_not_found", "session_not_found"] as const;
-const listKinds = ["not_signed_in", "issue_not_found", "insufficient_access"] as const;
+const listActivitiesKinds = [
+  "not_signed_in",
+  "issue_not_found",
+  "session_not_found",
+  "review_scope_forbidden",
+] as const;
+const listKinds = [
+  "not_signed_in",
+  "issue_not_found",
+  "insufficient_access",
+  "review_scope_forbidden",
+] as const;
 const readyKinds = ["not_signed_in", "project_not_found", "insufficient_access"] as const;
 
 export function createSessionsRest(

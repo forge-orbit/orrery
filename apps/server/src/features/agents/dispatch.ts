@@ -63,7 +63,6 @@ const reviewerTools = new Set([
   "get_knowledge",
   "list_labels",
   "get_work_session",
-  "list_work_sessions",
   "list_session_activities",
   "list_issue_questions",
   "log_session_activity",
@@ -165,6 +164,24 @@ const readIssueRules: readonly RestRule[] = [
   { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/review-status$`) },
 ];
 
+/**
+ * Reviewer reads stay scoped to the frozen issue context and the reviewer's own
+ * session: no bulk session listing, previous reports, attempts or review status.
+ */
+const reviewerReadIssueRules: readonly RestRule[] = [
+  { method: "GET", pattern: new RegExp(`^/api/issues/${issue}$`) },
+  { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/blocked-by$`) },
+  { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/blocking$`) },
+  { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/comments$`) },
+  { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/links$`) },
+  { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/questions$`) },
+  { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/work-sessions$`) },
+  {
+    method: "GET",
+    pattern: new RegExp(`^/api/issues/${issue}/work-sessions/${session}/activities$`),
+  },
+];
+
 const readProjectRules: readonly RestRule[] = [
   { method: "GET", pattern: new RegExp(`^/api/projects/${project}$`) },
   { method: "GET", pattern: new RegExp(`^/api/projects/${project}/knowledge$`) },
@@ -197,7 +214,7 @@ const implementationRestRules: readonly RestRule[] = [
 
 /** A reviewer reads scoped context and reports its own telemetry. */
 const reviewerRestRules: readonly RestRule[] = [
-  ...readIssueRules,
+  ...reviewerReadIssueRules,
   {
     method: "POST",
     pattern: new RegExp(`^/api/issues/${issue}/work-sessions/activities$`),

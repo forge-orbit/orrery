@@ -869,7 +869,11 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         </HashAnchorTarget>
       )}
 
-      <ReviewHistorySection issueId={issue.id} isInReview={issue.status === "review"} />
+      <ReviewHistorySection
+        issueId={issue.id}
+        workspaceId={project.workspaceId}
+        isInReview={issue.status === "review"}
+      />
 
       <Card padding={4}>
         <Stack gap={4}>

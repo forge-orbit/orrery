@@ -1471,6 +1471,38 @@ async function requireHumanStopAccess(
   return issue;
 }
 
+function isReviewerActor(actor: WorkActor): boolean {
+  return (
+    actor.kind === "agent" && dispatchCredentialSplit(actor.identity).kind === "review-reviewer"
+  );
+}
+
+/**
+ * Defense in depth for #408: a reviewer credential may only inspect its own
+ * work session on its scoped issue; bulk session lists, previous reports,
+ * attempts, review status and other sessions' activities are refused here even
+ * if a caller bypasses the REST/MCP allowlist.
+ */
+function requireReviewerOwnSession(
+  actor: WorkActor,
+  issueId: string,
+  sessionId?: string,
+): string | undefined {
+  if (!isReviewerActor(actor)) return undefined;
+  const scope = actor.kind === "agent" ? actor.identity.dispatchScope : undefined;
+  if (scope === undefined || scope.issueId !== issueId) {
+    throw new SessionsError("review_scope_forbidden");
+  }
+  if (sessionId !== undefined && sessionId !== scope.workSessionId) {
+    throw new SessionsError("review_scope_forbidden");
+  }
+  return scope.workSessionId;
+}
+
+function forbidReviewerRead(actor: WorkActor): void {
+  if (isReviewerActor(actor)) throw new SessionsError("review_scope_forbidden");
+}
+
 async function requireIssueReadAccess(
   tx: DbTransaction,
   deps: Pick<SessionsDeps, "projectAccessCeiling" | "projectAccessAtLeast">,
@@ -2520,6 +2552,7 @@ export function createSessionsService({
 
     async getSession(actorArg, issueId) {
       const actor = requireActor(actorArg);
+      const reviewerSessionId = requireReviewerOwnSession(actor, issueId);
       return db.transaction(
         async (tx) => {
           const requireAccess = requireAccessArgs(tx, projectAccessCeiling, projectAccessAtLeast);
@@ -2538,7 +2571,11 @@ export function createSessionsService({
           const [row] = await tx
             .select(sessionColumns)
             .from(workSessions)
-            .where(eq(workSessions.issueId, issueId))
+            .where(
+              reviewerSessionId === undefined
+                ? eq(workSessions.issueId, issueId)
+                : and(eq(workSessions.issueId, issueId), eq(workSessions.id, reviewerSessionId)),
+            )
             .orderBy(desc(workSessions.createdAt))
             .limit(1);
           if (row === undefined) throw new SessionsError("session_required");
@@ -2550,6 +2587,7 @@ export function createSessionsService({
 
     async listSessions(actorArg, issueId) {
       const actor = requireActor(actorArg);
+      forbidReviewerRead(actor);
       return db.transaction(
         async (tx) => {
           const requireAccess = requireAccessArgs(tx, projectAccessCeiling, projectAccessAtLeast);
@@ -2578,6 +2616,7 @@ export function createSessionsService({
 
     async listActivities(actorArg, issueId, sessionId) {
       const actor = requireActor(actorArg);
+      requireReviewerOwnSession(actor, issueId, sessionId);
       return db.transaction(
         async (tx) => {
           await requireActivityReadAccess(
@@ -2837,6 +2876,7 @@ export function createSessionsService({
 
     async listReviewReports(actorArg, issueId) {
       const actor = requireActor(actorArg);
+      forbidReviewerRead(actor);
       return db.transaction(
         async (tx) => {
           await requireIssueReadAccess(
@@ -2853,6 +2893,7 @@ export function createSessionsService({
 
     async listReviewAttempts(actorArg, issueId) {
       const actor = requireActor(actorArg);
+      forbidReviewerRead(actor);
       return db.transaction(
         async (tx) => {
           await requireIssueReadAccess(
@@ -2869,6 +2910,7 @@ export function createSessionsService({
 
     async getIssueReviewStatus(actorArg, issueId) {
       const actor = requireActor(actorArg);
+      forbidReviewerRead(actor);
       return db.transaction(
         async (tx) => {
           await requireIssueReadAccess(
@@ -3026,6 +3068,7 @@ export function createSessionsService({
             eq(workSessions.issueId, issueId),
             eq(workSessions.agentId, agentId),
             eq(workSessions.workspaceId, workspaceId),
+            eq(workSessions.purpose, WorkSessionPurpose.enum.implementation),
             eq(workSessions.status, WorkSessionStatus.enum.active),
             gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
           ),
