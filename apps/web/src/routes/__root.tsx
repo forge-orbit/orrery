@@ -35,7 +35,6 @@ import {
   ListChecks,
   LogOut,
   Mail,
-  Plus,
   Settings,
 } from "lucide-react";
 import { createElement, useState } from "react";
@@ -695,10 +694,17 @@ function SidebarLinks({
                 search={{ tab: "projects" }}
                 color="inherit"
                 aria-label="Manage projects"
-                data-sidebar-projects-add=""
                 {...clickProp}
               >
-                <Icon icon={Plus} size="xsm" color="secondary" aria-hidden="true" />
+                <Text
+                  as="span"
+                  type="supporting"
+                  weight="medium"
+                  color="secondary"
+                  data-sidebar-projects-link=""
+                >
+                  All →
+                </Text>
               </Link>
             </Stack>
             {projects.length > 0 && (
