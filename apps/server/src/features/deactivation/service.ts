@@ -3,11 +3,10 @@ import {
   AgentKeyEventType,
   ProjectAccessEventType,
   ProjectAccessLevel,
-  WorkSessionStatus,
   WorkspaceKind,
   type AccountStatus,
 } from "@orrery/contract";
-import { and, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DbTransaction } from "../../platform/db.ts";
 import {
@@ -17,19 +16,20 @@ import {
   agents,
   browserSessions,
   humans,
-  issues,
   passwordResetTokens,
   projectAccessEvents,
   projectAccessGrants,
   projectTransferAuthorizations,
   projects,
-  workSessions,
   workspaceMemberships,
   workspaceOwnershipGuards,
   workspaces,
 } from "../../db/schema.ts";
 import type { SessionAccount } from "../accounts/index.ts";
+import type { NotifyActivity } from "../notifications/index.ts";
 import { revokeRunnerHostsForHuman } from "../runners/index.ts";
+import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
+import { releaseOwnedAgentWorkSessions } from "../work-sessions/index.ts";
 
 export type DeactivationErrorKind =
   | "not_signed_in"
@@ -129,6 +129,8 @@ async function recordAccountEvent(
 
 export interface DeactivationDeps {
   db: PostgresJsDatabase;
+  notifyActivity?: NotifyActivity | undefined;
+  onActivity?: EnqueueWebhookActivity | undefined;
 }
 
 export interface DeactivationService {
@@ -136,7 +138,11 @@ export interface DeactivationService {
   reactivate(account: SessionAccount | null, humanId: string): Promise<AccountStatus>;
 }
 
-export function createDeactivationService({ db }: DeactivationDeps): DeactivationService {
+export function createDeactivationService({
+  db,
+  notifyActivity,
+  onActivity,
+}: DeactivationDeps): DeactivationService {
   return {
     async deactivate(account, humanId) {
       const actor = requireAccount(account);
@@ -300,67 +306,7 @@ export function createDeactivationService({ db }: DeactivationDeps): Deactivatio
             ),
           );
 
-        const claims = await tx
-          .select({ id: workSessions.id, issueId: workSessions.issueId })
-          .from(workSessions)
-          .where(
-            and(
-              eq(workSessions.status, WorkSessionStatus.enum.active),
-              inArray(workSessions.agentId, ownedAgents),
-            ),
-          );
-        if (claims.length > 0) {
-          const issueIds = [...new Set(claims.map((claim) => claim.issueId))].toSorted();
-          await tx
-            .select({ id: issues.id })
-            .from(issues)
-            .where(inArray(issues.id, issueIds))
-            .orderBy(issues.id)
-            .for("update");
-          const claimIds = claims.map((claim) => claim.id);
-          const expiredClaims = await tx
-            .update(workSessions)
-            .set({
-              status: WorkSessionStatus.enum.expired,
-              endedAt: sql`statement_timestamp()`,
-              updatedAt: sql`statement_timestamp()`,
-            })
-            .where(
-              and(
-                eq(workSessions.status, WorkSessionStatus.enum.active),
-                lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
-                inArray(workSessions.id, claimIds),
-              ),
-            )
-            .returning({ issueId: workSessions.issueId });
-          const releasedClaims = await tx
-            .update(workSessions)
-            .set({
-              status: WorkSessionStatus.enum.released,
-              endedAt: sql`statement_timestamp()`,
-              updatedAt: sql`statement_timestamp()`,
-            })
-            .where(
-              and(
-                eq(workSessions.status, WorkSessionStatus.enum.active),
-                gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
-                inArray(workSessions.id, claimIds),
-              ),
-            )
-            .returning({ issueId: workSessions.issueId });
-
-          // Only revert issues whose claim this transaction actually ended; a
-          // racing claim by another active member after a lease lapse stays in_progress.
-          const endedIssueIds = [
-            ...new Set([...expiredClaims, ...releasedClaims].map((row) => row.issueId)),
-          ];
-          if (endedIssueIds.length > 0) {
-            await tx
-              .update(issues)
-              .set({ status: "todo", updatedAt: sql`statement_timestamp()` })
-              .where(and(inArray(issues.id, endedIssueIds), eq(issues.status, "in_progress")));
-          }
-        }
+        await releaseOwnedAgentWorkSessions(tx, humanId, { notifyActivity, onActivity });
 
         // Revoke Runner hosts and Runners AFTER locking issues so this
         // transaction respects the global issues -> runners -> runner_dispatches

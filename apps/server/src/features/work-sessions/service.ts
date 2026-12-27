@@ -484,20 +484,43 @@ async function lockAgentWorkspaceAccess(tx: DbTransaction, identity: AgentIdenti
   if (membership === undefined) throw new SessionsError("insufficient_access");
 }
 
-export async function releaseMemberWorkSessions(
+const noopNotifyActivity: NotifyActivity = async () => {};
+const noopEnqueueActivity: EnqueueWebhookActivity = async () => {};
+
+export interface ReleaseOwnedSessionsOptions {
+  /** Restrict to one workspace (member removal); omit to release all owned sessions. */
+  workspaceId?: string | undefined;
+  notifyActivity?: NotifyActivity | undefined;
+  onActivity?: EnqueueWebhookActivity | undefined;
+}
+
+/**
+ * Release every active Work session owned by a human's Agents. Review-purpose
+ * sessions end through the same termination/activity path as stop and expiry
+ * so member removal and account deactivation never leave an unexplained claim.
+ */
+export async function releaseOwnedAgentWorkSessions(
   tx: DbTransaction,
-  workspaceId: string,
   humanId: string,
+  options: ReleaseOwnedSessionsOptions = {},
 ): Promise<void> {
   const ownedAgents = tx.select({ id: agents.id }).from(agents).where(eq(agents.humanId, humanId));
   const claims = await tx
-    .select({ id: workSessions.id, issueId: workSessions.issueId })
+    .select({
+      id: workSessions.id,
+      issueId: workSessions.issueId,
+      agentId: workSessions.agentId,
+      purpose: workSessions.purpose,
+      live: sql<boolean>`${workSessions.leaseExpiresAt} > statement_timestamp()`,
+    })
     .from(workSessions)
     .where(
       and(
-        eq(workSessions.workspaceId, workspaceId),
         eq(workSessions.status, WorkSessionStatus.enum.active),
         inArray(workSessions.agentId, ownedAgents),
+        ...(options.workspaceId === undefined
+          ? []
+          : [eq(workSessions.workspaceId, options.workspaceId)]),
       ),
     );
   if (claims.length === 0) return;
@@ -509,6 +532,31 @@ export async function releaseMemberWorkSessions(
     issues,
     { strength: "update" },
   );
+
+  const reviewClaims = claims.filter((claim) => claim.purpose === WorkSessionPurpose.enum.review);
+  const reviewSources = await tx
+    .select({
+      sessionId: workSessions.id,
+      dispatchId: runnerDispatches.id,
+      state: runnerDispatches.state,
+    })
+    .from(runnerDispatches)
+    .innerJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
+    .where(
+      and(
+        inArray(
+          runnerDispatches.workSessionId,
+          reviewClaims.length === 0 ? [randomUUID()] : reviewClaims.map((claim) => claim.id),
+        ),
+        eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+      ),
+    );
+  // End review Dispatches before mutating work sessions (canonical order);
+  // an uncertain Dispatch still awaits explicit human resolution.
+  for (const source of reviewSources) {
+    if (source.state === "uncertain") continue;
+    await endReviewDispatch(tx, source.dispatchId);
+  }
 
   const claimIds = claims.map((claim) => claim.id);
 
@@ -527,7 +575,7 @@ export async function releaseMemberWorkSessions(
         inArray(workSessions.id, claimIds),
       ),
     )
-    .returning({ issueId: workSessions.issueId });
+    .returning({ id: workSessions.id, issueId: workSessions.issueId });
 
   workSessionMachine.assertTransition("active", WorkSessionStatus.enum.released);
   const releasedRows = await tx
@@ -544,13 +592,41 @@ export async function releaseMemberWorkSessions(
         inArray(workSessions.id, claimIds),
       ),
     )
-    .returning({ issueId: workSessions.issueId });
+    .returning({ id: workSessions.id, issueId: workSessions.issueId });
+
+  const expiredIds = new Set(expiredRows.map((row) => row.id));
+  const endedIds = new Set([...expiredRows, ...releasedRows].map((row) => row.id));
+  for (const claim of reviewClaims) {
+    if (!endedIds.has(claim.id)) continue;
+    const source = reviewSources.find((item) => item.sessionId === claim.id);
+    if (source === undefined || source.state === "uncertain") continue;
+    const reason: ReviewTerminationReason = expiredIds.has(claim.id) ? "expired" : "cancelled";
+    await recordReviewAttemptOutcome(tx, {
+      dispatchId: source.dispatchId,
+      issueId: claim.issueId,
+      workSessionId: claim.id,
+      agentId: claim.agentId,
+      reason,
+      notify: options.notifyActivity ?? noopNotifyActivity,
+      onActivity: options.onActivity ?? noopEnqueueActivity,
+      notifyResult: reason === "expired",
+    });
+  }
 
   // Only revert issues whose work session was actually ended by this
   // transaction: if a lapsed lease was already expired and reclaimed by
   // another member before we acquired the issue lock, leave their claim intact.
   const endedIssueIds = [...new Set([...expiredRows, ...releasedRows].map((row) => row.issueId))];
   for (const issueId of endedIssueIds) await revertIssueToTodo(tx, issueId);
+}
+
+export async function releaseMemberWorkSessions(
+  tx: DbTransaction,
+  workspaceId: string,
+  humanId: string,
+  options: Omit<ReleaseOwnedSessionsOptions, "workspaceId"> = {},
+): Promise<void> {
+  await releaseOwnedAgentWorkSessions(tx, humanId, { ...options, workspaceId });
 }
 
 export async function releaseIssueWorkSessions(
@@ -743,6 +819,30 @@ export async function revertIssueToTodo(tx: DbTransaction, issueId: string): Pro
     .update(issues)
     .set({ status: "todo", updatedAt: sql`statement_timestamp()` })
     .where(and(eq(issues.id, issueId), eq(issues.status, "in_progress")));
+}
+
+export async function recordResolvedReviewAttempt(
+  tx: DbTransaction,
+  input: {
+    dispatchId: string;
+    issueId: string;
+    workSessionId: string;
+    agentId: string;
+    reason: ReviewTerminationReason;
+    notifyActivity?: NotifyActivity | undefined;
+    onActivity?: EnqueueWebhookActivity | undefined;
+  },
+): Promise<boolean> {
+  return recordReviewAttemptOutcome(tx, {
+    dispatchId: input.dispatchId,
+    issueId: input.issueId,
+    workSessionId: input.workSessionId,
+    agentId: input.agentId,
+    reason: input.reason,
+    notify: input.notifyActivity ?? noopNotifyActivity,
+    onActivity: input.onActivity ?? noopEnqueueActivity,
+    notifyResult: input.reason === "expired",
+  });
 }
 
 async function recordReviewAttemptOutcome(

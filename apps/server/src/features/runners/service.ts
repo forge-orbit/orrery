@@ -114,11 +114,14 @@ import type { ObjectStore } from "../../platform/storage.ts";
 import { tokenHash } from "../../platform/tokens.ts";
 import type { SessionAccount, SessionReader } from "../accounts/index.ts";
 import { newDispatchToken } from "../agents/index.ts";
+import type { NotifyActivity } from "../notifications/index.ts";
 import { issueBoardOrder } from "../projects/index.ts";
 import { toRun } from "../runs/index.ts";
+import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
 import {
   issueCarriesLabel,
   loadReviewReportStatus,
+  recordResolvedReviewAttempt,
   SessionsError,
   toSession,
   wantedLabels,
@@ -212,7 +215,8 @@ export type RunnersErrorKind =
   | "probe_rate_limited"
   | "review_unavailable"
   | "review_evidence_not_allowed"
-  | "review_evidence_conflict";
+  | "review_evidence_conflict"
+  | "review_completion_forbidden";
 
 const messages: Record<RunnersErrorKind, string> = {
   not_signed_in: "Sign in to approve a Runner host.",
@@ -262,6 +266,7 @@ const messages: Record<RunnersErrorKind, string> = {
     "Runner-observed checks can only be reported for a live verification attempt; inspection stays Tests not run.",
   review_evidence_conflict:
     "A different runner-observed check report is already recorded for this attempt.",
+  review_completion_forbidden: "A review attempt can only complete by publishing a review report.",
 };
 
 export class RunnersError extends Error {
@@ -312,6 +317,8 @@ export interface RunnersDeps {
   projectAccessCeiling: ProjectAccessCeiling;
   projectAccessAtLeast: ProjectAccessAtLeast;
   claimWorkSession: ClaimWorkSession;
+  notifyActivity?: NotifyActivity | undefined;
+  onActivity?: EnqueueWebhookActivity | undefined;
   /**
    * #408: integration-only opt-in for the private Review acceptance path.
    * Production never sets it, so public review delegation stays closed; the
@@ -1692,6 +1699,36 @@ function createStreamHelpers(deps: RunnersDeps) {
         hasAccess(ceiling.get(dispatch.projectId), "manage", projectAccessAtLeast);
       if (!authorized) throw new RunnersError("runner_forbidden");
 
+      const isReview = dispatch.purpose === WorkSessionPurpose.enum.review;
+      if (isReview && outcome === "completed") {
+        throw new RunnersError("review_completion_forbidden");
+      }
+      if (isReview) {
+        // End the Dispatch and revoke its tokens before touching the session;
+        // the canonical lock order is dispatch -> tokens -> work session.
+        await tx
+          .update(runnerDispatches)
+          .set({
+            state: "ended",
+            endedAt: sql`statement_timestamp()`,
+            needsHumanResolution: false,
+          })
+          .where(eq(runnerDispatches.id, dispatchId));
+        await lockRows(
+          tx,
+          tx
+            .select({ id: dispatchTokens.id })
+            .from(dispatchTokens)
+            .where(eq(dispatchTokens.dispatchId, dispatchId)),
+          dispatchTokens,
+          { strength: "update" },
+        );
+        await tx
+          .update(dispatchTokens)
+          .set({ revokedAt: sql`statement_timestamp()` })
+          .where(and(eq(dispatchTokens.dispatchId, dispatchId), isNull(dispatchTokens.revokedAt)));
+      }
+
       if (dispatch.workSessionId !== null) {
         sessionToRollUp = dispatch.workSessionId;
         await lockRows(
@@ -1740,19 +1777,32 @@ function createStreamHelpers(deps: RunnersDeps) {
             .set({ status: "todo", updatedAt: sql`statement_timestamp()` })
             .where(and(eq(issues.id, dispatch.issueId), eq(issues.status, "in_progress")));
         }
+        if (isReview && (expiredThisSession.length > 0 || settledThisSession.length > 0)) {
+          await recordResolvedReviewAttempt(tx, {
+            dispatchId,
+            issueId: dispatch.issueId,
+            workSessionId: dispatch.workSessionId,
+            agentId: dispatch.agentId,
+            reason: expiredThisSession.length > 0 ? "expired" : "cancelled",
+            notifyActivity: deps.notifyActivity,
+            onActivity: deps.onActivity,
+          });
+        }
       }
-      await tx
-        .update(dispatchTokens)
-        .set({ revokedAt: sql`statement_timestamp()` })
-        .where(and(eq(dispatchTokens.dispatchId, dispatchId), isNull(dispatchTokens.revokedAt)));
-      await tx
-        .update(runnerDispatches)
-        .set({
-          state: "ended",
-          endedAt: sql`statement_timestamp()`,
-          needsHumanResolution: false,
-        })
-        .where(eq(runnerDispatches.id, dispatchId));
+      if (!isReview) {
+        await tx
+          .update(runnerDispatches)
+          .set({
+            state: "ended",
+            endedAt: sql`statement_timestamp()`,
+            needsHumanResolution: false,
+          })
+          .where(eq(runnerDispatches.id, dispatchId));
+        await tx
+          .update(dispatchTokens)
+          .set({ revokedAt: sql`statement_timestamp()` })
+          .where(and(eq(dispatchTokens.dispatchId, dispatchId), isNull(dispatchTokens.revokedAt)));
+      }
       return toDispatch(await readDispatch(tx, dispatchId));
     });
     // The settlement ends the claim; roll its stream up immediately (after

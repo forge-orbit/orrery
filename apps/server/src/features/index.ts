@@ -48,6 +48,7 @@ import {
   claimInTransaction,
   createSessionsFeature,
   releaseIssueWorkSessions,
+  releaseMemberWorkSessions,
   sessionsRoutes,
 } from "./work-sessions/index.ts";
 import { createWorkspacesFeature, workspacesRoutes } from "./workspaces/index.ts";
@@ -296,6 +297,8 @@ export function createFeatures(
       projects.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
     projectAccessAtLeast,
     integrationReviewAttempts: options.integrationReviewAttempts ?? false,
+    notifyActivity: notifications.notifyActivity,
+    onActivity: webhooks.enqueueForActivity,
     claimWorkSession: (tx, identity, input) =>
       claimInTransaction(tx, identity, input, {
         projectAccessCeiling: (t, wid, hid, pids) =>
@@ -317,7 +320,12 @@ export function createFeatures(
     avatars,
     attachments,
 
-    createDeactivationFeature({ db: database.db, sessionReader: accounts.sessionReader }),
+    createDeactivationFeature({
+      db: database.db,
+      sessionReader: accounts.sessionReader,
+      notifyActivity: notifications.notifyActivity,
+      onActivity: webhooks.enqueueForActivity,
+    }),
 
     createOwnershipFeature({
       db: database.db,
@@ -363,7 +371,10 @@ export function createFeatures(
       revokeMemberWorkspaceKeys: (tx, workspaceId, humanId, actorHumanId) =>
         revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId),
       releaseMemberWorkSessions: (tx, workspaceId, humanId) =>
-        sessions.releaseMemberWorkSessions(tx, workspaceId, humanId),
+        releaseMemberWorkSessions(tx, workspaceId, humanId, {
+          notifyActivity: notifications.notifyActivity,
+          onActivity: webhooks.enqueueForActivity,
+        }),
       revokeMemberWorkspaceRunners: (tx, workspaceId, humanId) =>
         revokeWorkspaceRunnersForMember(tx, workspaceId, humanId),
       applyInvitationGrants: (tx, workspaceId, humanId, grantedByHumanId, offered) =>

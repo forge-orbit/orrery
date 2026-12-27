@@ -1240,9 +1240,9 @@ def extract_code_facts() -> dict[str, Any]:
     # sites are checked separately.
     remove_member_fn = slice_between(ws_src, "async removeMember(", "async leaveWorkspace(")
     leave_fn = slice_between(ws_src, "async leaveWorkspace(", "  };\n}")
-    release_fn = slice_between(sess_src, "export async function releaseMemberWorkSessions(", "\n}\n")
+    release_fn = slice_between(sess_src, "export async function releaseOwnedAgentWorkSessions(", "\n}\n")
     require_access_fn = slice_between(sess_src, "function requireAccessArgs(", "export function createSessionsService(")
-    lock_access_fn = slice_between(sess_src, "async function lockAgentWorkspaceAccess(", "export async function releaseMemberWorkSessions(")
+    lock_access_fn = slice_between(sess_src, "async function lockAgentWorkspaceAccess(", "const noopNotifyActivity")
     workspace_event_types = slice_between(schema_src, "export const workspaceEventTypes = [", "] as const;")
 
     m18_release_in_remove = (
@@ -1274,7 +1274,7 @@ def extract_code_facts() -> dict[str, Any]:
         has_lock(release_fn, "issues", "update", ordered_by_id=True)
         and ordered(
             release_fn,
-            ".select({ id: workSessions.id, issueId: workSessions.issueId })",
+            "id: workSessions.id",
             "lockRows(",
             ".update(workSessions)",
         )
@@ -1312,7 +1312,7 @@ def extract_code_facts() -> dict[str, Any]:
         'path: "/api/workspaces/{workspaceId}/leave"' in ws_rest_src
         and "leaveKinds" in ws_rest_src
         and "400: problem(" in ws_rest_src
-        and "sessions.releaseMemberWorkSessions" in ws_registry_src
+        and "releaseMemberWorkSessions(tx, workspaceId, humanId" in ws_registry_src
     )
     # M20 (#41): the verified three-resolution question lifecycle. Every guard is read from
     # the inbox service, its REST/MCP adapters, the contract/schema/migration and the work
@@ -1634,9 +1634,10 @@ def extract_code_facts() -> dict[str, Any]:
         and "AgentKeyEventType.enum.agent_key_revoked" in deact_fn
     )
     m22_claims_released = (
-        '.for("update")' in deact_fn
-        and "WorkSessionStatus.enum.released" in deact_fn
-        and "eq(workSessions.status, WorkSessionStatus.enum.active)" in deact_fn
+        "releaseOwnedAgentWorkSessions(tx, humanId" in deact_fn
+        and "releaseOwnedAgentWorkSessions" in sess_src
+        and "WorkSessionStatus.enum.released" in sess_src
+        and "eq(workSessions.status, WorkSessionStatus.enum.active)" in sess_src
     )
     m22_grants_revoked = (
         "delete(projectAccessGrants)" in deact_fn
@@ -1683,7 +1684,7 @@ def extract_code_facts() -> dict[str, Any]:
 
     # Follow-up review: uniform lock ordering and active-account guards at every entry point.
     account_by_id_fn = slice_between(deact_src, "async function accountById(", "async function lockOwnershipWrites")
-    lock_agent_fn = slice_between(sess_src, "async function lockAgentWorkspaceAccess(", "export async function releaseMemberWorkSessions")
+    lock_agent_fn = slice_between(sess_src, "async function lockAgentWorkspaceAccess(", "const noopNotifyActivity")
     can_use_fn = slice_between(ag_src, "async function humanCanUseWorkspace(", "async function requireWorkspaceOwner")
     accept_fn_m22 = slice_between(ws_src, "async acceptInvitation(", "async registerThroughInvitation(")
     reset_request_fn = slice_between(rec_src, "async requestReset(email)", "    async confirmReset(token, password)")
@@ -1696,7 +1697,7 @@ def extract_code_facts() -> dict[str, Any]:
     )
     deact_suspend_at = deact_fn.find(".update(workspaceMemberships)")
     deact_revoke_grants_at = deact_fn.find(".delete(projectAccessGrants)")
-    deact_release_claims_at = deact_fn.find(".update(workSessions)")
+    deact_release_claims_at = deact_fn.find("releaseOwnedAgentWorkSessions(tx, humanId")
     m22_lock_order = (
         deact_suspend_at >= 0
         and deact_revoke_grants_at >= 0
@@ -5527,6 +5528,9 @@ def extract_code_facts() -> dict[str, Any]:
         and "ProjectActivityType.enum.issue_review_failed" in m58_end_fn
         and "failed without a report — no reviewer assessment was produced." in m58_end_fn
         and "expired without a report — no reviewer assessment was produced." in m58_end_fn
+        and "recordResolvedReviewAttempt(tx" in runners_src
+        and 'throw new RunnersError("review_completion_forbidden")' in runners_src
+        and "releaseOwnedAgentWorkSessions" in sess_src
     )
     m58_read_api_visibility = (
         'path: "/api/issues/{issueId}/work-sessions/report"' in m58_rest
@@ -5605,6 +5609,10 @@ def extract_code_facts() -> dict[str, Any]:
         and 'mode?: ReviewMode' in m58_fixture
         and "duplicate_publish" in m58_test
         and "expire_attempt" in m58_test
+        and 'approvalTrace.step("publish_approval"' in m58_test
+        and 'approvalTrace.step("redeliver_result"' in m58_test
+        and 'uncertainTrace.step("mark_uncertain"' in m58_test
+        and "perRecipient" in m58_test
     )
 
     return {

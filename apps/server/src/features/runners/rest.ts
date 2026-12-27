@@ -685,6 +685,7 @@ const statusFor = {
   review_unavailable: 409,
   review_evidence_not_allowed: 409,
   review_evidence_conflict: 409,
+  review_completion_forbidden: 409,
 } as const satisfies Record<RunnersErrorKind, Status>;
 
 function runnersProblem<S extends Status>(c: Context, status: S, error: RunnersError) {

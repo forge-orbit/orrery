@@ -299,9 +299,13 @@ async function observeReportTrace(issueId: string) {
         .limit(1)
     : [];
   const resultNotifications = await world.database.db
-    .select({ id: notifications.id })
+    .select({ id: notifications.id, humanId: notifications.humanId })
     .from(notifications)
     .where(and(eq(notifications.issueId, issueId), eq(notifications.kind, "review_result")));
+  const perRecipient = new Map<string, number>();
+  for (const row of resultNotifications) {
+    perRecipient.set(row.humanId, (perRecipient.get(row.humanId) ?? 0) + 1);
+  }
   const attemptState =
     report !== undefined
       ? "Reported"
@@ -334,7 +338,7 @@ async function observeReportTrace(issueId: string) {
         : termination.reason === "cancelled"
           ? "CancelledReason"
           : "ExpiredReason";
-  const notificationCount = resultNotifications.length;
+  const notificationCount = Math.max(0, ...perRecipient.values());
   return {
     attempt: attemptState,
     issue_status: issue.status === "todo" ? "Todo" : issue.status === "review" ? "Review" : "Done",
@@ -853,6 +857,47 @@ describe("durable review reports (#410)", () => {
       ),
     ).toHaveLength(0);
 
+    // Human resolution cannot complete a review without a report; release
+    // records the cancelled termination and activity atomically.
+    const unresolvedIssue = await createIssueIn(world.projectId, "resolve-review");
+    await moveToReviewIn(world.projectId, unresolvedIssue);
+    const unresolvedAttempt = await seedAttempt(unresolvedIssue);
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, unresolvedAttempt.dispatchId));
+    const deniedComplete = await world.api(
+      `/api/runners/dispatches/${unresolvedAttempt.dispatchId}/resolve`,
+      { method: "POST", cookie: world.cookie, body: { outcome: "completed" } },
+    );
+    expect(deniedComplete.status).toBe(409);
+    expect(field(deniedComplete.body, "code")).toBe("review_completion_forbidden");
+    const [stillUncertain] = await world.database.db
+      .select({
+        state: runnerDispatches.state,
+        needsHumanResolution: runnerDispatches.needsHumanResolution,
+      })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, unresolvedAttempt.dispatchId));
+    expect(stillUncertain?.state).toBe("uncertain");
+    expect(stillUncertain?.needsHumanResolution).toBe(true);
+    const resolved = await world.api(
+      `/api/runners/dispatches/${unresolvedAttempt.dispatchId}/resolve`,
+      { method: "POST", cookie: world.cookie, body: { outcome: "released" } },
+    );
+    expect(resolved.status).toBe(200);
+    const resolvedState = recordOf(list((await attemptsOf(unresolvedIssue)).body)[0]) ?? {};
+    expect(field(resolvedState, "state")).toBe("cancelled");
+    expect(field(resolvedState, "terminationReason")).toBe("cancelled");
+    expect((await activitiesFor(unresolvedIssue)).map((row) => row.type)).toContain(
+      "issue_review_cancelled",
+    );
+    expect(
+      (await notificationsFor(world.adminHumanId, unresolvedIssue)).filter(
+        (row) => row.kind === "review_result",
+      ),
+    ).toHaveLength(0);
+
     // Queued: a pending review-purpose dispatch without an accepted session.
     const queuedIssue = await createIssueIn(world.projectId, "queued");
     await moveToReviewIn(world.projectId, queuedIssue);
@@ -943,6 +988,7 @@ describe("durable review reports (#410)", () => {
     const submitted = await submitReport(attempt.reviewerToken, issueId, {
       ...reportBody({
         summary: `Private summary ${marker}`,
+        limitations: [`Limited ${marker}`],
         findings: [finding({ evidence: `Evidence ${marker}` })],
       }),
     });
@@ -955,6 +1001,8 @@ describe("durable review reports (#410)", () => {
     const assigneeRows = await notificationsFor(assignee.id, issueId);
     expect(assigneeRows).toHaveLength(1);
     expect(assigneeRows[0]?.summary).toContain("Reviewer assessment: Request changes");
+    expect(assigneeRows[0]?.summary).toContain("Reviewer disclosed 1 limitation");
+    expect(assigneeRows[0]?.summary).not.toContain(marker);
 
     // The reader can load the notification and the report over HTTP.
     const listedNotifications = await world.api("/api/notifications", { cookie: assignee.cookie });
@@ -970,13 +1018,67 @@ describe("durable review reports (#410)", () => {
     expect(readerReports.status).toBe(200);
     expect(list(readerReports.body)).toHaveLength(1);
 
-    // The removed human and a deactivated human are never notified.
-    expect(await notificationsFor(removed.id, issueId)).toHaveLength(0);
+    // A revoked-access requester is really in recipientHumanIds but filtered by live access.
+    const removedIssue = await createIssueIn(projectId, "lost-access");
+    await moveToReviewIn(projectId, removedIssue);
+    const removedAttempt = await seedAttempt(removedIssue, { runner: sharedRunnerId });
+    await world.database.db
+      .update(issues)
+      .set({ assigneeHumanId: removed.id })
+      .where(eq(issues.id, removedIssue));
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ requestedByHumanId: removed.id })
+      .where(eq(runnerDispatches.id, removedAttempt.dispatchId));
+    const removedSubmit = await submitReport(
+      removedAttempt.reviewerToken,
+      removedIssue,
+      reportBody({}),
+    );
+    expect(removedSubmit.status).toBe(201);
+    expect(await notificationsFor(removed.id, removedIssue)).toHaveLength(0);
+    expect(
+      await world.database.db
+        .select()
+        .from(notifications)
+        .where(
+          and(eq(notifications.issueId, removedIssue), eq(notifications.kind, "review_result")),
+        ),
+    ).toHaveLength(0);
+
+    // A deactivated requester/assignee is never notified either.
     const deactivated = await createHuman("deactivated");
+    await addSharedMember(workspaceId, projectId, deactivated.id, "read");
     await world.database.db
       .update(humans)
       .set({ deactivatedAt: new Date() })
       .where(eq(humans.id, deactivated.id));
+    const deactivatedIssue = await createIssueIn(projectId, "deactivated-access");
+    await moveToReviewIn(projectId, deactivatedIssue);
+    const deactivatedAttempt = await seedAttempt(deactivatedIssue, { runner: sharedRunnerId });
+    await world.database.db
+      .update(issues)
+      .set({ assigneeHumanId: deactivated.id })
+      .where(eq(issues.id, deactivatedIssue));
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ requestedByHumanId: deactivated.id })
+      .where(eq(runnerDispatches.id, deactivatedAttempt.dispatchId));
+    const deactivatedSubmit = await submitReport(
+      deactivatedAttempt.reviewerToken,
+      deactivatedIssue,
+      reportBody({}),
+    );
+    expect(deactivatedSubmit.status).toBe(201);
+    expect(await notificationsFor(deactivated.id, deactivatedIssue)).toHaveLength(0);
+    expect(
+      await world.database.db
+        .select()
+        .from(notifications)
+        .where(
+          and(eq(notifications.issueId, deactivatedIssue), eq(notifications.kind, "review_result")),
+        ),
+    ).toHaveLength(0);
 
     // Preferences do not suppress review_result.
     await world.database.db.insert(humanNotificationPreferences).values({
@@ -1075,6 +1177,53 @@ describe("durable review reports (#410)", () => {
     ).toBe(200);
     cancelledTrace.step("cancel_attempt", await observeReportTrace(cancelledIssue));
     await conformReportTrace(cancelledTrace);
+
+    // Approval with two live recipients: per-recipient notification count stays
+    // one; redelivery is idempotent and keeps the model's NotifiedOnce.
+    const shared = await createShared("trace-approval");
+    const sharedTraceRunner = await registerRunnerOn(shared.workspaceId, shared.projectId);
+    const secondRecipient = await createHuman("trace-second");
+    await addSharedMember(shared.workspaceId, shared.projectId, secondRecipient.id, "read");
+    const approvalIssue = await createIssueIn(shared.projectId, "trace-approval");
+    const approvalTrace = createTrace(await observeReportTrace(approvalIssue));
+    await moveToReviewIn(shared.projectId, approvalIssue);
+    const approvalAttempt = await seedAttempt(approvalIssue, { runner: sharedTraceRunner });
+    await world.database.db
+      .update(issues)
+      .set({ assigneeHumanId: secondRecipient.id })
+      .where(eq(issues.id, approvalIssue));
+    approvalTrace.step("start_review", await observeReportTrace(approvalIssue));
+    const approval = await submitReport(approvalAttempt.reviewerToken, approvalIssue, {
+      recommendation: "recommend_approval",
+      summary: "Approved.",
+      limitations: [],
+      findings: [],
+    });
+    expect(approval.status).toBe(201);
+    expect((await notificationsFor(world.adminHumanId, approvalIssue)).length).toBe(1);
+    expect((await notificationsFor(secondRecipient.id, approvalIssue)).length).toBe(1);
+    approvalTrace.step("publish_approval", await observeReportTrace(approvalIssue));
+    const redelivered = await submitReport(approvalAttempt.reviewerToken, approvalIssue, {
+      recommendation: "recommend_approval",
+      summary: "Approved.",
+      limitations: [],
+      findings: [],
+    });
+    expect(redelivered.status).toBe(401);
+    approvalTrace.step("redeliver_result", await observeReportTrace(approvalIssue));
+    await conformReportTrace(approvalTrace);
+
+    const uncertainTraceIssue = await createIssueIn(world.projectId, "trace-uncertain");
+    const uncertainTrace = createTrace(await observeReportTrace(uncertainTraceIssue));
+    await moveToReviewIn(world.projectId, uncertainTraceIssue);
+    const uncertainTraceAttempt = await seedAttempt(uncertainTraceIssue);
+    uncertainTrace.step("start_review", await observeReportTrace(uncertainTraceIssue));
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, uncertainTraceAttempt.dispatchId));
+    uncertainTrace.step("mark_uncertain", await observeReportTrace(uncertainTraceIssue));
+    await conformReportTrace(uncertainTrace);
   });
 
   it("retains reports with the issue through Trash, purge and workspace deletion", async () => {
