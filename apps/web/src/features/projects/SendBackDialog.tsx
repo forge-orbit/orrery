@@ -2,13 +2,14 @@ import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { useToast } from "@astryxdesign/core/Toast";
-import type {
-  ExpectedReview,
-  Issue,
-  IssueDetail,
-  ReviewFinding,
-  ReviewInterruption,
-  ReviewReport,
+import {
+  MAX_SEND_BACK_BODY_LENGTH,
+  type ExpectedReview,
+  type Issue,
+  type IssueDetail,
+  type ReviewFinding,
+  type ReviewInterruption,
+  type ReviewReport,
 } from "@orrery/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormEvent } from "react";
@@ -17,7 +18,9 @@ import { ApiProblemError, problemMessage } from "../../lib/api.ts";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { OverlayDialog, OverlayDialogActions } from "../../lib/index.ts";
 import {
+  formatReviewFindingQuote,
   ReviewFindingPicker,
+  reviewFindingQuoteFits,
   reviewFindingSelectionKey,
   toggleReviewFindingQuote,
 } from "../review-reports/index.ts";
@@ -96,6 +99,7 @@ export function SendBackDialog({
   const formId = `send-back-issue-form-${issue.id}`;
   const trimmed = body.trim();
   const isDirty = trimmed.length > 0;
+  const isOverLimit = trimmed.length > MAX_SEND_BACK_BODY_LENGTH;
   const activeInterruption =
     conflictInterruption !== undefined ? conflictInterruption : (interruption ?? null);
 
@@ -111,6 +115,15 @@ export function SendBackDialog({
 
   function onToggleFinding(report: ReviewReport, finding: ReviewFinding, selected: boolean) {
     const key = reviewFindingSelectionKey(report.id, finding.id);
+    if (selected) {
+      const quote = formatReviewFindingQuote(report, finding);
+      if (!reviewFindingQuoteFits(body, quote, MAX_SEND_BACK_BODY_LENGTH)) {
+        setError(
+          `Feedback is limited to ${MAX_SEND_BACK_BODY_LENGTH.toLocaleString("en-US")} characters.`,
+        );
+        return;
+      }
+    }
     setBody((current) => toggleReviewFindingQuote(current, report, finding, selected));
     setSelectedFindingKeys((current) => {
       const next = new Set(current);
@@ -126,6 +139,12 @@ export function SendBackDialog({
     if (submitting) return;
     if (trimmed === "") {
       setError("Write a comment explaining what should change.");
+      return;
+    }
+    if (isOverLimit) {
+      setError(
+        `Keep feedback to ${MAX_SEND_BACK_BODY_LENGTH.toLocaleString("en-US")} characters or fewer.`,
+      );
       return;
     }
 
@@ -155,19 +174,24 @@ export function SendBackDialog({
       onOpenChange(false);
       toast({ body: `Sent ${issue.identifier} back to Todo.` });
     } catch (cause) {
-      if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
-        setConflictInterruption(reviewConflictInterruption(cause));
+      const isConflict = cause instanceof ApiProblemError && cause.code === "review_conflict";
+      if (isConflict) setConflictInterruption(reviewConflictInterruption(cause));
+      const msg = problemMessage(cause, "Could not send the issue back.");
+      setError(msg);
+      toast({ body: msg, type: "error" });
+      if (isConflict) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
           queryClient.invalidateQueries({
             queryKey: issueReviewContextQuery(issue.id).queryKey,
           }),
+          queryClient.invalidateQueries({
+            queryKey: issueReviewReportsQuery(issue.id).queryKey,
+          }),
           invalidateReviewQueueForProject(queryClient, issue.projectId),
         ]);
+        setConflictInterruption(undefined);
       }
-      const msg = problemMessage(cause, "Could not send the issue back.");
-      setError(msg);
-      toast({ body: msg, type: "error" });
     } finally {
       setSubmitting(false);
     }
@@ -191,7 +215,7 @@ export function SendBackDialog({
           confirmType="submit"
           confirmForm={formId}
           isConfirmLoading={submitting}
-          isConfirmDisabled={submitting || trimmed === ""}
+          isConfirmDisabled={submitting || trimmed === "" || isOverLimit}
         />
       }
     >
@@ -230,7 +254,8 @@ export function SendBackDialog({
               if (error !== undefined) setError(undefined);
             }}
             isRequired
-            maxLength={20_000}
+            maxLength={MAX_SEND_BACK_BODY_LENGTH}
+            htmlMaxLength={MAX_SEND_BACK_BODY_LENGTH}
             rows={5}
             placeholder="e.g. Dark mode screenshot is clipped at bottom…"
             description="Posted as a comment as this issue moves from Review back to Todo."

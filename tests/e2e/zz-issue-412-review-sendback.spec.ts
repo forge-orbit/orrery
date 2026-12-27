@@ -29,17 +29,24 @@ let fixture: Fixture;
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
+  await recordSecret(ADMIN_PASSWORD);
   admin = await request.newContext({ baseURL: baseUrl });
   const login = await admin.post("/api/auth/login", {
     data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
   });
   expect(login.status()).toBe(200);
+  await recordCookies(admin);
   fixture = await seedFixture();
 });
 
 test.afterAll(async () => {
   await admin?.dispose();
 });
+
+async function recordCookies(context: APIRequestContext) {
+  const state = await context.storageState();
+  for (const cookie of state.cookies) await recordSecret(cookie.value);
+}
 
 async function seedFixture(): Promise<Fixture> {
   const suffix = randomUUID().slice(0, 8);
@@ -71,11 +78,13 @@ async function createReviewIssue(title: string): Promise<string> {
 }
 
 async function signIn(page: Page, email = ADMIN_EMAIL, password = ADMIN_PASSWORD) {
+  await recordSecret(password);
   await page.goto("/signin");
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByText(`Signed in as ${email}.`)).toBeVisible();
+  for (const cookie of await page.context().cookies()) await recordSecret(cookie.value);
 }
 
 function reviewReport(issueId: string, reportId: string) {
@@ -174,7 +183,10 @@ async function mailToken(to: string, subject: string, pattern: RegExp): Promise<
   };
   for (let attempt = 0; attempt < 40; attempt += 1) {
     const token = await matcher();
-    if (token !== undefined) return token;
+    if (token !== undefined) {
+      await recordSecret(token);
+      return token;
+    }
     await new Promise<void>((resolve) => setTimeout(resolve, 250));
   }
   throw new Error(`No "${subject}" email for ${to}`);
@@ -226,6 +238,7 @@ async function createProjectReader(): Promise<{ email: string; password: string 
     expect(registered.status()).toBe(200);
     const login = await readerApi.post("/api/auth/login", { data: { email, password } });
     expect(login.status()).toBe(200);
+    await recordCookies(readerApi);
     const workspaceInvite = await admin.post(`/api/workspaces/${fixture.workspaceId}/invitations`, {
       data: { email },
     });
@@ -281,7 +294,7 @@ test("quotes selected findings into editable Send back feedback without creating
     expect(quoted).toContain("The report path drops the snapshot.");
     expect(quoted).toContain("Suggested action: Freeze the snapshot in the report row.");
     expect(quoted).toContain("Reviewer bot");
-    expect(quoted).toContain("visit #2");
+    expect(quoted).toContain("visit 2");
 
     const edited = `${quoted.replace(
       "Freeze the snapshot in the report row.",
@@ -302,6 +315,46 @@ test("quotes selected findings into editable Send back feedback without creating
     const afterList = list(await issuesAfter.json());
     expect(afterList).toHaveLength(issueCountBefore);
     expect(afterList.some((entry) => field(entry, "title") === "blocker-1")).toBe(false);
+  } finally {
+    await context.close();
+  }
+});
+
+test("refuses a finding quote that would exceed the feedback limit", async ({ browser }) => {
+  const issueId = await createReviewIssue("Keep quoted feedback within the limit");
+  const reportId = `report-limit-${randomUUID().slice(0, 8)}`;
+  const base = reviewReport(issueId, reportId);
+  const longEvidence = "E".repeat(3_900);
+  const longAction = "A".repeat(3_900);
+  const report = {
+    ...base,
+    findings: [1, 2, 3].map((index) => ({
+      id: `large-${index}`,
+      severity: "major",
+      evidence: longEvidence,
+      suggestedAction: longAction,
+      path: `src/large-${index}.ts`,
+      link: `#review-${reportId}-finding-large-${index}`,
+    })),
+  };
+  const context = await browser.newContext({ baseURL: baseUrl });
+  const page = await context.newPage();
+  try {
+    await routeReviewReports(page, issueId, [report]);
+    await signIn(page);
+    await page.goto(`/issues/${issueId}`);
+    await page.locator("[data-issue-send-back]").click();
+    const dialog = page.getByRole("dialog");
+    const feedback = dialog.getByRole("textbox", { name: /Feedback/ });
+    await dialog.getByRole("checkbox", { name: /large-1/ }).click();
+    await dialog.getByRole("checkbox", { name: /large-2/ }).click();
+    const twoQuotes = await feedback.inputValue();
+    await dialog.getByRole("checkbox", { name: /large-3/ }).click();
+    await expect(dialog.getByText("Feedback is limited to 20,000 characters.")).toBeVisible();
+    await expect(dialog.getByRole("checkbox", { name: /large-3/ })).not.toBeChecked();
+    expect(await feedback.inputValue()).toBe(twoQuotes);
+    expect(twoQuotes).toContain(`#review-${reportId}-finding-large-1`);
+    expect(twoQuotes).not.toContain(`#review-${reportId}-finding-large-3`);
   } finally {
     await context.close();
   }
@@ -397,6 +450,95 @@ test("shows the interruption warning in Send back and handles a stale attempt co
   }
 });
 
+test("surfaces the conflict's current review attempt in the Send back warning", async ({
+  browser,
+}) => {
+  const issueId = await createReviewIssue("Conflict shows the newer review attempt");
+  const contextResponse = await admin.get(`/api/issues/${issueId}/review-context`);
+  expect(contextResponse.status()).toBe(200);
+  const contextBody = await contextResponse.json();
+  const visits = list(field(contextBody, "visits"));
+  const openVisit = visits.find((visit) => field(visit, "exitedAt") === null) ?? visits[0];
+  const visitId = text(field(openVisit, "id"), "open visit id");
+  const newInterruption = {
+    issueId,
+    visitId,
+    attempt: {
+      dispatchId: "new-dispatch",
+      dispatchAttemptId: "new-attempt",
+      state: "running",
+      visitId,
+      requestedByHumanId: fixture.adminHumanId,
+      target: { baseSha: "e".repeat(40), headSha: "f".repeat(40) },
+    },
+    warning: "A newer review is running. Submitting again will cancel it.",
+  };
+  let conflictServed = false;
+  let contextRequests = 0;
+
+  const context = await browser.newContext({ baseURL: baseUrl });
+  const page = await context.newPage();
+  try {
+    await routeReviewReports(page, issueId, []);
+    await page.route(`**/api/issues/${issueId}/review-context`, async (route) => {
+      contextRequests += 1;
+      if (conflictServed) await new Promise((resolve) => setTimeout(resolve, 800));
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...contextBody,
+          interruption: conflictServed ? newInterruption : null,
+        }),
+      });
+    });
+    await page.route(`**/api/issues/${issueId}/send-back`, async (route) => {
+      conflictServed = true;
+      await route.fulfill({
+        status: 409,
+        contentType: "application/problem+json",
+        body: JSON.stringify({
+          type: "about:blank",
+          title: "Could not send back issue",
+          status: 409,
+          detail: "The review changed before this action. Refresh and try again.",
+          code: "review_conflict",
+          errors: [
+            {
+              pointer: "/expectedReview",
+              detail: "The review visit, target or open attempt no longer matches.",
+            },
+          ],
+          review: { issueId, expected: null, current: newInterruption },
+        }),
+      });
+    });
+    await signIn(page);
+    await page.goto(`/issues/${issueId}`);
+    await page.locator("[data-issue-send-back]").click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.locator("[data-review-interruption]")).toHaveCount(0);
+    const feedback = dialog.getByRole("textbox", { name: /Feedback/ });
+    await feedback.fill("Keep my draft while the newer review is surfaced.");
+    await dialog.getByRole("button", { name: "Send back" }).click();
+
+    await expect(dialog.getByText("Could not send back issue")).toBeVisible();
+    const conflictWarning = dialog.locator('[data-review-interruption-dispatch="new-dispatch"]');
+    await expect(conflictWarning).toBeVisible();
+    await expect(conflictWarning).toContainText(
+      "A newer review is running. Submitting again will cancel it.",
+    );
+    expect(contextRequests).toBeGreaterThan(1);
+    await expect(feedback).toHaveValue("Keep my draft while the newer review is surfaced.");
+    await expect(conflictWarning).toBeVisible();
+    expect(field(await (await admin.get(`/api/issues/${issueId}`)).json(), "status")).toBe(
+      "review",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
 test("a project reader cannot send back and does not see the action", async ({ browser }) => {
   const issueId = await createReviewIssue("Reader cannot decide");
   const reader = await createProjectReader();
@@ -406,6 +548,7 @@ test("a project reader cannot send back and does not see the action", async ({ b
       data: { email: reader.email, password: reader.password },
     });
     expect(login.status()).toBe(200);
+    await recordCookies(readerApi);
     expect((await readerApi.get(`/api/issues/${issueId}/review-reports`)).status()).toBe(200);
     const denied = await readerApi.post(`/api/issues/${issueId}/send-back`, {
       data: { body: "Reader cannot decide" },

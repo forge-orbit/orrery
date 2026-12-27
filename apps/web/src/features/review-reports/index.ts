@@ -5,6 +5,7 @@ export {
   formatReviewFindingQuote,
   removeReviewFindingQuote,
   reviewFindingLocation,
+  reviewFindingQuoteFits,
   reviewFindingSelectionKey,
   toggleReviewFindingQuote,
 } from "./review-findings.ts";

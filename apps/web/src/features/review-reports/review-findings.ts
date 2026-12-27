@@ -20,9 +20,14 @@ export function formatReviewFindingQuote(report: ReviewReport, finding: ReviewFi
   const location = reviewFindingLocation(finding);
   const heading =
     `Review finding [${finding.id}](${finding.link}) ` +
-    `(${finding.severity}, ${report.reviewer.name}, visit #${report.snapshot.reviewVisitSequence})` +
+    `(${finding.severity}, ${report.reviewer.name}, visit ${report.snapshot.reviewVisitSequence})` +
     `${location === null ? "" : ` at ${location}`}:`;
   return [heading, finding.evidence, `Suggested action: ${finding.suggestedAction}`].join("\n");
+}
+
+/** Whether appending this quote keeps the editable feedback within the contract limit. */
+export function reviewFindingQuoteFits(body: string, quote: string, maxLength: number): boolean {
+  return appendReviewFindingQuote(body, quote).length <= maxLength;
 }
 
 /** Append a quote once while preserving the human's editable feedback. */
@@ -51,5 +56,6 @@ export function toggleReviewFindingQuote(
   include: boolean,
 ): string {
   const quote = formatReviewFindingQuote(report, finding);
+  if (include && body.includes(finding.link)) return body;
   return include ? appendReviewFindingQuote(body, quote) : removeReviewFindingQuote(body, quote);
 }

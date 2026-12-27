@@ -4,6 +4,7 @@ import {
   appendReviewFindingQuote,
   formatReviewFindingQuote,
   removeReviewFindingQuote,
+  reviewFindingQuoteFits,
   reviewFindingSelectionKey,
   toggleReviewFindingQuote,
 } from "./review-findings.ts";
@@ -56,7 +57,8 @@ describe("review finding quotes (#412)", () => {
     expect(quote).toContain("blocker");
     expect(quote).toContain("apps/server/review.ts:12");
     expect(quote).toContain("Reviewer bot");
-    expect(quote).toContain("visit #2");
+    expect(quote).toContain("visit 2");
+    expect(quote).not.toContain("visit #");
     expect(quote).toContain("The report path drops the snapshot.");
     expect(quote).toContain("Suggested action: Freeze the snapshot in the report row.");
 
@@ -95,7 +97,18 @@ describe("review finding quotes (#412)", () => {
     const quote = formatReviewFindingQuote(report(), finding());
     expect(toggleReviewFindingQuote("", report(), finding(), true)).toBe(quote);
     expect(toggleReviewFindingQuote(quote, report(), finding(), false)).toBe("");
+    const edited = quote.replace("drops", "loses");
+    expect(toggleReviewFindingQuote(edited, report(), finding(), true)).toBe(edited);
     expect(reviewFindingSelectionKey("report-a", "blocker-1")).toBe("report-a:blocker-1");
     expect(reviewFindingSelectionKey("report-b", "blocker-1")).toBe("report-b:blocker-1");
+  });
+
+  it("checks whether appending a quote stays within the feedback limit", () => {
+    const quote = formatReviewFindingQuote(report(), finding());
+    expect(reviewFindingQuoteFits("", quote, quote.length)).toBe(true);
+    expect(reviewFindingQuoteFits("", quote, quote.length - 1)).toBe(false);
+    expect(
+      reviewFindingQuoteFits("Existing note.", quote, "Existing note.".length + 2 + quote.length),
+    ).toBe(true);
   });
 });

@@ -11,6 +11,7 @@ import {
   type ReviewReport,
 } from "@orrery/contract";
 import { formatFullDateTime } from "../../lib/time.ts";
+import { reviewFindingLocation } from "./review-findings.ts";
 import {
   REVIEW_CHECK_STATUS_LABELS,
   REVIEW_MODE_LABELS,
@@ -35,11 +36,6 @@ const checkTone = (check: ReviewCheckOutcome): "green" | "red" | "orange" | "gra
 
 const durationText = (ms: number): string =>
   ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`;
-
-const findingLocation = (finding: ReviewReport["findings"][number]): string | null => {
-  if (finding.path === undefined) return null;
-  return finding.line === undefined ? finding.path : `${finding.path}:${finding.line}`;
-};
 
 /**
  * Reusable durable review report view (#410). It keeps the reviewer's
@@ -195,7 +191,7 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
           ) : (
             <Stack gap={3} data-review-report-finding-list="">
               {report.findings.map((finding) => {
-                const location = findingLocation(finding);
+                const location = reviewFindingLocation(finding);
                 return (
                   <Stack
                     key={finding.id}
