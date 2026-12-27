@@ -22,6 +22,12 @@ type AttemptState =
     | Running
     | Cancelled
 
+type AuthorityLossCause =
+    | Reassign
+    | AccessRevoked
+    | HostRevoked
+    | Deactivated
+
 struct State {
     issue_status: IssueStatus,
     visit_open: Bool,
@@ -88,6 +94,45 @@ impl State {
             queued_work: false,
             cancel_enqueued: cancel_next,
             active_cancelled: true,
+        }
+    }
+
+    // Reassignment, project access loss, host revocation and deactivation all
+    // cancel an open attempt without leaving Review.
+    action authority_lost(self, cause: AuthorityLossCause) -> State {
+        require self.issue_status == Review;
+        require self.visit_open;
+        require self.attempt == Queued || self.attempt == Running;
+        let was_active = self.attempt == Running;
+        let was_queued = self.attempt == Queued;
+        let session_next = if was_active {
+            if END_SESSION { false } else { self.session_active }
+        } else {
+            self.session_active
+        };
+        let token_next = if was_active {
+            if FENCE_TOKENS { false } else { self.token_live }
+        } else {
+            self.token_live
+        };
+        let queued_next = if was_queued {
+            if RETIRE_QUEUED { false } else { self.queued_work }
+        } else {
+            self.queued_work
+        };
+        let cancel_next = if was_active {
+            self.cancel_enqueued || ENQUEUE_ACTIVE_CANCEL
+        } else {
+            self.cancel_enqueued
+        };
+        Self {
+            ..self,
+            attempt: Cancelled,
+            session_active: session_next,
+            token_live: token_next,
+            queued_work: queued_next,
+            cancel_enqueued: cancel_next,
+            active_cancelled: was_active,
         }
     }
 
@@ -185,6 +230,10 @@ impl State {
             self.queue_attempt(),
             self.start_attempt(),
             self.stop_review(),
+            self.authority_lost(Reassign),
+            self.authority_lost(AccessRevoked),
+            self.authority_lost(HostRevoked),
+            self.authority_lost(Deactivated),
             self.send_back(),
             self.accept(),
             self.late_write(),
@@ -193,6 +242,10 @@ impl State {
 
     fn cancelled_is_fenced(self) -> Bool {
         (self.attempt == Cancelled) ==> (!self.session_active && !self.token_live)
+    }
+
+    fn cancelled_retires_queued_work(self) -> Bool {
+        (self.attempt == Cancelled) ==> !self.queued_work
     }
 
     fn exit_leaves_nothing_active(self) -> Bool {
@@ -223,6 +276,7 @@ model safe {
     next = State::next;
     invariants = [
         State::cancelled_is_fenced,
+        State::cancelled_retires_queued_work,
         State::exit_leaves_nothing_active,
         State::exit_clears_attempt,
         State::active_cancel_enqueued,
@@ -250,7 +304,7 @@ model bug_session_stays_active {
 model bug_pending_work_survives_exit {
     ..safe;
     const RETIRE_QUEUED = false;
-    expect = invariant(State::exit_leaves_nothing_active);
+    expect = invariant(State::cancelled_retires_queued_work);
 }
 
 // Sensitivity: an active runner receives no cancellation command on exit.

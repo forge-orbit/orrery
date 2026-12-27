@@ -158,8 +158,10 @@ export async function enqueueRunnerCommand(tx: DbTransaction, input: EnqueueRunn
 const activeStates = ["pending", "active", "uncertain"] as const;
 
 /**
- * Enqueue a cancel for every active or pending dispatch on the given runners,
- * and settle those dispatches, inside the caller's transaction.
+ * Settle every open dispatch on the given runners, inside the caller's
+ * transaction. Active and uncertain attempts enqueue a cancel neighbour; a
+ * pending attempt was never handed to the runner, so its queued dispatch
+ * command is retired without inventing a cancel for it.
  */
 export async function cancelDispatchesForRunners(
   tx: DbTransaction,
@@ -208,14 +210,27 @@ export async function cancelDispatchesForRunners(
         dispatches.map((row) => row.id),
       ),
     );
-  const openIds = new Set(
+  const openStateById = new Map(
     stillOpen
       .filter((row) => (activeStates as readonly string[]).includes(row.state))
-      .map((row) => row.id),
+      .map((row) => [row.id, row.state]),
   );
-  const openDispatches = dispatches.filter((row) => openIds.has(row.id));
+  const openDispatches = dispatches.filter((row) => openStateById.has(row.id));
   if (openDispatches.length === 0) return 0;
   for (const row of openDispatches) {
+    if (openStateById.get(row.id) === "pending") {
+      await tx
+        .update(runnerCommands)
+        .set({ ackedAt: sql`statement_timestamp()` })
+        .where(
+          and(
+            eq(runnerCommands.dispatchId, row.id),
+            eq(runnerCommands.kind, "dispatch"),
+            isNull(runnerCommands.ackedAt),
+          ),
+        );
+      continue;
+    }
     const payload: CancelCommandPayload = {
       dispatchId: row.id,
       dispatchAttemptId: row.dispatchAttemptId,

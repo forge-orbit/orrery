@@ -6,7 +6,7 @@ import { z } from "zod";
  */
 export const ReviewTargetCommit = z
   .string()
-  .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+  .regex(/^[0-9a-f]{40}$/)
   .meta({ id: "ReviewTargetCommit" });
 export type ReviewTargetCommit = z.infer<typeof ReviewTargetCommit>;
 

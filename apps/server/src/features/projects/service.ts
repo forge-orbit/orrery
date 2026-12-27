@@ -2940,6 +2940,7 @@ export function createProjectsService({
         );
         const lockedIds = new Set(locked.map((row) => row.id));
         const validated: Awaited<ReturnType<typeof requireIssue>>[] = [];
+        const deferredStatusErrors: ProjectsError[] = [];
         for (const issueId of ids) {
           if (!lockedIds.has(issueId)) throw new ProjectsError("issue_not_found");
           // Resolve Read access first so a foreign-workspace id is always
@@ -2949,15 +2950,25 @@ export function createProjectsService({
           if (!projectAccessAtLeast(issue.accessLevel, ProjectAccessLevel.enum.contribute)) {
             throw new ProjectsError("insufficient_project_access");
           }
-          if (issue.status !== IssueStatus.enum.review) {
-            throw new ProjectsError("issue_not_in_review");
+          if (input.expectedReviews === undefined) {
+            if (issue.status !== IssueStatus.enum.review) {
+              throw new ProjectsError("issue_not_in_review");
+            }
+            if (issue.needsInput) throw new ProjectsError("issue_needs_input");
+            validated.push(issue);
+            continue;
           }
-          if (issue.needsInput) throw new ProjectsError("issue_needs_input");
+          if (issue.status !== IssueStatus.enum.review) {
+            deferredStatusErrors.push(new ProjectsError("issue_not_in_review"));
+            continue;
+          }
+          if (issue.needsInput) {
+            deferredStatusErrors.push(new ProjectsError("issue_needs_input"));
+            continue;
+          }
           validated.push(issue);
         }
-        if (validated.length === 0)
-          return { acceptedIds: [], acceptedCount: 0, cancelledReviews: [] };
-        const acceptedIds = validated.map((issue) => issue.id);
+        const acceptedIds = ids;
         const currentInterruptions = await interruptionsFor(tx, acceptedIds);
         if (input.expectedReviews !== undefined) {
           const expectedById = new Map(input.expectedReviews.map((row) => [row.issueId, row]));
@@ -3012,6 +3023,9 @@ export function createProjectsService({
             });
           }
         }
+        if (deferredStatusErrors.length > 0) throw deferredStatusErrors[0]!;
+        if (validated.length === 0)
+          return { acceptedIds: [], acceptedCount: 0, cancelledReviews: [] };
         const closeAction = closedAtAction(IssueStatus.enum.done, false);
         if (closeAction !== "set_now") throw new Error("done must set closed_at");
         await tx
@@ -3053,11 +3067,11 @@ export function createProjectsService({
       return db.transaction(async (tx) => {
         await lockIssueForMutation(tx, issueId);
         const issue = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
-        if (issue.status !== IssueStatus.enum.review) {
-          throw new ProjectsError("issue_not_in_review");
-        }
         if (input.expectedReview !== undefined) {
           await requireExpectedReview(tx, issueId, input.expectedReview);
+        }
+        if (issue.status !== IssueStatus.enum.review) {
+          throw new ProjectsError("issue_not_in_review");
         }
         const body = input.body;
         const commentId = randomUUID();
