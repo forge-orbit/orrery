@@ -23,8 +23,8 @@ One-line rationale (R-31):
 - **Color (`Ink & Paper` + `Teal` + `Amber`):** High-contrast neutral ink keeps human work calm while reserving teal strictly for live agent identity/activity and amber strictly for attention/Plan B states.
 - **Typography (`Manrope Variable` / `Inter Variable` / mono):** Manrope gives geometric clarity to balanced page titles and headings, Inter keeps 14px dense tables and issue bodies legible at high information density, and the system monospace stack separates issue keys, SHAs, and code (`0.22em` tracking on `[data-device-code-value]` separates 8-character `XXXX-XXXX` verification codes for manual matching).
 - **Icons (`lucide-react` + `Bot`):** Orrery adopts the pinned Astryx icon system's `lucide-react` stroke set so navigation, controls, and status pills share uniform 1.5px geometry; `Bot` is used strictly as the fallback glyph when an agent harness has no brand logo or monogram, separating AI agents visually from human initials/avatars (ADR-0013). Checklists render accessible `CheckCircle2` / `Circle` icons rather than raw Unicode characters.
-- **Radius (`10px` controls, `16px` panels, `24px` dialogs, pill status only):** Sharp hierarchy distinguishes interactive controls and endpoint containers (`10px`), grouped panels (`16px`), and modal dialogs (`24px`) from compact semantic status pills (`9999px`).
-- **Elevation (`--orrery-shadow-*`):** Flat recessed wells handle grouping; low card shadows lift primary interactive cards/panels off the warm stone/charcoal chrome, sheet shadows lift popovers/menus, and overlay shadows lift modals/drawers. Dark and sheet shadow stops remain flagged for designer sign-off in `directionBTheme.ts`.
+- **Radius** steps from 8px on controls to 12px on panels and 16px on dialogs so nested controls fit comfortably inside their containers.
+- **Elevation** follows interaction. A single border groups stationary content. A small shadow picks out selected navigation and interactive cards. Larger shadows separate menus and dialogs from the page underneath.
 - **Ambient motion (`OrbitDiagram`):** Appears only on unauthenticated access split covers to illustrate Orrery's mechanical-orrery brand motif; never runs inside the workspace app and ships with live `prefers-reduced-motion` subscription plus a pause/play button.
 - **Copy punctuation:** Prose, titles, and banners avoid em dashes; the `—` glyph is reserved strictly as the tabular null/unreported-value placeholder specified in `docs/design/web-ui.md` and enforced by `ProjectTelemetryStrip.test.tsx`, `harness.test.tsx`, and `time.test.ts`.
 
@@ -42,11 +42,11 @@ color with text so states never rely on color alone (WCAG 1.4.1).
 | Sidebar | `--orrery-sidebar` | `#f1f0ec` | `#09090a` | App navigation rail |
 | Text | `--orrery-text` | `#111113` | `#f2f2f4` | Primary text |
 | Muted text | `--orrery-muted` | `#60606b` | `#aeafb9` | Supporting copy, metadata |
-| Border | `--orrery-border` | `#e6e6e2` | `#303036` | Dividers, card edges |
+| Border | `--orrery-border` | `#e1e1dd` | `#343439` | Dividers, card edges |
 | Control border | `--orrery-control-border` | `#8a8a95` | `#6b6b77` | Inputs, selectors, buttons |
 | Primary action (Ink) | `--orrery-accent` | `#111113` | `#f2f2f4` | Primary buttons, focus ring |
 | On accent | `--orrery-on-accent` | `#ffffff` | `#0b0b0d` | Text on Ink buttons |
-| Agent activity (Teal) | `--orrery-agent` / `--orrery-agent-fill` | `#0b7a6f` / `#e6f4f1` | `#3fd0bc` / `#0f2a27` | Live agents, `Hub`, agent monograms |
+| Agent activity (Teal) | `--orrery-agent` / `--orrery-agent-fill` | `#0a7469` / `#e6f4f1` | `#3fd0bc` / `#0f2a27` | Live agents, `Hub`, agent monograms |
 | Attention (Amber) | `--orrery-attention-text` / `--orrery-attention-fill` / `--orrery-attention-line` | `#8a4a06` / `#fef6ea` / `#c2670a` | `#f7c26b` / `#241b0d` / `#f5a524` | Warnings, skipped checks, outdated state, Plan B |
 | Error | `--orrery-error` / `--orrery-error-fill` | `#b42318` / `#fdecea` | `#f97066` / `#2b1513` | Errors, destructive confirmations |
 | Success | `--orrery-success` / `--orrery-success-fill` | `#067647` / `#e7f6ee` | `#4ade9b` / `#0f2a1b` | Ready, Passed, Confirmed, Current |
@@ -75,13 +75,13 @@ type scale never reverts to the base theme's Figtree.
 | Surface | Token | Value |
 | --- | --- | --- |
 | Inner row / option | `--radius-inner` | `6px` |
-| Controls (buttons, inputs, selectors, endpoint chips) | `--orrery-radius` (`--radius-element`) | `10px` |
-| Panels (cards, popovers, dialogs) | `--orrery-panel-radius` (`--radius-container`) | `16px` |
-| Page sheet | `--radius-page` | `24px` |
+| Controls (buttons, inputs, selectors, endpoint chips) | `--orrery-radius` (`--radius-element`) | `8px` |
+| Panels (cards, popovers, drawers) | `--orrery-panel-radius` (`--radius-container`) | `12px` |
+| Dialogs | `--radius-page` | `16px` |
 
 Elevation pairs light/dark shadow stops via `light-dark(...)`:
 
-- Cards: `--orrery-shadow-card` → `--shadow-low`
+- Interactive cards and selection: `--orrery-shadow-card` → `--shadow-low`
 - Sheets / popovers: `--orrery-shadow-sheet` → `--shadow-med`
 - Overlays / dialogs: `--orrery-shadow-overlay` → `--shadow-high`
 
@@ -91,9 +91,11 @@ Elevation pairs light/dark shadow stops via `light-dark(...)`:
   `--orrery-control-size`:
   - Fine pointer (desktop): `2rem` (`32px`)
   - Coarse pointer (touch): `2.75rem` (`44px`)
-- **Sidebar navigation rows** keep `min-block-size: 2.25rem` (`36px`) on desktop and `2.75rem`
-  (`44px`) on coarse pointers. Footer appearance radio buttons are `1.75rem` square on desktop and
-  `2.75rem` (`44px`) square on coarse pointers. Tabs keep a `2.75rem` (`44px`) coarse minimum.
+- **Sidebar rows** follow the same control size to keep expanded projects scannable. Project names
+  and destinations use 14px body text. Supporting metadata and issue keys use 12px.
+  At heights up to 32rem the whole rail scrolls, so pinned controls leave room for navigation.
+- **Tabs** have a 36px minimum for space around the underline and a 44px touch minimum.
+  Appearance buttons use `--orrery-segment-size` (28px square, 44px on touch) in every location.
 - **Vertical centering inside `Item` rows:** When a rule gives a sidebar `<a>` column a
   `min-block-size` taller than a single line of text, set `justify-content: center` on that flex
   column (see `[data-sidebar-agent-row] > a` in `apps/web/src/orrery.css`) so the label aligns with
@@ -118,6 +120,8 @@ Responsive breakpoints account for the `16rem` (`256px`) desktop sidebar:
 - **Inbox:** container query at `46rem` of content width.
 - **Project issue rows:** keep the two-row layout so multi-label issues wrap below the title rather
   than compressing it.
+- **Workspace, project and agent grids** fit two 20rem columns plus the gap when space permits.
+  Paired fields stack when each field would have less than 17rem.
 - **Mobile navigation:** mount dialogs opened from the mobile drawer (such as `SearchPalette`) in
   `RootLayout` and call `closeMobileNav()` before opening.
 - **In-page `<aside>` inspectors:** opt out of the `[data-app-layout] aside` sidebar width rule.

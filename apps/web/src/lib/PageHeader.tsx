@@ -56,7 +56,7 @@ export function PageHeader({
     </Stack>
   );
   const actionsBlock = actions !== undefined && (
-    <Stack direction="horizontal" gap={2} align="center" wrap="wrap">
+    <Stack direction="horizontal" gap={2} align="center" wrap="wrap" data-page-actions="">
       {actions}
     </Stack>
   );

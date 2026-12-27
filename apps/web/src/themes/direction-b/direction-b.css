@@ -284,7 +284,7 @@
     --radius-inner: 6px;
     --radius-element: var(--orrery-radius);
     --radius-container: var(--orrery-panel-radius);
-    --radius-page: 24px;
+    --radius-page: 16px;
     --radius-full: 9999px;
     --shadow-low: var(--orrery-shadow-card);
     --shadow-med: var(--orrery-shadow-sheet);
@@ -313,12 +313,12 @@
     --orrery-recessed: light-dark(#f4f4f5, #212125);
     --orrery-sidebar: light-dark(#f1f0ec, #09090a);
     --orrery-muted: light-dark(#60606b, #aeafb9);
-    --orrery-border: light-dark(#e6e6e2, #303036);
+    --orrery-border: light-dark(#e1e1dd, #343439);
     --orrery-control-border: light-dark(#8a8a95, #6b6b77);
     --orrery-accent: light-dark(#111113, #f2f2f4);
     --orrery-accent-hover: light-dark(#2e2e34, #dcdce1);
     --orrery-on-accent: light-dark(#ffffff, #0b0b0d);
-    --orrery-agent: light-dark(#0b7a6f, #3fd0bc);
+    --orrery-agent: light-dark(#0a7469, #3fd0bc);
     --orrery-agent-fill: light-dark(#e6f4f1, #0f2a27);
     --orrery-attention-text: light-dark(#8a4a06, #f7c26b);
     --orrery-attention-fill: light-dark(#fef6ea, #241b0d);
@@ -327,15 +327,15 @@
     --orrery-error-fill: light-dark(#fdecea, #2b1513);
     --orrery-success: light-dark(#067647, #4ade9b);
     --orrery-success-fill: light-dark(#e7f6ee, #0f2a1b);
-    --orrery-radius: 10px;
-    --orrery-panel-radius: 16px;
+    --orrery-radius: 8px;
+    --orrery-panel-radius: 12px;
     --orrery-sans: 'Inter Variable', Inter, system-ui, sans-serif;
     --orrery-display: 'Manrope Variable', Manrope, system-ui, sans-serif;
     --orrery-serif: Georgia, serif;
     --orrery-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
-    --orrery-shadow-card: 0 3px 10px -3px light-dark(rgb(16 24 40 / 6%), rgb(0 0 0 / 22%)), 0 1px 2px light-dark(rgb(16 24 40 / 4%), rgb(0 0 0 / 16%));
-    --orrery-shadow-sheet: 0 2px 4px light-dark(rgb(16 24 40 / 5%), rgb(0 0 0 / 42%)), 0 16px 40px -8px light-dark(rgb(16 24 40 / 12%), rgb(0 0 0 / 55%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 9%));
-    --orrery-shadow-overlay: 0 2px 4px light-dark(rgb(16 24 40 / 6%), rgb(0 0 0 / 48%)), 0 32px 80px -12px light-dark(rgb(16 24 40 / 15%), rgb(0 0 0 / 68%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 12%));
+    --orrery-shadow-card: 0 1px 2px light-dark(rgb(17 17 19 / 7%), rgb(0 0 0 / 24%));
+    --orrery-shadow-sheet: 0 2px 4px light-dark(rgb(17 17 19 / 5%), rgb(0 0 0 / 24%)), 0 8px 24px -4px light-dark(rgb(17 17 19 / 12%), rgb(0 0 0 / 44%));
+    --orrery-shadow-overlay: 0 4px 8px light-dark(rgb(17 17 19 / 6%), rgb(0 0 0 / 28%)), 0 20px 56px -12px light-dark(rgb(17 17 19 / 20%), rgb(0 0 0 / 60%));
   }
 
   :scope {
@@ -472,6 +472,10 @@
   }
 
   .astryx-file-input {
+    --size-element-sm: var(--orrery-control-size);
+    --size-element-md: var(--orrery-control-size);
+    --size-element-lg: var(--orrery-control-size);
+    min-block-size: var(--orrery-control-size);
     border-radius: var(--orrery-radius);
     border-color: var(--orrery-control-border);
     background-color: var(--orrery-recessed);
@@ -612,6 +616,8 @@
     --size-element-sm: var(--orrery-control-size);
     --size-element-md: var(--orrery-control-size);
     --size-element-lg: var(--orrery-control-size);
+    min-block-size: var(--orrery-segment-size);
+    min-inline-size: var(--orrery-segment-size);
     color: var(--orrery-muted);
     font-weight: 500;
   }
@@ -661,7 +667,7 @@
     border-width: 1px;
     border-style: solid;
     border-color: var(--color-border);
-    box-shadow: var(--orrery-shadow-card);
+    box-shadow: none;
     --astryx-card-padding: var(--spacing-4);
     --_card-radius: var(--orrery-panel-radius);
   }
@@ -675,7 +681,7 @@
     border-width: 1px;
     border-style: solid;
     border-color: var(--color-border);
-    box-shadow: var(--orrery-shadow-card);
+    box-shadow: none;
   }
 
   .astryx-section[data-variant="muted"] {
@@ -698,7 +704,7 @@
 
   .astryx-side-nav {
     background-color: var(--orrery-sidebar);
-    padding-block: var(--spacing-5);
+    padding-block: var(--spacing-3);
   }
 
   .astryx-side-nav[data-mode="topbar"] {
@@ -747,7 +753,8 @@
   }
 
   .astryx-tab {
-    border-radius: var(--orrery-radius);
+    min-block-size: max(2.25rem, var(--orrery-control-size));
+    border-radius: var(--radius-inner);
     color: var(--orrery-muted);
   }
 
@@ -1554,17 +1561,20 @@
   }
 
   .astryx-toggle-button {
+    --size-element-sm: var(--orrery-control-size);
+    --size-element-md: var(--orrery-control-size);
+    --size-element-lg: var(--orrery-control-size);
     border-radius: var(--orrery-radius);
     border-width: 1px;
     border-style: solid;
-    border-color: var(--orrery-control-border);
-    background-color: var(--orrery-canvas);
+    border-color: transparent;
+    background-color: var(--orrery-recessed);
     color: var(--orrery-text);
   }
 
   .astryx-toggle-button:hover:where(:not(:disabled,[aria-disabled="true"])) {
     background-color: var(--orrery-recessed);
-    border-color: var(--orrery-text);
+    border-color: var(--orrery-control-border);
   }
 
   .astryx-toggle-button[data-is-pressed="true"] {

@@ -6,13 +6,13 @@ variables live in [`docs/design/direction-b/`](direction-b/tokens.css).
 
 Direction B uses a monochrome Ink & Paper palette: white canvas (`#FFFFFF`) and warm stone
 sidebar (`#F1F0EC`) in light mode, charcoal canvas (`#141416`) and near-black sidebar (`#09090A`)
-in dark mode, with Ink (`#111113` / `#F2F2F4`) for primary actions, Teal (`#0B7A6F` / `#3FD0BC`)
+in dark mode, with Ink (`#111113` / `#F2F2F4`) for primary actions, Teal (`#0A7469` / `#3FD0BC`)
 for agent identity and activity, and Amber (`#8A4A06` / `#F7C26B` text on `#FEF6EA` / `#241B0D`
 fill) for attention states. Headings use **Manrope Variable** (`--orrery-display`), body text
 uses **Inter Variable** (`--orrery-sans`), and code uses the monospace stack (`--orrery-mono`).
 Both families are declared in `directionBTheme.ts`'s `typography` and `tokens` so the `<1024px`
-touch scale does not revert to the base theme's Figtree. Controls use `10px` radius
-(`--radius-element`) and panels use `16px` (`--radius-container`). Elevation pairs light and dark
+touch scale does not revert to the base theme's Figtree. Controls use `8px` radius
+(`--radius-element`) and panels use `12px` (`--radius-container`). Elevation pairs light and dark
 shadows per color stop via `light-dark(...)` for cards (`--orrery-shadow-card` → `--shadow-low`),
 sheets (`--orrery-shadow-sheet` → `--shadow-med`), and overlays (`--orrery-shadow-overlay` →
 `--shadow-high`). Dark and sheet shadow values are inferred and flagged for designer sign-off.
@@ -28,7 +28,7 @@ navigation, and as the favicon.
 
 - **Typography:** Manrope Variable gives geometric clarity to balanced page headings; Inter Variable keeps 14px dense issue lists, tables, and comments legible across long sessions; monospace isolates keys, SHAs, and code. `[data-device-code-value]` adds `0.22em` tracking solely so 8-character `XXXX-XXXX` verification codes stay easy to compare with a terminal.
 - **Icons:** Lucide icons match the pinned Astryx icon set's stroke weight for cohesive chrome across controls and navigation. The `Bot` glyph marks agent identity strictly as a fallback (or when no harness logo/monogram exists) so agents stay visually distinct from human avatars (`ADR-0013`). Checklists render accessible `CheckCircle2` / `Circle` icons rather than raw Unicode characters.
-- **Elevation:** Primary panels and selected nav cards use `--orrery-shadow-card` to lift off the warm stone/charcoal chrome; menus/popovers use `--orrery-shadow-sheet`; dialogs/drawers use `--orrery-shadow-overlay`. Dark and sheet shadow stops remain inferred and flagged for designer sign-off.
+- **Elevation** uses a single border for stationary panels, `--orrery-shadow-card` for selected navigation and interactive cards, `--orrery-shadow-sheet` for menus and popovers, and `--orrery-shadow-overlay` for dialogs and drawers.
 - **Ambient motion:** The access-cover `OrbitDiagram` reflects Orrery's mechanical-orrery brand mark solely on unauthenticated split access pages, subscribes live to `prefers-reduced-motion`, and exposes a pause/play button. Inside the authenticated app, transitions are limited to 120ms hover/focus feedback and board drag placement.
 
 The appearance control offers **System**, **Light**, and **Dark**. System follows the device
@@ -41,9 +41,9 @@ scroll region handle horizontal overflow inside the panel. Avoid nested scroll w
 Run metadata uses a two-column layout that wraps long identifiers.
 
 The active project uses the orange mark accent when idle. Teal indicates live agent activity.
-Standalone buttons and single-line form controls share a 32px height on desktop and
-36px on coarse pointers. Touch sidebar navigation matches 36px while tabs keep a 44px minimum height. Navigation transitions
-respect the reduced motion preference.
+Sidebar rows, header actions and single-line controls share a 32px minimum on fine pointers.
+Tabs use 36px to leave space for the underline. Coarse pointers get 44px targets for both,
+including editor tabs and appearance buttons. Navigation transitions respect reduced motion.
 
 ## Page layouts
 
@@ -75,10 +75,11 @@ respect the reduced motion preference.
   (workspace/project/board/issue/knowledge/trash/history routes), falling back to the
   last-selected workspace in `localStorage` and then the personal/first accessible workspace.
   The footer keeps the appearance picker, account profile link, and sign-out action reachable on
-  desktop and in the mobile drawer. Content regions use responsive `--gutter` inline padding and
+  desktop and in the mobile drawer. At heights up to 32rem the footer scrolls with the rail.
+  Content regions use responsive `--gutter` inline padding and
   drop the outer padding when a route wraps itself in `PageFrame`.
 - **Home and workspaces** (`/`) render inside `PageFrame width="detail"` as a responsive
-  2-column card grid (1 column below `48rem`). The active workspace card carries the ink border
+  2-column card grid that stacks when each card would have less than 20rem. The active workspace card carries the ink border
   and teal `Active` pill; inactive cards show a `Switch` action. Each card displays `#318`
   summary counts (`projectCount`, `memberCount`, `activeAgentCount`), workspace kind
   (`Shared` / `Personal`), and role token (`Owner` / `Member` for shared workspaces), omitting
@@ -96,8 +97,8 @@ respect the reduced motion preference.
   writable project in the workspace.
 - **Projects** show issues and knowledge beneath the project heading. Keep the Board and history
   links at the same level. Show settings and access controls according to the user's project level.
-  The Issues tab refreshes every four seconds. Rows align metadata, title and actions in three
-  columns when the list has at least 42rem available. Narrower lists put the title below metadata.
+  The Issues tab refreshes every four seconds. Titles sit below metadata and actions at every
+  width. Up to 76rem, a status selector keeps the filter bar compact beside the sidebar.
   A compact Telemetry summary strip at the top of the **Activity** tab shows input/output tokens and reported cost
   sums (`—` when unreported), session coverage, send-backs, and retries with a `7d` / `30d` / `All`
   window selector.
@@ -111,7 +112,7 @@ respect the reduced motion preference.
   Inbox" links on every question). **Assigned to me** frames dense hairline-divided rows inside
   one container with `Cross-workspace` context, `StatusPill`, `PriorityBadge`, and "Check work"
   / "Open issue" actions. **My active agent sessions** renders a responsive 2-column card grid
-  (1 column on `<48rem`) with `AgentBadge`, `PlanStepsList`, optional runner/branch/effort/
+  (one column when two 20rem cards and the gap no longer fit) with `AgentBadge`, `PlanStepsList`, optional runner/branch/effort/
   disconnected metadata (collapsing cleanly for direct MCP sessions with null dispatch fields),
   and a teal "Watch live" link for runner-backed sessions. Unbacked pause/resume controls and
   duration telemetry are omitted; reported token/cost totals appear in the Session inspector and
@@ -182,9 +183,9 @@ respect the reduced motion preference.
   dirty-form discard guard and required feedback comment that atomically comments and moves the
   issue back to **Todo** (`ADR-0005`), never "In Progress".
 - **Overlays, dialogs, and keyboard shortcuts** use centered `OverlayDialog` surfaces
-  (`--radius-page` / `24px`, `--orrery-shadow-overlay`) for focused creation and action forms, and
-  edge-anchored `OverlayDrawer` panels (`--radius-container` / `16px`, `--orrery-shadow-overlay`)
-  for inspectors such as the Board session preview. Popovers and menus share the `16px` surface
+  (`--radius-page` / `16px`, `--orrery-shadow-overlay`) for focused creation and action forms, and
+  edge-anchored `OverlayDrawer` panels (`--radius-container` / `12px`, `--orrery-shadow-overlay`)
+  for inspectors such as the Board session preview. Popovers and menus share the `12px` surface
   with `--orrery-shadow-sheet`. Both overlay wrappers keep headers and footers pinned around a
   scrollable content region, rely on Astryx's top-most-layer `Escape` stack and trigger focus
   restoration, dismiss clean or read-only overlays immediately on `Escape`, and guard dirty forms

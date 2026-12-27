@@ -10,15 +10,9 @@ export interface ProjectNavProps {
   project: Project;
   canSeeSettings: boolean;
   defaultOpen?: boolean;
-  onNavigate?: () => void;
 }
 
-export function ProjectNav({
-  project,
-  canSeeSettings,
-  defaultOpen = false,
-  onNavigate,
-}: ProjectNavProps) {
+export function ProjectNav({ project, canSeeSettings, defaultOpen = false }: ProjectNavProps) {
   const location = useLocation();
   const pathname = location.pathname;
   const search = location.search;
@@ -36,7 +30,6 @@ export function ProjectNav({
     pathname === `/trash/${project.id}`;
 
   const [isOpen, setIsOpen] = useState(defaultOpen || isProjectActive);
-  const clickProp = onNavigate === undefined ? {} : { onClick: onNavigate };
   const hasActiveAgent = project.activeAgentCount > 0;
 
   return (
@@ -63,7 +56,6 @@ export function ProjectNav({
             <Text
               as="span"
               type="body"
-              size="sm"
               weight={isProjectActive ? "semibold" : "medium"}
               color={isProjectActive ? "primary" : "secondary"}
               maxLines={1}
@@ -85,26 +77,18 @@ export function ProjectNav({
         }
       >
         <Stack gap={0} paddingInlineStart={4} data-project-nav-children="">
-          <SideNavItem
-            label="Board"
-            href={`/board/${project.id}`}
-            isSelected={isBoard}
-            size="sm"
-            {...clickProp}
-          />
+          <SideNavItem label="Board" href={`/board/${project.id}`} isSelected={isBoard} size="sm" />
           <SideNavItem
             label="Issues"
             href={`/projects/${project.id}`}
             isSelected={isIssues}
             size="sm"
-            {...clickProp}
           />
           <SideNavItem
             label="Knowledge"
             href={`/projects/${project.id}?tab=knowledge`}
             isSelected={isKnowledge}
             size="sm"
-            {...clickProp}
           />
           {canSeeSettings && (
             <SideNavItem
@@ -112,7 +96,6 @@ export function ProjectNav({
               href={`/projects/${project.id}?tab=settings`}
               isSelected={isSettings}
               size="sm"
-              {...clickProp}
             />
           )}
         </Stack>

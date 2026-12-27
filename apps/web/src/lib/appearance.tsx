@@ -146,7 +146,13 @@ export function AppearancePicker({ forceDark = false }: { forceDark?: boolean })
   }
 
   const control = (
-    <SegmentedControl label="Appearance" size="sm" value={mode} onChange={select}>
+    <SegmentedControl
+      label="Appearance"
+      size="sm"
+      value={mode}
+      onChange={select}
+      data-appearance-picker=""
+    >
       <SegmentedControlItem value="system" label="System" isLabelHidden icon={<SystemIcon />} />
       <SegmentedControlItem value="light" label="Light" isLabelHidden icon={<SunIcon />} />
       <SegmentedControlItem value="dark" label="Dark" isLabelHidden icon={<MoonIcon />} />
