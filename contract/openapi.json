@@ -3054,6 +3054,181 @@
           "downloadUrl"
         ]
       },
+      "IssueReviewContext": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "currentRequirements": {
+            "$ref": "#/components/schemas/IssueRequirementsRevision"
+          },
+          "visitCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "visits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueReviewVisit"
+            }
+          }
+        },
+        "required": [
+          "issueId",
+          "currentRequirements",
+          "visitCount",
+          "visits"
+        ]
+      },
+      "IssueRequirementsRevision": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "createdBy": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "issueId",
+          "revision",
+          "title",
+          "body",
+          "createdAt",
+          "createdBy"
+        ]
+      },
+      "IssueReviewVisit": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "source": {
+            "$ref": "#/components/schemas/IssueReviewVisitSource"
+          },
+          "enteredAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "exitedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "exitReason": {
+            "$ref": "#/components/schemas/IssueReviewVisitExitReason"
+          },
+          "requirements": {
+            "$ref": "#/components/schemas/IssueRequirementsRevision"
+          },
+          "discussionBoundary": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "commentsBeforeBoundary": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "newerComments": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "latestCommentAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "requirementsChanged": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "issueId",
+          "sequence",
+          "source",
+          "enteredAt",
+          "exitedAt",
+          "exitReason",
+          "requirements",
+          "discussionBoundary",
+          "commentsBeforeBoundary",
+          "newerComments",
+          "latestCommentAt",
+          "requirementsChanged"
+        ]
+      },
+      "IssueReviewVisitSource": {
+        "type": "string",
+        "enum": [
+          "handoff",
+          "manual",
+          "backfill"
+        ]
+      },
+      "IssueReviewVisitExitReason": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "accepted",
+          "sent_back",
+          "moved",
+          null
+        ]
+      },
       "EmptyProjectTrashRequest": {
         "type": "object",
         "properties": {
@@ -14955,7 +15130,7 @@
     "/api/issues/{issueId}": {
       "get": {
         "summary": "One issue the caller can access",
-        "description": "The issue's title, Markdown body, status, authorship, and structured links (each with its kind). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+        "description": "The issue's title, Markdown body, status, authorship, and structured links (each with its kind). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access. Review visits and requirements history are read from `/api/issues/{issueId}/review-context`.",
         "parameters": [
           {
             "schema": {
@@ -15170,6 +15345,76 @@
           },
           "409": {
             "description": "The parent already has a parent or has subtasks of its own, the agent holds no live work session for this issue, or an unanswered question blocks moving the issue to review or closing it",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/review-context": {
+      "get": {
+        "summary": "The issue's Review visits and requirements revisions",
+        "description": "Read access. Returns the current requirements revision plus the newest 50 visits to Review, newest first, with `visitCount` reporting the full history. Each visit freezes the requirements revision and the discussion boundary it began with: `commentsBeforeBoundary` counts comments included in its context and `newerComments` counts those that arrived later, while `requirementsChanged` is true when the title or body changed after the visit started. Trash hides this context with the issue; purge deletes it.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The issue's requirements history and visits to Review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueReviewContext"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The issue id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is not permitted for this operation",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No issue with this id is accessible to the caller",
             "content": {
               "application/problem+json": {
                 "schema": {

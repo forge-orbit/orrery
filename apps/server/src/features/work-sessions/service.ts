@@ -61,7 +61,13 @@ import {
 import type { NotifyActivity } from "../notifications/index.ts";
 import type { EnqueueIssueCommand } from "../runners/index.ts";
 import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
-import { ProjectsError, issueWorkTarget, type WorkActor } from "../projects/index.ts";
+import {
+  ProjectsError,
+  issueWorkTarget,
+  recordReviewEntry,
+  type ReviewActor,
+  type WorkActor,
+} from "../projects/index.ts";
 import { decideReacquire, resumeDispositionFor, workSessionMachine } from "./state-machine.ts";
 
 export type SessionsErrorKind =
@@ -1267,6 +1273,12 @@ export function createSessionsService({
             updatedAt: sql`statement_timestamp()`,
           })
           .where(eq(issues.id, issue.id));
+        if (!done) {
+          // A handoff opens the issue's next visit to Review; a later edit or
+          // comment must not move the requirements revision it froze (#404).
+          const reviewActor: ReviewActor = { humanId: null, agentId: session.agentId };
+          await recordReviewEntry(tx, issue.id, "handoff", reviewActor);
+        }
         const activityId = randomUUID();
         await tx.insert(projectActivity).values({
           id: activityId,

@@ -6,6 +6,7 @@ import {
   ISSUE_SORT_STEP,
   IssueStatus,
   isTerminalIssueStatus,
+  REVIEW_VISIT_HISTORY_LIMIT,
   ProjectAccessEventType,
   ProjectAccessLevel,
   WorkspaceKind,
@@ -23,11 +24,14 @@ import {
   type EmptyProjectTrashRequest,
   type Issue,
   type IssueAssignee,
-  type MentionCandidatesResponse,
   type IssueComment,
   type IssueDependency,
   type IssueDetail,
   type IssueLink,
+  type IssueRequirementsRevision,
+  type IssueReviewContext,
+  type IssueReviewVisit,
+  type MentionCandidatesResponse,
   IssueLinkKind,
   IssueActivityDetail,
   IssuePriority,
@@ -84,6 +88,8 @@ import {
   issueDependencies,
   issueLabels,
   issueLinks,
+  issueRequirementsRevisions,
+  issueReviewVisits,
   issues,
   knowledgeEntries,
   notifications,
@@ -112,6 +118,15 @@ import {
   effectiveTrashState,
   trashMachine,
 } from "./state-machine.ts";
+import {
+  captureRequirementsRevision,
+  closeReviewVisit,
+  closeReviewVisits,
+  deleteReviewContext,
+  recordReviewEntry,
+  reviewExitReason,
+  type ReviewActor,
+} from "./review-context.ts";
 import { attachmentHolderKey, type AttachmentSeams } from "../attachments/index.ts";
 import { extractMentionHandles, newlyAddedMentions } from "../notifications/index.ts";
 import type { NotifyActivity } from "../notifications/index.ts";
@@ -511,6 +526,9 @@ const issueAgentEditorOwner = alias(humans, "issue_agent_editor_owner");
 const assigneeHuman = alias(humans, "assignee_human");
 const commentAgentAuthor = alias(agents, "comment_agent_author");
 const commentAgentAuthorOwner = alias(humans, "comment_agent_author_owner");
+const revisionCreator = alias(humans, "revision_creator");
+const revisionAgentCreator = alias(agents, "revision_agent_creator");
+const revisionAgentCreatorOwner = alias(humans, "revision_agent_creator_owner");
 const linkAgentCreator = alias(agents, "link_agent_creator");
 const knowledgeAgentCreator = alias(agents, "knowledge_agent_creator");
 const knowledgeAgentEditor = alias(agents, "knowledge_agent_editor");
@@ -605,6 +623,24 @@ const commentColumns = {
   authorAgentName: commentAgentAuthor.name,
   authorAgentDeletedAt: commentAgentAuthor.deletedAt,
   authorAgentOwnerEmail: commentAgentAuthorOwner.email,
+};
+
+const revisionColumns = {
+  id: issueRequirementsRevisions.id,
+  issueId: issueRequirementsRevisions.issueId,
+  revision: issueRequirementsRevisions.revision,
+  title: issueRequirementsRevisions.title,
+  body: issueRequirementsRevisions.body,
+  createdAt: issueRequirementsRevisions.createdAt,
+  createdByHumanId: issueRequirementsRevisions.createdByHumanId,
+  createdByEmail: revisionCreator.email,
+  createdByHandle: revisionCreator.handle,
+  createdByDeactivatedAt: revisionCreator.deactivatedAt,
+  createdByAvatarObjectId: revisionCreator.avatarObjectId,
+  createdByAgentId: issueRequirementsRevisions.createdByAgentId,
+  createdByAgentName: revisionAgentCreator.name,
+  createdByAgentDeletedAt: revisionAgentCreator.deletedAt,
+  createdByAgentOwnerEmail: revisionAgentCreatorOwner.email,
 };
 
 const linkColumns = {
@@ -1106,6 +1142,54 @@ function toComment(row: CommentRow): IssueComment {
     ),
     attachments: [],
   };
+}
+
+type RevisionRow = {
+  id: string;
+  issueId: string;
+  revision: number;
+  title: string;
+  body: string;
+  createdAt: Date;
+  createdByHumanId: string | null;
+  createdByEmail: string | null;
+  createdByHandle: string | null;
+  createdByDeactivatedAt: Date | null;
+  createdByAvatarObjectId: string | null;
+  createdByAgentId: string | null;
+  createdByAgentName: string | null;
+  createdByAgentDeletedAt: Date | null;
+  createdByAgentOwnerEmail: string | null;
+};
+
+/** A migration backfill has no actor; every other revision does. */
+function toRequirementsRevision(row: RevisionRow): IssueRequirementsRevision {
+  return {
+    id: row.id,
+    issueId: row.issueId,
+    revision: row.revision,
+    title: row.title,
+    body: row.body,
+    createdAt: row.createdAt.toISOString(),
+    createdBy:
+      row.createdByHumanId === null && row.createdByAgentId === null
+        ? null
+        : actorFromRow(
+            row.createdByHumanId,
+            row.createdByEmail,
+            row.createdByAgentId,
+            row.createdByAgentName,
+            row.createdByDeactivatedAt,
+            row.createdByAvatarObjectId,
+            row.createdByHandle,
+            row.createdByAgentOwnerEmail,
+            row.createdByAgentDeletedAt,
+          ),
+  };
+}
+
+function reviewActorOf(actor: WorkActor): ReviewActor {
+  return { humanId: humanIdOf(actor), agentId: agentIdOf(actor) };
 }
 
 function toLink(row: LinkRow): IssueLink {
@@ -2092,6 +2176,7 @@ export interface ProjectsService {
   ): Promise<Map<string, ProjectAccessLevel | null>>;
   listIssues(actor: WorkActor | null, projectId: string): Promise<Issue[]>;
   getIssue(actor: WorkActor | null, issueId: string): Promise<IssueDetail>;
+  getIssueReviewContext(actor: WorkActor | null, issueId: string): Promise<IssueReviewContext>;
 
   deleteIssue(actor: WorkActor | null, issueId: string): Promise<void>;
   restoreIssue(actor: WorkActor | null, issueId: string): Promise<Issue>;
@@ -2301,6 +2386,7 @@ async function scrubPurgeTargets(
       .from(issueComments)
       .where(inArray(issueComments.issueId, issueIdsToScrub));
     await tx.delete(issueComments).where(inArray(issueComments.issueId, issueIdsToScrub));
+    await deleteReviewContext(tx, issueIdsToScrub);
     attachmentHolders.push(
       ...issueIdsToScrub.map((issueId) => ({
         holderType: "issue" as const,
@@ -2775,6 +2861,7 @@ export function createProjectsService({
             updatedAt: sql`statement_timestamp()`,
           })
           .where(inArray(issues.id, acceptedIds));
+        await closeReviewVisits(tx, acceptedIds, "accepted");
         for (const issue of validated) {
           await recordActivity(tx, {
             projectId: issue.projectId,
@@ -2841,6 +2928,7 @@ export function createProjectsService({
             updatedAt: sql`statement_timestamp()`,
           })
           .where(eq(issues.id, issueId));
+        await closeReviewVisit(tx, issueId, "sent_back");
         await recordActivity(tx, {
           projectId: issue.projectId,
           type: "issue_commented",
@@ -3961,6 +4049,132 @@ export function createProjectsService({
       );
     },
 
+    async getIssueReviewContext(actorArg, issueId) {
+      const actor = requireActor(actorArg);
+      return db.transaction(
+        async (tx) => {
+          // Access is the issue's access: Trash and purge hide retained
+          // requirements and visits exactly as they hide the issue itself.
+          await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.read);
+          const [latestRevision] = await tx
+            .select({ id: issueRequirementsRevisions.id })
+            .from(issueRequirementsRevisions)
+            .where(eq(issueRequirementsRevisions.issueId, issueId))
+            .orderBy(desc(issueRequirementsRevisions.revision))
+            .limit(1);
+          if (latestRevision === undefined) {
+            throw new Error(`issue ${issueId} has no requirements revision`);
+          }
+
+          const visitRows = await tx
+            .select({
+              id: issueReviewVisits.id,
+              issueId: issueReviewVisits.issueId,
+              sequence: issueReviewVisits.sequence,
+              source: issueReviewVisits.source,
+              enteredAt: issueReviewVisits.enteredAt,
+              exitedAt: issueReviewVisits.exitedAt,
+              exitReason: issueReviewVisits.exitReason,
+              requirementsRevisionId: issueReviewVisits.requirementsRevisionId,
+              discussionBoundaryAt: issueReviewVisits.discussionBoundaryAt,
+            })
+            .from(issueReviewVisits)
+            .where(eq(issueReviewVisits.issueId, issueId))
+            .orderBy(desc(issueReviewVisits.sequence))
+            .limit(REVIEW_VISIT_HISTORY_LIMIT);
+          const [visitCountRow] = await tx
+            .select({ count: sql<number>`count(*)::int` })
+            .from(issueReviewVisits)
+            .where(eq(issueReviewVisits.issueId, issueId));
+          const visitCount = visitCountRow?.count ?? 0;
+
+          // Load only the current revision and the snapshots a visit froze,
+          // never the whole edit history, and keep the response linear.
+          const revisionIds = [
+            ...new Set([latestRevision.id, ...visitRows.map((row) => row.requirementsRevisionId)]),
+          ];
+          const revisionRows = await tx
+            .select(revisionColumns)
+            .from(issueRequirementsRevisions)
+            .leftJoin(
+              revisionCreator,
+              eq(revisionCreator.id, issueRequirementsRevisions.createdByHumanId),
+            )
+            .leftJoin(
+              revisionAgentCreator,
+              eq(revisionAgentCreator.id, issueRequirementsRevisions.createdByAgentId),
+            )
+            .leftJoin(
+              revisionAgentCreatorOwner,
+              eq(revisionAgentCreatorOwner.id, revisionAgentCreator.humanId),
+            )
+            .where(inArray(issueRequirementsRevisions.id, revisionIds));
+          const revisionsById = new Map(
+            revisionRows.map((row) => [row.id, toRequirementsRevision(row)]),
+          );
+          const currentRequirements = revisionsById.get(latestRevision.id);
+          if (currentRequirements === undefined) {
+            throw new Error(`issue ${issueId} lost its current requirements revision`);
+          }
+
+          // One aggregate query covers every visit's discussion boundary.
+          const discussionRows = await tx
+            .select({
+              visitId: issueReviewVisits.id,
+              commentsBeforeBoundary: sql<number>`count(${issueComments.id}) filter (where ${issueComments.createdAt} <= ${issueReviewVisits.discussionBoundaryAt})::int`,
+              newerComments: sql<number>`count(${issueComments.id}) filter (where ${issueComments.createdAt} > ${issueReviewVisits.discussionBoundaryAt})::int`,
+              latestCommentAt: sql<
+                string | null
+              >`to_char((max(${issueComments.createdAt}) filter (where ${issueComments.createdAt} <= ${issueReviewVisits.discussionBoundaryAt})) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+            })
+            .from(issueReviewVisits)
+            .leftJoin(issueComments, eq(issueComments.issueId, issueReviewVisits.issueId))
+            .where(eq(issueReviewVisits.issueId, issueId))
+            .groupBy(issueReviewVisits.id);
+          const discussionByVisit = new Map(
+            discussionRows.map((row) => [
+              row.visitId,
+              {
+                commentsBeforeBoundary: row.commentsBeforeBoundary,
+                newerComments: row.newerComments,
+                latestCommentAt: row.latestCommentAt === null ? null : row.latestCommentAt,
+              },
+            ]),
+          );
+
+          const visits: IssueReviewVisit[] = [];
+          for (const row of visitRows) {
+            const requirements = revisionsById.get(row.requirementsRevisionId);
+            if (requirements === undefined) {
+              throw new Error(`visit ${row.id} lost its requirements revision`);
+            }
+            const discussion = discussionByVisit.get(row.id) ?? {
+              commentsBeforeBoundary: 0,
+              newerComments: 0,
+              latestCommentAt: null,
+            };
+            visits.push({
+              id: row.id,
+              issueId: row.issueId,
+              sequence: row.sequence,
+              source: row.source,
+              enteredAt: row.enteredAt.toISOString(),
+              exitedAt: row.exitedAt === null ? null : row.exitedAt.toISOString(),
+              exitReason: row.exitReason,
+              requirements,
+              discussionBoundary: row.discussionBoundaryAt.toISOString(),
+              commentsBeforeBoundary: discussion.commentsBeforeBoundary,
+              newerComments: discussion.newerComments,
+              latestCommentAt: discussion.latestCommentAt,
+              requirementsChanged: requirements.revision !== currentRequirements.revision,
+            });
+          }
+          return { issueId, currentRequirements, visitCount, visits };
+        },
+        { accessMode: "read only" },
+      );
+    },
+
     async deleteIssue(actorArg, issueId) {
       const actor = requireActor(actorArg);
 
@@ -4498,6 +4712,12 @@ export function createProjectsService({
           projectId,
           body: input.body ?? "",
         });
+        const reviewActor = reviewActorOf(actor);
+        await captureRequirementsRevision(tx, id, reviewActor);
+        if (status === IssueStatus.enum.review) {
+          const source = actor.kind === "agent" ? ("handoff" as const) : ("manual" as const);
+          await recordReviewEntry(tx, id, source, reviewActor);
+        }
         const author = actorForWrite(actor);
         return {
           id: created.id,
@@ -4674,6 +4894,19 @@ export function createProjectsService({
             closedAt: issues.closedAt,
           });
         if (updated === undefined) throw new ProjectsError("issue_not_found");
+
+        const reviewActor = reviewActorOf(actor);
+        if (titleChanged || bodyChanged) {
+          await captureRequirementsRevision(tx, issueId, reviewActor);
+        }
+        if (statusChanged && currentStatus === IssueStatus.enum.review) {
+          // Leaving Review ends the stay; returning later starts a new visit.
+          await closeReviewVisit(tx, issueId, reviewExitReason(status));
+        }
+        if (statusChanged && status === IssueStatus.enum.review) {
+          const source = actor.kind === "agent" ? ("handoff" as const) : ("manual" as const);
+          await recordReviewEntry(tx, issueId, source, reviewActor);
+        }
 
         if (statusChanged && status !== IssueStatus.enum.in_progress) {
           const completedByAgent =

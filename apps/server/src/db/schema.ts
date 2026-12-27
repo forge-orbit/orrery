@@ -9,6 +9,8 @@ import {
   InvitationStatus,
   IssueLinkKind,
   IssuePriority,
+  IssueReviewVisitExitReason,
+  IssueReviewVisitSource,
   IssueStatus,
   type IssueActivityDetail,
   MAX_PLAN_STEP_TITLE_LENGTH,
@@ -1056,6 +1058,94 @@ export const issueComments = pgTable(
       sql`(${t.createdByHumanId} is not null) <> (${t.createdByAgentId} is not null)`,
     ),
     index("issue_comments_issue_created").on(t.issueId, t.createdAt),
+  ],
+);
+
+/**
+ * Requirements history for an issue (#404). A row is appended whenever the
+ * title or body changes; labels, priority, assignment and discussion never
+ * create one. The pair with the issue is immutable so a review visit can keep
+ * pointing at the text it was dispatched with.
+ */
+export const issueRequirementsRevisions = pgTable(
+  "issue_requirements_revisions",
+  {
+    id: text("id").primaryKey(),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    revision: integer("revision").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    /**
+     * Null for the additive backfill, and for an actor row deleted later; the
+     * captured text stays even when its author does not.
+     */
+    createdByHumanId: text("created_by_human_id").references(() => humans.id, {
+      onDelete: "set null",
+    }),
+    createdByAgentId: text("created_by_agent_id").references(() => agents.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_requirements_revision_per_issue_and_number").on(t.issueId, t.revision),
+    check("issue_requirements_revisions_number_positive", sql`${t.revision} > 0`),
+    check(
+      "issue_requirements_revisions_not_both_authors",
+      sql`not (${t.createdByHumanId} is not null and ${t.createdByAgentId} is not null)`,
+    ),
+  ],
+);
+
+/**
+ * One continuous stay in Review (#404). Every entry into Review, including a
+ * human move, opens a visit that freezes the requirements revision and the
+ * discussion boundary. Trash hides a visit with its issue; purge deletes it.
+ */
+export const issueReviewVisits = pgTable(
+  "issue_review_visits",
+  {
+    id: text("id").primaryKey(),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    sequence: integer("sequence").notNull(),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    source: text("source").$type<IssueReviewVisitSource>().notNull(),
+    enteredAt: timestamp("entered_at", { withTimezone: true }).notNull().defaultNow(),
+    discussionBoundaryAt: timestamp("discussion_boundary_at", { withTimezone: true }).notNull(),
+    exitedAt: timestamp("exited_at", { withTimezone: true }),
+    exitReason: text("exit_reason").$type<IssueReviewVisitExitReason>(),
+  },
+  (t) => [
+    uniqueIndex("one_review_visit_number_per_issue").on(t.issueId, t.sequence),
+    uniqueIndex("one_open_review_visit_per_issue")
+      .on(t.issueId)
+      .where(sql`${t.exitedAt} is null`),
+    check("issue_review_visits_sequence_positive", sql`${t.sequence} > 0`),
+    check(
+      "issue_review_visits_source",
+      sql`${t.source} in (${sql.raw(sqlLiteralList(IssueReviewVisitSource))})`,
+    ),
+    check(
+      "issue_review_visits_exit_reason",
+      sql`${t.exitReason} is null or ${t.exitReason} in (${sql.raw(
+        sqlLiteralList(IssueReviewVisitExitReason),
+      )})`,
+    ),
+    check(
+      "issue_review_visits_exit_pair",
+      sql`(${t.exitedAt} is null) = (${t.exitReason} is null)`,
+    ),
+    check(
+      "issue_review_visits_exit_after_entry",
+      sql`${t.exitedAt} is null or ${t.exitedAt} >= ${t.enteredAt}`,
+    ),
+    index("issue_review_visits_issue_entered").on(t.issueId, t.enteredAt),
   ],
 );
 

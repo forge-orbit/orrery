@@ -17,6 +17,7 @@ import {
   IssueDependency,
   IssueDetail,
   IssueLink,
+  IssueReviewContext,
   IssuesResponse,
   MentionCandidatesResponse,
   KnowledgeEntriesResponse,
@@ -556,12 +557,33 @@ const getIssue = createRoute({
   path: "/api/issues/{issueId}",
   summary: "One issue the caller can access",
   description:
-    "The issue's title, Markdown body, status, authorship, and structured links (each with its kind). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+    "The issue's title, Markdown body, status, authorship, and structured links (each with its kind). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access. Review visits and requirements history are read from `/api/issues/{issueId}/review-context`.",
   request: { params: IssueParams },
   responses: {
     200: {
       description: "The issue with its links",
       content: { "application/json": { schema: IssueDetail } },
+    },
+    400: problem("The issue id is invalid"),
+    401: problem(
+      "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+    ),
+    403: problem("The credential is not permitted for this operation"),
+    404: problem("No issue with this id is accessible to the caller"),
+  },
+});
+
+const getIssueReviewContext = createRoute({
+  method: "get",
+  path: "/api/issues/{issueId}/review-context",
+  summary: "The issue's Review visits and requirements revisions",
+  description:
+    "Read access. Returns the current requirements revision plus the newest 50 visits to Review, newest first, with `visitCount` reporting the full history. Each visit freezes the requirements revision and the discussion boundary it began with: `commentsBeforeBoundary` counts comments included in its context and `newerComments` counts those that arrived later, while `requirementsChanged` is true when the title or body changed after the visit started. Trash hides this context with the issue; purge deletes it.",
+  request: { params: IssueParams },
+  responses: {
+    200: {
+      description: "The issue's requirements history and visits to Review",
+      content: { "application/json": { schema: IssueReviewContext } },
     },
     400: problem("The issue id is invalid"),
     401: problem(
@@ -1307,6 +1329,7 @@ export const routes = [
   listMentionCandidates,
   createIssue,
   getIssue,
+  getIssueReviewContext,
   deleteIssue,
   restoreIssue,
   purgeIssue,
@@ -1823,6 +1846,15 @@ export function createProjectsRest(
     try {
       const { issueId } = c.req.valid("param");
       return c.json(await service.getIssue(await workActor(c), issueId), 200);
+    } catch (error) {
+      return failure(c, error, issueReadKinds);
+    }
+  });
+
+  app.openapi(getIssueReviewContext, async (c) => {
+    try {
+      const { issueId } = c.req.valid("param");
+      return c.json(await service.getIssueReviewContext(await workActor(c), issueId), 200);
     } catch (error) {
       return failure(c, error, issueReadKinds);
     }
