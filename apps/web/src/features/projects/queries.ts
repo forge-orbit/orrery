@@ -16,6 +16,7 @@ import {
   ProjectTelemetry,
   type ProjectTelemetryWindow,
   ReadyWorkResponse,
+  ReviewReportsResponse,
   TrashedProjectsResponse,
   type ReadyWorkFilter,
 } from "@orrery/contract";
@@ -175,6 +176,15 @@ export const issueReviewContextQuery = (issueId: string) =>
     queryFn: () =>
       getJson(`/api/issues/${encodeURIComponent(issueId)}/review-context`, (value) =>
         IssueReviewContext.parse(value),
+      ),
+  });
+
+export const issueReviewReportsQuery = (issueId: string) =>
+  queryOptions({
+    queryKey: ["issues", issueId, "review-reports"],
+    queryFn: () =>
+      getJson(`/api/issues/${encodeURIComponent(issueId)}/review-reports`, (value) =>
+        ReviewReportsResponse.parse(value),
       ),
   });
 

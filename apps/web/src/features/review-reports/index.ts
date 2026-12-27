@@ -1,4 +1,13 @@
 export { ReviewReportView, type ReviewReportViewProps } from "./ReviewReportView.tsx";
+export { ReviewFindingPicker, type ReviewFindingPickerProps } from "./ReviewFindingPicker.tsx";
+export {
+  appendReviewFindingQuote,
+  formatReviewFindingQuote,
+  removeReviewFindingQuote,
+  reviewFindingLocation,
+  reviewFindingSelectionKey,
+  toggleReviewFindingQuote,
+} from "./review-findings.ts";
 export {
   REVIEW_CHECK_STATUS_LABELS,
   REVIEW_MODE_LABELS,
