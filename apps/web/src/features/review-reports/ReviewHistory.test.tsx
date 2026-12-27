@@ -1,3 +1,4 @@
+import { Link as AstryxLink } from "@astryxdesign/core/Link";
 import type {
   IssueReviewStatus,
   ReviewAttempt,
@@ -29,9 +30,9 @@ vi.mock("../../lib/Link.tsx", () => ({
       Object.entries(rest).filter(([key]) => key.startsWith("data-")),
     );
     return (
-      <a href={`${href}${query}`} {...dataAttrs}>
+      <AstryxLink as="a" href={`${href}${query}`} {...dataAttrs}>
         {children}
-      </a>
+      </AstryxLink>
     );
   },
 }));
