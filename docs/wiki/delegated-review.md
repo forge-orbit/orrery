@@ -1,8 +1,10 @@
 # Delegated review sessions
 
-On 2026-12-27 this was a proposal, not shipped behaviour. All seventeen issues were open and the ADR
-was `proposed` as of
-[`forge-orbit/orrery@5aa2cdaa4594db7d0a2dd0aa3b08177007440b27`](https://github.com/forge-orbit/orrery/commit/5aa2cdaa4594db7d0a2dd0aa3b08177007440b27).
+On 2026-12-27 this was a proposal, not shipped behaviour. All seventeen issues were open and
+ADR-0016 carried `status: proposed`. The drafts were added in
+[`forge-orbit/orrery@4bb4cfa`](https://github.com/forge-orbit/orrery/commit/4bb4cfa7df6b123b74d65c436102762fdd1594e1)
+against the code at
+[`forge-orbit/orrery@5aa2cdaa`](https://github.com/forge-orbit/orrery/commit/5aa2cdaa4594db7d0a2dd0aa3b08177007440b27).
 
 Sources: [#401](https://github.com/forge-orbit/orrery/issues/401) and its sixteen slices,
 [#402](https://github.com/forge-orbit/orrery/issues/402) through
