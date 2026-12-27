@@ -160,9 +160,11 @@ test("a real Runner executes exactly the confirmed approved checks and keeps tru
     await page.locator("[data-review-delegation-trigger]").click();
     const dialog = page.locator("[data-review-delegation-dialog]");
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText(
-      "Mode Verify with tests: Unit tests, Service integration tests",
-    );
+    await expect(dialog).toContainText("Verify with tests");
+    await expect(dialog.locator("[data-review-delegation-dialog-check]")).toHaveText([
+      /Unit tests/,
+      /Service integration tests/,
+    ]);
     await expect(
       dialog.locator("[data-review-delegation-dialog-catalog-revision]"),
     ).toHaveAttribute("data-review-delegation-dialog-catalog-revision", current.catalogRevision);
@@ -255,7 +257,10 @@ test("interrupting verification during an isolated check cancels it, cleans up a
     );
     await page.locator("[data-review-delegation-trigger]").click();
     const dialog = page.locator("[data-review-delegation-dialog]");
-    await expect(dialog).toContainText("Mode Verify with tests: Slow bounded check");
+    await expect(dialog).toContainText("Verify with tests");
+    await expect(dialog.locator("[data-review-delegation-dialog-check]")).toHaveText([
+      /Slow bounded check/,
+    ]);
     await page.getByRole("button", { name: "Confirm and delegate review", exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect
@@ -268,7 +273,9 @@ test("interrupting verification during an isolated check cancels it, cleans up a
     const sendBack = page.getByRole("dialog");
     await expect(sendBack).toContainText("Acting now will cancel it");
     await sendBack.getByLabel("Feedback").fill("Stop the slow verification check.");
-    await sendBack.getByRole("button", { name: "Send back", exact: true }).click();
+    await sendBack
+      .getByRole("button", { name: "Send back and cancel review", exact: true })
+      .click();
     await expect(sendBack).toBeHidden({ timeout: 15_000 });
     await expect
       .poll(async () => (await attemptsOf(issueId))[0]?.state, { timeout: 15_000 })
@@ -393,7 +400,7 @@ test("an inspection-only Runner cannot accept verification or silently downgrade
     // Explicit inspection remains available and reports Tests not run.
     await page.locator("[data-review-delegation-trigger]").click();
     const dialog = page.locator("[data-review-delegation-dialog]");
-    await expect(dialog).toContainText("Mode Inspect (Tests not run)");
+    await expect(dialog).toContainText("Inspect · Tests not run");
     await page.getByRole("button", { name: "Confirm and delegate review", exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(page.locator("[data-review-report]")).toHaveCount(1, { timeout: 60_000 });

@@ -1,3 +1,4 @@
+import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Card } from "@astryxdesign/core/Card";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Link as AstryxLink } from "@astryxdesign/core/Link";
@@ -25,6 +26,7 @@ import {
 
 export interface ReviewReportViewProps {
   report: ReviewReport;
+  freshnessLabel?: string;
 }
 
 const checkTones: Record<ReviewCheckOutcome["status"], "green" | "red" | "orange" | "gray"> = {
@@ -47,7 +49,7 @@ const durationText = (ms: number): string =>
  * mode, and links each finding by its stable report-local anchor. #411 wires
  * this view into the live issue and review-queue surfaces.
  */
-export function ReviewReportView({ report }: ReviewReportViewProps) {
+export function ReviewReportView({ report, freshnessLabel }: ReviewReportViewProps) {
   const modeLabel = REVIEW_MODE_LABELS[report.mode];
   const anchorId = reviewReportAnchor(report.id);
   const anchorRef = useCallback(
@@ -69,6 +71,7 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
       <Stack
         ref={anchorRef}
         id={anchorId}
+        tabIndex={-1}
         gap={4}
         data-review-report={report.id}
         data-review-report-mode={report.mode}
@@ -98,10 +101,15 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
           </Text>
         </Stack>
 
+        <Text weight="semibold">
+          {freshnessLabel && freshnessLabel + " · "}
+          {report.findings.length} {report.findings.length === 1 ? "finding" : "findings"} ·{" "}
+          {checksLabel}
+        </Text>
         {report.missingContent.length > 0 && (
           <Stack gap={1} data-review-report-missing="">
             <Heading level={3} color="inherit">
-              Missing content
+              Coverage gaps
             </Heading>
             {report.missingContent.map((item) => (
               <Text
@@ -118,25 +126,70 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
           </Stack>
         )}
 
-        <Stack gap={1} data-review-report-snapshot="">
+        <Stack gap={2} data-review-report-findings="">
           <Heading level={3} color="inherit">
-            Assessed snapshot
+            Reviewer findings
           </Heading>
-          <Text as="span" type="code" size="sm" color="primary">
-            {`${shortReviewReportCommit(report.snapshot.baseSha)}..${shortReviewReportCommit(report.snapshot.headSha)}`}
-          </Text>
-          <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
-            {`Visit #${report.snapshot.reviewVisitSequence} · Requirements revision #${report.snapshot.requirementsRevision} · ${report.snapshot.requirementsTitle}`}
-          </Text>
-          <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
-            {`Discussion boundary ${formatFullDateTime(report.snapshot.discussionCutoffAt)}`}
-          </Text>
-          <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
-            Requirements snapshot
-          </Text>
-          <Text as="p" display="block" size="sm" color="primary">
-            {report.snapshot.requirementsBody}
-          </Text>
+          {report.findings.length === 0 ? (
+            <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
+              No findings were recorded.
+            </Text>
+          ) : (
+            <Stack gap={3} data-review-report-finding-list="">
+              {report.findings.map((finding) => {
+                const location = reviewFindingLocation(finding);
+                const findingAnchor = reviewFindingAnchor(report.id, finding.id);
+                return (
+                  <Stack
+                    key={finding.id}
+                    id={findingAnchor}
+                    tabIndex={-1}
+                    ref={(node) => scrollReviewHashTarget(node, findingAnchor)}
+                    gap={1}
+                    data-review-finding={finding.id}
+                  >
+                    {freshnessLabel !== undefined && (
+                      <Text
+                        type="supporting"
+                        size="xsm"
+                        weight="semibold"
+                        data-review-finding-freshness=""
+                      >
+                        {freshnessLabel}
+                      </Text>
+                    )}
+                    <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
+                      <Token
+                        label={finding.severity}
+                        color={
+                          finding.severity === "blocker"
+                            ? "red"
+                            : finding.severity === "major"
+                              ? "orange"
+                              : "gray"
+                        }
+                        size="sm"
+                      />
+                      <AstryxLink href={finding.link} data-review-finding-link={finding.id}>
+                        {finding.id}
+                      </AstryxLink>
+                      {location !== null && (
+                        <Text as="span" type="code" size="sm" color="secondary">
+                          {location}
+                        </Text>
+                      )}
+                    </Stack>
+                    <Text as="p" display="block" size="sm" color="primary">
+                      {finding.evidence}
+                    </Text>
+                    <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
+                      {`Suggested action: ${finding.suggestedAction}`}
+                    </Text>
+                  </Stack>
+                );
+              })}
+            </Stack>
+          )}
         </Stack>
 
         {report.checkIds.length > 0 && (
@@ -161,9 +214,7 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
           <Heading level={3} color="inherit">
             Runner-observed checks
           </Heading>
-          <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
-            {checksLabel}
-          </Text>
+
           {report.observedCheckRun !== null && (
             <Text
               as="p"
@@ -220,7 +271,7 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
                   </Stack>
                   {check.skipReason !== undefined && (
                     <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
-                      {`Skip reason: ${check.skipReason}`}
+                      {`Skip reason: ${check.skipReason.replaceAll("_", " ")}`}
                     </Text>
                   )}
                   {check.detail !== undefined && (
@@ -230,61 +281,6 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
                   )}
                 </Stack>
               ))}
-            </Stack>
-          )}
-        </Stack>
-
-        <Stack gap={2} data-review-report-findings="">
-          <Heading level={3} color="inherit">
-            Reviewer findings
-          </Heading>
-          {report.findings.length === 0 ? (
-            <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
-              No findings were recorded.
-            </Text>
-          ) : (
-            <Stack gap={3} data-review-report-finding-list="">
-              {report.findings.map((finding) => {
-                const location = reviewFindingLocation(finding);
-                const findingAnchor = reviewFindingAnchor(report.id, finding.id);
-                return (
-                  <Stack
-                    key={finding.id}
-                    id={findingAnchor}
-                    ref={(node) => scrollReviewHashTarget(node, findingAnchor)}
-                    gap={1}
-                    data-review-finding={finding.id}
-                  >
-                    <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-                      <Token
-                        label={finding.severity}
-                        color={
-                          finding.severity === "blocker"
-                            ? "red"
-                            : finding.severity === "major"
-                              ? "orange"
-                              : "gray"
-                        }
-                        size="sm"
-                      />
-                      <AstryxLink href={finding.link} data-review-finding-link={finding.id}>
-                        {finding.id}
-                      </AstryxLink>
-                      {location !== null && (
-                        <Text as="span" type="code" size="sm" color="secondary">
-                          {location}
-                        </Text>
-                      )}
-                    </Stack>
-                    <Text as="p" display="block" size="sm" color="primary">
-                      {finding.evidence}
-                    </Text>
-                    <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
-                      {`Suggested action: ${finding.suggestedAction}`}
-                    </Text>
-                  </Stack>
-                );
-              })}
             </Stack>
           )}
         </Stack>
@@ -308,6 +304,36 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
             ))}
           </Stack>
         )}
+        <Collapsible
+          defaultIsOpen={false}
+          trigger={
+            <Text weight="semibold">
+              Assessed snapshot · {shortReviewReportCommit(report.snapshot.baseSha)}..
+              {shortReviewReportCommit(report.snapshot.headSha)}
+            </Text>
+          }
+        >
+          <Stack gap={1} data-review-report-snapshot="">
+            <Heading level={3} color="inherit">
+              Comparison
+            </Heading>
+            <Text as="span" type="code" size="sm" color="primary">
+              {`${report.snapshot.baseSha}..${report.snapshot.headSha}`}
+            </Text>
+            <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
+              {`Visit #${report.snapshot.reviewVisitSequence} · Requirements revision #${report.snapshot.requirementsRevision} · ${report.snapshot.requirementsTitle}`}
+            </Text>
+            <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
+              {`Discussion boundary ${formatFullDateTime(report.snapshot.discussionCutoffAt)}`}
+            </Text>
+            <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
+              Requirements snapshot
+            </Text>
+            <Text as="p" display="block" size="sm" color="primary">
+              {report.snapshot.requirementsBody}
+            </Text>
+          </Stack>
+        </Collapsible>
       </Stack>
     </Card>
   );

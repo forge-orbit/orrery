@@ -57,7 +57,7 @@ export function ReviewPreflightCard({
       {stateQuery.isPending ? (
         <Stack gap={2} data-review-preflight-loading="">
           <Heading level={2} color="inherit">
-            Review comparison
+            1. Review comparison
           </Heading>
           <Text as="p" display="block" type="supporting" color="secondary">
             Checking comparison eligibility and your Runners…
@@ -66,7 +66,7 @@ export function ReviewPreflightCard({
       ) : stateQuery.isError ? (
         <Stack gap={3}>
           <Heading level={2} color="inherit">
-            Review comparison
+            1. Review comparison
           </Heading>
           <FeedbackBanner
             status="error"
@@ -104,6 +104,7 @@ export function ReviewPreflightForm({
   const [targetMode, setTargetMode] = useState<"handoff" | "manual">(
     hasCapturedHandoff ? "handoff" : "manual",
   );
+  const [showAll, setShowAll] = useState(false);
   const [base, setBase] = useState("");
   const [head, setHead] = useState("");
 
@@ -154,7 +155,7 @@ export function ReviewPreflightForm({
     >
       <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
         <Heading level={2} color="inherit">
-          Review comparison
+          1. Review comparison
         </Heading>
         <Token
           label={state.eligibility.eligible ? "Ready" : "Unavailable"}
@@ -346,8 +347,27 @@ export function ReviewPreflightForm({
           <Heading level={3} color="inherit">
             Recent previews
           </Heading>
-          {state.preflights.map((preflight) => {
-            const summary = summarizeReviewPreflight(preflight);
+          {state.preflights.length > 2 && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              label={
+                showAll ? "Show latest previews" : `Show all ${state.preflights.length} previews`
+              }
+              onClick={() => setShowAll(!showAll)}
+            />
+          )}
+          {(showAll ? state.preflights : state.preflights.slice(0, 2)).map((preflight) => {
+            const summary =
+              reviewPreflightIsCurrent(preflight, state) || !preflight.confirmation
+                ? summarizeReviewPreflight(preflight)
+                : {
+                    title: "Previously confirmed",
+                    label: "Outdated",
+                    tone: "orange" as const,
+                    description: "Requirements changed. Preview again to use this comparison.",
+                  };
             const files = reviewPreflightVisibleFiles(preflight.files);
             const truncation = reviewPreflightTruncationNote(preflight);
             const summaryLine = reviewPreflightSummaryLine(preflight);
@@ -381,7 +401,14 @@ export function ReviewPreflightForm({
               >
                 <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center">
                   <Token label={summary.label} color={summary.tone} size="sm" />
-                  <Text as="span" type="supporting" size="sm" weight="semibold" color="primary">
+                  <Text
+                    role="status"
+                    as="span"
+                    type="supporting"
+                    size="sm"
+                    weight="semibold"
+                    color="primary"
+                  >
                     {summary.title}
                   </Text>
                   <Text as="span" type="supporting" size="xsm" color="secondary">
@@ -437,7 +464,7 @@ export function ReviewPreflightForm({
                     {truncation}
                   </Text>
                 )}
-                {confirmed !== null ? (
+                {confirmed !== null && current ? (
                   <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center">
                     <Token label="Confirmed" color="green" size="sm" />
                     <Text
@@ -450,6 +477,18 @@ export function ReviewPreflightForm({
                       {`Confirmed ${formatFullDateTime(confirmed.createdAt)} for this Review visit.`}
                     </Text>
                   </Stack>
+                ) : confirmed !== null ? (
+                  <Text
+                    as="p"
+                    display="block"
+                    type="supporting"
+                    size="xsm"
+                    color="secondary"
+                    data-review-preflight-previously-confirmed={confirmed.id}
+                  >
+                    Previously confirmed before requirements changed. Preview again to confirm the
+                    current requirements.
+                  </Text>
                 ) : preflight.state === "resolved" &&
                   preflight.baseCommit !== null &&
                   preflight.headCommit !== null ? (

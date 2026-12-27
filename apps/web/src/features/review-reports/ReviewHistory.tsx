@@ -7,7 +7,6 @@ import {
   groupReviewReportAssessments,
   type IssueReviewStatus,
   type ReviewAttempt,
-  type ReviewFreshnessReason,
   type ReviewReportAssessment,
   type ReviewReportFreshnessState,
 } from "@orrery/contract";
@@ -21,31 +20,14 @@ import { issueReviewStatusQuery } from "./queries.ts";
 import { scrollReviewHashTarget } from "./hash-scroll.ts";
 import { ReviewReportView } from "./ReviewReportView.tsx";
 import {
+  FRESHNESS_LABELS,
+  FRESHNESS_REASON_LABELS,
+  FRESHNESS_TONES,
   REVIEW_TERMINATION_LABELS,
   reviewAttemptStateLabel,
   reviewAttemptStateTone,
-  reviewRecommendationText,
-  reviewRecommendationTone,
   shortReviewReportCommit,
 } from "./review-report.ts";
-
-const FRESHNESS_LABELS: Record<ReviewReportFreshnessState, string> = {
-  current: "Current",
-  outdated: "Outdated",
-  historical: "Historical",
-};
-
-const FRESHNESS_TONES: Record<ReviewReportFreshnessState, "green" | "orange" | "gray"> = {
-  current: "green",
-  outdated: "orange",
-  historical: "gray",
-};
-
-const FRESHNESS_REASON_LABELS: Record<ReviewFreshnessReason, string> = {
-  earlier_visit: "Earlier visit",
-  comparison_changed: "Comparison changed",
-  requirements_changed: "Requirements changed",
-};
 
 function LatestAttemptSummary({
   attempt,
@@ -77,14 +59,9 @@ function LatestAttemptSummary({
         <Heading level={3} color="inherit">
           Latest attempt
         </Heading>
-        <Token label={stateLabel} color={reviewAttemptStateTone(attempt.state)} size="sm" />
-        {attempt.recommendation !== null && (
-          <Token
-            label={reviewRecommendationText(attempt.recommendation)}
-            color={reviewRecommendationTone(attempt.recommendation)}
-            size="sm"
-          />
-        )}
+        <Stack role="status">
+          <Token label={stateLabel} color={reviewAttemptStateTone(attempt.state)} size="sm" />
+        </Stack>
         <Link
           to="/live/$runnerId/$dispatchId"
           params={{ runnerId: attempt.runnerId, dispatchId: attempt.dispatchId }}
@@ -112,8 +89,11 @@ function LatestAttemptSummary({
         color="secondary"
         data-review-latest-attempt-note=""
       >
-        The latest attempt is shown separately from completed reports, so a newer failure,
-        cancellation or timeout never hides earlier evidence.
+        {attempt.state === "uncertain"
+          ? "Open live progress to resolve the lost session. Only the Runner owner or a project manager can release it."
+          : attempt.terminationReason
+            ? "Check the attempt details before delegating another review. Previous reports remain below."
+            : "Recommendations are advisory. You decide whether to accept or send back."}
       </Text>
     </Stack>
   );
@@ -209,7 +189,17 @@ function AssessmentCard({
         </Text>
       )}
 
-      <ReviewReportView report={report} />
+      <ReviewReportView
+        report={report}
+        freshnessLabel={
+          freshness.state === "current"
+            ? "Current"
+            : [
+                FRESHNESS_LABELS[freshness.state],
+                ...freshness.reasons.map((reason) => FRESHNESS_REASON_LABELS[reason]),
+              ].join(" · ")
+        }
+      />
     </Stack>
   );
 }
@@ -262,6 +252,7 @@ export function ReviewHistoryView({
     <Stack
       ref={historyRef}
       id="review-history"
+      tabIndex={-1}
       gap={4}
       data-review-history={status.issueId}
       data-review-disagreement={String(status.reviewersDisagree)}

@@ -9,6 +9,7 @@ import { useState } from "react";
 import { ApiProblemError } from "../../lib/api.ts";
 import { invalidateIssueReviewQueries } from "../../lib/review-query-keys.ts";
 import { HumanAvatar } from "../../lib/avatar.tsx";
+import { useReviewDecision } from "./ReviewInterruptionWarning.tsx";
 import { updateIssue } from "./commands.ts";
 import {
   invalidateReviewQueueForProject,
@@ -29,13 +30,16 @@ export function AssigneeControl({
   candidates,
   canContribute,
   expectedReview,
+  requesterId,
 }: {
   issue: Issue;
   candidates: readonly AssigneeCandidate[];
   canContribute: boolean;
   /** Fences reassignment out of a review against a changed attempt (#409). */
+  requesterId?: string | null | undefined;
   expectedReview?: ExpectedReview | undefined;
 }) {
+  const decision = useReviewDecision();
   const queryClient = useQueryClient();
   const toast = useToast();
   const [error, setError] = useState<string>();
@@ -114,14 +118,27 @@ export function AssigneeControl({
 
   return (
     <Stack gap={1.5}>
+      {decision.dialog}
       <Selector
         label="Assignee"
         id={`assignee-${issue.id}`}
         size="sm"
         width="100%"
         value={value}
-        isDisabled={saving}
-        onChange={(nextValue) => void onChange(nextValue)}
+        isDisabled={saving || (issue.status === "review" && expectedReview === undefined)}
+        onChange={(nextValue) => {
+          if (nextValue === value) return;
+          const next = candidates.find((c) => c.value === nextValue);
+          decision.request({
+            title: `Assign ${issue.identifier} to ${next?.label ?? "Unassigned"}?`,
+            action: "Assign and cancel review",
+            affected:
+              expectedReview?.attemptId && next && next.humanId !== requesterId
+                ? [issue.identifier + " · " + issue.title]
+                : [],
+            proceed: () => onChange(nextValue),
+          });
+        }}
         options={[
           { value: "", label: "Unassigned" },
           ...candidates.map((candidate) => ({

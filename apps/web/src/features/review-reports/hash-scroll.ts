@@ -5,6 +5,7 @@
 export interface ScrollableReviewAnchor {
   readonly dataset: DOMStringMap;
   readonly isConnected: boolean;
+  focus?(options?: FocusOptions): void;
   scrollIntoView(options?: boolean | ScrollIntoViewOptions): void;
 }
 
@@ -22,6 +23,7 @@ export function scrollReviewHashTarget(node: ScrollableReviewAnchor | null, id: 
   node.dataset.reviewHashScrolled = key;
   const scroll = () => {
     if (node.isConnected && window.location.hash === `#${id}`) {
+      node.focus?.({ preventScroll: true });
       node.scrollIntoView({ block: "start", inline: "nearest" });
     }
   };

@@ -17,12 +17,15 @@ export function HashAnchorTarget({ id, children }: HashAnchorTargetProps) {
   const active = hash.replace(/^#/, "") === id;
   const targetRef = useCallback(
     (node: HTMLDivElement | null) => {
-      if (node !== null && active) node.scrollIntoView({ block: "start" });
+      if (node !== null && active) {
+        node.focus({ preventScroll: true });
+        node.scrollIntoView({ block: "start" });
+      }
     },
     [active],
   );
   return (
-    <Stack id={id} gap={0} ref={targetRef} data-hash-anchor={id}>
+    <Stack tabIndex={-1} id={id} gap={0} ref={targetRef} data-hash-anchor={id}>
       {children}
     </Stack>
   );

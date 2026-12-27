@@ -130,7 +130,7 @@ describe("ReviewReportView (#410)", () => {
     expect(markup).not.toContain("Tests not run");
     expect(markup).toContain("Unit tests");
     expect(markup).toContain("1.20 s");
-    expect(markup).toContain("Skip reason: service_unavailable");
+    expect(markup).toContain("Skip reason: service unavailable");
     expect(markup).toContain("Browser service did not start.");
     expect(markup).toContain("Timed out");
     expect(markup).toContain("Process limit");
@@ -201,5 +201,26 @@ describe("ReviewReportView (#410)", () => {
       "The trusted runner did not report observed test results for this attempt.",
     );
     expect(markup).toContain("No runner-observed check results were reported.");
+  });
+
+  it("leads with coverage gaps and findings before observed checks and keeps freshness inside finding anchors", () => {
+    const markup = renderToStaticMarkup(
+      <ReviewReportView
+        report={baseReport({
+          missingContent: ["Service integration tests were skipped."],
+        })}
+        freshnessLabel="Outdated · Requirements changed"
+      />,
+    );
+    const gapsIndex = markup.indexOf("Coverage gaps");
+    const findingsIndex = markup.indexOf("data-review-report-findings=");
+    const checksIndex = markup.indexOf("Runner-observed checks");
+    const snapshotIndex = markup.indexOf("data-review-report-snapshot=");
+    expect(gapsIndex).toBeGreaterThan(-1);
+    expect(findingsIndex).toBeGreaterThan(gapsIndex);
+    expect(checksIndex).toBeGreaterThan(findingsIndex);
+    expect(snapshotIndex).toBeGreaterThan(checksIndex);
+    expect(markup).toContain('data-review-finding-freshness=""');
+    expect(markup).toContain("Outdated · Requirements changed");
   });
 });

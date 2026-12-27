@@ -1,10 +1,10 @@
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
-import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
+import { OverlayDialog, OverlayDialogActions } from "../../lib/Overlay.tsx";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
-import { Layout, LayoutContent, LayoutFooter } from "@astryxdesign/core/Layout";
+
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
@@ -14,6 +14,7 @@ import { Token } from "@astryxdesign/core/Token";
 import {
   reviewInspectionEligibility,
   type ActiveWorkSession,
+  type CreateDispatchRequest,
   type ReviewMode,
   type ReviewPreflight,
   type ReviewPreflightStateResponse,
@@ -38,6 +39,7 @@ import {
   reviewHarnessVerification,
   reviewVerificationModeAvailable,
   reviewVerificationSelection,
+  sameReviewSelection,
 } from "./review-delegation.ts";
 
 export interface ReviewImplementationInfo {
@@ -48,6 +50,7 @@ export interface ReviewImplementationInfo {
 
 export interface ReviewDelegationCardProps {
   issueId: string;
+  issueLabel?: string | undefined;
   workspaceId: string;
   canDelegate: boolean;
   /** A live implementation or review session disables another review start. */
@@ -70,6 +73,7 @@ const shortCommit = (commit: string): string => commit.slice(0, 7);
  */
 export function ReviewDelegationCard({
   issueId,
+  issueLabel,
   workspaceId,
   canDelegate,
   activeSession,
@@ -86,7 +90,7 @@ export function ReviewDelegationCard({
       <Card padding={4}>
         <Stack gap={2} data-review-delegation="loading">
           <Heading level={2} color="inherit">
-            Delegate review
+            2. Delegate review
           </Heading>
           {stateQuery.isError ? (
             <FeedbackBanner
@@ -112,10 +116,12 @@ export function ReviewDelegationCard({
     <ReviewDelegationForm
       key={`${issueId}:${stateQuery.data.openVisit?.id ?? "no-visit"}`}
       issueId={issueId}
+      issueLabel={issueLabel}
       workspaceId={workspaceId}
       state={stateQuery.data}
       fleetData={fleetQuery.data}
       fleetLoaded={fleetQuery.isSuccess}
+      retryFleet={fleetQuery.isError ? () => void fleetQuery.refetch() : undefined}
       canDelegate={canDelegate}
       activeSession={activeSession}
       implementation={implementation}
@@ -125,10 +131,12 @@ export function ReviewDelegationCard({
 
 export interface ReviewDelegationFormProps {
   issueId: string;
+  issueLabel?: string | undefined;
   workspaceId?: string | undefined;
   state: ReviewPreflightStateResponse;
   fleetData: WorkspaceRunnersFleet | undefined;
   fleetLoaded: boolean;
+  retryFleet?: (() => void) | undefined;
   canDelegate: boolean;
   activeSession?: ActiveWorkSession | undefined;
   implementation?: ReviewImplementationInfo | null | undefined;
@@ -137,10 +145,12 @@ export interface ReviewDelegationFormProps {
 /** The loaded review delegation form, exported for deterministic component tests. */
 export function ReviewDelegationForm({
   issueId,
+  issueLabel,
   workspaceId,
   state,
   fleetData,
   fleetLoaded,
+  retryFleet,
   canDelegate,
   activeSession,
   implementation,
@@ -153,7 +163,7 @@ export function ReviewDelegationForm({
   const [effortChoice, setEffortChoice] = useState("");
   const [modeChoice, setModeChoice] = useState<ReviewMode>("inspect");
   const [checkChoices, setCheckChoices] = useState<string[]>([]);
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const [authorized, setAuthorized] = useState<CreateDispatchRequest | null>(null);
 
   const confirmed = state.preflights.filter(
     (
@@ -319,36 +329,27 @@ export function ReviewDelegationForm({
                 ? "Choose the exact approved checks to verify."
                 : undefined;
 
+  const selection: CreateDispatchRequest | null =
+    ready && selectedPreflight && selectedHarness
+      ? {
+          runnerId: selectedPreflight.runnerId,
+          purpose: "review",
+          reviewConfirmationId: selectedPreflight.confirmation.id,
+          harness: selectedHarness.entry.id,
+          ...(modelChoice === "" ? {} : { model: modelChoice }),
+          ...(effectiveEffort === "" ? {} : { effort: effectiveEffort }),
+          mode: modeChoice,
+          ...(modeChoice === "verify"
+            ? {
+                checkIds: selectedCheckIds,
+                catalogRevision: harnessVerification.catalogRevision ?? undefined,
+              }
+            : {}),
+        }
+      : null;
+  const changed = authorized !== null && !sameReviewSelection(authorized, selection);
   const mutation = useMutation({
-    mutationFn: () => {
-      if (
-        selectedPreflight === undefined ||
-        selectedHarness === undefined ||
-        fleetRunner === undefined
-      ) {
-        throw new Error("The review selection is incomplete.");
-      }
-      if (modeChoice === "verify" && harnessVerification.catalogRevision === null) {
-        throw new Error(
-          "The approved check catalog revision is unavailable; choose the checks again.",
-        );
-      }
-      return createDispatch(issueId, {
-        runnerId: selectedPreflight.runnerId,
-        purpose: "review",
-        reviewConfirmationId: selectedPreflight.confirmation.id,
-        harness: selectedHarness.entry.id,
-        ...(modelChoice === "" ? {} : { model: modelChoice }),
-        ...(effectiveEffort === "" ? {} : { effort: effectiveEffort }),
-        mode: modeChoice,
-        ...(modeChoice === "verify"
-          ? {
-              checkIds: selectedCheckIds,
-              catalogRevision: harnessVerification.catalogRevision ?? undefined,
-            }
-          : {}),
-      });
-    },
+    mutationFn: (request: CreateDispatchRequest) => createDispatch(issueId, request),
     onError: async () => {
       // A stale confirmation, changed catalog or conflict must immediately refresh
       // the pair, visit, requirements and Runner catalog behind the selection.
@@ -369,7 +370,7 @@ export function ReviewDelegationForm({
           fleetRunner?.displayName ?? selectedPreflight?.runnerDisplayName ?? "Runner"
         }.`,
       });
-      setDialogOpen(false);
+      setAuthorized(null);
       await Promise.all([
         invalidateIssueReviewQueries(queryClient, issueId),
         queryClient.invalidateQueries({ queryKey: issueDispatchesQueryKey(issueId) }),
@@ -404,10 +405,20 @@ export function ReviewDelegationForm({
       >
         <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
           <Heading level={2} color="inherit">
-            Delegate review
+            2. Delegate review
           </Heading>
           <Token
-            label={ready ? "Ready" : "Unavailable"}
+            label={
+              ready
+                ? "Ready"
+                : activeSession
+                  ? "Session active"
+                  : !canDelegate || !state.eligibility.eligible || retryFleet
+                    ? "Unavailable"
+                    : !confirmed.length
+                      ? "Awaiting confirmation"
+                      : "Choose reviewer and mode"
+            }
             color={ready ? "green" : "gray"}
             size="sm"
           />
@@ -419,10 +430,8 @@ export function ReviewDelegationForm({
         </Stack>
 
         <Text as="p" display="block" type="supporting" color="secondary">
-          Start a fresh, confined review of one confirmed comparison. Inspection is read-only (tests
-          not run); Verify with tests runs only the exact owner-approved checks you choose in an
-          isolated sandbox. Need input on the issue or a pending handoff first? Waiting work stays
-          separate from the selected comparison.
+          Choose who will review the confirmed changes. Inspect runs no tests. Verify runs only the
+          owner-approved checks you select in isolation.
         </Text>
 
         {implementationLine !== null && (
@@ -455,7 +464,12 @@ export function ReviewDelegationForm({
           </Stack>
         )}
 
-        {canDelegate && (
+        {retryFleet && (
+          <FeedbackBanner status="error" title="Could not load the Runner catalog" role="alert">
+            <Button type="button" size="sm" label="Retry" onClick={retryFleet} />
+          </FeedbackBanner>
+        )}
+        {canDelegate && confirmed.length > 0 && (
           <>
             <Selector
               label="Confirmed comparison"
@@ -472,7 +486,7 @@ export function ReviewDelegationForm({
                   preflight.headCommit ?? "",
                 )} · ${preflight.runnerDisplayName ?? "Runner"} · ${
                   preflight.fileCount ?? 0
-                } file(s)`,
+                } file${preflight.fileCount === 1 ? "" : "s"}`,
               }))}
               value={selectedPreflight?.id ?? ""}
               onChange={(value) => {
@@ -482,7 +496,7 @@ export function ReviewDelegationForm({
                 setEffortChoice("");
                 setModeChoice("inspect");
                 setCheckChoices([]);
-                setDialogOpen(false);
+                setAuthorized(null);
                 mutation.reset();
               }}
               isDisabled={confirmed.length === 0 || mutation.isPending}
@@ -517,11 +531,13 @@ export function ReviewDelegationForm({
                     placement="below"
                     width="100%"
                     placeholder={
-                      !fleetLoaded
-                        ? "Loading Runner catalog…"
-                        : reviewHarnesses.length === 0
-                          ? "No review-capable Harness"
-                          : "Choose a review Harness"
+                      retryFleet
+                        ? "Runner catalog unavailable"
+                        : !fleetLoaded
+                          ? "Loading Runner catalog…"
+                          : reviewHarnesses.length === 0
+                            ? "No review-capable Harness"
+                            : "Choose a review Harness"
                     }
                     options={reviewHarnesses.map((item) => ({
                       value: item.entry.id,
@@ -535,7 +551,7 @@ export function ReviewDelegationForm({
                       setModelChoice(entry?.entry.defaultModel ?? entry?.entry.models[0]?.id ?? "");
                       setEffortChoice("");
                       setCheckChoices([]);
-                      setDialogOpen(false);
+                      setAuthorized(null);
                       mutation.reset();
                     }}
                     isDisabled={
@@ -584,7 +600,7 @@ export function ReviewDelegationForm({
                   onChange={(value) => {
                     if (value === "verify" && !verificationAvailable) return;
                     setModeChoice(value === "verify" ? "verify" : "inspect");
-                    setDialogOpen(false);
+                    setAuthorized(null);
                     mutation.reset();
                   }}
                   isDisabled={mutation.isPending}
@@ -654,7 +670,7 @@ export function ReviewDelegationForm({
                                 ? [...previous.filter((id) => id !== check.id), check.id]
                                 : previous.filter((id) => id !== check.id),
                             );
-                            setDialogOpen(false);
+                            setAuthorized(null);
                             mutation.reset();
                           }}
                           isDisabled={mutation.isPending}
@@ -733,154 +749,156 @@ export function ReviewDelegationForm({
             isDisabled={!ready || mutation.isPending}
             onClick={() => {
               mutation.reset();
-              setDialogOpen(true);
+              setConfirmationChoice(selectedPreflight?.id);
+              setAuthorized(selection);
             }}
             data-review-delegation-trigger=""
           />
         </Stack>
 
-        <Dialog
-          isOpen={dialogOpen}
+        <OverlayDialog
+          isOpen={authorized !== null}
           onOpenChange={(open) => {
-            if (!open) setDialogOpen(false);
+            if (!open && !mutation.isPending) setAuthorized(null);
           }}
-          width={480}
+          title="Confirm review selection"
+          subtitle={issueLabel ?? issueId}
+          width="36rem"
           purpose="form"
+          footer={
+            <OverlayDialogActions
+              confirmLabel="Confirm and delegate review"
+              isConfirmLoading={mutation.isPending}
+              isConfirmDisabled={changed || !authorized || mutation.isPending}
+              onConfirm={() => {
+                if (authorized && !changed) mutation.mutate(authorized);
+              }}
+            />
+          }
         >
-          <Layout
-            header={
-              <DialogHeader
-                title="Confirm review selection"
-                hasDivider
-                onOpenChange={(open) => {
-                  if (!open) setDialogOpen(false);
-                }}
+          <Stack gap={3} data-review-delegation-dialog="">
+            {changed && (
+              <FeedbackBanner
+                status="error"
+                role="alert"
+                title="Selection changed"
+                description="The selected comparison, Runner, Harness or model is no longer current. Close this dialog and choose again."
+                collapsible={false}
               />
-            }
-            content={
-              <LayoutContent isScrollable>
-                <Stack gap={3} data-review-delegation-dialog="">
-                  {!ready && (
-                    <FeedbackBanner
-                      status="error"
-                      role="alert"
-                      title="Selection changed"
-                      description="The selected comparison, Runner, Harness or model is no longer current. Close this dialog and choose again."
-                      collapsible={false}
-                    />
-                  )}
-                  {selectedPreflight !== undefined && (
-                    <Stack gap={1} data-review-delegation-dialog-selection="">
+            )}
+            {!changed && selectedPreflight !== undefined && (
+              <Stack gap={3} data-review-delegation-dialog-selection="">
+                <Stack gap={1} data-review-delegation-dialog-comparison="">
+                  <Heading level={3} color="inherit">
+                    Issue and comparison
+                  </Heading>
+                  <Text as="p" display="block" type="supporting" size="sm" color="secondary">
+                    {`Runner ${runnerOption?.displayName ?? fleetRunner?.displayName ?? "Unavailable"} · Visit #${state.openVisit?.sequence ?? "?"}`}
+                  </Text>
+                  <Text
+                    as="p"
+                    display="block"
+                    type="code"
+                    size="sm"
+                    color="primary"
+                  >{`Base ${selectedPreflight.baseCommit}`}</Text>
+                  <Text
+                    as="p"
+                    display="block"
+                    type="code"
+                    size="sm"
+                    color="primary"
+                  >{`Head ${selectedPreflight.headCommit}`}</Text>
+                  <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
+                    {`Requirements revision ${selectedPreflight.requirementsRevisionId}`}
+                  </Text>
+                </Stack>
+
+                <Stack gap={1} data-review-delegation-dialog-reviewer="">
+                  <Heading level={3} color="inherit">
+                    Reviewer
+                  </Heading>
+                  <Text as="p" display="block" type="supporting" size="sm" color="secondary">
+                    {`Agent ${runnerOption?.agentName ?? "Runner Agent"} · Harness ${
+                      selectedHarness?.entry.displayName ?? "unavailable"
+                    } · Model ${
+                      selectedModel?.label ??
+                      selectedModel?.id ??
+                      (modelChoice || "Harness default")
+                    }${effectiveEffort === "" ? "" : ` · Effort ${effortLabel(effectiveEffort)}`}`}
+                  </Text>
+                </Stack>
+
+                <Stack gap={1} data-review-delegation-dialog-execution="">
+                  <Heading level={3} color="inherit">
+                    Execution
+                  </Heading>
+                  <Text as="p" display="block" size="sm" weight="semibold" color="primary">
+                    {modeChoice === "verify" ? "Verify with tests" : "Inspect · Tests not run"}
+                  </Text>
+                  {modeChoice === "verify" && verificationAvailable && (
+                    <Stack gap={1} data-review-delegation-dialog-checks="">
                       <Text as="p" display="block" type="supporting" size="sm" color="secondary">
-                        {`Issue visit #${state.openVisit?.sequence ?? "?"} · Pair ${selectedPreflight.baseCommit}..${selectedPreflight.headCommit}`}
+                        {`Isolated checks selected (${selectedCheckIds.length}):`}
                       </Text>
-                      <Text as="p" display="block" type="supporting" size="sm" color="secondary">
-                        {`Runner ${runnerOption?.displayName ?? fleetRunner?.displayName ?? "Unavailable"} · Agent ${
-                          runnerOption?.agentName ?? "Runner Agent"
-                        }`}
-                      </Text>
-                      <Text as="p" display="block" type="supporting" size="sm" color="secondary">
-                        {`Harness ${selectedHarness?.entry.displayName ?? "unavailable"} · Model ${
-                          selectedModel?.label ??
-                          selectedModel?.id ??
-                          (modelChoice || "Harness default")
-                        }${effectiveEffort === "" ? "" : ` · Effort ${effortLabel(effectiveEffort)}`}`}
-                      </Text>
-                      <Text as="p" display="block" type="supporting" size="sm" color="secondary">
-                        {reviewDelegationModeSummary(
-                          modeChoice,
-                          harnessVerification.checks,
-                          selectedCheckIds,
-                        )}
-                      </Text>
-                      {modeChoice === "verify" && verificationAvailable && (
-                        <Stack gap={1} data-review-delegation-dialog-checks="">
+                      {harnessVerification.checks
+                        .filter((check) => selectedCheckIds.includes(check.id))
+                        .map((check) => (
                           <Text
+                            key={check.id}
                             as="p"
                             display="block"
                             type="supporting"
                             size="sm"
-                            color="secondary"
+                            color="primary"
+                            data-review-delegation-dialog-check={check.id}
                           >
-                            {`Isolated checks selected (${selectedCheckIds.length}):`}
+                            {`${check.label} (${check.id}) · backend ${harnessVerification.backend ?? "bubblewrap"} · network isolated`}
                           </Text>
-                          {harnessVerification.catalogRevision !== null && (
-                            <Text
-                              as="p"
-                              display="block"
-                              type="supporting"
-                              size="sm"
-                              color="secondary"
-                              data-review-delegation-dialog-catalog-revision={
-                                harnessVerification.catalogRevision
-                              }
-                            >
-                              {`Catalog revision ${harnessVerification.catalogRevision.slice(0, 12)}… (${harnessVerification.catalogRevision})`}
-                            </Text>
-                          )}
-                          {harnessVerification.checks
-                            .filter((check) => selectedCheckIds.includes(check.id))
-                            .map((check) => (
-                              <Text
-                                key={check.id}
-                                as="p"
-                                display="block"
-                                type="supporting"
-                                size="sm"
-                                color="primary"
-                                data-review-delegation-dialog-check={check.id}
-                              >
-                                {`${check.label} (${check.id}) · backend ${harnessVerification.backend ?? "bubblewrap"} · network isolated`}
-                              </Text>
-                            ))}
-                        </Stack>
+                        ))}
+                      {harnessVerification.catalogRevision !== null && (
+                        <Text
+                          as="p"
+                          display="block"
+                          type="code"
+                          size="xsm"
+                          color="secondary"
+                          data-review-delegation-dialog-catalog-revision={
+                            harnessVerification.catalogRevision
+                          }
+                        >
+                          {`Catalog revision ${harnessVerification.catalogRevision}`}
+                        </Text>
                       )}
-                      <Text as="p" display="block" type="supporting" size="sm" color="secondary">
-                        {modeChoice === "verify"
-                          ? "This starts a fresh review run in an isolated confinement with no implementation conversation, commands outside the approved checks, network or host access. The trusted Runner observations stay separate from the reviewer's assessment."
-                          : "Mode Inspect (Tests not run). This starts a fresh review run in an isolated confinement with no implementation conversation, commands, network or host access."}
-                      </Text>
                     </Stack>
                   )}
-                  {mutation.error !== null && (
-                    <FeedbackBanner
-                      status="error"
-                      role="alert"
-                      title="Could not delegate review"
-                      description={problemMessage(
-                        mutation.error,
-                        "Could not delegate this review attempt.",
-                      )}
-                    />
-                  )}
                 </Stack>
-              </LayoutContent>
-            }
-            footer={
-              <LayoutFooter hasDivider>
-                <Stack direction="horizontal" gap={2} justify="end">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    label="Cancel"
-                    isDisabled={mutation.isPending}
-                    onClick={() => setDialogOpen(false)}
-                  />
-                  <Button
-                    type="button"
-                    variant="primary"
-                    label="Confirm and delegate review"
-                    icon={<Icon icon={Send} />}
-                    isDisabled={!ready || mutation.isPending}
-                    isLoading={mutation.isPending}
-                    onClick={() => mutation.mutate()}
-                    data-review-delegation-confirm=""
-                  />
+
+                <Stack gap={1} data-review-delegation-dialog-restrictions="">
+                  <Heading level={3} color="inherit">
+                    Restrictions
+                  </Heading>
+                  <Text as="p" display="block" type="supporting" size="sm" color="secondary">
+                    {modeChoice === "verify"
+                      ? "The reviewer cannot access the implementation conversation, network or host. Only the selected checks may run. The Runner records results separately from the reviewer’s assessment."
+                      : "The reviewer has no access to the implementation conversation, commands, network or host."}
+                  </Text>
                 </Stack>
-              </LayoutFooter>
-            }
-          />
-        </Dialog>
+              </Stack>
+            )}
+            {mutation.error !== null && (
+              <FeedbackBanner
+                status="error"
+                role="alert"
+                title="Could not delegate review"
+                description={problemMessage(
+                  mutation.error,
+                  "Could not delegate this review attempt.",
+                )}
+              />
+            )}
+          </Stack>
+        </OverlayDialog>
       </Stack>
     </Card>
   );

@@ -702,16 +702,18 @@ describe("ReviewQueueView rendering", () => {
 
   it("renders SendBackDialog referencing Todo and never In Progress", () => {
     const html = renderToStaticMarkup(
-      <SendBackDialog
-        item={makeItem({ id: "issue-96", identifier: "OJ-96" })}
-        comment=""
-        onCommentChange={() => {}}
-        fieldError={null}
-        error={null}
-        isSubmitting={false}
-        onOpenChange={() => {}}
-        onSubmit={() => {}}
-      />,
+      <QueryClientProvider client={new QueryClient()}>
+        <SendBackDialog
+          item={makeItem({ id: "issue-96", identifier: "OJ-96" })}
+          comment=""
+          onCommentChange={() => {}}
+          fieldError={null}
+          error={null}
+          isSubmitting={false}
+          onOpenChange={() => {}}
+          onSubmit={() => {}}
+        />
+      </QueryClientProvider>,
     );
 
     expect(html).toContain('data-overlay-dialog=""');
@@ -719,6 +721,7 @@ describe("ReviewQueueView rendering", () => {
     expect(html).toContain("Tell Claude Code what needs fixing before it moves back to Todo.");
     expect(html).not.toMatch(/in progress/i);
     expect(html).toContain("Feedback");
+    expect(html).toContain("0 / 20,000 characters");
     expect(html).toContain("Send back");
     expect(html).toContain("Cancel");
   });
@@ -800,7 +803,7 @@ describe("ReviewQueueView rendering", () => {
     expect(html).toContain('data-review-queue-latest-attempt="running"');
     expect(html).toContain('data-review-queue-latest-attempt="failed"');
     expect(html).toContain('data-review-queue-latest-attempt="reported"');
-    expect(html).toContain("Latest attempt");
+    expect(html).not.toContain("Latest attempt");
     expect(html).toContain("Running");
     expect(html).toContain("Open live progress");
     expect(html).toContain("View attempt");
@@ -829,10 +832,10 @@ describe("ReviewQueueView rendering", () => {
     expect(html).toContain('data-review-disagree-token=""');
 
     // Stable #delegate-review hash and review-history navigation.
-    expect(html).toContain('href="/issues/issue-conflict#delegate-review"');
-    expect(html).toContain('href="/issues/issue-conflict#review-history"');
-    expect(html).toContain('data-review-delegate-link=""');
-    expect(html).toContain('data-review-history-link=""');
+    expect(html).not.toContain('href="/issues/issue-conflict#delegate-review"');
+    expect(html).not.toContain('href="/issues/issue-conflict#review-history"');
+    expect(html).not.toContain('data-review-delegate-link=""');
+    expect(html).not.toContain('data-review-history-link=""');
 
     // Historical/outdated reports are omitted from current recommendations.
     expect(html).toContain('data-review-queue-current-recommendations="0"');
@@ -965,16 +968,18 @@ describe("ReviewQueueView rendering", () => {
       latestAttempt: makeAttempt({ dispatchId: "dispatch-sb", state: "uncertain" }),
     });
     const html = renderToStaticMarkup(
-      <SendBackDialog
-        item={item}
-        comment=""
-        onCommentChange={() => {}}
-        fieldError={null}
-        error={null}
-        isSubmitting={false}
-        onOpenChange={() => {}}
-        onSubmit={() => {}}
-      />,
+      <QueryClientProvider client={new QueryClient()}>
+        <SendBackDialog
+          item={item}
+          comment=""
+          onCommentChange={() => {}}
+          fieldError={null}
+          error={null}
+          isSubmitting={false}
+          onOpenChange={() => {}}
+          onSubmit={() => {}}
+        />
+      </QueryClientProvider>,
     );
     expect(html).toContain('data-review-interruption="uncertain"');
     expect(html).toContain('data-review-interruption-dispatch="dispatch-sb"');

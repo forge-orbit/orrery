@@ -392,4 +392,44 @@ describe("ReviewPreflightForm (#407)", () => {
     expect(markup).toContain("The base commit is not an ancestor of the head commit.");
     expect(markup).not.toContain("data-review-preflight-confirm");
   });
+
+  it("distinguishes previously confirmed previews after requirements change", () => {
+    const markup = renderForm(
+      <ReviewPreflightForm
+        issueId="issue-1"
+        state={state({
+          openVisit: {
+            id: "visit-1",
+            sequence: 2,
+            requirementsRevisionId: "rev-2",
+            currentRequirementsRevisionId: "rev-2",
+            requirementsChanged: true,
+          },
+          preflights: [
+            preflight({
+              id: "pf-old-confirmed",
+              requirementsRevisionId: "rev-1",
+              confirmation: {
+                id: "conf-old",
+                preflightId: "pf-old-confirmed",
+                issueId: "issue-1",
+                runnerId: "runner-1",
+                reviewVisitId: "visit-1",
+                requirementsRevisionId: "rev-1",
+                baseCommit: BASE,
+                headCommit: HEAD,
+                confirmedByHumanId: "human-1",
+                createdAt: nowIso,
+              },
+            }),
+          ],
+        })}
+      />,
+    );
+    expect(markup).toContain("Previously confirmed");
+    expect(markup).toContain("Outdated");
+    expect(markup).toContain('data-review-preflight-previously-confirmed="conf-old"');
+    expect(markup).not.toContain('data-review-preflight-confirmed="conf-old"');
+    expect(markup).not.toContain("data-review-preflight-confirm=");
+  });
 });

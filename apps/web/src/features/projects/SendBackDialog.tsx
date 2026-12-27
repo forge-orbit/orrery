@@ -7,25 +7,16 @@ import {
   type ExpectedReview,
   type Issue,
   type IssueDetail,
-  type ReviewFinding,
   type ReviewInterruption,
-  type ReviewReport,
 } from "@orrery/contract";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { FormEvent } from "react";
 import { useState } from "react";
 import { ApiProblemError, problemMessage } from "../../lib/api.ts";
 import { invalidateIssueReviewQueries } from "../../lib/review-query-keys.ts";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { OverlayDialog, OverlayDialogActions } from "../../lib/index.ts";
-import {
-  formatReviewFindingQuote,
-  ReviewFindingPicker,
-  reviewFindingQuoteFits,
-  reviewFindingSelectionKey,
-  reviewReportsQuery,
-  toggleReviewFindingQuote,
-} from "../review-reports/index.ts";
+import { SendBackFindings } from "../review-reports/index.ts";
 import { sendBackIssue } from "./commands.ts";
 import {
   invalidateProjectReadyWork,
@@ -85,17 +76,12 @@ export function SendBackDialog({
   const queryClient = useQueryClient();
   const toast = useToast();
   const [body, setBody] = useState("");
-  const [selectedFindingKeys, setSelectedFindingKeys] = useState<Set<string>>(() => new Set());
+
   const [conflictInterruption, setConflictInterruption] = useState<
     ReviewInterruption | null | undefined
   >(undefined);
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
-  const reportsQuery = useQuery({
-    ...reviewReportsQuery(issue.id),
-    enabled: isOpen,
-  });
-
   const formId = `send-back-issue-form-${issue.id}`;
   const trimmed = body.trim();
   const isDirty = trimmed.length > 0;
@@ -106,37 +92,16 @@ export function SendBackDialog({
   function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen) {
       setBody("");
-      setSelectedFindingKeys(new Set());
+
       setConflictInterruption(undefined);
       setError(undefined);
     }
     onOpenChange(nextOpen);
   }
 
-  function onToggleFinding(report: ReviewReport, finding: ReviewFinding, selected: boolean) {
-    const key = reviewFindingSelectionKey(report.id, finding.id);
-    if (selected) {
-      const quote = formatReviewFindingQuote(report, finding);
-      if (!reviewFindingQuoteFits(body, quote, MAX_SEND_BACK_BODY_LENGTH)) {
-        setError(
-          `Feedback is limited to ${MAX_SEND_BACK_BODY_LENGTH.toLocaleString("en-US")} characters.`,
-        );
-        return;
-      }
-    }
-    setBody((current) => toggleReviewFindingQuote(current, report, finding, selected));
-    setSelectedFindingKeys((current) => {
-      const next = new Set(current);
-      if (selected) next.add(key);
-      else next.delete(key);
-      return next;
-    });
-    if (error !== undefined) setError(undefined);
-  }
-
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting || expectedReview === undefined) return;
     if (trimmed === "") {
       setError("Write a comment explaining what should change.");
       return;
@@ -153,7 +118,7 @@ export function SendBackDialog({
     try {
       const updated = await sendBackIssue(issue.id, {
         body: trimmed,
-        ...(expectedReview === undefined ? {} : { expectedReview }),
+        expectedReview,
       });
       queryClient.setQueryData<IssueDetail>(issueQuery(issue.id).queryKey, (old) =>
         old === undefined ? old : { ...old, ...updated },
@@ -169,7 +134,7 @@ export function SendBackDialog({
         invalidateIssueReviewQueries(queryClient, issue.id),
       ]);
       setBody("");
-      setSelectedFindingKeys(new Set());
+
       setConflictInterruption(undefined);
       setError(undefined);
       onOpenChange(false);
@@ -198,22 +163,26 @@ export function SendBackDialog({
   return (
     <OverlayDialog
       isOpen={isOpen}
-      onOpenChange={handleOpenChange}
+      onOpenChange={(open) => {
+        if (!submitting) handleOpenChange(open);
+      }}
       purpose="form"
       title={`Send ${issue.identifier} back for changes`}
       subtitle={sendBackDialogSubtitle(agentName)}
-      width="30rem"
+      width="38rem"
       isDirty={isDirty}
       discardTitle="Discard send-back feedback?"
       discardDescription="Your feedback comment has not been submitted yet."
       contentLabel="Send back issue form"
       footer={
         <OverlayDialogActions
-          confirmLabel="Send back"
+          confirmLabel={expectedReview?.attemptId ? "Send back and cancel review" : "Send back"}
           confirmType="submit"
           confirmForm={formId}
           isConfirmLoading={submitting}
-          isConfirmDisabled={submitting || trimmed === "" || isOverLimit}
+          isConfirmDisabled={
+            expectedReview === undefined || submitting || trimmed === "" || isOverLimit
+          }
         />
       }
     >
@@ -222,25 +191,16 @@ export function SendBackDialog({
           {activeInterruption !== null && (
             <ReviewInterruptionWarning interruption={activeInterruption} />
           )}
-          {reportsQuery.data !== undefined && (
-            <ReviewFindingPicker
-              reports={reportsQuery.data}
-              selectedKeys={selectedFindingKeys}
-              onToggle={onToggleFinding}
+          {expectedReview === undefined && (
+            <Text role="status">Waiting for review status. Your draft will stay here.</Text>
+          )}
+          {isOpen && (
+            <SendBackFindings
+              issueId={issue.id}
+              body={body}
+              onChange={setBody}
               isDisabled={submitting}
             />
-          )}
-          {reportsQuery.isError && (
-            <Text
-              as="p"
-              display="block"
-              type="supporting"
-              size="xsm"
-              color="secondary"
-              data-review-findings-error=""
-            >
-              Review findings could not be loaded. You can still write feedback below.
-            </Text>
           )}
           <TextArea
             label="Feedback"
@@ -252,15 +212,18 @@ export function SendBackDialog({
               if (error !== undefined) setError(undefined);
             }}
             isRequired
-            maxLength={MAX_SEND_BACK_BODY_LENGTH}
+
             htmlMaxLength={MAX_SEND_BACK_BODY_LENGTH}
-            rows={5}
+            rows={8}
             placeholder="e.g. Dark mode screenshot is clipped at bottom…"
             description="Posted as a comment as this issue moves from Review back to Todo."
             width="100%"
             isDisabled={submitting}
             {...(error !== undefined ? { status: { type: "error" as const } } : {})}
           />
+          <Text type="supporting">
+            {body.length.toLocaleString()} / {MAX_SEND_BACK_BODY_LENGTH.toLocaleString()} characters
+          </Text>
           {error !== undefined && (
             <FeedbackBanner
               status="error"

@@ -5,6 +5,7 @@ import {
   reviewHarnessVerification,
   reviewVerificationModeAvailable,
   reviewVerificationSelection,
+  sameReviewSelection,
 } from "./review-delegation.ts";
 
 const verified: HarnessReviewSupport = {
@@ -87,5 +88,25 @@ describe("review delegation verification helpers (#417)", () => {
     expect(reviewDelegationModeSummary("inspect", state.checks, selection)).toBe(
       "Mode Inspect (Tests not run)",
     );
+  });
+
+  it("detects any material change to the frozen review selection", () => {
+    const base = {
+      runnerId: "runner-1",
+      purpose: "review" as const,
+      reviewConfirmationId: "conf-1",
+      harness: "codex",
+      model: "gpt-6",
+      effort: "medium",
+      mode: "verify" as const,
+      checkIds: ["unit", "integration"],
+      catalogRevision: "a".repeat(64),
+    };
+    expect(sameReviewSelection(base, { ...base, checkIds: ["unit", "integration"] })).toBe(true);
+    expect(sameReviewSelection(base, null)).toBe(false);
+    expect(sameReviewSelection(base, { ...base, reviewConfirmationId: "conf-2" })).toBe(false);
+    expect(sameReviewSelection(base, { ...base, checkIds: ["integration", "unit"] })).toBe(false);
+    expect(sameReviewSelection(base, { ...base, catalogRevision: "b".repeat(64) })).toBe(false);
+    expect(sameReviewSelection(base, { ...base, mode: "inspect" })).toBe(false);
   });
 });

@@ -71,22 +71,25 @@ test("V2 flows: Review queue accept/send-back, Cmd+K search, Knowledge FTS/tags,
   const rowB = page.locator(`[data-review-issue-id="${issueBId}"]`);
   await expect(rowA).toBeVisible();
   await expect(rowB).toBeVisible();
-  await expect(rowA).toContainText("Latest attempt");
-  await expect(rowA).toContainText("No review attempt yet");
-  await expect(rowA).toContainText("No current recommendations");
-  await expect(rowA.locator("[data-review-delegate-link]")).toHaveAttribute(
+  const inspectorA = page.locator(`[data-review-inspector-content="${issueAId}"]`);
+  const inspectorB = page.locator(`[data-review-inspector-content="${issueBId}"]`);
+  await expect(inspectorA).toContainText("Latest attempt");
+  await expect(rowA).toContainText("No review yet");
+  await expect(inspectorA).toContainText("No current recommendations");
+  await expect(inspectorA.locator("[data-review-delegate-link]")).toHaveAttribute(
     "href",
     `/issues/${issueAId}#delegate-review`,
   );
-  await expect(rowA.locator("[data-review-history-link]")).toHaveAttribute(
+  await expect(inspectorA.locator("[data-review-history-link]")).toHaveAttribute(
     "href",
     `/issues/${issueAId}#review-history`,
   );
-  await expect(rowB.locator("[data-review-history-link]")).toHaveAttribute(
+  await page.keyboard.press("j");
+  await expect(inspectorB.locator("[data-review-history-link]")).toHaveAttribute(
     "href",
     `/issues/${issueBId}#review-history`,
   );
-  await rowB.locator("[data-review-history-link]").click();
+  await inspectorB.locator("[data-review-history-link]").click();
   await expect(page).toHaveURL(new RegExp(`/issues/${issueBId}#review-history$`));
   await expect(page.locator("#review-history")).toBeInViewport();
   await page.goto(`/workspaces/${workspaceId}/review`);

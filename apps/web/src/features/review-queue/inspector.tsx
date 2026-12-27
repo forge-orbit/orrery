@@ -213,7 +213,12 @@ export function ReviewQueueInspectorContent({
         </Stack>
       </Stack>
 
-      <ReviewQueueEvidenceSummary item={item} workspaceId={workspaceId} variant="inspector" />
+      <ReviewQueueEvidenceSummary
+        item={item}
+        workspaceId={workspaceId}
+        variant="inspector"
+        canDelegate={accessLevel !== undefined && !isReadOnly}
+      />
 
       {isReadOnly && (
         <FeedbackBanner

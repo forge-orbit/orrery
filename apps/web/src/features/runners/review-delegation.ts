@@ -1,6 +1,7 @@
 import {
   reviewVerificationEligibility,
   type HarnessReviewSupport,
+  type CreateDispatchRequest,
   type ReviewMode,
 } from "@orrery/contract";
 
@@ -87,5 +88,23 @@ export function reviewVerificationModeAvailable(
     harness.available &&
     harness.checks.length > 0 &&
     harness.catalogRevision !== null
+  );
+}
+
+/** Compare the exact dispatch fields, including ordered checks and catalog revision. */
+export function sameReviewSelection(
+  first: CreateDispatchRequest,
+  next: CreateDispatchRequest | null,
+) {
+  return (
+    next !== null &&
+    first.reviewConfirmationId === next.reviewConfirmationId &&
+    first.runnerId === next.runnerId &&
+    first.harness === next.harness &&
+    first.model === next.model &&
+    first.effort === next.effort &&
+    first.mode === next.mode &&
+    first.catalogRevision === next.catalogRevision &&
+    JSON.stringify(first.checkIds) === JSON.stringify(next.checkIds)
   );
 }

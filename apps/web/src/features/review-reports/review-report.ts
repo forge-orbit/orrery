@@ -2,10 +2,30 @@ import {
   reviewRecommendationLabel,
   type ReviewAttemptState,
   type ReviewCheckOutcome,
+  type ReviewFreshnessReason,
   type ReviewMode,
   type ReviewRecommendation,
+  type ReviewReportFreshnessState,
   type ReviewTerminationReason,
 } from "@orrery/contract";
+
+export const FRESHNESS_LABELS: Record<ReviewReportFreshnessState, string> = {
+  current: "Current",
+  outdated: "Outdated",
+  historical: "Historical",
+};
+
+export const FRESHNESS_TONES: Record<ReviewReportFreshnessState, "green" | "orange" | "gray"> = {
+  current: "green",
+  outdated: "orange",
+  historical: "gray",
+};
+
+export const FRESHNESS_REASON_LABELS: Record<ReviewFreshnessReason, string> = {
+  earlier_visit: "Earlier visit",
+  comparison_changed: "Comparison changed",
+  requirements_changed: "Requirements changed",
+};
 
 export type ReviewRecommendationTone = "green" | "orange" | "gray";
 

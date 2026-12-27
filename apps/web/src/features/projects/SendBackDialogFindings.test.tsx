@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ApiProblemError } from "../../lib/api.ts";
-import { reviewReportsQueryKey } from "../../lib/review-query-keys.ts";
+import { issueReviewStatusQueryKey } from "../../lib/review-query-keys.ts";
 import { SendBackDialog, reviewConflictInterruption } from "./SendBackDialog.tsx";
 
 const report = (overrides: Partial<ReviewReport> = {}): ReviewReport => ({
@@ -69,7 +69,9 @@ function renderDialog(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
-  client.setQueryData(reviewReportsQueryKey("issue-1"), [...reports]);
+  client.setQueryData([...issueReviewStatusQueryKey("issue-1"), "live"], {
+    reports: reports.map((item) => ({ report: item, freshness: { state: "current" } })),
+  });
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <SendBackDialog

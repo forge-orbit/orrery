@@ -72,6 +72,7 @@ import {
   Subtasks,
   subtasksOf,
   ReviewInterruptionWarning,
+  useReviewDecision,
   type TimelineEntry,
   TitleBodyForm,
   updateIssue,
@@ -355,6 +356,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const toast = useToast();
   const { inspector, session: inspectorSession } = Route.useSearch();
   const { data: issue } = useSuspenseQuery(issueQuery(issueId));
+  const decision = useReviewDecision();
   const reviewContext = useQuery({
     ...issueReviewContextQuery(issueId),
     enabled: issue.status === "review",
@@ -362,7 +364,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const reviewVisit =
     reviewContext.data === undefined ? null : latestReviewVisit(reviewContext.data.visits);
   const expectedReview =
-    issue.status === "review" && reviewContext.data !== undefined
+    issue.status === "review" && reviewContext.isSuccess
       ? expectedReviewFor(reviewVisit?.id ?? null, reviewContext.data.interruption)
       : undefined;
   const { data: comments } = useSuspenseQuery(issueCommentsQuery(issueId));
@@ -474,7 +476,21 @@ function IssuePageContent({ issueId }: { issueId: string }) {
     setEditorRevision((current) => current + 1);
   }
 
-  async function applyStatus(next: IssueStatus) {
+  function applyStatus(next: IssueStatus) {
+    if (issue.status === "review" && expectedReview === undefined) {
+      setStatusError("Review status is unavailable. Refresh before changing status.");
+      void reviewContext.refetch();
+      return;
+    }
+    decision.request({
+      title: `Move ${issue.identifier} to ${issueStatusLabels[next]}?`,
+      action: "Move and cancel review",
+      affected: expectedReview?.attemptId ? [issue.identifier + " · " + issue.title] : [],
+      proceed: () => saveStatus(next),
+    });
+  }
+
+  async function saveStatus(next: IssueStatus) {
     setStatusSubmitting(true);
     setStatusError(undefined);
     try {
@@ -521,7 +537,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       setWarnedCloseTarget(next);
       return;
     }
-    void applyStatus(next);
+    applyStatus(next);
   }
 
   async function onDelete() {
@@ -685,6 +701,16 @@ function IssuePageContent({ issueId }: { issueId: string }) {
 
   const banners = (
     <>
+      {issue.status === "review" && reviewContext.isError && (
+        <FeedbackBanner status="error" role="alert" title="Could not check for active reviews">
+          <Button
+            type="button"
+            size="sm"
+            label="Retry"
+            onClick={() => void reviewContext.refetch()}
+          />
+        </FeedbackBanner>
+      )}
       {statusError !== undefined && (
         <FeedbackBanner
           status="error"
@@ -717,7 +743,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                   size="sm"
                   isDisabled={statusSubmitting}
                   isLoading={statusSubmitting}
-                  onClick={() => void applyStatus(warnedCloseTarget)}
+                  onClick={() => applyStatus(warnedCloseTarget)}
                 />
                 <Button
                   type="button"
@@ -852,6 +878,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       {issue.status === "review" && (
         <HashAnchorTarget id="delegate-review">
           <ReviewDelegationCard
+            issueLabel={issue.identifier + " · " + issue.title}
             issueId={issue.id}
             workspaceId={project.workspaceId}
             canDelegate={canContribute}
@@ -1082,6 +1109,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             issue={issue}
             candidates={candidates}
             canContribute={canContribute}
+            requesterId={reviewContext.data?.interruption?.attempt?.requestedByHumanId}
             expectedReview={expectedReview}
           />
 
@@ -1114,7 +1142,9 @@ function IssuePageContent({ issueId }: { issueId: string }) {
               session={activeSession}
               issueId={issue.id}
               projectId={issue.projectId}
-              canContribute={canContribute}
+              canContribute={
+                canContribute && (issue.status !== "review" || expectedReview !== undefined)
+              }
               issueView={{ effort: activeSession.effort }}
               expectedReview={expectedReview}
               studioLink={
@@ -1191,6 +1221,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
 
   return (
     <>
+      {decision.dialog}
       <Layout
         padding={0}
         header={

@@ -174,7 +174,8 @@ async function delegateReview(page: Page, current: ReviewRunnerFixture, issueId:
   await expect(dialog).toContainText(current.harnessDisplayName);
   await expect(dialog).toContainText(current.modelLabel);
   await expect(dialog).toContainText("Tests not run");
-  await expect(dialog).toContainText(`${current.baseCommit}..${current.headCommit}`);
+  await expect(dialog).toContainText(`Base ${current.baseCommit}`);
+  await expect(dialog).toContainText(`Head ${current.headCommit}`);
   const dispatchResponse = page.waitForResponse(
     (response) =>
       response.url().includes(`/api/issues/${issueId}/dispatches`) &&
@@ -273,7 +274,22 @@ test("a real Runner publishes a report; browser links, notification, editable se
     await expect(evidence).toHaveAttribute("data-review-queue-latest-attempt", "reported");
     await expect(evidence).toHaveAttribute("data-review-queue-current-recommendations", "1");
     await expect(row.locator("[data-review-report-link]")).toHaveCount(1);
-    await row.locator("[data-review-delegate-link]").click();
+    await row.getByRole("button", { name: "Send back" }).click();
+    const draft = page.getByRole("dialog");
+    await draft.getByRole("button", { name: /Insert stub-finding/ }).click();
+    await expect(draft.getByLabel("Feedback")).toHaveValue(/stub-finding/);
+    await page.keyboard.press("Escape");
+    await draft.getByRole("button", { name: "Keep editing" }).click();
+    await expect(draft.getByLabel("Feedback")).toHaveValue(/stub-finding/);
+    await page.keyboard.press("Escape");
+    await draft.getByRole("button", { name: "Discard", exact: true }).click();
+    await row
+      .locator("[data-review-row-main]")
+      .getByText(/^[A-Z]+-\d+$/)
+      .click();
+    const inspector = page.locator(`[data-review-inspector-content="${issueId}"]`);
+    await expect(inspector).toContainText("Tests not run");
+    await inspector.locator("[data-review-delegate-link]").click();
     await expect(page).toHaveURL(new RegExp(`/issues/${issueId}#delegate-review$`));
     const delegateAnchor = page.locator("#delegate-review");
     await expect(delegateAnchor).toBeVisible();
@@ -297,8 +313,7 @@ test("a real Runner publishes a report; browser links, notification, editable se
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog.locator("[data-review-finding-picker]")).toBeVisible();
-    const checkbox = dialog.getByRole("checkbox", { name: /stub-finding/ });
-    await checkbox.check();
+    await dialog.getByRole("button", { name: /Insert stub-finding/ }).click();
     const feedback = dialog.getByLabel("Feedback");
     const quote = await feedback.inputValue();
     expect(quote).toContain(`#review-${reportId}-finding-stub-finding`);
@@ -407,6 +422,21 @@ test("interrupting a held real-runner attempt cancels it and leaves the issue in
     const warning = page.locator('[data-review-interruption="running"]');
     await expect(warning).toBeVisible({ timeout: 15_000 });
     await expect(warning).toContainText("A review is in progress");
+    await page.getByRole("button", { name: "Close issue", exact: true }).click();
+    await expect(page.getByRole("dialog")).toContainText("cancel one review");
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.goto(`/workspaces/${current.workspaceId}/review`);
+    const held = page.locator(`[data-review-row][data-review-issue-id="${issueId}"]`);
+    await held.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(page.getByRole("dialog")).toContainText("cancel one review");
+    await page.keyboard.press("Escape");
+    await held.getByRole("checkbox").click();
+    await page.getByRole("button", { name: "Accept selected (1)" }).click();
+    await expect(page.getByRole("dialog")).toContainText("Held review");
+    await page.keyboard.press("Escape");
+    await waitForAttemptState(issueId, "running");
+    await page.goto(`/issues/${issueId}`);
+    await expect(warning).toBeVisible();
 
     await page.locator("[data-issue-send-back]").click();
     const dialog = page.getByRole("dialog");
@@ -414,7 +444,7 @@ test("interrupting a held real-runner attempt cancels it and leaves the issue in
     await expect(dialog.locator('[data-review-interruption="running"]')).toBeVisible();
     await expect(dialog).toContainText("Acting now will cancel it");
     await dialog.getByLabel("Feedback").fill("Stop the stalled review and keep working.");
-    await dialog.getByRole("button", { name: "Send back", exact: true }).click();
+    await dialog.getByRole("button", { name: "Send back and cancel review", exact: true }).click();
     await expect(dialog).toBeHidden({ timeout: 15_000 });
     await expect(page.locator("[data-issue-status]")).toHaveAttribute("data-issue-status", "todo");
     await expect.poll(async () => (await attemptsOf(issueId))[0]?.state).toBe("cancelled");

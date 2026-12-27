@@ -81,6 +81,7 @@ export { buildTimeline, groupLabelEvents, type TimelineEntry } from "./timeline.
 export { ReviewHandoffCard } from "./ReviewHandoffCard.tsx";
 export {
   ReviewInterruptionWarning,
+  useReviewDecision,
   reviewInterruptionMessage,
 } from "./ReviewInterruptionWarning.tsx";
 export {

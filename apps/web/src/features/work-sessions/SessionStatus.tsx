@@ -252,7 +252,7 @@ function StopAgentForm({
     <>
       <Button
         type="button"
-        label="Stop agent"
+        label={expectedReview?.attemptId ? "Stop review" : "Stop agent"}
         icon={<Icon icon={Square} />}
         variant="secondary"
         size="sm"
@@ -271,10 +271,10 @@ function StopAgentForm({
         }}
         purpose="form"
         width={420}
-        title="Stop active agent session?"
+        title={expectedReview?.attemptId ? "Cancel this review?" : "Stop active agent session?"}
         footer={
           <OverlayDialogActions
-            confirmLabel="Stop agent"
+            confirmLabel={expectedReview?.attemptId ? "Cancel review" : "Stop agent"}
             confirmVariant="destructive"
             isConfirmLoading={submitting}
             onConfirm={() => void onConfirmStop()}
@@ -283,7 +283,9 @@ function StopAgentForm({
       >
         <Stack gap={3}>
           <Text type="body">
-            The agent will be asked to wrap up and release its claim on this issue.
+            {expectedReview?.attemptId
+              ? "The review stops immediately without a report. The issue stays in Review."
+              : "The agent will be asked to wrap up and release its claim on this issue."}
           </Text>
           <TextField
             label="Reason (optional)"

@@ -9,7 +9,11 @@ import { Kbd } from "@astryxdesign/core/Kbd";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
-import type { ReviewQueueItem, ReviewQueueResponse } from "@orrery/contract";
+import {
+  MAX_SEND_BACK_BODY_LENGTH,
+  type ReviewQueueItem,
+  type ReviewQueueResponse,
+} from "@orrery/contract";
 import { CheckCheck, ChevronLeft, ChevronRight, PanelRightOpen } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useId, useRef, useState } from "react";
 import { EmptyState } from "../../lib/EmptyState.tsx";
@@ -25,7 +29,8 @@ import { StatusPill } from "../../lib/StatusPill.tsx";
 import { HumanAvatar } from "../../lib/avatar.tsx";
 import { formatFullDateTime, relativeTime } from "../../lib/time.ts";
 import { AgentBadge } from "../agents/index.ts";
-import { LabelGroup, ReviewInterruptionWarning } from "../projects/index.ts";
+import { useReviewDecision, LabelGroup, ReviewInterruptionWarning } from "../projects/index.ts";
+import { SendBackFindings } from "../review-reports/index.ts";
 import { ReviewQueueEvidenceSummary } from "./evidence.tsx";
 import { ReviewQueueInspector } from "./inspector.tsx";
 import {
@@ -208,7 +213,20 @@ export function ReviewQueueView({
     },
   ]);
 
-  async function runAccept(
+  const decision = useReviewDecision();
+  function runAccept(issueIds: string[], isBulk: boolean, source: "queue" | "inspector") {
+    const affected = getSelectedInterruptedItems(orderedItems, new Set(issueIds));
+    decision.request({
+      title: isBulk
+        ? `Accept ${issueIds.length} selected issues?`
+        : `Accept ${affected[0]?.identifier ?? "issue"}?`,
+      action: affected.length === 1 ? "Accept and cancel review" : "Accept and cancel reviews",
+      affected: affected.map((item) => item.identifier + " · " + item.title),
+      proceed: () => accept(issueIds, isBulk, source),
+    });
+  }
+
+  async function accept(
     issueIds: string[],
     isBulk: boolean,
     source: "queue" | "inspector" = "queue",
@@ -306,6 +324,12 @@ export function ReviewQueueView({
       setSendBackFieldError("Write a comment explaining what should change.");
       return;
     }
+    if (sendBackBody.length > MAX_SEND_BACK_BODY_LENGTH) {
+      setSendBackFieldError(
+        `Feedback is limited to ${MAX_SEND_BACK_BODY_LENGTH.toLocaleString("en-US")} characters.`,
+      );
+      return;
+    }
     const targetId = sendBackTarget.id;
     const origin = sendBackOriginRef.current;
     const shouldResumeDrawer = resumeDrawerAfterSendBackRef.current;
@@ -373,6 +397,7 @@ export function ReviewQueueView({
 
   return (
     <PageFrame width={pageWidth}>
+      {decision.dialog}
       <Stack gap={5} data-review-queue-page="">
         <PageHeader
           {...(breadcrumbs === undefined ? {} : { breadcrumbs })}
@@ -387,7 +412,7 @@ export function ReviewQueueView({
               label={formatBulkAcceptLabel(selectedArray.length)}
               isLoading={isBulkAccepting}
               isDisabled={selectedArray.length === 0 || isBusy}
-              onClick={() => void runAccept(selectedArray, true, "queue")}
+              onClick={() => runAccept(selectedArray, true, "queue")}
               data-review-bulk-accept=""
             />
           }
@@ -535,7 +560,7 @@ export function ReviewQueueView({
                   onToggleGroup={() =>
                     setRawSelectedIds((prev) => toggleGroupSelectedIds(prev, queue.waitingOnYou))
                   }
-                  onAcceptItem={(issueId) => void runAccept([issueId], false, "queue")}
+                  onAcceptItem={(issueId) => runAccept([issueId], false, "queue")}
                   onSendBackItem={(item) => openSendBack(item, "row")}
                 />
 
@@ -564,7 +589,7 @@ export function ReviewQueueView({
                   onToggleGroup={() =>
                     setRawSelectedIds((prev) => toggleGroupSelectedIds(prev, queue.everyoneElse))
                   }
-                  onAcceptItem={(issueId) => void runAccept([issueId], false, "queue")}
+                  onAcceptItem={(issueId) => runAccept([issueId], false, "queue")}
                   onSendBackItem={(item) => openSendBack(item, "row")}
                 />
               </Stack>
@@ -580,7 +605,7 @@ export function ReviewQueueView({
                   onNext={() => stepQueue("next", { openDrawer: !showSplitLayout })}
                   isAccepting={acceptingIds.has(activeItem.id)}
                   isBusy={isBusy}
-                  onAccept={() => void runAccept([activeItem.id], false, "inspector")}
+                  onAccept={() => runAccept([activeItem.id], false, "inspector")}
                   onSendBack={() => openSendBack(activeItem, "inspector")}
                   bannerError={inspectorBannerError}
                   onDismissError={() => setBannerError(null)}
@@ -1046,6 +1071,7 @@ export function SendBackDialog({
 }: SendBackDialogProps) {
   const formId = useId();
   const isOpen = item !== null;
+  const isOverLimit = comment.length > MAX_SEND_BACK_BODY_LENGTH;
 
   function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1055,11 +1081,13 @@ export function SendBackDialog({
   return (
     <OverlayDialog
       isOpen={isOpen}
-      onOpenChange={onOpenChange}
+      onOpenChange={(open) => {
+        if (!isSubmitting) onOpenChange(open);
+      }}
       title={item === null ? "Send back for changes" : `Send ${item.identifier} back for changes`}
       {...(item === null ? {} : { subtitle: formatSendBackSubtitle(item) })}
       purpose="form"
-      width="28rem"
+      width="38rem"
       isDirty={comment.trim().length > 0}
       discardTitle="Discard feedback?"
       discardDescription="Your feedback comment has not been sent yet."
@@ -1068,13 +1096,13 @@ export function SendBackDialog({
       contentLabel="Send back issue form"
       footer={
         <OverlayDialogActions
-          confirmLabel="Send back"
+          confirmLabel={item?.interruption?.attempt ? "Send back and cancel review" : "Send back"}
           cancelLabel="Cancel"
           confirmType="submit"
           confirmForm={formId}
           confirmVariant="primary"
           isConfirmLoading={isSubmitting}
-          isConfirmDisabled={isSubmitting}
+          isConfirmDisabled={isSubmitting || isOverLimit}
         />
       }
     >
@@ -1089,19 +1117,30 @@ export function SendBackDialog({
             />
           )}
           {item !== null && <ReviewInterruptionWarning interruption={item.interruption} />}
+          {item && (
+            <SendBackFindings
+              issueId={item.id}
+              body={comment}
+              onChange={onCommentChange}
+              isDisabled={isSubmitting}
+            />
+          )}
           <TextArea
             label="Feedback"
             htmlName="body"
             value={comment}
             onChange={onCommentChange}
             placeholder="e.g. Dark mode screenshot is clipped at bottom..."
-            rows={4}
+            rows={8}
             isRequired
-            htmlMaxLength={20_000}
+            htmlMaxLength={MAX_SEND_BACK_BODY_LENGTH}
             hasAutoFocus
             isDisabled={isSubmitting}
             {...(fieldError === null ? {} : { status: { type: "error", message: fieldError } })}
           />
+          <Text type="supporting" size="xsm" color={isOverLimit ? "primary" : "secondary"}>
+            {`${comment.length.toLocaleString("en-US")} / ${MAX_SEND_BACK_BODY_LENGTH.toLocaleString("en-US")} characters`}
+          </Text>
         </Stack>
       </form>
     </OverlayDialog>

@@ -468,7 +468,11 @@ export function LiveStudio({
         <FeedbackBanner
           status="warning"
           title="This dispatch needs human resolution"
-          description="The Runner lost its session. Resolve it before this issue can be dispatched again."
+          description={
+            dispatch.purpose === "review"
+              ? "The Runner lost its session. No report is confirmed. The Runner owner or project manager can release this attempt, then a new review can be delegated from the issue."
+              : "The Runner lost its session. Resolve it before this issue can be dispatched again."
+          }
           collapsible={false}
           data-uncertain-dispatch=""
         >

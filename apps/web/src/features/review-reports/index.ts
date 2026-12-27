@@ -8,7 +8,11 @@ export {
   reviewReportsQuery,
   reviewReportsQueryKey,
 } from "./queries.ts";
-export { ReviewFindingPicker, type ReviewFindingPickerProps } from "./ReviewFindingPicker.tsx";
+export {
+  SendBackFindings,
+  ReviewFindingPicker,
+  type ReviewFindingPickerProps,
+} from "./ReviewFindingPicker.tsx";
 export {
   appendReviewFindingQuote,
   formatReviewFindingQuote,

@@ -2,7 +2,15 @@ import type { ReviewFinding, ReviewReport } from "@orrery/contract";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ReviewFindingPicker } from "./ReviewFindingPicker.tsx";
-import { reviewFindingSelectionKey } from "./review-findings.ts";
+const freshness = {
+  state: "current" as const,
+  reasons: [],
+  sameVisit: true,
+  comparisonChanged: false,
+  requirementsChanged: false,
+  newerDiscussion: false,
+  newerCommentCount: 0,
+};
 
 const report = (overrides: Partial<ReviewReport> = {}): ReviewReport => ({
   id: "report-a",
@@ -51,13 +59,13 @@ describe("ReviewFindingPicker (#412)", () => {
   it("renders selectable findings grouped by report with stable links", () => {
     const html = renderToStaticMarkup(
       <ReviewFindingPicker
-        reports={[report({ findings: [finding()] })]}
-        selectedKeys={new Set([reviewFindingSelectionKey("report-a", "blocker-1")])}
-        onToggle={() => {}}
+        assessments={[{ report: report({ findings: [finding()] }), freshness }]}
+        body=""
+        onChange={() => {}}
       />,
     );
     expect(html).toContain("Review findings");
-    expect(html).toContain("Select findings to quote");
+    expect(html).toContain("Insert a finding");
     expect(html).toContain('data-review-report-findings="report-a"');
     expect(html).toContain('data-review-finding-option="report-a:blocker-1"');
     expect(html).toContain('data-review-finding-link="#review-report-a-finding-blocker-1"');
@@ -73,11 +81,43 @@ describe("ReviewFindingPicker (#412)", () => {
   it("renders nothing when no report has findings", () => {
     const html = renderToStaticMarkup(
       <ReviewFindingPicker
-        reports={[report({ findings: [] })]}
-        selectedKeys={new Set()}
-        onToggle={() => {}}
+        assessments={[{ report: report({ findings: [] }), freshness }]}
+        body=""
+        onChange={() => {}}
       />,
     );
     expect(html).toBe("");
+  });
+
+  it("hides earlier reports behind an explicit toggle and marks inserted findings", () => {
+    const outdatedFreshness = {
+      state: "outdated" as const,
+      reasons: ["requirements_changed" as const],
+      sameVisit: true,
+      comparisonChanged: false,
+      requirementsChanged: true,
+      newerDiscussion: false,
+      newerCommentCount: 0,
+    };
+    const f = finding();
+    const html = renderToStaticMarkup(
+      <ReviewFindingPicker
+        assessments={[
+          { report: report({ id: "report-current", findings: [f] }), freshness },
+          {
+            report: report({
+              id: "report-old",
+              findings: [finding({ id: "old-1", link: "#review-report-old-finding-old-1" })],
+            }),
+            freshness: outdatedFreshness,
+          },
+        ]}
+        body={`Already quoted ${f.link}`}
+        onChange={() => {}}
+      />,
+    );
+    expect(html).toContain("Show earlier reports (1)");
+    expect(html).not.toContain('data-review-report-findings="report-old"');
+    expect(html).toContain("Inserted blocker-1 · blocker");
   });
 });
