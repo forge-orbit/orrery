@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { ProjectAccessLevel, PurgeResult, WorkspaceKind, projectTools } from "@orrery/contract";
 import type { AgentIdentity } from "@orrery/contract";
-import { eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createTrace } from "vitest-spock";
 import {
@@ -13,6 +13,8 @@ import {
   issueComments,
   issueLabels,
   issueLinks,
+  issueRequirementsRevisions,
+  issueReviewVisits,
   issues,
   knowledgeEntries,
   projectAccessGrants,
@@ -1200,13 +1202,33 @@ describe("manual trash purge", () => {
     expect(await kindOf(service.purgeIssue(manager, issue.id))).toBe("issue_purged");
     await expect(trace).toConformTo("spec/issue_lifecycle.spock", {
       model: "safe",
-      requireFields: ["status", "needs_input", "session", "trashed", "purged", "closed_at"],
+      requireFields: [
+        "status",
+        "needs_input",
+        "session",
+        "trashed",
+        "purged",
+        "closed_at",
+        "open_visit",
+        "requirements_fresh",
+      ],
     });
   });
 });
 
 async function observeIssueLifecycle(issueId: string) {
   const row = first(await database.db.select().from(issues).where(eq(issues.id, issueId)));
+  const [openVisit] = await database.db
+    .select({ requirementsRevisionId: issueReviewVisits.requirementsRevisionId })
+    .from(issueReviewVisits)
+    .where(and(eq(issueReviewVisits.issueId, issueId), isNull(issueReviewVisits.exitedAt)))
+    .limit(1);
+  const [latestRevision] = await database.db
+    .select({ id: issueRequirementsRevisions.id })
+    .from(issueRequirementsRevisions)
+    .where(eq(issueRequirementsRevisions.issueId, issueId))
+    .orderBy(desc(issueRequirementsRevisions.revision))
+    .limit(1);
   const statusMap: Record<string, string> = {
     backlog: "Backlog",
     todo: "Todo",
@@ -1222,5 +1244,9 @@ async function observeIssueLifecycle(issueId: string) {
     trashed: row.deletedAt !== null,
     purged: row.purgedAt !== null,
     closed_at: row.closedAt !== null,
+    open_visit: openVisit !== undefined,
+    requirements_fresh:
+      openVisit === undefined ||
+      (latestRevision !== undefined && latestRevision.id === openVisit.requirementsRevisionId),
   };
 }

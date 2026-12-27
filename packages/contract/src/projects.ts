@@ -651,7 +651,71 @@ export const SendBackIssueRequest = z
   .meta({ id: "SendBackIssueRequest" });
 export type SendBackIssueRequest = z.infer<typeof SendBackIssueRequest>;
 
+/**
+ * An immutable snapshot of an issue's title and body. Editing either field
+ * appends a revision; labels, priority, assignment and comments never do.
+ */
+export const IssueRequirementsRevision = z
+  .object({
+    id: z.string(),
+    issueId: z.string(),
+    revision: z.int().positive(),
+    title: z.string(),
+    body: z.string(),
+    createdAt: Timestamp,
+    /** Null only for the migration that first captured existing issues. */
+    createdBy: Actor.nullable(),
+  })
+  .meta({ id: "IssueRequirementsRevision" });
+export type IssueRequirementsRevision = z.infer<typeof IssueRequirementsRevision>;
 
+/** How an issue entered Review: a runner handoff, a human move, or the backfill. */
+export const IssueReviewVisitSource = z
+  .enum(["handoff", "manual", "backfill"])
+  .meta({ id: "IssueReviewVisitSource" });
+export type IssueReviewVisitSource = z.infer<typeof IssueReviewVisitSource>;
+
+/** Why a visit ended. Trash and purge remove context instead of exiting a visit. */
+export const IssueReviewVisitExitReason = z
+  .enum(["accepted", "sent_back", "moved"])
+  .meta({ id: "IssueReviewVisitExitReason" });
+export type IssueReviewVisitExitReason = z.infer<typeof IssueReviewVisitExitReason>;
+
+/**
+ * One continuous stay in Review. Every entry, including a human move, opens a
+ * new visit that freezes the requirements revision and the discussion boundary
+ * it was dispatched with.
+ */
+export const IssueReviewVisit = z
+  .object({
+    id: z.string(),
+    issueId: z.string(),
+    sequence: z.int().positive(),
+    source: IssueReviewVisitSource,
+    enteredAt: Timestamp,
+    exitedAt: Timestamp.nullable(),
+    exitReason: IssueReviewVisitExitReason.nullable(),
+    requirements: IssueRequirementsRevision,
+    /** Comments at or before this instant belong to the visit's discussion. */
+    discussionBoundary: Timestamp,
+    commentsBeforeBoundary: z.int().nonnegative(),
+    newerComments: z.int().nonnegative(),
+    latestCommentAt: Timestamp.nullable(),
+    /** True when the issue's title or body changed after this visit began. */
+    requirementsChanged: z.boolean(),
+  })
+  .meta({ id: "IssueReviewVisit" });
+export type IssueReviewVisit = z.infer<typeof IssueReviewVisit>;
+
+/** The issue's current requirements and every visit to Review, newest first. */
+export const IssueReviewContext = z
+  .object({
+    issueId: z.string(),
+    currentRequirements: IssueRequirementsRevision,
+    visits: z.array(IssueReviewVisit),
+  })
+  .meta({ id: "IssueReviewContext" });
+export type IssueReviewContext = z.infer<typeof IssueReviewContext>;
 
 
 export const KnowledgeTag = z

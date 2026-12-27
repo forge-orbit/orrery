@@ -4,12 +4,13 @@ import {
   AcceptReviewQueueResponse,
   Issue,
   IssueCommentsResponse,
+  IssueReviewContext,
   Problem,
   ProjectAccessLevel,
   ReviewQueueResponse,
   type IssueStatus,
 } from "@orrery/contract";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createTrace } from "vitest-spock";
@@ -21,6 +22,8 @@ import {
   humans,
   issueComments,
   issueLabels,
+  issueRequirementsRevisions,
+  issueReviewVisits,
   issues,
   notifications,
   projectAccessGrants,
@@ -405,6 +408,17 @@ const sendBackEndpoint = (issueId: string) => `/api/issues/${issueId}/send-back`
 
 async function observeIssue(issueId: string) {
   const row = first(await database.db.select().from(issues).where(eq(issues.id, issueId)));
+  const [openVisit] = await database.db
+    .select({ requirementsRevisionId: issueReviewVisits.requirementsRevisionId })
+    .from(issueReviewVisits)
+    .where(and(eq(issueReviewVisits.issueId, issueId), isNull(issueReviewVisits.exitedAt)))
+    .limit(1);
+  const [latestRevision] = await database.db
+    .select({ id: issueRequirementsRevisions.id })
+    .from(issueRequirementsRevisions)
+    .where(eq(issueRequirementsRevisions.issueId, issueId))
+    .orderBy(desc(issueRequirementsRevisions.revision))
+    .limit(1);
   const liveSessions = await database.db
     .select({ id: workSessions.id })
     .from(workSessions)
@@ -430,6 +444,10 @@ async function observeIssue(issueId: string) {
     trashed: row.deletedAt !== null,
     purged: row.purgedAt !== null,
     closed_at: row.closedAt !== null,
+    open_visit: openVisit !== undefined,
+    requirements_fresh:
+      openVisit === undefined ||
+      (latestRevision !== undefined && latestRevision.id === openVisit.requirementsRevisionId),
   };
 }
 
@@ -1230,6 +1248,40 @@ describe("Review queue authorization", () => {
         .where(eq(issueComments.issueId, reviewIssue.id)),
     ).toHaveLength(0);
   });
+
+  it("serves requirements history and visits over REST with issue read access (#404)", async () => {
+    const owner = await insertHuman("context-owner");
+    const workspace = await insertWorkspace(owner, "Context workspace");
+    const project = await insertProject(workspace.id, owner, "Context project");
+    const actor = humanActor(owner);
+    const issue = await service.createIssue(actor, project.id, { title: "Context issue" });
+    await service.updateIssue(actor, issue.id, { status: "review" });
+
+    const res = await requestJson(`/api/issues/${issue.id}/review-context`, {
+      cookie: owner.cookie,
+    });
+    expect(res.status).toBe(200);
+    const context = IssueReviewContext.parse(await res.json());
+    expect(context.currentRequirements).toMatchObject({ revision: 1, title: "Context issue" });
+    expect(context.visits[0]).toMatchObject({
+      sequence: 1,
+      source: "manual",
+      exitReason: null,
+      requirementsChanged: false,
+    });
+
+    const outsider = await insertHuman("context-outsider");
+    await expectProblem(
+      await requestJson(`/api/issues/${issue.id}/review-context`, { cookie: outsider.cookie }),
+      404,
+      "issue_not_found",
+    );
+    await expectProblem(
+      await requestJson(`/api/issues/${issue.id}/review-context`),
+      401,
+      "not_signed_in",
+    );
+  });
 });
 
 describe("issue lifecycle trace conformance", () => {
@@ -1260,10 +1312,7 @@ describe("issue lifecycle trace conformance", () => {
         status: "active",
         leaseExpiresAt: sql`statement_timestamp() + interval '5 minutes'`,
       });
-      await database.db
-        .update(issues)
-        .set({ status: "in_progress", updatedAt: sql`statement_timestamp()` })
-        .where(eq(issues.id, issue.id));
+      await service.updateIssue(actor, issue.id, { status: "in_progress" });
       return workSessionId;
     };
     const completeReview = async (workSessionId: string) => {
@@ -1275,10 +1324,7 @@ describe("issue lifecycle trace conformance", () => {
           updatedAt: sql`statement_timestamp()`,
         })
         .where(eq(workSessions.id, workSessionId));
-      await database.db
-        .update(issues)
-        .set({ status: "review", updatedAt: sql`statement_timestamp()` })
-        .where(eq(issues.id, issue.id));
+      await service.updateIssue(actor, issue.id, { status: "review" });
     };
 
     const trace = createTrace(await observeIssue(issue.id));
@@ -1300,7 +1346,16 @@ describe("issue lifecycle trace conformance", () => {
 
     await expect(trace).toConformTo("spec/issue_lifecycle.spock", {
       model: "safe",
-      requireFields: ["status", "needs_input", "session", "trashed", "purged", "closed_at"],
+      requireFields: [
+        "status",
+        "needs_input",
+        "session",
+        "trashed",
+        "purged",
+        "closed_at",
+        "open_visit",
+        "requirements_fresh",
+      ],
     });
   });
 });
