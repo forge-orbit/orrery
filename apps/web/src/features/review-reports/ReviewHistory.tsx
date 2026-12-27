@@ -15,6 +15,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { problemMessage } from "../../lib/api.ts";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
+import { Link } from "../../lib/Link.tsx";
 import { formatFullDateTime } from "../../lib/time.ts";
 import { issueReviewStatusQuery } from "./queries.ts";
 import { scrollReviewHashTarget } from "./hash-scroll.ts";
@@ -46,8 +47,20 @@ const FRESHNESS_REASON_LABELS: Record<ReviewFreshnessReason, string> = {
   requirements_changed: "Requirements changed",
 };
 
-function LatestAttemptSummary({ attempt }: { attempt: ReviewAttempt }) {
+function LatestAttemptSummary({
+  attempt,
+  workspaceId,
+}: {
+  attempt: ReviewAttempt;
+  workspaceId?: string | undefined;
+}) {
   const stateLabel = reviewAttemptStateLabel(attempt.state);
+  const attemptIsOpen =
+    attempt.state === "queued" || attempt.state === "running" || attempt.state === "uncertain";
+  const liveSearch =
+    workspaceId === undefined
+      ? { issueId: attempt.issueId }
+      : { issueId: attempt.issueId, workspaceId };
   const timeline = [
     `queued ${formatFullDateTime(attempt.queuedAt)}`,
     ...(attempt.acceptedAt === null ? [] : [`accepted ${formatFullDateTime(attempt.acceptedAt)}`]),
@@ -72,6 +85,16 @@ function LatestAttemptSummary({ attempt }: { attempt: ReviewAttempt }) {
             size="sm"
           />
         )}
+        <Link
+          to="/live/$runnerId/$dispatchId"
+          params={{ runnerId: attempt.runnerId, dispatchId: attempt.dispatchId }}
+          search={liveSearch}
+          color="accent"
+          hasUnderline
+          data-review-attempt-link={attempt.dispatchId}
+        >
+          {attemptIsOpen ? "Open live progress" : "View attempt"}
+        </Link>
       </Stack>
       <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
         {`Review attempt · ${timeline}`}
@@ -221,7 +244,13 @@ function ReportGroup({
  * outdated reports with their reason, historical reports from earlier visits,
  * and the latest attempt kept separate. #414 reuses the same API derivation.
  */
-export function ReviewHistoryView({ status }: { status: IssueReviewStatus }) {
+export function ReviewHistoryView({
+  status,
+  workspaceId,
+}: {
+  status: IssueReviewStatus;
+  workspaceId?: string | undefined;
+}) {
   const grouped = groupReviewReportAssessments(status.reports);
   const hasReports = status.reports.length > 0;
   const historyRef = useCallback(
@@ -290,7 +319,9 @@ export function ReviewHistoryView({ status }: { status: IssueReviewStatus }) {
               neither recommendation hides the other.
             </Text>
           )}
-          {status.latestAttempt !== null && <LatestAttemptSummary attempt={status.latestAttempt} />}
+          {status.latestAttempt !== null && (
+            <LatestAttemptSummary attempt={status.latestAttempt} workspaceId={workspaceId} />
+          )}
           {!hasReports && (
             <Text
               as="p"
@@ -333,6 +364,7 @@ export function ReviewHistoryView({ status }: { status: IssueReviewStatus }) {
 
 export interface ReviewHistorySectionProps {
   issueId: string;
+  workspaceId?: string | undefined;
   isInReview?: boolean | undefined;
 }
 
@@ -340,7 +372,11 @@ export interface ReviewHistorySectionProps {
  * Issue-detail review history loader. History stays visible in every status;
  * an issue with no reports or attempts outside Review renders nothing.
  */
-export function ReviewHistorySection({ issueId, isInReview = false }: ReviewHistorySectionProps) {
+export function ReviewHistorySection({
+  issueId,
+  workspaceId,
+  isInReview = false,
+}: ReviewHistorySectionProps) {
   const statusQuery = useQuery(issueReviewStatusQuery(issueId, isInReview));
 
   if (statusQuery.isError) {
@@ -364,5 +400,5 @@ export function ReviewHistorySection({ issueId, isInReview = false }: ReviewHist
   const status = statusQuery.data;
   const hasHistory = status.reports.length > 0 || status.latestAttempt !== null;
   if (!isInReview && !hasHistory) return null;
-  return <ReviewHistoryView status={status} />;
+  return <ReviewHistoryView status={status} workspaceId={workspaceId} />;
 }

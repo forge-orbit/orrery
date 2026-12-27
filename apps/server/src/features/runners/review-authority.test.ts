@@ -605,6 +605,102 @@ describe("private review acceptance path (#408)", () => {
     expect(await world.issueStatus(issueB)).toBe("review");
   });
 
+  it("scopes reviewer reads to frozen context and own session only", async () => {
+    const issueId = await world.createIssue(`scope-${randomUUID()}`);
+    const [implRun] = await world.database.db
+      .insert(runs)
+      .values({
+        id: randomUUID(),
+        agentId: world.agentId,
+        workspaceId: world.workspaceId,
+        harness: "codex",
+        model: "gpt-5",
+      })
+      .returning({ id: runs.id });
+    const claimed = await world.api(`/api/issues/${issueId}/work-sessions`, {
+      method: "POST",
+      token: generalKey,
+      body: { runId: implRun!.id },
+    });
+    expect(claimed.status).toBe(201);
+    const implSessionId = String(field(claimed.body, "id"));
+    const implActivity = await world.api(`/api/issues/${issueId}/work-sessions/activities`, {
+      method: "POST",
+      token: generalKey,
+      body: {
+        kind: "thought",
+        summary: "Implementation secret",
+        sessionId: implSessionId,
+      },
+    });
+    expect(implActivity.status).toBe(201);
+    const stopped = await world.api(`/api/issues/${issueId}/work-sessions/stop`, {
+      method: "POST",
+      token: generalKey,
+      body: { outcome: "review", sessionId: implSessionId },
+    });
+    expect(stopped.status).toBe(200);
+
+    const attempt = await world.seedReviewAttempt(issueId, runnerId, { baseSha, headSha });
+    const reviewer = attempt.reviewerToken;
+
+    // Bulk sessions, other session activities, reports, attempts and review
+    // status are refused for reviewer credentials on REST.
+    for (const path of [
+      `/api/issues/${issueId}/work-sessions/all`,
+      `/api/issues/${issueId}/work-sessions/${implSessionId}/activities`,
+      `/api/issues/${issueId}/review-reports`,
+      `/api/issues/${issueId}/review-attempts`,
+      `/api/issues/${issueId}/review-status`,
+    ]) {
+      const denied = await world.api(path, { token: reviewer });
+      expect(denied.status).toBe(403);
+      expect(field(denied.body, "code")).toBe("dispatch_forbidden");
+    }
+
+    // Bulk sessions and other session activities are also refused on MCP.
+    const deniedList = await mcpTool(reviewer, "list_work_sessions", { issueId });
+    expect(deniedList.isError).toBe(true);
+    expect(deniedList.code).toBe("dispatch_forbidden");
+    const deniedOtherActivities = await mcpTool(reviewer, "list_session_activities", {
+      issueId,
+      sessionId: implSessionId,
+    });
+    expect(deniedOtherActivities.isError).toBe(true);
+    expect(deniedOtherActivities.code).toBe("dispatch_forbidden");
+
+    // Own-session reads stay allowed on REST and MCP.
+    const ownSession = await world.api(`/api/issues/${issueId}/work-sessions`, {
+      token: reviewer,
+    });
+    expect(ownSession.status).toBe(200);
+    expect(field(ownSession.body, "id")).toBe(attempt.sessionId);
+    const ownActivities = await world.api(
+      `/api/issues/${issueId}/work-sessions/${attempt.sessionId}/activities`,
+      { token: reviewer },
+    );
+    expect(ownActivities.status).toBe(200);
+    const mcpOwnSession = await mcpTool(reviewer, "get_work_session", { issueId });
+    expect(mcpOwnSession.isError).toBe(false);
+    const mcpOwnActivities = await mcpTool(reviewer, "list_session_activities", {
+      issueId,
+      sessionId: attempt.sessionId,
+    });
+    expect(mcpOwnActivities.isError).toBe(false);
+
+    // Human access to full history, activities and review reads is preserved.
+    for (const path of [
+      `/api/issues/${issueId}/work-sessions/all`,
+      `/api/issues/${issueId}/work-sessions/${implSessionId}/activities`,
+      `/api/issues/${issueId}/review-reports`,
+      `/api/issues/${issueId}/review-attempts`,
+      `/api/issues/${issueId}/review-status`,
+    ]) {
+      const allowed = await world.api(path, { cookie: world.cookie });
+      expect(allowed.status).toBe(200);
+    }
+  });
+
   it("ends a live review when the issue leaves Review", async () => {
     const issueId = await reviewIssue();
     const attempt = await world.seedReviewAttempt(issueId, runnerId, { baseSha, headSha });
@@ -675,6 +771,22 @@ describe("private review acceptance path (#408)", () => {
     const mcpRenew = await mcpTool(generalKey, "renew_claim", { issueId });
     expect(mcpRenew.isError).toBe(true);
     expect(mcpRenew.code).toBe("review_scope_forbidden");
+
+    // The active review claim must not authorize same-agent general key issue
+    // edits through sessionGate (REST or MCP).
+    const generalPatch = await world.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      token: generalKey,
+      body: { title: "General key rewrite during review" },
+    });
+    expect(generalPatch.status).toBe(409);
+    expect(field(generalPatch.body, "code")).toBe("session_required");
+    const mcpEdit = await mcpTool(generalKey, "update_issue", {
+      issueId,
+      title: "General key MCP rewrite during review",
+    });
+    expect(mcpEdit.isError).toBe(true);
+    expect(mcpEdit.code).toBe("session_required");
 
     // The same general key cannot open a Needs input question on the live
     // review, and the issue stays in Review without Needs input.

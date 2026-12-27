@@ -569,9 +569,15 @@ describe("review history freshness and disagreement (#413)", { timeout: 180_000 
     const reviewerRead = await world.api(`/api/issues/${issueId}/review-status`, {
       token: attempt.reviewerToken,
     });
-    expect(reviewerRead.status).toBe(200);
-    const reviewerStatus = IssueReviewStatus.parse(reviewerRead.body);
-    expect(reviewerStatus.latestAttempt?.state).toBe("running");
+    expect(reviewerRead.status).toBe(403);
+    expect(field(reviewerRead.body, "code")).toBe("dispatch_forbidden");
+
+    const humanRead = await world.api(`/api/issues/${issueId}/review-status`, {
+      cookie: world.cookie,
+    });
+    expect(humanRead.status).toBe(200);
+    const humanStatus = IssueReviewStatus.parse(humanRead.body);
+    expect(humanStatus.latestAttempt?.state).toBe("running");
 
     const otherIssueId = await reviewIssue("status-other");
     const forbidden = await world.api(`/api/issues/${otherIssueId}/review-status`, {

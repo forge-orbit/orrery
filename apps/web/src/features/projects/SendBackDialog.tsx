@@ -181,12 +181,14 @@ export function SendBackDialog({
       setError(msg);
       toast({ body: msg, type: "error" });
       if (isConflict) {
-        await Promise.all([
+        // Keep conflictInterruption visible until the dialog closes, succeeds,
+        // or receives a newer conflict response so a failed or stale refetch
+        // never clears the interruption warning.
+        await Promise.allSettled([
           queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
           invalidateIssueReviewQueries(queryClient, issue.id),
           invalidateReviewQueueForProject(queryClient, issue.projectId),
         ]);
-        setConflictInterruption(undefined);
       }
     } finally {
       setSubmitting(false);

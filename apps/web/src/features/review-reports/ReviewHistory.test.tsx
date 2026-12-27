@@ -6,8 +6,35 @@ import type {
   ReviewReportFreshness,
 } from "@orrery/contract";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ReviewHistoryView } from "./ReviewHistory.tsx";
+
+vi.mock("../../lib/Link.tsx", () => ({
+  Link: ({
+    to,
+    params,
+    search,
+    children,
+    ...rest
+  }: {
+    to: string;
+    params?: Record<string, string>;
+    search?: Record<string, string>;
+    children?: React.ReactNode;
+    [key: string]: unknown;
+  }) => {
+    const href = to.replace(/\$([a-zA-Z]+)/g, (_, key: string) => params?.[key] ?? `$${key}`);
+    const query = search === undefined ? "" : `?${new URLSearchParams(search).toString()}`;
+    const dataAttrs = Object.fromEntries(
+      Object.entries(rest).filter(([key]) => key.startsWith("data-")),
+    );
+    return (
+      <a href={`${href}${query}`} {...dataAttrs}>
+        {children}
+      </a>
+    );
+  },
+}));
 
 const base = "a".repeat(40);
 const head = "b".repeat(40);
@@ -255,11 +282,33 @@ describe("ReviewHistoryView (#413)", () => {
         endedAt: null,
       }),
     });
-    const markup = renderToStaticMarkup(<ReviewHistoryView status={status} />);
+    const markup = renderToStaticMarkup(<ReviewHistoryView status={status} workspaceId="ws-1" />);
     expect(markup).toContain("No review reports yet.");
     expect(markup).toContain("Latest attempt");
     expect(markup).toContain("Queued");
     expect(markup).toContain('data-review-latest-attempt="queued"');
+    expect(markup).toContain('data-review-attempt-link="dispatch-2"');
+    expect(markup).toContain(
+      'href="/live/runner-1/dispatch-2?issueId=issue-1&amp;workspaceId=ws-1"',
+    );
+    expect(markup).toContain("Open live progress");
     expect(markup).toContain('data-review-history-empty=""');
+  });
+
+  it("links terminal latest attempts to attempt replay", () => {
+    const status = makeStatus({
+      latestAttempt: makeAttempt({
+        state: "failed",
+        recommendation: null,
+        reportId: null,
+        terminationReason: "failed",
+        runnerId: "runner-9",
+        dispatchId: "dispatch-9",
+      }),
+    });
+    const markup = renderToStaticMarkup(<ReviewHistoryView status={status} />);
+    expect(markup).toContain('data-review-attempt-link="dispatch-9"');
+    expect(markup).toContain('href="/live/runner-9/dispatch-9?issueId=issue-1"');
+    expect(markup).toContain("View attempt");
   });
 });
