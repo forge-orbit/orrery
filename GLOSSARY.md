@@ -72,6 +72,10 @@ _Avoid_: Model, agent
 An attempt to work on one issue, coordinated within a run. A work session can include subagents, and an issue has at most one active work session.
 _Avoid_: Run, agent
 
+**Purpose**:
+The intent a work session and its dispatch share for one issue: implementation or review. A purpose is fixed when the dispatch is created and stays implementation for historical records.
+_Avoid_: Mode, type, kind
+
 **Review session**:
 A work session in which an agent assesses an implementation against the issue's requirements while the issue remains in Review. The agent advises the human who decides whether to accept the work or send it back.
 _Avoid_: Handoff, approval

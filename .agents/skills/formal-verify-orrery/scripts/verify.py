@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Orrery Formal Verification Model Checker (M1-M53).
+Orrery Formal Verification Model Checker (M1-M54).
 
 Extracts critical concurrency, locking, and state-transition guards directly from
 Orrery's server source and SQL migrations, then runs an exhaustive BFS finite-state
@@ -4979,6 +4979,135 @@ def extract_code_facts() -> dict[str, Any]:
         and "agentIntakeStatus: projects.agentIntakeStatus," in m53_transfers_src
     )
 
+    # M54 (#403): immutable Dispatch/Work session purpose, Postgres purpose
+    # matching, and the review rollout gate. Implementation continues to claim
+    # Todo work exactly as before while review is refused before any write.
+    m54_mig_schema = read_text("db/migrations/0076_easy_dreaming_celestial.sql")
+    m54_mig_trigger = read_text("db/migrations/0077_preserve_purpose.sql")
+    m54_create_dispatch_fn = slice_between(
+        runners_src, "async createDispatch(", "async listIssueDispatches("
+    )
+    m54_accept_fn = slice_between(
+        runners_src, "async acceptDispatch(", "async revokeRunnerHost("
+    )
+    m54_insert_row_fn = slice_between(
+        runners_src,
+        "async function insertDispatchRow(",
+        "async function insertDispatchLocked(",
+    )
+    m54_claim_fn = slice_between(
+        sess_src,
+        "export async function claimInTransaction(",
+        "export function createSessionsService(",
+    )
+    m54_ws_schema = slice_between(
+        schema_src,
+        "export const workSessions = pgTable(",
+        "export const workSessionActivities = pgTable(",
+    )
+    m54_dispatch_schema = slice_between(
+        schema_src,
+        "export const runnerDispatches = pgTable(",
+        "export const dispatchTokens = pgTable(",
+    )
+    m54_runner_dispatch_fn = slice_between(
+        runners_src, "async createRunnerDispatch(", "async resolveIssue("
+    )
+    m54_auto_claim_fn = slice_between(
+        runners_src, "async autoClaim(", "async createRunnerDispatch("
+    )
+    m54_runner_request = slice_between(
+        runners_contract_src,
+        "export const CreateDispatchRequest = z",
+        "/** On-demand discovery requested by the Runner's owner",
+    )
+    m54_one_shot_request = slice_between(
+        runners_contract_src,
+        "export const RunnerDispatchRequest = z",
+        "/** An issue target may be a UUID",
+    )
+    m54_unique_pos = m54_mig_schema.find(
+        'ADD CONSTRAINT "work_sessions_id_purpose" UNIQUE'
+    )
+    m54_fk_pos = m54_mig_schema.find(
+        'ADD CONSTRAINT "runner_dispatches_work_session_purpose" FOREIGN KEY'
+    )
+    m54_schema_columns = (
+        m54_ws_schema.count('purpose: text("purpose")') == 1
+        and m54_dispatch_schema.count('purpose: text("purpose")') == 1
+        and m54_ws_schema.count('.default("implementation")') == 1
+        and m54_dispatch_schema.count('.default("implementation")') == 1
+        and 'unique("work_sessions_id_purpose").on(t.id, t.purpose)'
+        in m54_ws_schema
+        and "columns: [t.workSessionId, t.purpose]," in m54_dispatch_schema
+        and "foreignColumns: [workSessions.id, workSessions.purpose],"
+        in m54_dispatch_schema
+    )
+    m54_schema_checks = (
+        '"work_sessions_purpose"' in m54_ws_schema
+        and '"runner_dispatches_purpose"' in m54_dispatch_schema
+        and m54_ws_schema.count("sqlLiteralList(WorkSessionPurpose)") == 1
+        and m54_dispatch_schema.count("sqlLiteralList(WorkSessionPurpose)") == 1
+    )
+    m54_migration_columns = (
+        'ALTER TABLE "runner_dispatches" ADD COLUMN "purpose" text DEFAULT '
+        "'implementation' NOT NULL" in m54_mig_schema
+        and 'ALTER TABLE "work_sessions" ADD COLUMN "purpose" text DEFAULT '
+        "'implementation' NOT NULL" in m54_mig_schema
+        and 'ADD CONSTRAINT "runner_dispatches_purpose" CHECK'
+        in m54_mig_schema
+        and 'ADD CONSTRAINT "work_sessions_purpose" CHECK' in m54_mig_schema
+        and 0 <= m54_unique_pos < m54_fk_pos
+    )
+    m54_immutable_trigger = (
+        'CREATE FUNCTION "reject_purpose_change"()' in m54_mig_trigger
+        and 'IS DISTINCT FROM OLD."purpose"' in m54_mig_trigger
+        and 'CREATE TRIGGER "runner_dispatches_purpose_immutable"'
+        in m54_mig_trigger
+        and 'CREATE TRIGGER "work_sessions_purpose_immutable"' in m54_mig_trigger
+    )
+    m54_contract_compat = (
+        'export const WorkSessionPurpose = z' in sess_contract
+        and 'purpose: WorkSessionPurpose.default(WorkSessionPurpose.enum.implementation),'
+        in sess_contract
+        and 'purpose: WorkSessionPurpose.default(WorkSessionPurpose.enum.implementation),'
+        in runners_contract_src
+        and "purpose: WorkSessionPurpose.optional()," in m54_runner_request
+        and "purpose: WorkSessionPurpose.optional()," in m54_one_shot_request
+    )
+    m54_creation_gate = (
+        "function assertReviewAvailable(purpose: WorkSessionPurpose): void {"
+        in runners_src
+        and 'throw new RunnersError("review_unavailable")' in runners_src
+        and "assertReviewAvailable(input.purpose);" in m54_insert_row_fn
+        and "purpose: input.purpose," in m54_insert_row_fn
+        and "const purpose = input.purpose ??" in m54_create_dispatch_fn
+        and "assertReviewAvailable(purpose);" in m54_create_dispatch_fn
+        and "const purpose = input.purpose ??" in m54_runner_dispatch_fn
+        and "assertReviewAvailable(purpose);" in m54_runner_dispatch_fn
+        and "purpose: WorkSessionPurpose.enum.implementation,"
+        in m54_auto_claim_fn
+    )
+    m54_accept_gate = (
+        "assertReviewAvailable(dispatch.purpose);" in m54_accept_fn
+        and "purpose: dispatch.purpose," in m54_accept_fn
+    )
+    m54_claim_guard = (
+        "input.purpose !== WorkSessionPurpose.enum.implementation"
+        in m54_claim_fn
+        and 'throw new SessionsError("review_unavailable")' in m54_claim_fn
+        and "purpose: input.purpose," in m54_claim_fn
+        and "purpose: prior.purpose," in sess_src
+        and "prior.purpose !== WorkSessionPurpose.enum.implementation" in sess_src
+        and "purpose: workSessions.purpose," in sess_src
+        and "purpose: WorkSessionPurpose.parse(row.purpose)," in sess_src
+    )
+    m54_active_claim = (
+        'uniqueIndex("one_active_work_session_per_issue")' in m54_ws_schema
+        and ".on(t.issueId)" in m54_ws_schema
+        and "WorkSessionStatus.enum.active" in m54_ws_schema
+    )
+
     return {
         "m1_serialized": m1_lock_in_service and m1_last_owner_check and m1_db_advisory_lock and m1_db_trigger,
         "m2a_supersedes_failed": m2a_supersedes_failed,
@@ -5674,6 +5803,15 @@ def extract_code_facts() -> dict[str, Any]:
         "m53_auto_claim_todo": m53_auto_claim_todo,
         "m53_assert_dispatchable": m53_assert_dispatchable,
         "m53_transfer_preserve": m53_transfer_preserve,
+        "m54_schema_columns": m54_schema_columns,
+        "m54_schema_checks": m54_schema_checks,
+        "m54_migration_columns": m54_migration_columns,
+        "m54_immutable_trigger": m54_immutable_trigger,
+        "m54_contract_compat": m54_contract_compat,
+        "m54_creation_gate": m54_creation_gate,
+        "m54_accept_gate": m54_accept_gate,
+        "m54_claim_guard": m54_claim_guard,
+        "m54_active_claim": m54_active_claim,
     }
 
 
@@ -13388,6 +13526,137 @@ def check_m53(facts: dict[str, Any]) -> CheckResult:
     )
 
 
+def check_m54(facts: dict[str, Any]) -> CheckResult:
+    """#403: immutable dispatch/session purpose and the review rollout gate.
+
+    Explores the additive default columns, the composite purpose foreign key,
+    the immutability triggers, additive contract defaults, the creation and
+    acceptance refusal for review, the unchanged implementation claim path and
+    the retained single active claim. Every extracted guard is proven
+    sensitive by single-guard mutation.
+    """
+    files = [
+        "apps/server/src/features/runners/service.ts",
+        "apps/server/src/features/work-sessions/service.ts",
+        "apps/server/src/db/schema.ts",
+        "packages/contract/src/runners.ts",
+        "packages/contract/src/sessions.ts",
+        "db/migrations/0076_easy_dreaming_celestial.sql",
+        "db/migrations/0077_preserve_purpose.sql",
+        "spec/delegated_review.spock",
+        "apps/server/src/features/runners/dispatch.test.ts",
+    ]
+    g = {k: v for k, v in facts.items() if k.startswith("m54_")}
+
+    def violations_for(action: str) -> set[str]:
+        bad: set[str] = set()
+        if action == "storage_schema":
+            if not g["m54_schema_columns"]:
+                bad.add("purpose_columns_default_union_or_matching_fk_missing")
+            if not g["m54_schema_checks"]:
+                bad.add("purpose_check_or_contract_enum_missing")
+        elif action == "upgrade_migration":
+            if not g["m54_migration_columns"]:
+                bad.add("additive_purpose_migration_missing_default_or_valid_order")
+        elif action == "immutable_purpose":
+            if not g["m54_immutable_trigger"]:
+                bad.add("purpose_update_trigger_missing")
+        elif action == "contract_compat":
+            if not g["m54_contract_compat"]:
+                bad.add("purpose_response_default_or_request_field_missing")
+        elif action == "creation_gate":
+            if not g["m54_creation_gate"]:
+                bad.add("review_dispatch_creation_not_refused_before_write")
+        elif action == "accept_gate":
+            if not g["m54_accept_gate"]:
+                bad.add("review_dispatch_acceptance_not_fenced")
+        elif action == "claim_guard":
+            if not g["m54_claim_guard"]:
+                bad.add("implementation_claim_purpose_not_written_or_review_claim_allowed")
+        elif action == "active_claim":
+            if not g["m54_active_claim"]:
+                bad.add("one_active_claim_index_missing")
+        return bad
+
+    actions = (
+        "storage_schema",
+        "upgrade_migration",
+        "immutable_purpose",
+        "contract_compat",
+        "creation_gate",
+        "accept_gate",
+        "claim_guard",
+        "active_claim",
+    )
+
+    def run(check_id: str) -> CheckResult:
+        init = (frozenset(), frozenset())
+
+        def next_states(state):
+            applied, _violations = state
+            for action in actions:
+                if action in applied:
+                    continue
+                found = violations_for(action)
+                yield f"{action} (after {sorted(applied)})", (applied | {action}, frozenset(found))
+
+        def invariant(state):
+            _applied, violations = state
+            if violations:
+                return False, f"review purpose invariant broken: {sorted(violations)[0]}"
+            return True, ""
+
+        return bfs_check(
+            check_id,
+            "Immutable Review Purpose and Rollout Gate (#403)",
+            "Dispatch and Work session default to implementation, match one immutable purpose in Postgres, reject review before any write or claim, keep implementation claims Todo-only with one active claim, and parse older payloads as implementation",
+            "safety",
+            init,
+            next_states,
+            invariant,
+            files,
+        )
+
+    result = run("M54")
+    if result.status == "verified":
+        for guard in sorted(g):
+            saved = g[guard]
+            g[guard] = not saved
+            try:
+                naive = run(f"M54-naive-{guard}")
+            finally:
+                g[guard] = saved
+            if naive.status == "verified":
+                return CheckResult(
+                    "M54",
+                    result.model,
+                    result.property_name,
+                    result.kind,
+                    "violated",
+                    result.states_explored,
+                    result.transitions_explored,
+                    f"model is not sensitive: flipping {guard} left the invariant intact",
+                    [f"flip {guard}"],
+                    files,
+                )
+    return CheckResult(
+        "M54",
+        result.model,
+        result.property_name,
+        result.kind,
+        result.status,
+        result.states_explored,
+        result.transitions_explored,
+        (
+            f"{result.summary}; all {len(g)} source guards proven sensitive by single-guard mutation"
+            if result.status == "verified"
+            else result.summary
+        ),
+        result.counterexample,
+        files,
+    )
+
+
 def main() -> None:
     facts = extract_code_facts()
     results = [
@@ -13445,6 +13714,7 @@ def main() -> None:
         check_m51(facts),
         check_m52(facts),
         check_m53(facts),
+        check_m54(facts),
     ]
 
     if "--json" in sys.argv:

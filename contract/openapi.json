@@ -4657,6 +4657,9 @@
           "status": {
             "$ref": "#/components/schemas/WorkSessionStatus"
           },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
           "leaseExpiresAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -4772,6 +4775,14 @@
           "released",
           "expired"
         ]
+      },
+      "WorkSessionPurpose": {
+        "type": "string",
+        "enum": [
+          "implementation",
+          "review"
+        ],
+        "default": "implementation"
       },
       "PlanSteps": {
         "type": [
@@ -5140,6 +5151,9 @@
           },
           "status": {
             "$ref": "#/components/schemas/WorkSessionStatus"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
           },
           "leaseExpiresAt": {
             "$ref": "#/components/schemas/Timestamp"
@@ -7495,6 +7509,9 @@
           "state": {
             "$ref": "#/components/schemas/DispatchState"
           },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
           "prompt": {
             "$ref": "#/components/schemas/NullableDispatchPrompt"
           },
@@ -7644,6 +7661,9 @@
           },
           "prompt": {
             "$ref": "#/components/schemas/DispatchPrompt"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
           },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"
@@ -7907,6 +7927,9 @@
           },
           "agentId": {
             "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
           },
           "prompt": {
             "$ref": "#/components/schemas/DispatchPrompt"
@@ -8762,6 +8785,9 @@
           },
           "prompt": {
             "$ref": "#/components/schemas/DispatchPrompt"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
           },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"
@@ -21316,7 +21342,7 @@
     "/api/issues/{issueId}/dispatches": {
       "post": {
         "summary": "Delegate an issue to one of your online Runners",
-        "description": "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed.",
+        "description": "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed. The optional purpose defaults to implementation; review delegation is refused with `409 review_unavailable` until every serving instance supports the review lifecycle.",
         "parameters": [
           {
             "schema": {
@@ -21561,7 +21587,7 @@
     "/api/runners/{runnerId}/dispatches/{dispatchId}/accept": {
       "post": {
         "summary": "Accept a Dispatch from a Runner host",
-        "description": "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction.",
+        "description": "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction. A review-purpose attempt is refused with `409 review_unavailable` while review is disabled.",
         "parameters": [
           {
             "schema": {
@@ -22202,7 +22228,7 @@
     "/api/runners/{runnerId}/dispatches": {
       "post": {
         "summary": "Create a Dispatch for an explicitly resolved issue",
-        "description": "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path.",
+        "description": "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path. The optional purpose defaults to implementation; review delegation is refused with `409 review_unavailable` until every serving instance supports the review lifecycle.",
         "parameters": [
           {
             "schema": {

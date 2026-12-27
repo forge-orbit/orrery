@@ -264,7 +264,7 @@ const createDispatch = createRoute({
   path: "/api/issues/{issueId}/dispatches",
   summary: "Delegate an issue to one of your online Runners",
   description:
-    "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed.",
+    "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed. The optional purpose defaults to implementation; review delegation is refused with `409 review_unavailable` until every serving instance supports the review lifecycle.",
   request: {
     params: IssueParams,
     body: { content: { "application/json": { schema: CreateDispatchRequest } }, required: true },
@@ -319,7 +319,7 @@ const acceptDispatch = createRoute({
   path: "/api/runners/{runnerId}/dispatches/{dispatchId}/accept",
   summary: "Accept a Dispatch from a Runner host",
   description:
-    "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction.",
+    "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction. A review-purpose attempt is refused with `409 review_unavailable` while review is disabled.",
   request: { params: DispatchAcceptParams },
   responses: {
     200: {
@@ -484,7 +484,7 @@ const createRunnerDispatch = createRoute({
   path: "/api/runners/{runnerId}/dispatches",
   summary: "Create a Dispatch for an explicitly resolved issue",
   description:
-    "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path.",
+    "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path. The optional purpose defaults to implementation; review delegation is refused with `409 review_unavailable` until every serving instance supports the review lifecycle.",
   request: {
     params: RunnerParams,
     body: { content: { "application/json": { schema: RunnerDispatchRequest } }, required: true },
@@ -633,6 +633,7 @@ const statusFor = {
   stream_rollup_failed: 409,
   probe_rate_limited: 429,
   targets_too_large: 409,
+  review_unavailable: 409,
 } as const satisfies Record<RunnersErrorKind, Status>;
 
 function runnersProblem<S extends Status>(c: Context, status: S, error: RunnersError) {

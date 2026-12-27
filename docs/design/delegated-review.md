@@ -54,8 +54,16 @@ Warn before a human action interrupts queued or running reviews, including bulk 
 
 Serialize report publication with human decisions. A report committed first remains in history. If cancellation wins, reject late writes. Reassigning to another human who makes the reviewer ineligible cancels the review, leaving implementation behavior unchanged. Apply live access revocation immediately. Preserve existing Trash guards. Stopping, crashing or expiring a review alone leaves the issue in Review. Require human resolution of uncertain dispatches and a fresh manual request for retries.
 
+## Compatibility and rollout
+
+- Regenerate the shared OpenAPI and MCP contracts from the same schemas; transport shapes are never hand-edited.
+- Keep RFC 9457 Problem Details and the existing stable error convention, including `review_unavailable` while the gate is closed.
+- Human requests use the authenticated app over HTTP. Enrolled runners use their existing outbound host channel and session-scoped dispatch credentials. No new operator command or long-lived credential is required.
+- Ship additive storage as a normal server-startup migration before any instance serves the review protocol.
+- Refuse review delegation until every serving instance enforces the lifecycle and authorization rules. Older runners remain implementation-only and never receive review commands. Enable inspection only after the fleet-wide upgrade, and enable verification separately after its isolation checks pass.
+
 ## Release checks
 
-1. **Lifecycle and storage.** Default existing records to implementation. Enforce matching immutable dispatch and session purposes, one active session per issue, and one report per completed review. Extend the issue, dispatch and work-session Spock models, instrumentation and traces. Prove live implementation implies In Progress and live review implies Review. Retain the Needs input invariant.
+1. **Lifecycle and storage.** Default existing records to implementation. Enforce matching immutable dispatch and session purposes, one active session per issue, and one report per completed review. Extend the issue, dispatch and work-session Spock models, instrumentation and traces. Prove live implementation implies In Progress and live review implies Review. Retain the Needs input invariant. Until every serving instance runs this storage and authorization boundary, refuse review requests with `review_unavailable`; implementation delegation, Todo auto-claim and completion keep their current behavior.
 2. **Inspection.** Generate contracts and migrations. Test real Postgres races for concurrent starts, report versus acceptance or reassignment, bulk cancellation, expiry and retries. Exercise REST and MCP denial paths, old runners, missing objects, dirty handoffs, moved branches, changed requirements and duplicate notifications. Demonstrate confinement with a harness that attempts direct host access. Verify the full delegation, report and Send back flow in the browser.
 3. **Verification.** Enable separately after real isolation tests demonstrate denial of host access, network, secrets, shared Git state and sockets, plus resource limits, cleanup and refusal to downgrade. Keep inspection available when verification is unsupported.

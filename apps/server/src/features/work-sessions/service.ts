@@ -3,6 +3,7 @@ import {
   ProjectAccessLevel,
   ProjectActivityType,
   WorkSessionStatus,
+  WorkSessionPurpose,
   type ActiveWorkSession,
   type AgentIdentity,
   type Issue,
@@ -77,6 +78,7 @@ export type SessionsErrorKind =
   | "agents_cannot_request_stop"
   | "session_not_active"
   | "session_not_found"
+  | "review_unavailable"
   | "issue_assigned_to_other_human";
 
 const messages: Record<SessionsErrorKind, string> = {
@@ -94,6 +96,8 @@ const messages: Record<SessionsErrorKind, string> = {
   agents_cannot_request_stop: "Only a human with Contribute or Manage access may request a stop.",
   session_not_active: "The work session is no longer active.",
   session_not_found: "No such work session is in scope for the caller.",
+  review_unavailable:
+    "Review delegation is not enabled on this installation until every serving instance enforces it.",
   issue_assigned_to_other_human:
     "This issue is assigned to another human and cannot be claimed by this agent.",
 };
@@ -218,6 +222,7 @@ const sessionColumns = {
   workspaceId: workSessions.workspaceId,
   issueId: workSessions.issueId,
   status: workSessions.status,
+  purpose: workSessions.purpose,
   effectiveStatus: sql<string>`case when ${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} <= statement_timestamp() then 'expired' else ${workSessions.status} end`,
   leaseExpiresAt: workSessions.leaseExpiresAt,
   progress: workSessions.progress,
@@ -257,6 +262,7 @@ export function toSession(row: SessionView): WorkSession {
     workspaceId: row.workspaceId,
     issueId: row.issueId,
     status: WorkSessionStatus.parse(row.effectiveStatus ?? row.status),
+    purpose: WorkSessionPurpose.parse(row.purpose),
     leaseExpiresAt: row.leaseExpiresAt.toISOString(),
     progress: row.progress,
     progressUpdatedAt: iso(row.progressUpdatedAt),
@@ -909,7 +915,7 @@ export interface ClaimInTransactionDeps {
 export async function claimInTransaction(
   tx: DbTransaction,
   identity: AgentIdentity,
-  input: { issueId: string; runId: string },
+  input: { issueId: string; runId: string; purpose: WorkSessionPurpose },
   deps: ClaimInTransactionDeps,
 ): Promise<WorkSession> {
   await lockAgentWorkspaceAccess(tx, identity);
@@ -933,6 +939,14 @@ export async function claimInTransaction(
   await requireRun(tx, identity, input.runId);
   assertClaimAssignee(issue.assigneeHumanId, identity.humanId);
 
+  // Review claims remain closed until every serving instance enforces their
+  // lifecycle and authorization rules (#403 rollout guard). Check after the
+  // ordinary access, run and assignee boundaries so a refused review never
+  // hides a 404/403 or becomes a feature-state oracle.
+  if (input.purpose !== WorkSessionPurpose.enum.implementation) {
+    throw new SessionsError("review_unavailable");
+  }
+
   const existing = await findActive(tx, issue.id);
   if (existing !== undefined) {
     if (isSameRun(existing, identity, input.runId)) return toSession(existing);
@@ -952,6 +966,7 @@ export async function claimInTransaction(
       workspaceId: identity.workspaceId,
       issueId: issue.id,
       status: WorkSessionStatus.enum.active,
+      purpose: input.purpose,
       leaseExpiresAt: fiveMinutes,
       createdAt: sql`statement_timestamp()`,
       updatedAt: sql`statement_timestamp()`,
@@ -1135,13 +1150,18 @@ export function createSessionsService({
       await deadlineCommitted(input.issueId);
       await expireCommitted(input.issueId);
       return db.transaction((tx) =>
-        claimInTransaction(tx, identity, input, {
-          projectAccessCeiling,
-          projectAccessAtLeast,
-          evaluateQuestionDeadline: checkDeadline,
-          notifyActivity,
-          onActivity,
-        }),
+        claimInTransaction(
+          tx,
+          identity,
+          { ...input, purpose: WorkSessionPurpose.enum.implementation },
+          {
+            projectAccessCeiling,
+            projectAccessAtLeast,
+            evaluateQuestionDeadline: checkDeadline,
+            notifyActivity,
+            onActivity,
+          },
+        ),
       );
     },
 
@@ -1568,6 +1588,11 @@ export function createSessionsService({
         }
 
         const prior = await findLatestForRun(tx, issue.id, identity, input.runId);
+        if (prior !== undefined && prior.purpose !== WorkSessionPurpose.enum.implementation) {
+          // Reacquisition belongs to implementation work; review attempts are a
+          // fresh manual request and never revive an earlier review lease.
+          throw new SessionsError("review_unavailable");
+        }
         const decision = decideReacquire(
           prior?.status,
           fresh?.status ?? issue.status,
@@ -1599,6 +1624,7 @@ export function createSessionsService({
             workspaceId: identity.workspaceId,
             issueId: issue.id,
             status: WorkSessionStatus.enum.active,
+            purpose: prior.purpose,
             leaseExpiresAt: fiveMinutes,
             progress: prior.progress,
             progressUpdatedAt: prior.progressUpdatedAt,
