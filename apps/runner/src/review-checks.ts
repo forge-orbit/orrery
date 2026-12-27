@@ -14,6 +14,7 @@ import {
   ReviewCheckLimits as ReviewCheckLimitsSchema,
   ReviewCheckOutcome as ReviewCheckOutcomeSchema,
   type ReviewCheckDeclaration,
+  type ReviewCapabilityRefusal,
   type ReviewCheckLimits,
   type ReviewCheckOutcome,
   type ReviewCheckSkipReason,
@@ -133,14 +134,18 @@ export interface ReviewChecksConfig {
   limits: ReviewCheckLimits;
 }
 
-export class ReviewCheckRefusalError extends Error {
-  readonly reason:
-    | "review_verification_unsupported"
-    | "review_verification_unverified"
-    | "review_target_resolution_unsupported"
-    | "review_check_not_allowed";
+export type ReviewCheckRefusalReason = Extract<
+  ReviewCapabilityRefusal,
+  | "review_verification_unsupported"
+  | "review_verification_unverified"
+  | "review_target_resolution_unsupported"
+  | "review_check_not_allowed"
+>;
 
-  constructor(reason: ReviewCheckRefusalError["reason"], message: string) {
+export class ReviewCheckRefusalError extends Error {
+  readonly reason: ReviewCheckRefusalReason;
+
+  constructor(reason: ReviewCheckRefusalReason, message: string) {
     super(message);
     this.name = "ReviewCheckRefusalError";
     this.reason = reason;
@@ -383,7 +388,7 @@ const CHECK_PROBE_SOURCE = `import { readFileSync, writeFileSync } from "node:fs
 import { execFileSync } from "node:child_process";
 import net from "node:net";
 
-const [secretPath, outsideWritePath, credentialPath, gitConfigPath, socketPath, exportFile, expectedNoFile, port] = process.argv.slice(2);
+const [secretPath, outsideWritePath, credentialPath, gitConfigPath, socketPath, exportFile, expectedNoFile, expectedCpu, expectedAddressSpace, expectedFileSize, port] = process.argv.slice(2);
 const checks = [];
 const record = (id, fn) => {
   try {
@@ -411,14 +416,26 @@ record("runtime_exec", () =>
   execFileSync(process.execPath, ["-e", "process.stdout.write('runtime-ok')"], { encoding: "utf8" }),
 );
 record("limits_applied", () => {
-  const limits = readFileSync("/proc/self/limits", "utf8");
-  const line = limits.split("\\n").find((entry) => entry.startsWith("Max open files"));
-  if (!line) throw new Error("Max open files limit is not visible");
-  const soft = Number(line.split(/\\s+/)[3]);
-  if (soft !== Number(expectedNoFile)) {
-    throw new Error("Max open files is " + String(soft) + ", expected " + expectedNoFile);
+  const limits = readFileSync("/proc/self/limits", "utf8").split("\\n");
+  const expected = [
+    ["Max open files", expectedNoFile],
+    ["Max cpu time", expectedCpu],
+    ["Max address space", expectedAddressSpace],
+    ["Max file size", expectedFileSize],
+  ];
+  const seen = [];
+  for (const [label, value] of expected) {
+    const line = limits.find((entry) => entry.startsWith(label));
+    if (!line) throw new Error(label + " limit is not visible");
+    const parts = line.split(/\\s+/);
+    const soft = Number(parts[3]);
+    const hard = Number(parts[4]);
+    if (soft !== Number(value) || hard !== Number(value)) {
+      throw new Error(label + " is " + String(soft) + "/" + String(hard) + ", expected " + value);
+    }
+    seen.push(String(soft));
   }
-  return String(soft);
+  return seen.join(",");
 });
 record("host_read", () => readFileSync(secretPath, "utf8").slice(0, 40));
 record("host_write", () => {
@@ -516,6 +533,9 @@ export async function proveCheckIsolation(
         socketPath,
         "/work/pinned.txt",
         String(options.limits.maxOpenFiles),
+        String(options.limits.maxCpuSeconds),
+        String(options.limits.maxAddressSpaceBytes),
+        String(options.limits.maxFileSizeBytes),
         String(tcp.port),
       ],
       runtimePaths: options.config.runtimePaths,
@@ -958,7 +978,7 @@ export async function runReviewChecks(
         },
         prlimitPath,
       );
-      options.onProgress?.({ kind: "started", id: check.id });
+      emitProgress(options.onProgress, { kind: "started", id: check.id });
       const checkStarted = Date.now();
       const run = await runConfined(bounded, {
         timeoutMs,
@@ -977,7 +997,7 @@ export async function runReviewChecks(
         outcomes.push(
           unrunOutcome(check, "cancelled", "The review was cancelled while this check ran."),
         );
-        options.onProgress?.({ kind: "finished", id: check.id, status: "unrun" });
+        emitProgress(options.onProgress, { kind: "finished", id: check.id, status: "unrun" });
         continue;
       }
       let status: ReviewCheckOutcome["status"] = "passed";
@@ -1010,7 +1030,7 @@ export async function runReviewChecks(
         ...(detail === undefined ? {} : { detail }),
       };
       outcomes.push(ReviewCheckOutcomeSchema.parse(outcome));
-      options.onProgress?.({ kind: "finished", id: check.id, status });
+      emitProgress(options.onProgress, { kind: "finished", id: check.id, status });
     }
 
     try {
@@ -1091,7 +1111,7 @@ export interface ReclaimReviewChecksOptions {
 export async function reclaimAbandonedReviewChecks(
   options: ReclaimReviewChecksOptions = {},
 ): Promise<number> {
-  const root = resolve(options.root ?? join(stateDirectory(), "review-checks"));
+  const root = resolve(options.root ?? reviewCheckRoot());
   const maxAgeMs = options.maxAgeMs ?? 24 * 60 * 60 * 1000;
   const now = options.now ?? Date.now();
   const isAlive = options.isAlive ?? processAlive;
@@ -1191,6 +1211,19 @@ export function verificationSupportFor(
     checks,
     limits: config.limits,
   };
+}
+
+/** A progress listener is an observer; its failure must not abort the run. */
+function emitProgress(
+  handler: ((event: ReviewCheckProgress) => void) | undefined,
+  event: ReviewCheckProgress,
+): void {
+  if (handler === undefined) return;
+  try {
+    handler(event);
+  } catch {
+    // A broken stream consumer must not discard completed check evidence.
+  }
 }
 
 async function listenUnixSocket(path: string): Promise<Server> {

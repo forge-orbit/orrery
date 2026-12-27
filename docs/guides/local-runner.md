@@ -422,7 +422,9 @@ model and the server never supply a command, argument or environment.
   process budget.
 - Checks that need network access or a service are reported `skipped` with a reason instead of
   being run unconfined. A check whose tool is not installed is `skipped` as `tool_unavailable`.
-  A check stopped by cancellation or the overall budget is `unrun`, never `passed`.
+  A check not reached before cancellation or the overall deadline is `unrun` with
+  `cancelled`/`budget_exhausted`; a check whose own (possibly deadline-clamped) timeout expires
+  is `failed` with `timedOut: true`. Nothing that did not exit 0 is reported `passed`.
 - The typed capability is published as `reviewSupport.verification` per Runner and Harness:
   mode `isolated_checks`, backend `bubblewrap`, network `isolated`, the complete check list,
   effective limits and `denialVerified`. It is only `supported` after a real denial probe
@@ -474,7 +476,7 @@ model and the server never supply a command, argument or environment.
 | `--cancel-grace-ms N` | `ORRERY_CANCEL_GRACE_MS` | `2000` | `start`, `work` | `SIGTERM` → `SIGKILL` grace period in ms |
 | `--worktree-root PATH` | `ORRERY_WORKTREE_ROOT` | `../.orrery-worktrees` | `start`, `work` | Parent directory for per-slot git worktrees |
 | `-v, --version` | — | — | all | Print the runner version and exit (no enrollment needed) |
-| — | `ORRERY_RUNNER_CONFIG_DIR` | `$XDG_CONFIG_HOME/orrery` (`~/.config/orrery`) | all | Portable user config (`harnesses.json`); also isolates `data/`, `state/`, `cache/` subdirs when the specific overrides below are unset |
+| — | `ORRERY_RUNNER_CONFIG_DIR` | `$XDG_CONFIG_HOME/orrery` (`~/.config/orrery`) | all | Portable user config (`harnesses.json`, `checks.json`); also isolates `data/`, `state/`, `cache/` subdirs when the specific overrides below are unset |
 | — | `ORRERY_RUNNER_DATA_DIR` | `$XDG_DATA_HOME/orrery` (`~/.local/share/orrery`) | all | Machine-local identity & bindings (`runner-credential.json`, `repos.json`, `0600`); disables legacy `~/.config/orrery` fallback when explicitly set |
 | — | `ORRERY_RUNNER_STATE_DIR` | `$XDG_STATE_HOME/orrery` (`~/.local/state/orrery`) | `start`, `work` | Runtime stream spools (`runs/<dispatchAttemptId>/stream.jsonl`) and per-checkout locks (`locks/runner-<fp>.lock`) |
 | — | `ORRERY_RUNNER_CACHE_DIR` | `$XDG_CACHE_HOME/orrery` (`~/.cache/orrery`) | `start`, `work` | Regenerable Harness catalog caches (`harness-catalog-<fp>*.json`) |

@@ -96,6 +96,10 @@ refused before a check starts.
 - `HarnessReviewSupport.verification` (per Harness): the same advertisement when inspection is
   eligible; otherwise an explicit refusal. Verification is never offered on a Harness that cannot
   inspect, so a verify request cannot be downgraded to checks without the model reading the pin.
+  When the Runner has no Harnesses, no tool-only Harness, or no confinement backend,
+  `ReviewSupport.verification` is absent on that early refusal path; per-Harness entries (when
+  present) carry the explicit refusal, and #417 must treat an absent advertisement as
+  unsupported.
 
 `assertCheckVerification(support, harnessId, mode, checkIds)` in `review-support.ts` is the
 local recheck to call before starting a verify session. It returns the resolved
