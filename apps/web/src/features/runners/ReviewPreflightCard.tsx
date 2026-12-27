@@ -21,6 +21,7 @@ import { formatFullDateTime } from "../../lib/time.ts";
 import { confirmReviewPreflight, createReviewPreflight } from "./commands.ts";
 import {
   reviewPreflightFileLine,
+  reviewPreflightIsCurrent,
   reviewPreflightPairLine,
   reviewPreflightSourceLabel,
   reviewPreflightSummaryLine,
@@ -197,7 +198,8 @@ export function ReviewPreflightForm({
           color="secondary"
           data-review-preflight-requirements-changed=""
         >
-          The requirements changed during this Review visit; existing confirmations are obsolete.
+          The issue requirements changed during this Review visit. Earlier previews cannot be
+          confirmed; preview the comparison again to confirm against the latest requirements.
         </Text>
       )}
 
@@ -343,20 +345,24 @@ export function ReviewPreflightForm({
             const truncation = reviewPreflightTruncationNote(preflight);
             const summaryLine = reviewPreflightSummaryLine(preflight);
             const runnerOption = state.runners.find((runner) => runner.id === preflight.runnerId);
+            const current = reviewPreflightIsCurrent(preflight, state);
             const confirmDisabled =
+              !current ||
               !state.eligibility.eligible ||
               runnerOption?.eligible !== true ||
               confirmMutation.isPending;
             const confirmReason =
               preflight.confirmation !== null
                 ? null
-                : !state.eligibility.eligible
-                  ? state.eligibility.reasons.map((reason) => reason.message).join(" ")
-                  : runnerOption === undefined
-                    ? "This Runner is no longer available for the project."
-                    : runnerOption.eligible
-                      ? null
-                      : runnerOption.reasons.map((reason) => reason.message).join(" ");
+                : !current
+                  ? "The issue requirements changed after this preview. Preview the comparison again to confirm against the latest requirements."
+                  : !state.eligibility.eligible
+                    ? state.eligibility.reasons.map((reason) => reason.message).join(" ")
+                    : runnerOption === undefined
+                      ? "This Runner is no longer available for the project."
+                      : runnerOption.eligible
+                        ? null
+                        : runnerOption.reasons.map((reason) => reason.message).join(" ");
             const confirmed = preflight.confirmation;
             return (
               <Stack
@@ -364,6 +370,7 @@ export function ReviewPreflightForm({
                 gap={2}
                 data-review-preflight-item={preflight.id}
                 data-review-preflight-status={preflight.state}
+                data-review-preflight-current={String(current)}
               >
                 <Stack direction="horizontal" gap={2} wrap="wrap" vAlign="center">
                   <Token label={summary.label} color={summary.tone} size="sm" />

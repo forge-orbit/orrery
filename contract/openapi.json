@@ -8383,6 +8383,12 @@
           "requirementsRevisionId": {
             "type": "string"
           },
+          "currentRequirementsRevisionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "requirementsChanged": {
             "type": "boolean"
           }
@@ -8391,6 +8397,7 @@
           "id",
           "sequence",
           "requirementsRevisionId",
+          "currentRequirementsRevisionId",
           "requirementsChanged"
         ]
       },
@@ -8441,7 +8448,6 @@
           "no_open_visit",
           "active_work",
           "uncertain_dispatch",
-          "requirements_changed",
           "runner_not_found",
           "runner_not_owned",
           "runner_unavailable",

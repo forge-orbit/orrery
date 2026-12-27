@@ -671,7 +671,6 @@ export const ReviewEligibilityReason = z
     "no_open_visit",
     "active_work",
     "uncertain_dispatch",
-    "requirements_changed",
     "runner_not_found",
     "runner_not_owned",
     "runner_unavailable",
@@ -783,7 +782,10 @@ export const ReviewPreflightOpenVisit = z
   .object({
     id: z.string(),
     sequence: z.int().positive(),
+    /** Frozen entry snapshot on the Review visit; not necessarily the latest revision. */
     requirementsRevisionId: z.string(),
+    /** Latest requirements revision for the issue at read time. */
+    currentRequirementsRevisionId: z.string().nullable(),
     requirementsChanged: z.boolean(),
   })
   .meta({ id: "ReviewPreflightOpenVisit" });

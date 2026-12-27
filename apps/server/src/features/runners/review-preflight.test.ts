@@ -633,6 +633,51 @@ describe("review preflight rollout gate (#407)", () => {
     expect(created.status).toBe(201);
     expect(await runnerCommandCount(ownRunner.id)).toBe(1);
   });
+
+  it("re-checks Runner agent ownership at preview and confirmation", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential, { catalog: capableCatalog });
+    const issueId = await createReviewIssue("agent-owner");
+    const preflight = await resolvedPreflight(issueId, {
+      id: runner.id,
+      credential: host.credential,
+    });
+    const otherHuman = await insertHuman(`${randomUUID()}@example.com`);
+    await database.db
+      .update(agents)
+      .set({ humanId: otherHuman.id })
+      .where(eq(agents.id, defaultAgentId));
+
+    const stateResponse = await request(`/api/issues/${issueId}/review-preflight`, {
+      cookie: adminCookie,
+    });
+    const state = ReviewPreflightStateResponse.parse(await stateResponse.json());
+    const option = state.runners.find((candidate) => candidate.id === runner.id);
+    expect(option?.eligible).toBe(false);
+    expect(option?.reasons.map((reason) => reason.code)).toContain("agent_unavailable");
+    expect(state.eligibility.eligible).toBe(true);
+
+    await expectProblem(
+      await confirmPreflight(issueId, preflight.id, {
+        runnerId: runner.id,
+        reviewVisitId: preflight.reviewVisitId,
+        requirementsRevisionId: preflight.requirementsRevisionId,
+        baseCommit: BASE,
+        headCommit: HEAD,
+      }),
+      404,
+      "agent_not_found",
+    );
+    await expectProblem(
+      await createPreflight(issueId, runner.id, {
+        runnerId: runner.id,
+        target: { kind: "manual", base: "main", head: "feature" },
+      }),
+      404,
+      "agent_not_found",
+    );
+    expect(await preflightCount(issueId)).toBe(1);
+  });
 });
 
 describe("review preflight preview and confirmation (#407)", () => {
@@ -885,7 +930,7 @@ describe("review preflight preview and confirmation (#407)", () => {
     );
   });
 
-  it("rejects an obsolete confirmation after requirements or the Review visit change", async () => {
+  it("allows fresh preview and confirmation in the same visit after a requirements edit", async () => {
     const host = await enrollHost(adminCookie);
     const runner = await registerRunner(host.credential, { catalog: capableCatalog });
     const issueId = await createReviewIssue("obsolete");
@@ -905,12 +950,72 @@ describe("review preflight preview and confirmation (#407)", () => {
       cookie: adminCookie,
     });
     const parsed = ReviewPreflightStateResponse.parse(await changedState.json());
+    expect(parsed.openVisit?.id).toBe(visit.id);
+    expect(parsed.openVisit?.requirementsRevisionId).toBe(visit.requirementsRevisionId);
     expect(parsed.openVisit?.requirementsChanged).toBe(true);
-    expect(parsed.eligibility.eligible).toBe(false);
-    expect(parsed.eligibility.reasons.map((reason) => reason.code)).toContain(
-      "requirements_changed",
+    expect(parsed.openVisit?.currentRequirementsRevisionId).not.toBe(visit.requirementsRevisionId);
+    const latestRevisionId = parsed.openVisit?.currentRequirementsRevisionId;
+    expect(latestRevisionId).toBeTruthy();
+    // The visit stays open and eligible; only the old preview is obsolete.
+    expect(parsed.eligibility.eligible).toBe(true);
+    expect(parsed.preflights.find((item) => item.id === preflight.id)?.confirmation).toBeNull();
+    await expectProblem(
+      await confirmPreflight(issueId, preflight.id, {
+        runnerId: runner.id,
+        reviewVisitId: visit.id,
+        requirementsRevisionId: visit.requirementsRevisionId,
+        baseCommit: BASE,
+        headCommit: HEAD,
+      }),
+      409,
+      "review_confirmation_obsolete",
     );
-    expect(parsed.preflights[0]?.confirmation).toBeNull();
+    await expectProblem(
+      await confirmPreflight(issueId, preflight.id, {
+        runnerId: runner.id,
+        reviewVisitId: visit.id,
+        requirementsRevisionId: latestRevisionId!,
+        baseCommit: BASE,
+        headCommit: HEAD,
+      }),
+      409,
+      "review_confirmation_obsolete",
+    );
+
+    // A fresh preview in the SAME visit binds the new latest requirements
+    // revision and can be confirmed, while the old preview stays obsolete.
+    const fresh = await resolvedPreflight(issueId, {
+      id: runner.id,
+      credential: host.credential,
+    });
+    expect(fresh.id).not.toBe(preflight.id);
+    expect(fresh.reviewVisitId).toBe(visit.id);
+    expect(fresh.requirementsRevisionId).toBe(latestRevisionId);
+    expect(fresh.requirementsRevisionId).not.toBe(visit.requirementsRevisionId);
+    const confirmedResponse = await confirmPreflight(issueId, fresh.id, {
+      runnerId: runner.id,
+      reviewVisitId: visit.id,
+      requirementsRevisionId: fresh.requirementsRevisionId,
+      baseCommit: BASE,
+      headCommit: HEAD,
+    });
+    expect(confirmedResponse.status).toBe(200);
+    expect(ReviewTargetConfirmation.parse(await confirmedResponse.json())).toMatchObject({
+      preflightId: fresh.id,
+      reviewVisitId: visit.id,
+      requirementsRevisionId: fresh.requirementsRevisionId,
+    });
+
+    const afterConfirm = await request(`/api/issues/${issueId}/review-preflight`, {
+      cookie: adminCookie,
+    });
+    const refreshedState = ReviewPreflightStateResponse.parse(await afterConfirm.json());
+    expect(
+      refreshedState.preflights.find((item) => item.id === fresh.id)?.confirmation,
+    ).not.toBeNull();
+    expect(
+      refreshedState.preflights.find((item) => item.id === preflight.id)?.confirmation,
+    ).toBeNull();
     await expectProblem(
       await confirmPreflight(issueId, preflight.id, {
         runnerId: runner.id,
@@ -923,7 +1028,7 @@ describe("review preflight preview and confirmation (#407)", () => {
       "review_confirmation_obsolete",
     );
 
-    // A new Review visit also makes the old confirmation obsolete.
+    // A new Review visit also makes the fresh confirmation obsolete.
     const toTodo = await request(`/api/issues/${issueId}`, {
       method: "PATCH",
       body: { status: "todo" },
@@ -939,10 +1044,21 @@ describe("review preflight preview and confirmation (#407)", () => {
     const newVisit = await openVisit(issueId);
     expect(newVisit.id).not.toBe(visit.id);
     await expectProblem(
-      await confirmPreflight(issueId, preflight.id, {
+      await confirmPreflight(issueId, fresh.id, {
         runnerId: runner.id,
         reviewVisitId: visit.id,
-        requirementsRevisionId: visit.requirementsRevisionId,
+        requirementsRevisionId: fresh.requirementsRevisionId,
+        baseCommit: BASE,
+        headCommit: HEAD,
+      }),
+      409,
+      "review_confirmation_obsolete",
+    );
+    await expectProblem(
+      await confirmPreflight(issueId, fresh.id, {
+        runnerId: runner.id,
+        reviewVisitId: newVisit.id,
+        requirementsRevisionId: fresh.requirementsRevisionId,
         baseCommit: BASE,
         headCommit: HEAD,
       }),
@@ -1104,5 +1220,55 @@ describe("review preflight preview and confirmation (#407)", () => {
         expiresAt: sql`statement_timestamp() + interval '1 hour'`,
       }),
     ).rejects.toThrow(/Failed query: insert into "runner_commands"/);
+
+    // The DB trigger binds the latest requirements revision independently of
+    // the immutable visit entry snapshot: after an edit, the old snapshot is
+    // refused while the latest revision is accepted in the same open visit.
+    const editedIssueId = await createReviewIssue("constraints-latest");
+    const editedVisit = await openVisit(editedIssueId);
+    const edit = await request(`/api/issues/${editedIssueId}`, {
+      method: "PATCH",
+      body: { title: `edited-${randomUUID()}` },
+      cookie: adminCookie,
+    });
+    expect(edit.status).toBe(200);
+    const editedStateResponse = await request(`/api/issues/${editedIssueId}/review-preflight`, {
+      cookie: adminCookie,
+    });
+    const editedState = ReviewPreflightStateResponse.parse(await editedStateResponse.json());
+    const latestRevisionId = editedState.openVisit?.currentRequirementsRevisionId;
+    expect(latestRevisionId).toBeTruthy();
+    expect(latestRevisionId).not.toBe(editedVisit.requirementsRevisionId);
+    const latestPreflightId = randomUUID();
+    await expect(
+      database.db.insert(reviewPreflights).values({
+        id: randomUUID(),
+        workspaceId,
+        projectId,
+        issueId: editedIssueId,
+        reviewVisitId: editedVisit.id,
+        requirementsRevisionId: editedVisit.requirementsRevisionId,
+        runnerId: runner.id,
+        requestedByHumanId: adminHumanId,
+        source: "manual",
+        state: "pending",
+        baseInput: "main",
+        headInput: "feature",
+      }),
+    ).rejects.toThrow(/Failed query: insert into "review_preflights"/);
+    await database.db.insert(reviewPreflights).values({
+      id: latestPreflightId,
+      workspaceId,
+      projectId,
+      issueId: editedIssueId,
+      reviewVisitId: editedVisit.id,
+      requirementsRevisionId: latestRevisionId!,
+      runnerId: runner.id,
+      requestedByHumanId: adminHumanId,
+      source: "manual",
+      state: "pending",
+      baseInput: "main",
+      headInput: "feature",
+    });
   });
 });

@@ -3260,6 +3260,7 @@ export function createRunnersService(deps: RunnersDeps) {
             id: issue.visit.id,
             sequence: issue.visit.sequence,
             requirementsRevisionId: issue.visit.requirementsRevisionId,
+            currentRequirementsRevisionId: issue.currentRequirementsRevisionId,
             requirementsChanged,
           };
           const rows = await tx
@@ -3290,12 +3291,15 @@ export function createRunnersService(deps: RunnersDeps) {
             confirmations.map((confirmation) => [confirmation.preflightId, confirmation]),
           );
           for (const row of rows) {
+            const confirmationIsCurrent =
+              issueAssessment.eligible &&
+              row.preflight.requirementsRevisionId === issue.currentRequirementsRevisionId;
             preflights.push(
               toReviewPreflight(
                 row.preflight,
                 row.runnerDisplayName,
                 byPreflight.get(row.preflight.id),
-                issueAssessment.eligible,
+                confirmationIsCurrent,
               ),
             );
           }
@@ -3456,6 +3460,9 @@ export function createRunnersService(deps: RunnersDeps) {
         const runnerAssessment = assessReviewRunnerEligibility(human.humanId, issue, runner);
         if (!runnerAssessment.eligible) throwRunnerEligibilityFailure(runnerAssessment);
         if (issue.visit === null) throw new RunnersError("review_not_eligible");
+        if (issue.currentRequirementsRevisionId === null) {
+          throw new RunnersError("review_not_eligible");
+        }
 
         let source: "handoff" | "manual";
         let baseInput: string;
@@ -3509,7 +3516,7 @@ export function createRunnersService(deps: RunnersDeps) {
             projectId: issue.projectId,
             issueId,
             reviewVisitId: issue.visit.id,
-            requirementsRevisionId: issue.visit.requirementsRevisionId,
+            requirementsRevisionId: issue.currentRequirementsRevisionId,
             runnerId: input.runnerId,
             requestedByHumanId: human.humanId,
             source,
@@ -3632,7 +3639,6 @@ export function createRunnersService(deps: RunnersDeps) {
           issue.status !== "review" ||
           issue.visit === null ||
           issue.visit.id !== input.reviewVisitId ||
-          issue.visit.requirementsRevisionId !== input.requirementsRevisionId ||
           issue.currentRequirementsRevisionId !== input.requirementsRevisionId
         ) {
           throw new RunnersError("review_confirmation_obsolete");
@@ -3678,10 +3684,7 @@ export function createRunnersService(deps: RunnersDeps) {
         if (!issueAssessment.eligible) {
           if (
             issueAssessment.reasons.some(
-              (reason) =>
-                reason.code === "requirements_changed" ||
-                reason.code === "no_open_visit" ||
-                reason.code === "issue_not_in_review",
+              (reason) => reason.code === "no_open_visit" || reason.code === "issue_not_in_review",
             )
           ) {
             throw new RunnersError(
@@ -3711,7 +3714,7 @@ export function createRunnersService(deps: RunnersDeps) {
             projectId: issue.projectId,
             issueId,
             reviewVisitId: issue.visit.id,
-            requirementsRevisionId: issue.visit.requirementsRevisionId,
+            requirementsRevisionId: input.requirementsRevisionId,
             runnerId: input.runnerId,
             confirmedByHumanId: human.humanId,
             baseCommit: input.baseCommit,

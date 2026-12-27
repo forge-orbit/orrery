@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { ReviewPreflightForm } from "./ReviewPreflightCard.tsx";
 import {
   reviewPreflightFileLine,
+  reviewPreflightIsCurrent,
   reviewPreflightPairLine,
   reviewPreflightSourceLabel,
   reviewPreflightSummaryLine,
@@ -63,6 +64,7 @@ function state(
       id: "visit-1",
       sequence: 2,
       requirementsRevisionId: "rev-1",
+      currentRequirementsRevisionId: "rev-1",
       requirementsChanged: false,
     },
     eligibility: { eligible: true, reasons: [] },
@@ -183,6 +185,30 @@ describe("review preflight summaries (#407)", () => {
     expect(visible.visible).toHaveLength(6);
     expect(visible.remaining).toBe(2);
   });
+
+  it("treats a preview bound to the latest revision in its visit as current", () => {
+    const base = state();
+    expect(reviewPreflightIsCurrent(preflight(), base)).toBe(true);
+    expect(reviewPreflightIsCurrent(preflight({ requirementsRevisionId: "rev-0" }), base)).toBe(
+      false,
+    );
+    expect(reviewPreflightIsCurrent(preflight({ reviewVisitId: "visit-0" }), base)).toBe(false);
+    expect(reviewPreflightIsCurrent(preflight(), state({ openVisit: null }))).toBe(false);
+    expect(
+      reviewPreflightIsCurrent(
+        preflight(),
+        state({
+          openVisit: {
+            id: "visit-1",
+            sequence: 2,
+            requirementsRevisionId: "rev-1",
+            currentRequirementsRevisionId: "rev-2",
+            requirementsChanged: true,
+          },
+        }),
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("ReviewPreflightForm (#407)", () => {
@@ -291,15 +317,50 @@ describe("ReviewPreflightForm (#407)", () => {
         state={state({
           eligibility: {
             eligible: false,
-            reasons: [{ code: "requirements_changed", message: "Requirements changed." }],
+            reasons: [{ code: "not_assignee", message: "Only the assignee can confirm it." }],
           },
           preflights: [preflight({ confirmation: null })],
         })}
       />,
     );
-    expect(hiddenMarkup).toContain("Requirements changed.");
+    expect(hiddenMarkup).toContain("Only the assignee can confirm it.");
     expect(hiddenMarkup).not.toContain("data-review-preflight-confirmed");
     expect(hiddenMarkup).toContain('data-review-preflight-confirm="pf-1"');
+  });
+
+  it("keeps an old preview confirmable only after a fresh preview against the latest revision", () => {
+    const old = preflight({ id: "pf-old", requirementsRevisionId: "rev-1" });
+    const fresh = preflight({ id: "pf-new", requirementsRevisionId: "rev-2" });
+    const markup = renderForm(
+      <ReviewPreflightForm
+        issueId="issue-1"
+        state={state({
+          openVisit: {
+            id: "visit-1",
+            sequence: 2,
+            requirementsRevisionId: "rev-1",
+            currentRequirementsRevisionId: "rev-2",
+            requirementsChanged: true,
+          },
+          preflights: [old, fresh],
+        })}
+      />,
+    );
+    expect(markup).toContain("The issue requirements changed during this Review visit.");
+    expect(markup).toContain('data-review-preflight-item="pf-old"');
+    expect(markup).toContain('data-review-preflight-item="pf-new"');
+    expect(markup).toContain('data-review-preflight-current="false"');
+    expect(markup).toContain('data-review-preflight-current="true"');
+    expect(markup).toContain(
+      "The issue requirements changed after this preview. Preview the comparison again to confirm against the latest requirements.",
+    );
+    const oldButton = markup.match(/<button[^>]*data-review-preflight-confirm="pf-old"[^>]*>/)?.[0];
+    const freshButton = markup.match(
+      /<button[^>]*data-review-preflight-confirm="pf-new"[^>]*>/,
+    )?.[0];
+    expect(oldButton).toContain("disabled");
+    expect(freshButton).toBeDefined();
+    expect(freshButton).not.toContain("disabled");
   });
 
   it("renders a failed preflight with its stable failure message", () => {

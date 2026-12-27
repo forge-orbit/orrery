@@ -3,8 +3,11 @@
 // one explicit local base/head pair; the Server issues a durable command only
 // when the rollout gate is open, the human/issue eligibility holds and the
 // Runner advertises target resolution; a confirmation binds the exact pair,
-// Runner, Review visit and requirements revision, and becomes unusable when
-// any of those changes. No raw checkout path is part of the protocol.
+// Runner, Review visit identity and latest requirements revision, and becomes
+// unusable when the latest revision, visit or eligibility changes. A
+// requirements edit in the SAME open visit leaves fresh preview and commit
+// available against the new latest revision; only audit and visit identity
+// remain immutable. No raw checkout path is part of the protocol.
 
 const HONOR_GATE: Bool;
 const HONOR_ELIGIBILITY: Bool;
@@ -14,6 +17,7 @@ const HONOR_BINDING: Bool;
 const HONOR_STALENESS: Bool;
 const HONOR_CONFIRM_GATE: Bool;
 const HONOR_CONFIRM_ELIGIBILITY: Bool;
+const BLOCK_PREVIEW_AFTER_EDIT: Bool;
 
 type Preflight =
     | NoPreflight
@@ -71,13 +75,18 @@ impl State {
     }
 
     action request_preview(self) -> State {
-        require self.preflight == NoPreflight;
+        require self.preflight != Pending;
+        require self.issue_place == InReview;
         require self.gate_open || !HONOR_GATE;
         require self.eligible || !HONOR_ELIGIBILITY;
         require self.runner_support == Capable || !HONOR_CAPABILITY;
+        require self.requirements_age == SameRevision || !BLOCK_PREVIEW_AFTER_EDIT;
         Self {
             ..self,
             preflight: Pending,
+            confirmation: NoConfirmation,
+            requirements_age: SameRevision,
+            visit_age: SameVisit,
             command_queued: true,
         }
     }
@@ -249,6 +258,19 @@ impl State {
         )
     }
 
+    fn edited_requirements_still_allow_preview(self) -> Bool {
+        (
+            self.requirements_age == RevisionChanged
+            && self.issue_place == InReview
+            && self.gate_open
+            && self.eligible
+            && self.runner_support == Capable
+            && self.preflight != Pending
+            && !self.command_queued
+        )
+        ==> !BLOCK_PREVIEW_AFTER_EDIT
+    }
+
     fn confirmation_binds_current_pair(self) -> Bool {
         (self.confirmation == Confirmed)
         ==> (
@@ -273,10 +295,12 @@ model safe {
     const HONOR_STALENESS = true;
     const HONOR_CONFIRM_GATE = true;
     const HONOR_CONFIRM_ELIGIBILITY = true;
+    const BLOCK_PREVIEW_AFTER_EDIT = false;
     init = State::init;
     next = State::next;
     invariants = [
         State::command_requires_eligible_preview,
+        State::edited_requirements_still_allow_preview,
         State::confirmation_binds_current_pair,
     ];
     deadlock = false;
@@ -302,6 +326,14 @@ model bug_preview_without_capability {
     ..safe;
     const HONOR_CAPABILITY = false;
     expect = invariant(State::command_requires_eligible_preview);
+}
+
+// Sensitivity: the old visit-entry requirement snapshot blocks a fresh preview
+// in the same visit after an edit, leaving the new latest revision unusable.
+model bug_preview_blocked_after_edit {
+    ..safe;
+    const BLOCK_PREVIEW_AFTER_EDIT = true;
+    expect = invariant(State::edited_requirements_still_allow_preview);
 }
 
 // Sensitivity: a pending or failed preflight can be confirmed as if resolved.

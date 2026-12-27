@@ -96,8 +96,6 @@ const reasonMessages: Record<ReviewEligibilityReason, string> = {
   active_work: "Another work session or dispatch is already in flight for this issue.",
   uncertain_dispatch:
     "Resolve the uncertain dispatch for this issue before requesting a review comparison.",
-  requirements_changed:
-    "The issue requirements changed during this Review visit. Send the issue back and enter Review again before comparing.",
   runner_not_found: "This Runner is no longer available.",
   runner_not_owned: "Only the human who owns this Runner may request a review comparison on it.",
   runner_unavailable: "This Runner is offline, revoked or deactivated.",
@@ -259,14 +257,7 @@ export async function assessReviewIssueEligibility(
   if (issue.assigneeHumanId !== null && issue.assigneeHumanId !== humanId) {
     reasons.push("not_assignee");
   }
-  if (issue.visit === null) {
-    reasons.push("no_open_visit");
-  } else if (
-    issue.currentRequirementsRevisionId === null ||
-    issue.visit.requirementsRevisionId !== issue.currentRequirementsRevisionId
-  ) {
-    reasons.push("requirements_changed");
-  }
+  if (issue.visit === null) reasons.push("no_open_visit");
 
   if (issue.visit !== null) {
     const [liveSession] = await tx
@@ -494,13 +485,12 @@ export async function validateReviewConfirmation(
     issue.status !== "review" ||
     issue.visit === null ||
     issue.visit.id !== confirmation.reviewVisitId ||
-    issue.currentRequirementsRevisionId !== confirmation.requirementsRevisionId ||
-    issue.visit.requirementsRevisionId !== confirmation.requirementsRevisionId
+    issue.currentRequirementsRevisionId !== confirmation.requirementsRevisionId
   ) {
     return {
       valid: false,
       code: "review_confirmation_obsolete",
-      detail: reasonMessages.requirements_changed,
+      detail: "The Review visit or the issue's latest requirements revision changed.",
     };
   }
 
@@ -520,16 +510,12 @@ export async function validateReviewConfirmation(
     ignoreDispatchId: input.ignoreDispatchId,
   });
   if (!assessment.eligible) {
-    const detail = eligibilityDetail(assessment);
-    if (assessment.reasons.some((reason) => reason.code === "requirements_changed")) {
-      return {
-        valid: false,
-        code: "review_confirmation_obsolete",
-        detail,
-        assessment,
-      };
-    }
-    return { valid: false, code: "review_not_eligible", detail, assessment };
+    return {
+      valid: false,
+      code: "review_not_eligible",
+      detail: eligibilityDetail(assessment),
+      assessment,
+    };
   }
 
   const runnerAssessment = assessReviewRunnerEligibility(input.humanId, issue, runner);

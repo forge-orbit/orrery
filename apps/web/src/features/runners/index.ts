@@ -1,6 +1,7 @@
 export { ReviewPreflightCard, ReviewPreflightForm } from "./ReviewPreflightCard.tsx";
 export {
   reviewPreflightFileLine,
+  reviewPreflightIsCurrent,
   reviewPreflightPairLine,
   reviewPreflightSourceLabel,
   reviewPreflightSummaryLine,

@@ -66,4 +66,41 @@ describe("review preflight trace (#407)", () => {
       requireAllFields: true,
     });
   });
+
+  it("conforms to the safe trace for a fresh preview and confirmation in the same visit after an edit", async () => {
+    const trace = createTrace(initial());
+    const pending: TraceState = { ...initial(), preflight: "Pending", command_queued: true };
+    trace.step("request_preview", pending);
+    const resolved: TraceState = { ...pending, preflight: "Resolved", command_queued: false };
+    trace.step("settle_resolved", resolved);
+    const confirmed: TraceState = { ...resolved, confirmation: "Confirmed" };
+    trace.step("confirm", confirmed);
+    const stale: TraceState = {
+      ...confirmed,
+      requirements_age: "RevisionChanged",
+      confirmation: "NoConfirmation",
+    };
+    trace.step("change_requirements", stale);
+    const renewedPending: TraceState = {
+      ...stale,
+      preflight: "Pending",
+      confirmation: "NoConfirmation",
+      requirements_age: "SameRevision",
+      visit_age: "SameVisit",
+      command_queued: true,
+    };
+    trace.step("request_preview", renewedPending);
+    const renewedResolved: TraceState = {
+      ...renewedPending,
+      preflight: "Resolved",
+      command_queued: false,
+    };
+    trace.step("settle_resolved", renewedResolved);
+    trace.step("confirm", { ...renewedResolved, confirmation: "Confirmed" });
+
+    await expect(trace).toConformTo("spec/review_preflight.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
 });

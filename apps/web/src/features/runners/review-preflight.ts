@@ -1,4 +1,8 @@
-import type { ReviewPreflight, ReviewPreflightFile } from "@orrery/contract";
+import type {
+  ReviewPreflight,
+  ReviewPreflightFile,
+  ReviewPreflightStateResponse,
+} from "@orrery/contract";
 
 export type ReviewPreflightTone = "green" | "orange" | "red" | "gray";
 
@@ -91,4 +95,20 @@ export function reviewPreflightPairLine(preflight: ReviewPreflight): string {
 
 export function reviewPreflightSourceLabel(preflight: ReviewPreflight): string {
   return preflight.source === "handoff" ? "Captured handoff" : "Selected revisions";
+}
+
+/**
+ * A preview binds its Review visit identity and its own requirements revision;
+ * a later requirements edit leaves the visit open but makes this preview
+ * obsolete. A fresh preview in the same visit binds the new latest revision.
+ */
+export function reviewPreflightIsCurrent(
+  preflight: Pick<ReviewPreflight, "requirementsRevisionId" | "reviewVisitId">,
+  state: Pick<ReviewPreflightStateResponse, "openVisit">,
+): boolean {
+  return (
+    state.openVisit !== null &&
+    preflight.reviewVisitId === state.openVisit.id &&
+    state.openVisit.currentRequirementsRevisionId === preflight.requirementsRevisionId
+  );
 }
