@@ -381,6 +381,7 @@ const statusFor = {
   session_not_found: 404,
   review_unavailable: 409,
   handoff_requires_dispatch: 409,
+  handoff_requires_review: 409,
   issue_assigned_to_other_human: 409,
 } as const satisfies Record<SessionsErrorKind, number>;
 
@@ -431,6 +432,7 @@ const stopKinds = [
   "issue_needs_input",
   "issue_blocked",
   "handoff_requires_dispatch",
+  "handoff_requires_review",
 ] as const;
 const stopRequestKinds = [
   "human_sign_in_required",

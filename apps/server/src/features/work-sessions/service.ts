@@ -91,6 +91,7 @@ export type SessionsErrorKind =
   | "session_not_found"
   | "review_unavailable"
   | "handoff_requires_dispatch"
+  | "handoff_requires_review"
   | "issue_assigned_to_other_human";
 
 const messages: Record<SessionsErrorKind, string> = {
@@ -112,6 +113,8 @@ const messages: Record<SessionsErrorKind, string> = {
     "Review delegation is not enabled on this installation until every serving instance enforces it.",
   handoff_requires_dispatch:
     "Only a dispatch-scoped implementation runner may report a handoff comparison.",
+  handoff_requires_review:
+    "A handoff comparison can only be reported when the session stops for review.",
   issue_assigned_to_other_human:
     "This issue is assigned to another human and cannot be claimed by this agent.",
 };
@@ -1234,6 +1237,9 @@ export function createSessionsService({
         outcome === "released" ? WorkSessionStatus.enum.released : WorkSessionStatus.enum.completed;
       const issueOutcome: WorkCompletionOutcome | null =
         outcome === "released" ? null : outcome === "done" ? "done" : "review";
+      if (handoff !== undefined && issueOutcome !== "review") {
+        throw new SessionsError("handoff_requires_review");
+      }
       const nextStatus = workSessionMachine.assertTransition("active", sessionOutcome);
       const ended = await withLiveSession(actor, issueId, sessionId, async (tx, session, issue) => {
         if (issueOutcome !== null) {

@@ -6,7 +6,7 @@ import { Token } from "@astryxdesign/core/Token";
 import type { IssueReviewVisit } from "@orrery/contract";
 import { formatFullDateTime } from "../../lib/time.ts";
 import { Link } from "../../lib/Link.tsx";
-import { summarizeReviewHandoff, isReviewHandoffVisit } from "./review-handoff.ts";
+import { summarizeReviewHandoff } from "./review-handoff.ts";
 
 export interface ReviewHandoffCardProps {
   issueId: string;
@@ -21,7 +21,6 @@ export interface ReviewHandoffCardProps {
  * reviewer and server gain no Git write permission.
  */
 export function ReviewHandoffCard({ issueId, workspaceId, visit }: ReviewHandoffCardProps) {
-  if (!isReviewHandoffVisit(visit)) return null;
   const summary = summarizeReviewHandoff(visit.handoff);
   const handoff = visit.handoff;
   const dispatchLink =

@@ -23,7 +23,7 @@ export function summarizeReviewHandoff(handoff: IssueReviewHandoff | null): Revi
       tone: "gray",
       title: "Manual selection needed",
       description:
-        "No comparison was captured for this handoff. Select the base and head revisions manually, or send the issue back. Orrery never commits or pushes for you.",
+        "No comparison was captured for this visit. Select the base and head revisions manually, or send the issue back. Orrery never commits or pushes for you.",
       source: null,
       revisions: null,
     };
@@ -63,7 +63,9 @@ export function summarizeReviewHandoff(handoff: IssueReviewHandoff | null): Revi
       ? "The runner could not capture the worktree comparison before teardown; the local worktree was preserved."
       : handoff.reason === "no_commit"
         ? "The clean worktree had no new commit to compare."
-        : "The agent ended its session before the runner could capture a comparison.";
+        : handoff.sourceRunnerId === null
+          ? "The session ended before a runner captured a comparison."
+          : "The agent ended its session before the runner could capture a comparison.";
   return {
     label: "Manual selection",
     tone: "gray",
@@ -76,8 +78,4 @@ export function summarizeReviewHandoff(handoff: IssueReviewHandoff | null): Revi
 
 export function latestReviewVisit(visits: readonly IssueReviewVisit[]): IssueReviewVisit | null {
   return visits.find((visit) => visit.exitedAt === null) ?? visits[0] ?? null;
-}
-
-export function isReviewHandoffVisit(visit: IssueReviewVisit): boolean {
-  return visit.handoff !== null || visit.source === "handoff";
 }

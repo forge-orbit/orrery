@@ -1946,6 +1946,31 @@ describe("review handoff comparison capture (#405)", () => {
     });
   });
 
+  it("records the handoff comparison through MCP stop_session", async () => {
+    const { issue, dispatch, acceptance } = await acceptedHandoffDispatch("handoff-mcp");
+    const tools = await mcpTools(acceptance.dispatchToken);
+    const stop = tools.get("stop_session");
+    if (stop === undefined) throw new Error("stop_session tool missing");
+    const result = await stop({
+      issueId: issue.id,
+      outcome: "review",
+      sessionId: acceptance.session.id,
+      handoff: {
+        state: "captured",
+        baseCommit: BASE,
+        headCommit: HEAD,
+        branchName: "orrery/handoff-mcp-abc123",
+      },
+    });
+    expect(result.isError).not.toBe(true);
+    expect((await reviewContextOf(issue.id)).visits[0]?.handoff).toMatchObject({
+      state: "captured",
+      baseCommit: BASE,
+      headCommit: HEAD,
+      sourceDispatchId: dispatch.id,
+    });
+  });
+
   it("distinguishes a capture failure from a clean worktree with no commit", async () => {
     const failed = await acceptedHandoffDispatch("handoff-failed");
     const failedStop = await request(`/api/issues/${failed.issue.id}/work-sessions/stop`, {

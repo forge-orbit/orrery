@@ -239,6 +239,18 @@ describe("orrery-runner against a real Orrery server (#198)", { timeout: 120_000
     const branch = str(field(worktree, "branch"));
     const listed = runGit(checkout, ["worktree", "list", "--porcelain"]).stdout;
     expect(listed).toContain(branch);
+
+    const dirtyContext = await world.api(`/api/issues/${dirtyIssue}/review-context`, {
+      cookie: world.cookie,
+    });
+    expect(dirtyContext.status).toBe(200);
+    const dirtyHandoff = recordOf(
+      field(recordOf(list(field(dirtyContext.body, "visits"))[0]), "handoff"),
+    );
+    expect(field(dirtyHandoff, "state")).toBe("awaiting_commit");
+    expect(field(dirtyHandoff, "branchName")).toBe(branch);
+    expect(str(field(dirtyHandoff, "baseCommit"))).toMatch(/^[0-9a-f]{40}$/);
+    expect(field(dirtyHandoff, "headCommit")).toBe(null);
   });
 
   it("captures a clean committed handoff and leaves an early agent stop for manual selection", async () => {

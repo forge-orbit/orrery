@@ -1355,6 +1355,23 @@ describe("work sessions against real Postgres", () => {
     );
     await expectProblem(refused, 409, "handoff_requires_dispatch");
 
+    // A handoff is only valid on a review stop, never a release or completion.
+    const wrongOutcome = await postJson(
+      `/api/issues/${issue.id}/work-sessions/stop`,
+      {
+        outcome: "released",
+        handoff: {
+          state: "captured",
+          baseCommit: "a".repeat(40),
+          headCommit: "b".repeat(40),
+          branchName: null,
+        },
+      },
+      undefined,
+      f.secret,
+    );
+    await expectProblem(wrongOutcome, 409, "handoff_requires_review");
+
     // The refused stop rolled back: the session is still active and no visit opened.
     const stillActive = await getJson(`/api/issues/${issue.id}/work-sessions`, undefined, f.secret);
     expect(stillActive.status).toBe(200);

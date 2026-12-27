@@ -117,6 +117,21 @@ describe("review handoff summary (#405)", () => {
     expect(summary.description).toContain("No comparison was captured");
   });
 
+  it("does not blame a runner when a non-dispatch session ended", () => {
+    const summary = summarizeReviewHandoff(
+      handoff({
+        state: "manual",
+        reason: "session_ended",
+        baseCommit: null,
+        headCommit: null,
+        sourceRunnerId: null,
+        sourceRunnerName: null,
+      }),
+    );
+    expect(summary.description).toContain("session ended before a runner captured");
+    expect(summary.description).not.toContain("agent ended its session");
+  });
+
   it("prefers the open visit over an older historical visit", () => {
     const open = visit({ id: "open", sequence: 2 });
     const closed = visit({ id: "closed", sequence: 1, exitedAt: capturedAt, exitReason: "moved" });

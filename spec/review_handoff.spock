@@ -44,7 +44,6 @@ impl State {
     action write_uncommitted(self) -> State {
         require self.handoff == None;
         require !self.worktree_dirty;
-        require !self.has_commit;
         Self {
             ..self,
             worktree_dirty: true,
@@ -171,9 +170,8 @@ impl State {
         ==> (!self.worktree_dirty && self.has_commit && self.base_ancestor)
     }
 
-    fn dirty_handoff_is_preserved_and_uncommitted(self) -> Bool {
-        (self.handoff == AwaitingCommit)
-        ==> (self.worktree_dirty && !self.cleanup_pruned && !self.has_commit)
+    fn dirty_handoff_is_preserved(self) -> Bool {
+        (self.handoff == AwaitingCommit) ==> (self.worktree_dirty && !self.cleanup_pruned)
     }
 
     fn early_exit_is_named(self) -> Bool {
@@ -202,7 +200,7 @@ model safe {
     next = State::next;
     invariants = [
         State::captured_is_clean_committed,
-        State::dirty_handoff_is_preserved_and_uncommitted,
+        State::dirty_handoff_is_preserved,
         State::early_exit_is_named,
         State::capture_failure_is_named,
         State::manual_handoff_has_no_comparison,
@@ -223,7 +221,7 @@ model bug_fabricated_commit {
 model bug_pruned_dirty_worktree {
     ..safe;
     const PRESERVE_DIRTY_WORKTREE = false;
-    expect = invariant(State::dirty_handoff_is_preserved_and_uncommitted);
+    expect = invariant(State::dirty_handoff_is_preserved);
 }
 
 // Sensitivity: an early agent stop is reported as a capture failure.

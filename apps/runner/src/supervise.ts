@@ -602,7 +602,6 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
               dirty: state.dirty,
               unpushed: state.unpushed,
               ahead: state.ahead,
-              head: state.head,
               preserved: state.dirty || state.unpushed || pausedByDeadline,
             },
           },

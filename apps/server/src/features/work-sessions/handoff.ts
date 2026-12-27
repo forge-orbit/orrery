@@ -55,12 +55,3 @@ export function normalizeReviewHandoff(
   }
   return manual(capture.reason);
 }
-
-/**
- * Whether a normalized handoff describes a dirty worktree whose local commit
- * still belongs to the source runner's owner: only that human (or a human with
- * checkout access) can commit it and then select the revisions manually.
- */
-export function handoffNeedsLocalCommit(handoff: NormalizedReviewHandoff): boolean {
-  return handoff.state === "awaiting_commit";
-}
