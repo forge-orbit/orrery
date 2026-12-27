@@ -1,8 +1,8 @@
 # Delegate review to a runner
 
-**Proposed** · [ADR-0016](../adr/0016-delegated-review-sessions.md)
+[ADR-0016](../adr/0016-delegated-review-sessions.md) · [Rollout and recovery](../guides/delegated-review-rollout.md)
 
-A human can ask an agent for a second opinion while an issue stays in Review. For example, after Claude hands off a change, the assignee asks Codex to inspect it. Codex reports a missing authorization check. The assignee can send the issue back with selected findings or accept the work. Neither action requires an AI review.
+A human can ask an agent for a second opinion while an issue stays in Review. For example, after an implementation agent hands off a change, the assignee chooses a confined local reviewer. The reviewer reports a missing authorization check. The assignee can send the issue back with selected findings or accept the work. Neither action requires an AI review.
 
 ## Start from the issue
 

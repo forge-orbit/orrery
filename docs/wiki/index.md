@@ -18,11 +18,9 @@ The pages live in `docs/wiki/` and are published with the rest of the documentat
 - [Integrating parallel branches](./parallel-integration.md) — On 2026-12-27, the pinning,
   single-merger and migration-regeneration lessons from integrating #403 and #404.
 
-## Related drafts
+## Related decisions and guides
 
-These are proposals, not wiki pages. They were added on 2026-12-27 alongside the review decisions
-above.
-
+- [Delegated review rollout and recovery](../guides/delegated-review-rollout.md)
 - [ADR-0016: Delegate review as a separate work session purpose](../adr/0016-delegated-review-sessions.md)
 - [Design: Delegate review to a runner](../design/delegated-review.md)
 - [Glossary: review session, review target and review report](../../GLOSSARY.md)

@@ -8,13 +8,28 @@ against the code at
 
 Sources: [#401](https://github.com/forge-orbit/orrery/issues/401) and its sixteen slices,
 [#402](https://github.com/forge-orbit/orrery/issues/402) through
-[#417](https://github.com/forge-orbit/orrery/issues/417). The proposals are
+[#417](https://github.com/forge-orbit/orrery/issues/417). The original proposals are
 [ADR-0016](../adr/0016-delegated-review-sessions.md),
 [the design page](../design/delegated-review.md), and the new
 [glossary entries](../../GLOSSARY.md). This page records what was decided and learned; it does not
 restate the designs.
 
 Back to the [wiki index](./index.md).
+
+## Integration on 2026-12-28
+
+At `e4ebe9a`, the local integration branch included all sixteen slices. Both modes default
+to off. The [operator guide](../guides/delegated-review-rollout.md) describes the fleet
+checks and how to enable each mode. This entry records local integration, not deployment.
+
+Three regression cases shaped the implementation.
+
+- At `9b1a465`, a visit retained its original requirements while a new review could use a
+  later revision. After an edit, preview again in the same visit.
+- At `db0e16d`, a runner checked the pinned objects and confinement before accepting work.
+  Losing a commit after confirmation failed the attempt without opening a session.
+- At `c6823bd`, a verification request identified the check catalog revision. Keeping a
+  check name unchanged while editing its arguments still requires fresh confirmation.
 
 ## Problem
 

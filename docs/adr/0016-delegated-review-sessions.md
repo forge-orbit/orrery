@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Delegate review as a separate work session purpose
