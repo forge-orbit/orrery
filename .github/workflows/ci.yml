@@ -60,12 +60,15 @@ jobs:
       # installs bubblewrap and makes a missing backend a failure, never a skip.
       - name: Install bubblewrap for the confinement tests
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
-      - name: Allow unprivileged user namespaces for bubblewrap
+      - name: Allow unprivileged namespace creation for the sandbox
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
-      # Testcontainers starts a real Postgres through the runner's Docker.
-      - run: pnpm test
+      # Includes the live Runner suites: real Postgres, real device-code
+      # enrollment, real denial tests for confined inspection, disposable Git
+      # checkouts and the pinned legacy Runner protocol baseline (#401/#402).
+      - name: Unit, Postgres, live Runner and legacy protocol baseline
+        run: pnpm test
         env:
           ORRERY_REVIEW_CONFINEMENT_REQUIRED: "1"
 
