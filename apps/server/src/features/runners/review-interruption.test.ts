@@ -26,6 +26,7 @@ import {
   notifications,
   projectActivity,
   reviewAttemptTerminations,
+  reviewReports,
   runnerCommands,
   runnerDispatches,
   workSessions,
@@ -296,14 +297,42 @@ async function observeInterruption(issueId: string, options: { lateAccepted?: bo
     .where(and(eq(runnerDispatches.issueId, issueId), eq(runnerDispatches.purpose, "review")))
     .orderBy(desc(runnerDispatches.createdAt), desc(runnerDispatches.id))
     .limit(1);
+  const [termination] =
+    latest === undefined
+      ? []
+      : await world.database.db
+          .select({ reason: reviewAttemptTerminations.reason })
+          .from(reviewAttemptTerminations)
+          .where(eq(reviewAttemptTerminations.dispatchId, latest.id))
+          .limit(1);
+  const [report] =
+    latest === undefined
+      ? []
+      : await world.database.db
+          .select({ id: reviewReports.id })
+          .from(reviewReports)
+          .where(eq(reviewReports.dispatchId, latest.id))
+          .limit(1);
+  // Ended without a termination row stays outside the modeled labels so trace
+  // conformance fails instead of aliasing missing termination history.
   const attempt =
     latest === undefined
       ? "NoAttempt"
-      : latest.state === "pending"
-        ? "Queued"
-        : latest.state === "active" || latest.state === "uncertain"
-          ? "Running"
-          : "Cancelled";
+      : report !== undefined
+        ? "Reported"
+        : latest.state === "pending"
+          ? "Queued"
+          : latest.state === "active"
+            ? "Running"
+            : latest.state === "uncertain"
+              ? "Uncertain"
+              : latest.state === "ended" && termination?.reason === "cancelled"
+                ? "Cancelled"
+                : latest.state === "ended" && termination?.reason === "failed"
+                  ? "Failed"
+                  : latest.state === "ended" && termination?.reason === "expired"
+                    ? "Expired"
+                    : "Unterminated";
   const [activeSession] = await world.database.db
     .select({ id: workSessions.id })
     .from(workSessions)
@@ -1195,6 +1224,92 @@ describe("review interruption across human paths (#409)", () => {
     expect(accepted.status).toBe(200);
     acceptTrace.step("accept", await observeInterruption(acceptIssueId));
     await expect(acceptTrace).toConformTo("spec/review_interruption.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("traces distinct uncertain, failed, expired and reported attempt states", async () => {
+    // Running -> uncertain is distinct from running (no alias).
+    const uncertainIssueId = await reviewIssue();
+    const uncertainTrace = createTrace(await observeInterruption(uncertainIssueId));
+    const uncertainAttempt = await world.seedReviewAttempt(uncertainIssueId, runnerId, {
+      baseSha,
+      headSha,
+    });
+    uncertainTrace.step("start_attempt", await observeInterruption(uncertainIssueId));
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, uncertainAttempt.dispatchId));
+    uncertainTrace.step("mark_uncertain", await observeInterruption(uncertainIssueId));
+    await expect(uncertainTrace).toConformTo("spec/review_interruption.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+
+    // Running -> failed by a supervisor release without a report.
+    const failedIssueId = await reviewIssue();
+    const failedTrace = createTrace(await observeInterruption(failedIssueId));
+    const failedAttempt = await world.seedReviewAttempt(failedIssueId, runnerId, {
+      baseSha,
+      headSha,
+    });
+    failedTrace.step("start_attempt", await observeInterruption(failedIssueId));
+    const released = await world.api(`/api/issues/${failedIssueId}/work-sessions/stop`, {
+      method: "POST",
+      token: failedAttempt.supervisorToken,
+      body: { sessionId: failedAttempt.sessionId, outcome: "released" },
+    });
+    expect(released.status).toBe(200);
+    failedTrace.step("fail_attempt", await observeInterruption(failedIssueId));
+    await expect(failedTrace).toConformTo("spec/review_interruption.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+
+    // Running -> expired by a lapsed lease sweep.
+    const expiredIssueId = await reviewIssue();
+    const expiredTrace = createTrace(await observeInterruption(expiredIssueId));
+    const expiredAttempt = await world.seedReviewAttempt(expiredIssueId, runnerId, {
+      baseSha,
+      headSha,
+    });
+    expiredTrace.step("start_attempt", await observeInterruption(expiredIssueId));
+    await world.database.sql`
+      update work_sessions
+      set lease_expires_at = statement_timestamp() - interval '1 minute'
+      where id = ${expiredAttempt.sessionId}
+    `;
+    await world.sweepSessions();
+    expiredTrace.step("expire_attempt", await observeInterruption(expiredIssueId));
+    await expect(expiredTrace).toConformTo("spec/review_interruption.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+
+    // Running -> reported by report publication.
+    const reportedIssueId = await reviewIssue();
+    const reportedTrace = createTrace(await observeInterruption(reportedIssueId));
+    const reportedAttempt = await world.seedReviewAttempt(reportedIssueId, runnerId, {
+      baseSha,
+      headSha,
+    });
+    reportedTrace.step("start_attempt", await observeInterruption(reportedIssueId));
+    const reported = await world.api(`/api/issues/${reportedIssueId}/work-sessions/report`, {
+      method: "POST",
+      token: reportedAttempt.reviewerToken,
+      body: {
+        sessionId: reportedAttempt.sessionId,
+        recommendation: "recommend_approval",
+        summary: "Trace publication.",
+        limitations: [],
+        findings: [],
+      },
+    });
+    expect(reported.status).toBe(201);
+    reportedTrace.step("report_attempt", await observeInterruption(reportedIssueId));
+    await expect(reportedTrace).toConformTo("spec/review_interruption.spock", {
       model: "safe",
       requireAllFields: true,
     });

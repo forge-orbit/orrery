@@ -18,6 +18,7 @@ import {
   runs,
   workSessions,
 } from "../../db/schema.ts";
+import { loadReviewInstructionContext } from "./review-instructions.ts";
 import {
   field,
   headCommit,
@@ -205,6 +206,53 @@ describe("private review acceptance path (#408)", () => {
     const supervisor = await agentIdentity(attempt.supervisorToken);
     expect(supervisor.dispatchPurpose).toBe("review");
     expect(supervisor.dispatchRole).toBe("supervisor");
+  });
+
+  it("includes comments at the exact frozen microsecond discussion boundary", async () => {
+    const issueId = await reviewIssue();
+    const attempt = await world.seedReviewAttempt(issueId, runnerId, { baseSha, headSha });
+    const boundaryComment = await world.api(`/api/issues/${issueId}/comments`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { body: "Included at the frozen boundary." },
+    });
+    expect(boundaryComment.status).toBe(201);
+    const laterComment = await world.api(`/api/issues/${issueId}/comments`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { body: "Excluded just after the boundary." },
+    });
+    expect(laterComment.status).toBe(201);
+    const boundaryId = str(field(boundaryComment.body, "id"));
+    const laterId = str(field(laterComment.body, "id"));
+
+    // The context column and comments store Postgres microseconds; simulate a
+    // boundary and a comment within the same millisecond to catch JS Date
+    // truncation in the prompt projection.
+    await world.database.sql.begin(async (tx) => {
+      await tx.unsafe("SET LOCAL session_replication_role = 'replica'");
+      await tx`
+        update review_attempt_contexts
+        set discussion_cutoff_at = '2026-12-28T12:00:00.123456Z'::timestamptz
+        where dispatch_id = ${attempt.dispatchId}
+      `;
+    });
+    await world.database.sql`
+      update issue_comments
+      set created_at = '2026-12-28T12:00:00.123456Z'::timestamptz
+      where id = ${boundaryId}
+    `;
+    await world.database.sql`
+      update issue_comments
+      set created_at = '2026-12-28T12:00:00.123789Z'::timestamptz
+      where id = ${laterId}
+    `;
+
+    const loaded = await world.database.db.transaction((tx) =>
+      loadReviewInstructionContext(tx, attempt.dispatchId),
+    );
+    expect(loaded?.discussionTotal).toBe(1);
+    expect(loaded?.discussion.map((comment) => comment.id)).toEqual([boundaryId]);
   });
 
   it("accepts full SHA-256 commit ids in the pinned context", async () => {

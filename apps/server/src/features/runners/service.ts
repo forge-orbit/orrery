@@ -5490,11 +5490,32 @@ export function createRunnersService(deps: RunnersDeps) {
           if (dispatch.purpose !== WorkSessionPurpose.enum.implementation && !reviewGateEnabled()) {
             throw new RunnersError("review_unavailable");
           }
+          const settlePendingReviewFailure = async () => {
+            if (dispatch.purpose !== WorkSessionPurpose.enum.review || dispatch.state !== "pending")
+              return;
+            await settleReviewAttempt(tx, {
+              dispatchId,
+              issueId: dispatch.issueId,
+              workSessionId: null,
+              projectId: dispatch.projectId,
+              agentId: dispatch.agentId,
+              reason: "failed",
+              priorState: "pending",
+              cancel: {
+                runnerId,
+                dispatchAttemptId: dispatch.dispatchAttemptId,
+                reason: "review_refused",
+              },
+              notify: deps.notifyActivity,
+              onActivity: deps.onActivity,
+            });
+          };
           const rejectPendingReview = async (kind: RunnersErrorKind, detail?: string) => {
             await tx
               .update(runnerDispatches)
               .set({ state: "ended", endedAt: sql`statement_timestamp()` })
               .where(eq(runnerDispatches.id, dispatchId));
+            await settlePendingReviewFailure();
             return { error: new RunnersError(kind, undefined, detail) };
           };
           if (!canAcceptDispatch(dispatch.state)) {
@@ -5775,6 +5796,7 @@ export function createRunnersService(deps: RunnersDeps) {
                 .update(runnerDispatches)
                 .set({ state: "ended", endedAt: sql`statement_timestamp()` })
                 .where(eq(runnerDispatches.id, dispatchId));
+              await settlePendingReviewFailure();
               return { error: new RunnersError("issue_not_dispatchable") };
             }
             throw error;

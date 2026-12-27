@@ -20,7 +20,11 @@ type AttemptState =
     | NoAttempt
     | Queued
     | Running
+    | Uncertain
     | Cancelled
+    | Failed
+    | Expired
+    | Reported
 
 type AuthorityLossCause =
     | Reassign
@@ -75,6 +79,64 @@ impl State {
             attempt: Running,
             session_active: true,
             token_live: true,
+        }
+    }
+
+    // A missed heartbeat makes the claimed attempt uncertain without
+    // pretending it is still simply running.
+    action mark_uncertain(self) -> State {
+        require self.issue_status == Review;
+        require self.visit_open;
+        require self.attempt == Running;
+        Self {
+            ..self,
+            attempt: Uncertain,
+            active_cancelled: false,
+        }
+    }
+
+    // A released running attempt without a report records failed termination.
+    action fail_attempt(self) -> State {
+        require self.issue_status == Review;
+        require self.visit_open;
+        require self.attempt == Running;
+        Self {
+            ..self,
+            attempt: Failed,
+            session_active: false,
+            token_live: false,
+            queued_work: false,
+            active_cancelled: false,
+        }
+    }
+
+    // A lapsed lease ends the attempt as expired, not cancelled or failed.
+    action expire_attempt(self) -> State {
+        require self.issue_status == Review;
+        require self.visit_open;
+        require self.attempt == Running;
+        Self {
+            ..self,
+            attempt: Expired,
+            session_active: false,
+            token_live: false,
+            queued_work: false,
+            active_cancelled: false,
+        }
+    }
+
+    // Report publication ends the attempt separately from cancellation.
+    action report_attempt(self) -> State {
+        require self.issue_status == Review;
+        require self.visit_open;
+        require self.attempt == Running;
+        Self {
+            ..self,
+            attempt: Reported,
+            session_active: false,
+            token_live: false,
+            queued_work: false,
+            active_cancelled: false,
         }
     }
 
@@ -139,9 +201,14 @@ impl State {
     action send_back(self) -> State {
         require self.issue_status == Review;
         require self.visit_open;
-        let was_active = self.attempt == Running;
+        let was_active = self.attempt == Running || self.attempt == Uncertain;
         let was_queued = self.attempt == Queued;
-        let attempt_next = if self.attempt == NoAttempt { NoAttempt } else { Cancelled };
+        let terminal = self.attempt == NoAttempt
+        || self.attempt == Cancelled
+        || self.attempt == Failed
+        || self.attempt == Expired
+        || self.attempt == Reported;
+        let attempt_next = if terminal { self.attempt } else { Cancelled };
         let session_next = if was_active {
             if END_SESSION { false } else { self.session_active }
         } else {
@@ -178,9 +245,14 @@ impl State {
     action accept(self) -> State {
         require self.issue_status == Review;
         require self.visit_open;
-        let was_active = self.attempt == Running;
+        let was_active = self.attempt == Running || self.attempt == Uncertain;
         let was_queued = self.attempt == Queued;
-        let attempt_next = if self.attempt == NoAttempt { NoAttempt } else { Cancelled };
+        let terminal = self.attempt == NoAttempt
+        || self.attempt == Cancelled
+        || self.attempt == Failed
+        || self.attempt == Expired
+        || self.attempt == Reported;
+        let attempt_next = if terminal { self.attempt } else { Cancelled };
         let session_next = if was_active {
             if END_SESSION { false } else { self.session_active }
         } else {
@@ -229,6 +301,10 @@ impl State {
         any {
             self.queue_attempt(),
             self.start_attempt(),
+            self.mark_uncertain(),
+            self.fail_attempt(),
+            self.expire_attempt(),
+            self.report_attempt(),
             self.stop_review(),
             self.authority_lost(Reassign),
             self.authority_lost(AccessRevoked),
@@ -254,7 +330,14 @@ impl State {
     }
 
     fn exit_clears_attempt(self) -> Bool {
-        (self.issue_status != Review) ==> (self.attempt == NoAttempt || self.attempt == Cancelled)
+        (self.issue_status != Review)
+        ==> (
+            self.attempt == NoAttempt
+            || self.attempt == Cancelled
+            || self.attempt == Failed
+            || self.attempt == Expired
+            || self.attempt == Reported
+        )
     }
 
     fn active_cancel_enqueued(self) -> Bool {

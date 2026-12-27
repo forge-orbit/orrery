@@ -1089,6 +1089,35 @@ describe("durable review reports (#410)", () => {
     expect(list(field(recordOf(published.body), "observedChecks"))).toHaveLength(1);
   });
 
+  it("rejects duplicate raw check evidence and accepts each selected check once in Postgres", async () => {
+    const issueId = await createIssueIn(world.projectId, "check-evidence-trigger");
+    await moveToReviewIn(world.projectId, issueId);
+    const attempt = await seedAttempt(issueId, {
+      mode: "verify",
+      checkIds: ["unit", "services"],
+    });
+    const insertChecks = (checks: readonly Record<string, unknown>[]) =>
+      world.database.sql`
+        insert into review_check_reports (
+          id, dispatch_id, issue_id, work_session_id, runner_id, checks, reported_at
+        ) values (
+          ${randomUUID()}, ${attempt.dispatchId}, ${issueId}, ${attempt.sessionId}, ${runnerId},
+          ${JSON.stringify(checks)}::jsonb, statement_timestamp()
+        )
+      `;
+
+    // Count 2 and every id is selected, but "unit" is repeated and "services"
+    // is omitted: the trigger must reject evidence that is not exact and unique.
+    await expect(insertChecks([check(), check()])).rejects.toThrow(
+      /review check report requires a live verify attempt and exactly its selected checks once/,
+    );
+    await insertChecks([check(), check({ id: "services", label: "Service tests" })]);
+    const stored = await world.database.sql`
+      select checks from review_check_reports where dispatch_id = ${attempt.dispatchId}
+    `;
+    expect(stored).toHaveLength(1);
+  });
+
   it("notifies requester and live assignee once with metadata only, and respects lost access", async () => {
     const { workspaceId, projectId } = await createShared("notify");
     const sharedRunnerId = await registerRunnerOn(workspaceId, projectId);

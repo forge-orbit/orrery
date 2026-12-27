@@ -303,6 +303,8 @@ async function observeVerificationTrace(issueId: string) {
   const requested_mode = context?.mode === "verify" ? "Verify" : "Inspect";
   const selected = (context?.checkIds.length ?? 0) > 0;
   const selection_frozen = context !== undefined && context.mode === "verify";
+  // Ended without a termination row stays outside the modeled labels so trace
+  // conformance fails instead of aliasing missing termination history.
   const attempt =
     report !== undefined
       ? "Reported"
@@ -312,20 +314,30 @@ async function observeVerificationTrace(issueId: string) {
           ? "Queued"
           : dispatch?.state === "active"
             ? "Running"
-            : dispatch?.state === "ended" && termination?.reason === "cancelled"
-              ? "Cancelled"
-              : "Failed";
+            : dispatch?.state === "uncertain"
+              ? "Uncertain"
+              : dispatch?.state === "ended" && termination?.reason === "cancelled"
+                ? "Cancelled"
+                : dispatch?.state === "ended" && termination?.reason === "expired"
+                  ? "Expired"
+                  : dispatch?.state === "ended" && termination?.reason === "failed"
+                    ? "Failed"
+                    : "Unterminated";
   const checks_executed = evidence !== undefined;
   const effective_mode = context?.mode === "verify" ? "Verify" : "Inspect";
-  const claimed_ready =
-    attempt === "Running" || attempt === "Reported"
-      ? effective_mode === "Inspect" ||
-        (gate === "Open" &&
-          capability === "Ready" &&
-          selected &&
-          selection_frozen &&
-          !catalog_changed)
-      : false;
+  const claimedAttempt =
+    attempt === "Running" ||
+    attempt === "Reported" ||
+    attempt === "Uncertain" ||
+    attempt === "Expired";
+  const claimed_ready = claimedAttempt
+    ? effective_mode === "Inspect" ||
+      (gate === "Open" &&
+        capability === "Ready" &&
+        selected &&
+        selection_frozen &&
+        !catalog_changed)
+    : false;
   const executed_ready =
     evidence !== undefined &&
     requested_mode === "Verify" &&
@@ -345,7 +357,11 @@ async function observeVerificationTrace(issueId: string) {
     executed_ready,
     trusted_evidence_separate:
       report !== undefined && report.observedChecks.length > 0 && report.runnerChecksReported,
-    cleanup_done: attempt === "Reported" || attempt === "Failed" || attempt === "Cancelled",
+    cleanup_done:
+      attempt === "Reported" ||
+      attempt === "Failed" ||
+      attempt === "Cancelled" ||
+      attempt === "Expired",
   };
 }
 
@@ -514,6 +530,11 @@ describe("review verification wiring (#417)", () => {
       .where(eq(runnerDispatches.id, dispatchId));
     expect(dispatch?.state).toBe("ended");
     expect(dispatch?.workSessionId).toBeNull();
+    const [termination] = await world.database.db
+      .select({ reason: reviewAttemptTerminations.reason })
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, dispatchId));
+    expect(termination?.reason).toBe("failed");
     const attempts = await world.api(`/api/issues/${issueId}/review-attempts`, {
       cookie: world.cookie,
     });
@@ -704,6 +725,57 @@ describe("review verification wiring (#417)", () => {
     expect(submitted.status).toBe(201);
     trace.step("publish_report", await observeVerificationTrace(issueId));
     await expect(trace).toConformTo("spec/review_verification.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("traces distinct uncertain and expired verification attempt states", async () => {
+    await setCatalog(reviewCatalog({ catalogRevision: catalogRevisionA }));
+
+    const uncertainIssue = await newReviewIssue();
+    const uncertainTrace = createTrace(await observeVerificationTrace(uncertainIssue));
+    const uncertainConfirmation = await confirmPair(uncertainIssue);
+    const uncertainCreated = await createDispatch(uncertainIssue, uncertainConfirmation.id, {
+      checkIds: ["unit"],
+    });
+    expect(uncertainCreated.status).toBe(201);
+    const uncertainDispatchId = str(field(uncertainCreated.body, "id"));
+    uncertainTrace.step("dispatch_verify", await observeVerificationTrace(uncertainIssue));
+    const uncertainAccepted = await acceptDispatch(uncertainDispatchId);
+    expect(uncertainAccepted.status).toBe(200);
+    uncertainTrace.step("claim", await observeVerificationTrace(uncertainIssue));
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, uncertainDispatchId));
+    uncertainTrace.step("mark_uncertain", await observeVerificationTrace(uncertainIssue));
+    await expect(uncertainTrace).toConformTo("spec/review_verification.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+
+    const expiredIssue = await newReviewIssue();
+    const expiredTrace = createTrace(await observeVerificationTrace(expiredIssue));
+    const expiredConfirmation = await confirmPair(expiredIssue);
+    const expiredCreated = await createDispatch(expiredIssue, expiredConfirmation.id, {
+      checkIds: ["unit"],
+    });
+    expect(expiredCreated.status).toBe(201);
+    const expiredDispatchId = str(field(expiredCreated.body, "id"));
+    expiredTrace.step("dispatch_verify", await observeVerificationTrace(expiredIssue));
+    const expiredAccepted = await acceptDispatch(expiredDispatchId);
+    expect(expiredAccepted.status).toBe(200);
+    const expiredSessionId = DispatchAcceptance.parse(expiredAccepted.body).session.id;
+    expiredTrace.step("claim", await observeVerificationTrace(expiredIssue));
+    await world.database.sql`
+      update work_sessions
+      set lease_expires_at = statement_timestamp() - interval '1 minute'
+      where id = ${expiredSessionId}
+    `;
+    await world.sweepSessions();
+    expiredTrace.step("expire_attempt", await observeVerificationTrace(expiredIssue));
+    await expect(expiredTrace).toConformTo("spec/review_verification.spock", {
       model: "safe",
       requireAllFields: true,
     });
