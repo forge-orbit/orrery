@@ -1,5 +1,5 @@
 import { Link as AstryxLink, type LinkProps } from "@astryxdesign/core/Link";
-import { createLink, Link as RouterLink } from "@tanstack/react-router";
+import { createLink, defaultParseSearch, Link as RouterLink } from "@tanstack/react-router";
 import { createElement, type ComponentProps } from "react";
 
 function ThemedLink(props: LinkProps & { title?: string }) {
@@ -17,10 +17,14 @@ export function RouterAnchor({
 }: ComponentProps<"a"> & { to?: string }) {
   const destination = typeof href === "string" ? href : typeof to === "string" ? to : undefined;
   if (destination !== undefined && destination.startsWith("/") && !destination.startsWith("//")) {
+    // Intent preloading treats the entire `to` value as a path, including any query string.
+    const { pathname, search, hash } = new URL(destination, "https://orrery.invalid");
     return (
       <RouterLink
         activeOptions={{ exact: true }}
-        to={destination}
+        to={pathname}
+        search={defaultParseSearch(search)}
+        hash={hash.slice(1)}
         {...(target !== undefined ? { target } : {})}
         {...props}
       >

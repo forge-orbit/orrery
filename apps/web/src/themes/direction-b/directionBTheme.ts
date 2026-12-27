@@ -115,12 +115,12 @@ export const directionBTheme = defineTheme({
     "--orrery-recessed": ["#f4f4f5", "#212125"],
     "--orrery-sidebar": ["#f1f0ec", "#09090a"],
     "--orrery-muted": ["#60606b", "#aeafb9"],
-    "--orrery-border": ["#e6e6e2", "#303036"],
+    "--orrery-border": ["#e1e1dd", "#343439"],
     "--orrery-control-border": ["#8a8a95", "#6b6b77"],
     "--orrery-accent": ["#111113", "#f2f2f4"],
     "--orrery-accent-hover": ["#2e2e34", "#dcdce1"],
     "--orrery-on-accent": ["#ffffff", "#0b0b0d"],
-    "--orrery-agent": ["#0b7a6f", "#3fd0bc"],
+    "--orrery-agent": ["#0a7469", "#3fd0bc"],
     "--orrery-agent-fill": ["#e6f4f1", "#0f2a27"],
     "--orrery-attention-text": ["#8a4a06", "#f7c26b"],
     "--orrery-attention-fill": ["#fef6ea", "#241b0d"],
@@ -129,21 +129,18 @@ export const directionBTheme = defineTheme({
     "--orrery-error-fill": ["#fdecea", "#2b1513"],
     "--orrery-success": ["#067647", "#4ade9b"],
     "--orrery-success-fill": ["#e7f6ee", "#0f2a1b"],
-    "--orrery-radius": "10px",
-    "--orrery-panel-radius": "16px",
+    "--orrery-radius": "8px",
+    "--orrery-panel-radius": "12px",
     "--orrery-sans": "'Inter Variable', Inter, system-ui, sans-serif",
     "--orrery-display": "'Manrope Variable', Manrope, system-ui, sans-serif",
     "--orrery-serif": "Georgia, serif",
     "--orrery-mono": 'ui-monospace, "SFMono-Regular", Consolas, monospace',
-    // `light-dark()` only accepts `<color>`, never a full shadow list, so each layer pairs its
-    // light and dark colors individually (matching Astryx neutralTheme). Dark shadows and sheet
-    // elevation are inferred because `tokens.css` defines neither — flagged for designer sign-off.
-    "--orrery-shadow-card":
-      "0 3px 10px -3px light-dark(rgb(16 24 40 / 6%), rgb(0 0 0 / 22%)), 0 1px 2px light-dark(rgb(16 24 40 / 4%), rgb(0 0 0 / 16%))",
+    // Pair each shadow color separately. The surface border supplies the edge in both modes.
+    "--orrery-shadow-card": "0 1px 2px light-dark(rgb(17 17 19 / 7%), rgb(0 0 0 / 24%))",
     "--orrery-shadow-sheet":
-      "0 2px 4px light-dark(rgb(16 24 40 / 5%), rgb(0 0 0 / 42%)), 0 16px 40px -8px light-dark(rgb(16 24 40 / 12%), rgb(0 0 0 / 55%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 9%))",
+      "0 2px 4px light-dark(rgb(17 17 19 / 5%), rgb(0 0 0 / 24%)), 0 8px 24px -4px light-dark(rgb(17 17 19 / 12%), rgb(0 0 0 / 44%))",
     "--orrery-shadow-overlay":
-      "0 2px 4px light-dark(rgb(16 24 40 / 6%), rgb(0 0 0 / 48%)), 0 32px 80px -12px light-dark(rgb(16 24 40 / 15%), rgb(0 0 0 / 68%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 12%))",
+      "0 4px 8px light-dark(rgb(17 17 19 / 6%), rgb(0 0 0 / 28%)), 0 20px 56px -12px light-dark(rgb(17 17 19 / 20%), rgb(0 0 0 / 60%))",
   },
   tokens: {
     "--color-background-body": "var(--orrery-canvas)",
@@ -181,7 +178,7 @@ export const directionBTheme = defineTheme({
     "--radius-element": "var(--orrery-radius)",
     "--radius-container": "var(--orrery-panel-radius)",
     "--radius-inner": "6px",
-    "--radius-page": "24px",
+    "--radius-page": "16px",
     "--shadow-low": "var(--orrery-shadow-card)",
     "--shadow-med": "var(--orrery-shadow-sheet)",
     "--shadow-high": "var(--orrery-shadow-overlay)",
@@ -204,7 +201,7 @@ export const directionBTheme = defineTheme({
         borderWidth: "1px",
         borderStyle: "solid",
         borderColor: "var(--color-border)",
-        boxShadow: "var(--orrery-shadow-card)",
+        boxShadow: "none",
       },
     },
     "clickable-card": {
@@ -225,7 +222,7 @@ export const directionBTheme = defineTheme({
         borderWidth: "1px",
         borderStyle: "solid",
         borderColor: "var(--color-border)",
-        boxShadow: "var(--orrery-shadow-card)",
+        boxShadow: "none",
       },
       "variant:muted": {
         borderRadius: "var(--orrery-panel-radius)",
@@ -239,7 +236,7 @@ export const directionBTheme = defineTheme({
     "side-nav": {
       base: {
         backgroundColor: "var(--orrery-sidebar)",
-        paddingBlock: "var(--spacing-5)",
+        paddingBlock: "var(--spacing-3)",
       },
       "mode:topbar": {
         backgroundColor: "transparent",
@@ -288,7 +285,8 @@ export const directionBTheme = defineTheme({
     },
     tab: {
       base: {
-        borderRadius: "var(--orrery-radius)",
+        minBlockSize: "max(2.25rem, var(--orrery-control-size))",
+        borderRadius: "var(--radius-inner)",
         color: "var(--orrery-muted)",
         ":hover": {
           color: "var(--orrery-text)",
@@ -686,6 +684,8 @@ export const directionBTheme = defineTheme({
     },
     "file-input": {
       base: {
+        ...controlSizes,
+        minBlockSize: "var(--orrery-control-size)",
         borderRadius: "var(--orrery-radius)",
         borderColor: "var(--orrery-control-border)",
         backgroundColor: "var(--orrery-recessed)",
@@ -749,15 +749,16 @@ export const directionBTheme = defineTheme({
     },
     "toggle-button": {
       base: {
+        ...controlSizes,
         borderRadius: "var(--orrery-radius)",
         borderWidth: "1px",
         borderStyle: "solid",
-        borderColor: "var(--orrery-control-border)",
-        backgroundColor: "var(--orrery-canvas)",
+        borderColor: "transparent",
+        backgroundColor: "var(--orrery-recessed)",
         color: "var(--orrery-text)",
         ":hover": {
           backgroundColor: "var(--orrery-recessed)",
-          borderColor: "var(--orrery-text)",
+          borderColor: "var(--orrery-control-border)",
         },
       },
       "isPressed:true": {
@@ -784,6 +785,8 @@ export const directionBTheme = defineTheme({
     "segmented-control-item": {
       base: {
         ...controlSizes,
+        minBlockSize: "var(--orrery-segment-size)",
+        minInlineSize: "var(--orrery-segment-size)",
         color: "var(--orrery-muted)",
         fontWeight: "500",
       },

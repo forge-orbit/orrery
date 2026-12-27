@@ -205,7 +205,7 @@ export const directionBTheme = {
     "--radius-inner": "6px",
     "--radius-element": "var(--orrery-radius)",
     "--radius-container": "var(--orrery-panel-radius)",
-    "--radius-page": "24px",
+    "--radius-page": "16px",
     "--radius-full": "9999px",
     "--shadow-low": "var(--orrery-shadow-card)",
     "--shadow-med": "var(--orrery-shadow-sheet)",
@@ -227,12 +227,12 @@ export const directionBTheme = {
     "--orrery-recessed": "light-dark(#f4f4f5, #212125)",
     "--orrery-sidebar": "light-dark(#f1f0ec, #09090a)",
     "--orrery-muted": "light-dark(#60606b, #aeafb9)",
-    "--orrery-border": "light-dark(#e6e6e2, #303036)",
+    "--orrery-border": "light-dark(#e1e1dd, #343439)",
     "--orrery-control-border": "light-dark(#8a8a95, #6b6b77)",
     "--orrery-accent": "light-dark(#111113, #f2f2f4)",
     "--orrery-accent-hover": "light-dark(#2e2e34, #dcdce1)",
     "--orrery-on-accent": "light-dark(#ffffff, #0b0b0d)",
-    "--orrery-agent": "light-dark(#0b7a6f, #3fd0bc)",
+    "--orrery-agent": "light-dark(#0a7469, #3fd0bc)",
     "--orrery-agent-fill": "light-dark(#e6f4f1, #0f2a27)",
     "--orrery-attention-text": "light-dark(#8a4a06, #f7c26b)",
     "--orrery-attention-fill": "light-dark(#fef6ea, #241b0d)",
@@ -241,15 +241,15 @@ export const directionBTheme = {
     "--orrery-error-fill": "light-dark(#fdecea, #2b1513)",
     "--orrery-success": "light-dark(#067647, #4ade9b)",
     "--orrery-success-fill": "light-dark(#e7f6ee, #0f2a1b)",
-    "--orrery-radius": "10px",
-    "--orrery-panel-radius": "16px",
+    "--orrery-radius": "8px",
+    "--orrery-panel-radius": "12px",
     "--orrery-sans": "'Inter Variable', Inter, system-ui, sans-serif",
     "--orrery-display": "'Manrope Variable', Manrope, system-ui, sans-serif",
     "--orrery-serif": "Georgia, serif",
     "--orrery-mono": "ui-monospace, \"SFMono-Regular\", Consolas, monospace",
-    "--orrery-shadow-card": "0 3px 10px -3px light-dark(rgb(16 24 40 / 6%), rgb(0 0 0 / 22%)), 0 1px 2px light-dark(rgb(16 24 40 / 4%), rgb(0 0 0 / 16%))",
-    "--orrery-shadow-sheet": "0 2px 4px light-dark(rgb(16 24 40 / 5%), rgb(0 0 0 / 42%)), 0 16px 40px -8px light-dark(rgb(16 24 40 / 12%), rgb(0 0 0 / 55%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 9%))",
-    "--orrery-shadow-overlay": "0 2px 4px light-dark(rgb(16 24 40 / 6%), rgb(0 0 0 / 48%)), 0 32px 80px -12px light-dark(rgb(16 24 40 / 15%), rgb(0 0 0 / 68%)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 12%))"
+    "--orrery-shadow-card": "0 1px 2px light-dark(rgb(17 17 19 / 7%), rgb(0 0 0 / 24%))",
+    "--orrery-shadow-sheet": "0 2px 4px light-dark(rgb(17 17 19 / 5%), rgb(0 0 0 / 24%)), 0 8px 24px -4px light-dark(rgb(17 17 19 / 12%), rgb(0 0 0 / 44%))",
+    "--orrery-shadow-overlay": "0 4px 8px light-dark(rgb(17 17 19 / 6%), rgb(0 0 0 / 28%)), 0 20px 56px -12px light-dark(rgb(17 17 19 / 20%), rgb(0 0 0 / 60%))"
   },
   __localTokenOwners: {
     "--astryx-theme-neutral-color-status-fill-accent": "neutral",
@@ -406,6 +406,10 @@ export const directionBTheme = {
         }
       },
       "base": {
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
+        "minBlockSize": "var(--orrery-control-size)",
         "borderRadius": "var(--orrery-radius)",
         "borderColor": "var(--orrery-control-border)",
         "backgroundColor": "var(--orrery-recessed)"
@@ -529,6 +533,8 @@ export const directionBTheme = {
         "--size-element-sm": "var(--orrery-control-size)",
         "--size-element-md": "var(--orrery-control-size)",
         "--size-element-lg": "var(--orrery-control-size)",
+        "minBlockSize": "var(--orrery-segment-size)",
+        "minInlineSize": "var(--orrery-segment-size)",
         "color": "var(--orrery-muted)",
         "fontWeight": "500"
       },
@@ -576,7 +582,7 @@ export const directionBTheme = {
         "borderWidth": "1px",
         "borderStyle": "solid",
         "borderColor": "var(--color-border)",
-        "boxShadow": "var(--orrery-shadow-card)"
+        "boxShadow": "none"
       }
     },
     "section": {
@@ -588,7 +594,7 @@ export const directionBTheme = {
         "borderWidth": "1px",
         "borderStyle": "solid",
         "borderColor": "var(--color-border)",
-        "boxShadow": "var(--orrery-shadow-card)"
+        "boxShadow": "none"
       },
       "variant:muted": {
         "borderRadius": "var(--orrery-panel-radius)",
@@ -611,7 +617,7 @@ export const directionBTheme = {
     "side-nav": {
       "base": {
         "backgroundColor": "var(--orrery-sidebar)",
-        "paddingBlock": "var(--spacing-5)"
+        "paddingBlock": "var(--spacing-3)"
       },
       "mode:topbar": {
         "backgroundColor": "transparent",
@@ -660,7 +666,8 @@ export const directionBTheme = {
     },
     "tab": {
       "base": {
-        "borderRadius": "var(--orrery-radius)",
+        "minBlockSize": "max(2.25rem, var(--orrery-control-size))",
+        "borderRadius": "var(--radius-inner)",
         "color": "var(--orrery-muted)",
         ":hover": {
           "color": "var(--orrery-text)",
@@ -1402,15 +1409,18 @@ export const directionBTheme = {
     },
     "toggle-button": {
       "base": {
+        "--size-element-sm": "var(--orrery-control-size)",
+        "--size-element-md": "var(--orrery-control-size)",
+        "--size-element-lg": "var(--orrery-control-size)",
         "borderRadius": "var(--orrery-radius)",
         "borderWidth": "1px",
         "borderStyle": "solid",
-        "borderColor": "var(--orrery-control-border)",
-        "backgroundColor": "var(--orrery-canvas)",
+        "borderColor": "transparent",
+        "backgroundColor": "var(--orrery-recessed)",
         "color": "var(--orrery-text)",
         ":hover": {
           "backgroundColor": "var(--orrery-recessed)",
-          "borderColor": "var(--orrery-text)"
+          "borderColor": "var(--orrery-control-border)"
         }
       },
       "isPressed:true": {
