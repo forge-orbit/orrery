@@ -76,6 +76,9 @@
             "items": {
               "$ref": "#/components/schemas/FieldError"
             }
+          },
+          "review": {
+            "$ref": "#/components/schemas/ReviewConflict"
           }
         },
         "required": [
@@ -102,6 +105,150 @@
         "required": [
           "pointer",
           "detail"
+        ]
+      },
+      "ReviewConflict": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "expected": {
+            "$ref": "#/components/schemas/ExpectedReview"
+          },
+          "current": {
+            "$ref": "#/components/schemas/ReviewInterruption"
+          }
+        },
+        "required": [
+          "issueId",
+          "expected",
+          "current"
+        ]
+      },
+      "ExpectedReview": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "visitId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "attemptId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewTarget"
+          }
+        },
+        "required": [
+          "visitId",
+          "attemptId",
+          "target"
+        ]
+      },
+      "ReviewTarget": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "baseSha": {
+            "$ref": "#/components/schemas/ReviewTargetCommit"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/ReviewTargetCommit"
+          }
+        },
+        "required": [
+          "baseSha",
+          "headSha"
+        ]
+      },
+      "ReviewTargetCommit": {
+        "type": "string",
+        "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+      },
+      "ReviewInterruption": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "visitId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempt": {
+            "$ref": "#/components/schemas/ReviewAttemptSummary"
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "issueId",
+          "visitId",
+          "attempt",
+          "warning"
+        ]
+      },
+      "ReviewAttemptSummary": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "dispatchAttemptId": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewAttemptState"
+          },
+          "visitId": {
+            "type": "string"
+          },
+          "requestedByHumanId": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewTarget"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "dispatchAttemptId",
+          "state",
+          "visitId",
+          "requestedByHumanId",
+          "target"
+        ]
+      },
+      "ReviewAttemptState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "uncertain"
         ]
       },
       "SetupAdminRequest": {
@@ -2032,6 +2179,25 @@
                 ]
               }
             ]
+          },
+          "visitId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "interruption": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReviewInterruption"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
           }
         },
         "required": [
@@ -2046,7 +2212,8 @@
           "assignee",
           "needsInput",
           "updatedAt",
-          "actor"
+          "actor",
+          "interruption"
         ]
       },
       "IssuePriority": {
@@ -2203,11 +2370,44 @@
           "acceptedCount": {
             "type": "integer",
             "minimum": 0
+          },
+          "cancelledReviews": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCancellation"
+            }
           }
         },
         "required": [
           "acceptedIds",
-          "acceptedCount"
+          "acceptedCount",
+          "cancelledReviews"
+        ]
+      },
+      "ReviewCancellation": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "visitId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempt": {
+            "$ref": "#/components/schemas/ReviewAttemptSummary"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issueId",
+          "visitId",
+          "attempt",
+          "reason"
         ]
       },
       "AcceptReviewQueueRequest": {
@@ -2222,10 +2422,52 @@
             },
             "minItems": 1,
             "maxItems": 200
+          },
+          "expectedReviews": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueReviewExpectation"
+            },
+            "maxItems": 200
           }
         },
         "required": [
           "issueIds"
+        ]
+      },
+      "IssueReviewExpectation": {
+        "type": "object",
+        "properties": {
+          "visitId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "attemptId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewTarget"
+          },
+          "issueId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "visitId",
+          "attemptId",
+          "target",
+          "issueId"
         ]
       },
       "Issue": {
@@ -2378,6 +2620,9 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 20000
+          },
+          "expectedReview": {
+            "$ref": "#/components/schemas/ExpectedReview"
           }
         },
         "required": [
@@ -3093,13 +3338,27 @@
             "items": {
               "$ref": "#/components/schemas/IssueReviewVisit"
             }
+          },
+          "interruption": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReviewInterruption"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
           }
         },
         "required": [
           "issueId",
           "currentRequirements",
           "visitCount",
-          "visits"
+          "visits",
+          "interruption"
         ]
       },
       "IssueRequirementsRevision": {
@@ -3403,6 +3662,9 @@
             ],
             "minLength": 1,
             "maxLength": 200
+          },
+          "expectedReview": {
+            "$ref": "#/components/schemas/ExpectedReview"
           }
         }
       },
@@ -13712,7 +13974,7 @@
     "/api/workspaces/{workspaceId}/review-queue/accept": {
       "post": {
         "summary": "Accept review issues in bulk",
-        "description": "Human Contribute or Manage only. Deduplicates the requested issue ids, locks them in canonical ascending id order, verifies every issue belongs to this workspace, is non-trashed with a non-trashed parent project, is in `review`, and has no unanswered `needsInput`, then transitions all of them to `done` with `closedAt` set and records project activity and webhooks. Any failure aborts the whole transaction so zero issues change; ungranted or foreign-workspace ids answer as missing.",
+        "description": "Human Contribute or Manage only. Deduplicates the requested issue ids, locks them in canonical ascending id order, verifies every issue belongs to this workspace, is non-trashed with a non-trashed parent project, is in `review`, and has no unanswered `needsInput`, then transitions all of them to `done` with `closedAt` set and records project activity and webhooks. Any failure aborts the whole transaction so zero issues change; ungranted or foreign-workspace ids answer as missing. Open review attempts are cancelled atomically and returned as `cancelledReviews`: queued work is retired, active runners receive a cancel command, tokens are revoked and sessions ended, while each issue still ends in `done`. Pass `expectedReviews` with one entry per selected issue to fence the selection under lock; a stale visit, target, attempt or selection answers `409 review_conflict` with the current state before anything changes.",
         "parameters": [
           {
             "schema": {
@@ -13787,7 +14049,7 @@
             }
           },
           "409": {
-            "description": "An issue is not in review or has an unanswered question",
+            "description": "An issue is not in review, has an unanswered question, or the review selection changed (review_conflict)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13802,7 +14064,7 @@
     "/api/issues/{issueId}/send-back": {
       "post": {
         "summary": "Send a review issue back for changes",
-        "description": "Human Contribute or Manage only. Atomically inserts the required trimmed feedback comment, transitions the issue from `review` to `todo`, clears `closedAt`, records project activity and webhooks, notifies `@handle` mentions via `issue_mentioned`, and notifies the human assignee when set and distinct from the actor. Read-only members, non-review issues, trashed issues, and issues in trashed projects are rejected without partial writes.",
+        "description": "Human Contribute or Manage only. Atomically inserts the required trimmed feedback comment, transitions the issue from `review` to `todo`, clears `closedAt`, cancels any open review attempt (ending its session, revoking tokens, settling the dispatch and enqueueing cancellation for a live runner), records project activity and webhooks, notifies `@handle` mentions via `issue_mentioned`, and notifies the human assignee when set and distinct from the actor. Pass `expectedReview` to fence the action under lock; a mismatch answers `409 review_conflict`. Read-only members, non-review issues, trashed issues, and issues in trashed projects are rejected without partial writes.",
         "parameters": [
           {
             "schema": {
@@ -13877,7 +14139,7 @@
             }
           },
           "409": {
-            "description": "The issue is not in review",
+            "description": "The issue is not in review, or the review changed (review_conflict)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15487,7 +15749,7 @@
       },
       "patch": {
         "summary": "Edit, close, or reopen an issue",
-        "description": "Contribute or Manage. Every field is optional. A title, body, assignee or priority change records an edit; a status change records a close or a reopen; `parentIssueId` sets or clears a one-level parent in the same project. Set `assigneeHumanId` to a human id or null to clear it; the identity must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. A request that changes nothing returns the issue unchanged and records no event. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+        "description": "Contribute or Manage. Every field is optional. A title, body, assignee or priority change records an edit; a status change records a close or a reopen; `parentIssueId` sets or clears a one-level parent in the same project. Set `assigneeHumanId` to a human id or null to clear it; the identity must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. Leaving Review or reassigning a Review issue to an ineligible human cancels any open review attempt atomically (session ended, tokens revoked, dispatch settled, cancellation queued for an active runner). Pass `expectedReview` to fence the write under lock; a mismatch answers `409 review_conflict` with the current state. A request that changes nothing returns the issue unchanged and records no event. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
         "parameters": [
           {
             "schema": {
@@ -15562,7 +15824,7 @@
             }
           },
           "409": {
-            "description": "The parent already has a parent or has subtasks of its own, the agent holds no live work session for this issue, or an unanswered question blocks moving the issue to review or closing it",
+            "description": "The parent already has a parent or has subtasks of its own, the agent holds no live work session for this issue, an unanswered question blocks moving the issue to review or closing it, or the review changed (review_conflict)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15577,7 +15839,7 @@
     "/api/issues/{issueId}/review-context": {
       "get": {
         "summary": "The issue's Review visits and requirements revisions",
-        "description": "Read access. Returns the current requirements revision plus the newest 50 visits to Review, newest first, with `visitCount` reporting the full history. Each visit freezes the requirements revision and the discussion boundary it began with: `commentsBeforeBoundary` counts comments included in its context and `newerComments` counts those that arrived later, while `requirementsChanged` is true when the title or body changed after the visit started. Each visit also carries its nullable `handoff` comparison (captured base/head, awaiting human commit, or manual selection with its reason) linked to the source dispatch and runner. Trash hides this context with the issue; purge deletes it.",
+        "description": "Read access. Returns the current requirements revision plus the newest 50 visits to Review, newest first, with `visitCount` reporting the full history. Each visit freezes the requirements revision and the discussion boundary it began with: `commentsBeforeBoundary` counts comments included in its context and `newerComments` counts those that arrived later, while `requirementsChanged` is true when the title or body changed after the visit started. Each visit also carries its nullable `handoff` comparison (captured base/head, awaiting human commit, or manual selection with its reason) linked to the source dispatch and runner. `interruption` is the current open review attempt warning (queued, running or uncertain), or null when none is open. Trash hides this context with the issue; purge deletes it.",
         "parameters": [
           {
             "schema": {
@@ -18855,7 +19117,7 @@
     "/api/issues/{issueId}/work-sessions/stop-request": {
       "post": {
         "summary": "Ask the holding agent to stop",
-        "description": "A human with Contribute or Manage on the project asks the agent holding the live session to stop. The session stays active (shown as stopping) and the agent learns of the request on its next renew or progress check-in. The five-minute lease remains the hard backstop. Agents, Readers and non-members are refused; an inactive or expired session cannot be stopped.",
+        "description": "A human with Contribute or Manage on the project asks the agent holding the live session to stop. An implementation session stays active (shown as stopping) and the agent learns of the stop request on its next renew or progress check-in. A review session stops immediately: its session is ended, tokens are invalidated, the open dispatch is settled and queued work is cancelled, while the issue stays in Review. Pass `expectedReview` to fence a review stop against a changed visit, target or attempt; a mismatch answers `409 review_conflict` with the current state. The five-minute lease remains the hard backstop. Agents, Readers and non-members are refused; an inactive or expired session cannot be stopped.",
         "parameters": [
           {
             "schema": {
@@ -18878,6 +19140,9 @@
                   "reason": {
                     "type": "string",
                     "maxLength": 2000
+                  },
+                  "expectedReview": {
+                    "$ref": "#/components/schemas/ExpectedReview"
                   }
                 }
               }
@@ -18886,7 +19151,7 @@
         },
         "responses": {
           "200": {
-            "description": "The session carrying the recorded stop request",
+            "description": "The session carrying the recorded stop request, or the ended review session when a review was stopped",
             "content": {
               "application/json": {
                 "schema": {
@@ -18936,7 +19201,7 @@
             }
           },
           "409": {
-            "description": "The work session is no longer active",
+            "description": "The work session is no longer active, or expectedReview no longer matches the open review (review_conflict)",
             "content": {
               "application/problem+json": {
                 "schema": {

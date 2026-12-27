@@ -80,6 +80,10 @@ export { TitleBodyForm } from "./TitleBodyForm.tsx";
 export { buildTimeline, groupLabelEvents, type TimelineEntry } from "./timeline.ts";
 export { ReviewHandoffCard } from "./ReviewHandoffCard.tsx";
 export {
+  ReviewInterruptionWarning,
+  reviewInterruptionMessage,
+} from "./ReviewInterruptionWarning.tsx";
+export {
   latestReviewVisit,
   shortReviewCommit,
   summarizeReviewHandoff,

@@ -14,6 +14,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
 import {
+  expectedReviewFor,
   type Actor,
   type AttachmentMetadata,
   type Issue,
@@ -70,6 +71,7 @@ import {
   SendBackDialog,
   Subtasks,
   subtasksOf,
+  ReviewInterruptionWarning,
   type TimelineEntry,
   TitleBodyForm,
   updateIssue,
@@ -82,6 +84,7 @@ import {
   SessionStatus,
 } from "../features/work-sessions/index.ts";
 import { workspaceMembersQuery, workspaceQuery } from "../features/workspaces/index.ts";
+import { ApiProblemError } from "../lib/api.ts";
 import { ActorAvatar } from "../lib/actor.tsx";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { FeedbackBanner } from "../lib/FeedbackBanner.tsx";
@@ -348,6 +351,10 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   });
   const reviewVisit =
     reviewContext.data === undefined ? null : latestReviewVisit(reviewContext.data.visits);
+  const expectedReview =
+    issue.status === "review" && reviewContext.data !== undefined
+      ? expectedReviewFor(reviewVisit?.id ?? null, reviewContext.data.interruption)
+      : undefined;
   const { data: comments } = useSuspenseQuery(issueCommentsQuery(issueId));
   const { data: issueActivity } = useSuspenseQuery(issueActivityQuery(issueId));
   const { data: project } = useSuspenseQuery(projectQuery(issue.projectId));
@@ -461,7 +468,10 @@ function IssuePageContent({ issueId }: { issueId: string }) {
     setStatusSubmitting(true);
     setStatusError(undefined);
     try {
-      const updated = await updateIssue(issue.id, { status: next });
+      const updated = await updateIssue(issue.id, {
+        status: next,
+        ...(expectedReview === undefined ? {} : { expectedReview }),
+      });
       queryClient.setQueryData<IssueDetail>(issueQuery(issue.id).queryKey, (old) =>
         old === undefined ? old : { ...old, ...updated },
       );
@@ -475,6 +485,15 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       ]);
       toast({ body: `Moved ${issue.identifier} to ${issueStatusLabels[next]}.` });
     } catch (cause) {
+      if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
+          queryClient.invalidateQueries({
+            queryKey: issueReviewContextQuery(issue.id).queryKey,
+          }),
+          invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
+        ]);
+      }
       const msg = cause instanceof Error ? cause.message : "Could not change the issue.";
       setStatusError(msg);
       toast({ body: msg, type: "error" });
@@ -800,6 +819,11 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         </Stack>
       </Card>
 
+      {issue.status === "review" &&
+        reviewContext.data?.interruption !== null &&
+        reviewContext.data?.interruption !== undefined && (
+          <ReviewInterruptionWarning interruption={reviewContext.data.interruption} />
+        )}
       {issue.status === "review" && reviewVisit !== null && (
         <ReviewHandoffCard
           issueId={issue.id}
@@ -1011,7 +1035,12 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             </Stack>
           )}
 
-          <AssigneeControl issue={issue} candidates={candidates} canContribute={canContribute} />
+          <AssigneeControl
+            issue={issue}
+            candidates={candidates}
+            canContribute={canContribute}
+            expectedReview={expectedReview}
+          />
 
           <IssueLabels issue={issue} labels={projectLabels} canContribute={canContribute} />
 
@@ -1044,6 +1073,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
               projectId={issue.projectId}
               canContribute={canContribute}
               issueView={{ effort: activeSession.effort }}
+              expectedReview={expectedReview}
               studioLink={
                 activeSession.runnerId && activeSession.dispatchId ? (
                   <Link
@@ -1166,6 +1196,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             onOpenChange={setSendBackOpen}
             issue={issue}
             agentName={activeRun?.agentName}
+            expectedReview={expectedReview}
           />
           <AlertDialog
             isOpen={confirmTrashOpen}

@@ -5,10 +5,15 @@ import {
   WorkSessionStatus,
   WorkSessionPurpose,
   sessionWriteAllowed,
+  reviewExpectationMatches,
   type ActiveWorkSession,
   type AgentIdentity,
+  type ExpectedReview,
+  type FieldError,
   type Issue,
   type ReadyWorkFilter,
+  type ReviewConflict,
+  type ReviewInterruption,
   type ReacquireWorkSessionInput,
   type ResumeDisposition,
   type ReviewHandoffCapture,
@@ -71,6 +76,8 @@ import {
   ProjectsError,
   issueWorkTarget,
   recordReviewEntry,
+  type CancelReviewAttempts,
+  type ReadReviewInterruptions,
   type ReviewActor,
   type WorkActor,
 } from "../projects/index.ts";
@@ -95,7 +102,8 @@ export type SessionsErrorKind =
   | "review_scope_forbidden"
   | "handoff_requires_dispatch"
   | "handoff_requires_review"
-  | "issue_assigned_to_other_human";
+  | "issue_assigned_to_other_human"
+  | "review_conflict";
 
 const messages: Record<SessionsErrorKind, string> = {
   not_signed_in: "An agent key is required.",
@@ -122,15 +130,28 @@ const messages: Record<SessionsErrorKind, string> = {
     "A handoff comparison can only be reported when the session stops for review.",
   issue_assigned_to_other_human:
     "This issue is assigned to another human and cannot be claimed by this agent.",
+  review_conflict: "The review changed before this action. Refresh the issue and try again.",
 };
+
+export interface SessionsErrorDetails {
+  detail?: string;
+  errors?: FieldError[];
+  review?: ReviewConflict;
+}
 
 export class SessionsError extends Error {
   readonly kind: SessionsErrorKind;
+  readonly detail: string | undefined;
+  readonly errors: FieldError[] | undefined;
+  readonly review: ReviewConflict | undefined;
 
-  constructor(kind: SessionsErrorKind) {
+  constructor(kind: SessionsErrorKind, details: SessionsErrorDetails = {}) {
     super(messages[kind]);
     this.name = "SessionsError";
     this.kind = kind;
+    this.detail = details.detail;
+    this.errors = details.errors;
+    this.review = details.review;
   }
 }
 
@@ -167,6 +188,9 @@ export interface SessionsDeps {
   onRunnerCommand?: EnqueueIssueCommand | undefined;
   /** #199: roll a session's hot stream into ObjectStore after its end commits. */
   onSessionEnd?: ((sessionId: string) => Promise<void>) | undefined;
+  /** Wired by the feature registry (#409); absent in service tests without reviews. */
+  readReviewInterruptions?: ReadReviewInterruptions | undefined;
+  cancelReviewAttempts?: CancelReviewAttempts | undefined;
   log?: Logger | undefined;
 }
 
@@ -199,7 +223,12 @@ export interface SessionsService {
     handoff?: ReviewHandoffCapture,
   ): Promise<WorkSession>;
 
-  requestStop(actor: WorkActor | null, issueId: string, reason?: string): Promise<WorkSession>;
+  requestStop(
+    actor: WorkActor | null,
+    issueId: string,
+    reason?: string,
+    expectedReview?: ExpectedReview,
+  ): Promise<WorkSession>;
 
   activeSessions(actor: WorkActor | null, workspaceId: string): Promise<ActiveWorkSession[]>;
 
@@ -1021,6 +1050,17 @@ export function createSessionsService({
   onActivity = async () => {},
   onRunnerCommand,
   onSessionEnd,
+  readReviewInterruptions = async (
+    _tx: DbTransaction,
+    issueIds: readonly string[],
+  ): Promise<Map<string, ReviewInterruption>> =>
+    new Map(
+      issueIds.map((issueId) => [
+        issueId,
+        { issueId, visitId: null, attempt: null, warning: null },
+      ]),
+    ),
+  cancelReviewAttempts = async () => [],
   log,
 }: SessionsDeps): SessionsService {
   const leaseDeadline = questionLeaseDeadline ?? (async () => null);
@@ -1446,7 +1486,7 @@ export function createSessionsService({
       );
     },
 
-    async requestStop(actor, issueId, reason) {
+    async requestStop(actor, issueId, reason, expectedReview) {
       if (actor === null) throw new SessionsError("human_sign_in_required");
       if (actor.kind === "agent") throw new SessionsError("agents_cannot_request_stop");
       const humanId = actor.account.humanId;
@@ -1459,7 +1499,32 @@ export function createSessionsService({
           humanId,
           issueId,
         );
+        await lockRows(
+          tx,
+          tx.select({ id: issues.id }).from(issues).where(eq(issues.id, issue.id)),
+          issues,
+          { strength: "update" },
+        );
         await expireStale(tx, issue.id, notifyActivity, onActivity, undefined, trackExpired);
+
+        if (expectedReview !== undefined) {
+          const read = await readReviewInterruptions(tx, [issue.id]);
+          const current = read.get(issue.id) ?? {
+            issueId: issue.id,
+            visitId: null,
+            attempt: null,
+            warning: null,
+          };
+          if (!reviewExpectationMatches(expectedReview, current)) {
+            return {
+              conflict: {
+                issueId: issue.id,
+                expected: expectedReview,
+                current,
+              },
+            };
+          }
+        }
 
         const [session] = await tx
           .select(sessionColumns)
@@ -1473,26 +1538,54 @@ export function createSessionsService({
           )
           .limit(1);
         if (session === undefined) return { error: "session_not_active" as const };
-
         if (session.stopRequestedAt !== null) return { session: toSession(session) };
+        const isReview = session.purpose === WorkSessionPurpose.enum.review;
+
+        const now = sql`statement_timestamp()`;
+        if (isReview) {
+          // #409: stopping a reviewer ends the session, revokes its tokens,
+          // settles the dispatch and (for a live runner) enqueues cancellation
+          // in the same transaction. The issue itself stays in Review.
+          await cancelReviewAttempts(tx, {
+            issueIds: [issue.id],
+            reason: normalized ?? "stop_requested",
+          });
+        }
 
         const [updated] = await tx
           .update(workSessions)
-          .set({
-            stopRequestedAt: sql`statement_timestamp()`,
-            stopRequestedByHumanId: humanId,
-            stopReason: normalized ?? null,
-            updatedAt: sql`statement_timestamp()`,
-          })
+          .set(
+            isReview
+              ? {
+                  status: WorkSessionStatus.enum.released,
+                  endedAt: now,
+                  stopRequestedAt: now,
+                  stopRequestedByHumanId: humanId,
+                  stopReason: normalized ?? null,
+                  updatedAt: now,
+                }
+              : {
+                  stopRequestedAt: now,
+                  stopRequestedByHumanId: humanId,
+                  stopReason: normalized ?? null,
+                  updatedAt: now,
+                },
+          )
           .where(
             and(
               eq(workSessions.id, session.id),
-              eq(workSessions.status, WorkSessionStatus.enum.active),
-              liveLease,
+              isReview
+                ? inArray(workSessions.status, [
+                    WorkSessionStatus.enum.active,
+                    WorkSessionStatus.enum.released,
+                  ])
+                : eq(workSessions.status, WorkSessionStatus.enum.active),
+              ...(isReview ? [] : [liveLease]),
             ),
           )
           .returning(sessionColumns);
         if (updated === undefined) return { error: "session_not_active" as const };
+        if (isReview) trackExpired([session.id]);
 
         const activityId = randomUUID();
         await tx.insert(projectActivity).values({
@@ -1506,17 +1599,31 @@ export function createSessionsService({
         });
         await onActivity(tx, activityId);
 
-        // Any project contributor/manager may stop an agent, even without
-        // owning the Runner host. The cancel command is enqueued in this very
-        // transaction, so the stop record and the command commit together.
-        await onRunnerCommand?.(tx, {
-          issueId: issue.id,
-          kind: "cancel",
-          reason: normalized ?? "stop_requested",
-        });
+        if (!isReview) {
+          // Any project contributor/manager may stop an agent, even without
+          // owning the Runner host. The cancel command is enqueued in this very
+          // transaction, so the stop record and the command commit together.
+          await onRunnerCommand?.(tx, {
+            issueId: issue.id,
+            kind: "cancel",
+            reason: normalized ?? "stop_requested",
+          });
+        }
         return { session: toSession(updated) };
       });
       await flushRollups();
+      if ("conflict" in outcome) {
+        throw new SessionsError("review_conflict", {
+          detail: "The review changed before stopping it. Refresh the issue and try again.",
+          errors: [
+            {
+              pointer: "/expectedReview",
+              detail: "The review visit, target or open attempt no longer matches.",
+            },
+          ],
+          review: outcome.conflict,
+        });
+      }
       if ("error" in outcome) throw new SessionsError(outcome.error);
       return outcome.session;
     },

@@ -108,6 +108,8 @@ function makeItem(
       displayName: "Claude Code",
       avatarUrl: null,
     },
+    visitId: null,
+    interruption: null,
     ...overrides,
   };
 }

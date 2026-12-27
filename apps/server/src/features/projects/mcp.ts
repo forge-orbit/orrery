@@ -1,6 +1,7 @@
 import {
   AssigneeHumanId,
   CreateIssueRequest,
+  ExpectedReview,
   IssueLinkKind,
   IssuePriority,
   IssueStatus,
@@ -32,6 +33,9 @@ const sortOrder = (value: unknown): number | undefined =>
 
 const assigneeHumanId = (value: unknown): string | null | undefined =>
   value === undefined ? undefined : value === null ? null : AssigneeHumanId.parse(value);
+
+const expectedReview = (value: unknown) =>
+  value === undefined ? undefined : ExpectedReview.parse(value);
 
 const labelIds = (value: unknown): string[] | undefined =>
   value === undefined ? undefined : CreateIssueRequest.shape.labelIds.parse(value);
@@ -80,6 +84,7 @@ export function createProjectsMcp(service: ProjectsService, authenticate: AgentA
         sortOrder: sortOrder(args.sortOrder),
         assigneeHumanId: assigneeHumanId(args.assigneeHumanId),
         parentIssueId: parentIssueId(args.parentIssueId),
+        expectedReview: expectedReview(args.expectedReview),
       }),
     }),
     list_labels: async (actor, args) => ({
@@ -217,14 +222,23 @@ export function createProjectsMcp(service: ProjectsService, authenticate: AgentA
           };
         } catch (error) {
           if (isAgentError(error) || error instanceof ProjectsError) {
+            const details =
+              error instanceof ProjectsError
+                ? {
+                    ...(error.detail === undefined ? {} : { detail: error.detail }),
+                    ...(error.errors === undefined ? {} : { errors: error.errors }),
+                    ...(error.review === undefined ? {} : { review: error.review }),
+                  }
+                : {};
+            const payload = { code: error.kind, message: error.message, ...details };
             return {
               content: [
                 {
                   type: "text" as const,
-                  text: JSON.stringify({ code: error.kind, message: error.message }),
+                  text: JSON.stringify(payload),
                 },
               ],
-              structuredContent: { code: error.kind, message: error.message },
+              structuredContent: payload,
               isError: true,
             };
           }

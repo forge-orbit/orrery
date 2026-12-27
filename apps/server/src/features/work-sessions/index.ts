@@ -57,6 +57,8 @@ export function createSessionsFeature(deps: SessionsFeatureDeps): SessionsFeatur
     onActivity: deps.onActivity,
     onRunnerCommand: deps.onRunnerCommand,
     onSessionEnd: deps.onSessionEnd,
+    readReviewInterruptions: deps.readReviewInterruptions,
+    cancelReviewAttempts: deps.cancelReviewAttempts,
     log: deps.log,
   });
   return {

@@ -1706,7 +1706,7 @@
   },
   {
     "name": "update_issue",
-    "description": "Edit an issue's title or body, move it through the six-state workflow (`backlog`, `todo`, `in_progress`, `review`, `done`, `cancelled` — only done and cancelled set closedAt), change its priority or sortOrder (a float; the midpoint of two neighbours moves one card without rewriting them), or set/clear its assignee (`assigneeHumanId`, a human id, or null to clear). An assignee must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. Requires Contribute access and, for an agent, a live work session on the issue. The actor recorded is the agent, not its human owner.",
+    "description": "Edit an issue's title or body, move it through the six-state workflow (`backlog`, `todo`, `in_progress`, `review`, `done`, `cancelled` — only done and cancelled set closedAt), change its priority or sortOrder (a float; the midpoint of two neighbours moves one card without rewriting them), or set/clear its assignee (`assigneeHumanId`, a human id, or null to clear). An assignee must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. Leaving Review or reassigning a Review issue to an ineligible human cancels any open review attempt; pass `expectedReview` to fence that action against a changed visit, target or attempt. Requires Contribute access and, for an agent, a live work session on the issue. The actor recorded is the agent, not its human owner.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1749,6 +1749,9 @@
               "type": "null"
             }
           ]
+        },
+        "expectedReview": {
+          "$ref": "#/$defs/ExpectedReview"
         },
         "issueId": {
           "type": "string",
@@ -1793,6 +1796,71 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200
+        },
+        "ExpectedReview": {
+          "type": "object",
+          "properties": {
+            "visitId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "attemptId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReviewTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "visitId",
+            "attemptId",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewTarget": {
+          "type": "object",
+          "properties": {
+            "baseSha": {
+              "$ref": "#/$defs/ReviewTargetCommit"
+            },
+            "headSha": {
+              "$ref": "#/$defs/ReviewTargetCommit"
+            }
+          },
+          "required": [
+            "baseSha",
+            "headSha"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewTargetCommit": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
         }
       }
     },

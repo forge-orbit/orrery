@@ -1,7 +1,7 @@
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { useToast } from "@astryxdesign/core/Toast";
-import type { Issue, IssueDetail } from "@orrery/contract";
+import type { ExpectedReview, Issue, IssueDetail } from "@orrery/contract";
 import { useQueryClient } from "@tanstack/react-query";
 import type { FormEvent } from "react";
 import { useState } from "react";
@@ -15,6 +15,7 @@ import {
   issueActivityQuery,
   issueCommentsQuery,
   issueQuery,
+  issueReviewContextQuery,
   issuesQuery,
   projectActivityQuery,
 } from "./queries.ts";
@@ -44,6 +45,8 @@ export interface SendBackDialogProps {
   issue: Pick<Issue, "id" | "projectId" | "identifier">;
   /** Optional agent name referenced in the helper subtitle. */
   agentName?: string | undefined;
+  /** Fences this send-back against a changed review (#409). */
+  expectedReview?: ExpectedReview | undefined;
 }
 
 /**
@@ -52,7 +55,13 @@ export interface SendBackDialogProps {
  * guards dirty drafts with `OverlayDialog`'s inline discard confirmation bar, and surfaces
  * RFC 9457 Problem errors inline.
  */
-export function SendBackDialog({ isOpen, onOpenChange, issue, agentName }: SendBackDialogProps) {
+export function SendBackDialog({
+  isOpen,
+  onOpenChange,
+  issue,
+  agentName,
+  expectedReview,
+}: SendBackDialogProps) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const [body, setBody] = useState("");
@@ -82,7 +91,10 @@ export function SendBackDialog({ isOpen, onOpenChange, issue, agentName }: SendB
     setSubmitting(true);
     setError(undefined);
     try {
-      const updated = await sendBackIssue(issue.id, { body: trimmed });
+      const updated = await sendBackIssue(issue.id, {
+        body: trimmed,
+        ...(expectedReview === undefined ? {} : { expectedReview }),
+      });
       queryClient.setQueryData<IssueDetail>(issueQuery(issue.id).queryKey, (old) =>
         old === undefined ? old : { ...old, ...updated },
       );
@@ -100,6 +112,15 @@ export function SendBackDialog({ isOpen, onOpenChange, issue, agentName }: SendB
       onOpenChange(false);
       toast({ body: `Sent ${issue.identifier} back to Todo.` });
     } catch (cause) {
+      if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
+          queryClient.invalidateQueries({
+            queryKey: issueReviewContextQuery(issue.id).queryKey,
+          }),
+          invalidateReviewQueueForProject(queryClient, issue.projectId),
+        ]);
+      }
       const msg = problemMessage(cause);
       setError(msg);
       toast({ body: msg, type: "error" });

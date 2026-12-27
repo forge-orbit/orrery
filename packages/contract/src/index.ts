@@ -17,6 +17,7 @@ export * from "./params.ts";
 export * from "./projects.ts";
 export * from "./questions.ts";
 export * from "./recovery.ts";
+export * from "./review.ts";
 export * from "./runners.ts";
 export * from "./runs.ts";
 export * from "./search.ts";

@@ -12,6 +12,8 @@ import {
   WorkspaceKind,
   type Actor,
   type AgentIdentity,
+  type FieldError,
+  type ExpectedReview,
   type AddBlockedByRequest,
   type AcceptReviewQueueRequest,
   type AcceptReviewQueueResponse,
@@ -30,6 +32,10 @@ import {
   type IssueLink,
   type IssueRequirementsRevision,
   type IssueReviewContext,
+  type ReviewCancellation,
+  type ReviewConflict,
+  type ReviewInterruption,
+  reviewExpectationMatches,
   type IssueReviewHandoff,
   type IssueReviewVisit,
   type MentionCandidatesResponse,
@@ -170,7 +176,8 @@ export type ProjectsErrorKind =
   | "workspace_owner_required"
   | "project_active_work_exists"
   | "project_purged"
-  | "issue_not_in_review";
+  | "issue_not_in_review"
+  | "review_conflict";
 
 const messages = {
   not_signed_in: "Not signed in.",
@@ -215,6 +222,7 @@ const messages = {
     "This project has active work or a dispatch; stop it before deleting the project.",
   project_purged: "This project's trash window has ended and it can no longer be restored.",
   issue_not_in_review: "Only an issue in review can be accepted or sent back.",
+  review_conflict: "The review changed before this action. Refresh the issue and try again.",
 } as const satisfies Record<ProjectsErrorKind, string>;
 
 const ACCESS_RANK: Record<ProjectAccessLevel, number> = {
@@ -360,13 +368,26 @@ function requireLevel(
   return level;
 }
 
+export interface ProjectsErrorDetails {
+  detail?: string;
+  errors?: FieldError[];
+  /** Machine-readable current Review state for `409 review_conflict` (#409). */
+  review?: ReviewConflict;
+}
+
 export class ProjectsError extends Error {
   readonly kind: ProjectsErrorKind;
+  readonly detail: string | undefined;
+  readonly errors: FieldError[] | undefined;
+  readonly review: ReviewConflict | undefined;
 
-  constructor(kind: ProjectsErrorKind) {
+  constructor(kind: ProjectsErrorKind, details: ProjectsErrorDetails = {}) {
     super(messages[kind]);
     this.name = "ProjectsError";
     this.kind = kind;
+    this.detail = details.detail;
+    this.errors = details.errors;
+    this.review = details.review;
   }
 }
 
@@ -2058,11 +2079,34 @@ export type ReleaseIssueWorkSessions = (
   liveOutcome?: "released" | "completed",
 ) => Promise<void>;
 
+export type ReadReviewInterruptions = (
+  tx: DbTransaction,
+  issueIds: readonly string[],
+) => Promise<Map<string, ReviewInterruption>>;
+
+export type CancelReviewAttempts = (
+  tx: DbTransaction,
+  input: {
+    issueIds: readonly string[];
+    reason: string;
+    keepRequestedByHumanId?: string | null | undefined;
+  },
+) => Promise<ReviewCancellation[]>;
+
+export type CancelReviewAttemptsForProjectHuman = (
+  tx: DbTransaction,
+  input: { projectId: string; humanId: string; reason: string },
+) => Promise<ReviewCancellation[]>;
+
 export interface ProjectsDeps {
   db: PostgresJsDatabase;
   sessionGate: WorkSessionGate;
   issueSessionGate?: IssueSessionGate;
   releaseIssueWorkSessions?: ReleaseIssueWorkSessions | undefined;
+  /** Wired by the feature registry (#409); absent in service tests without reviews. */
+  readReviewInterruptions?: ReadReviewInterruptions | undefined;
+  cancelReviewAttempts?: CancelReviewAttempts | undefined;
+  cancelReviewAttemptsForProjectHuman?: CancelReviewAttemptsForProjectHuman | undefined;
 
   evaluateQuestionDeadline?: ((tx: DbTransaction, issueId: string) => Promise<void>) | undefined;
   onActivity?: EnqueueWebhookActivity | undefined;
@@ -2538,11 +2582,41 @@ async function scrubPurgeTargets(
   };
 }
 
+function conflictError(
+  issueId: string,
+  expected: ExpectedReview | null,
+  current: ReviewInterruption,
+  options: { detail?: string; pointer?: string; errors?: FieldError[] } = {},
+): ProjectsError {
+  return new ProjectsError("review_conflict", {
+    detail: options.detail ?? "The review changed before this action. Refresh and try again.",
+    errors: options.errors ?? [
+      {
+        pointer: options.pointer ?? "/expectedReview",
+        detail: "The review visit, target or open attempt no longer matches.",
+      },
+    ],
+    review: { issueId, expected, current },
+  });
+}
+
 export function createProjectsService({
   db,
   sessionGate,
   issueSessionGate = async () => false,
   releaseIssueWorkSessions = async () => {},
+  readReviewInterruptions = async (
+    _tx: DbTransaction,
+    issueIds: readonly string[],
+  ): Promise<Map<string, ReviewInterruption>> =>
+    new Map(
+      issueIds.map((issueId) => [
+        issueId,
+        { issueId, visitId: null, attempt: null, warning: null },
+      ]),
+    ),
+  cancelReviewAttempts = async () => [],
+  cancelReviewAttemptsForProjectHuman = async () => [],
   evaluateQuestionDeadline,
   onActivity = async () => {},
   notifyActivity = async () => {},
@@ -2550,6 +2624,31 @@ export function createProjectsService({
 }: ProjectsDeps): ProjectsService {
   const recordActivity = (tx: DbTransaction, input: RecordActivityInput) =>
     insertActivityRow(tx, input, onActivity, notifyActivity);
+
+  const interruptionsFor = async (
+    tx: DbTransaction,
+    issueIds: readonly string[],
+  ): Promise<Map<string, ReviewInterruption>> => {
+    const read = await readReviewInterruptions(tx, issueIds);
+    return new Map(
+      issueIds.map((issueId) => [
+        issueId,
+        read.get(issueId) ?? { issueId, visitId: null, attempt: null, warning: null },
+      ]),
+    );
+  };
+
+  const requireExpectedReview = async (
+    tx: DbTransaction,
+    issueId: string,
+    expected: ExpectedReview,
+  ): Promise<ReviewInterruption> => {
+    const current = (await interruptionsFor(tx, [issueId])).get(issueId)!;
+    if (!reviewExpectationMatches(expected, current)) {
+      throw conflictError(issueId, expected, current);
+    }
+    return current;
+  };
 
   const metadataFor = async (
     tx: DbTransaction,
@@ -2753,6 +2852,7 @@ export function createProjectsService({
             .orderBy(asc(issues.updatedAt), asc(issues.id));
           const issueIds = rows.map((row) => row.id);
           const labels = await loadLabelsForIssues(tx, issueIds);
+          const interruptions = await interruptionsFor(tx, issueIds);
           const handoffActors = new Map<string, Actor>();
           if (issueIds.length > 0) {
             const activityRows = await tx
@@ -2806,6 +2906,11 @@ export function createProjectsService({
               needsInput: row.needsInput,
               updatedAt: row.updatedAt.toISOString(),
               actor: handoffActors.get(row.id) ?? null,
+              visitId: interruptions.get(row.id)?.visitId ?? null,
+              interruption:
+                (interruptions.get(row.id)?.attempt ?? null) === null
+                  ? null
+                  : (interruptions.get(row.id) ?? null),
             };
             if (row.assigneeHumanId === humanId) waitingOnYou.push(item);
             else everyoneElse.push(item);
@@ -2850,8 +2955,63 @@ export function createProjectsService({
           if (issue.needsInput) throw new ProjectsError("issue_needs_input");
           validated.push(issue);
         }
-        if (validated.length === 0) return { acceptedIds: [], acceptedCount: 0 };
+        if (validated.length === 0)
+          return { acceptedIds: [], acceptedCount: 0, cancelledReviews: [] };
         const acceptedIds = validated.map((issue) => issue.id);
+        const currentInterruptions = await interruptionsFor(tx, acceptedIds);
+        if (input.expectedReviews !== undefined) {
+          const expectedById = new Map(input.expectedReviews.map((row) => [row.issueId, row]));
+          const selected = new Set(acceptedIds);
+          const selectedIndex = new Map(acceptedIds.map((id, index) => [id, index]));
+          const errors: FieldError[] = [];
+          let first:
+            | { issueId: string; expected: ExpectedReview | null; current: ReviewInterruption }
+            | undefined;
+          for (const issueId of acceptedIds) {
+            const expected = expectedById.get(issueId);
+            const current = currentInterruptions.get(issueId)!;
+            if (expected === undefined) {
+              const detail = "Include the expected review for every selected issue.";
+              errors.push({ pointer: `/expectedReviews`, detail });
+              first ??= { issueId, expected: null, current };
+              continue;
+            }
+            if (!reviewExpectationMatches(expected, current)) {
+              const detail = "This issue's review visit, target or open attempt changed.";
+              errors.push({
+                pointer: `/expectedReviews/${selectedIndex.get(issueId) ?? 0}`,
+                detail,
+              });
+              first ??= { issueId, expected, current };
+            }
+          }
+          for (const expected of input.expectedReviews) {
+            if (!selected.has(expected.issueId)) {
+              errors.push({
+                pointer: `/expectedReviews`,
+                detail: `Issue ${expected.issueId} is not in the selected review queue items.`,
+              });
+              if (first === undefined) {
+                first = {
+                  issueId: expected.issueId,
+                  expected,
+                  current: {
+                    issueId: expected.issueId,
+                    visitId: null,
+                    attempt: null,
+                    warning: null,
+                  },
+                };
+              }
+            }
+          }
+          if (first !== undefined) {
+            throw conflictError(first.issueId, first.expected, first.current, {
+              detail: "The review selection changed. Refresh the queue before accepting.",
+              errors,
+            });
+          }
+        }
         const closeAction = closedAtAction(IssueStatus.enum.done, false);
         if (closeAction !== "set_now") throw new Error("done must set closed_at");
         await tx
@@ -2865,6 +3025,10 @@ export function createProjectsService({
           })
           .where(inArray(issues.id, acceptedIds));
         await closeReviewVisits(tx, acceptedIds, "accepted");
+        const cancelledReviews = await cancelReviewAttempts(tx, {
+          issueIds: acceptedIds,
+          reason: "accepted",
+        });
         for (const issue of validated) {
           await recordActivity(tx, {
             projectId: issue.projectId,
@@ -2879,7 +3043,7 @@ export function createProjectsService({
             },
           });
         }
-        return { acceptedIds, acceptedCount: acceptedIds.length };
+        return { acceptedIds, acceptedCount: acceptedIds.length, cancelledReviews };
       });
     },
 
@@ -2891,6 +3055,9 @@ export function createProjectsService({
         const issue = await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.contribute);
         if (issue.status !== IssueStatus.enum.review) {
           throw new ProjectsError("issue_not_in_review");
+        }
+        if (input.expectedReview !== undefined) {
+          await requireExpectedReview(tx, issueId, input.expectedReview);
         }
         const body = input.body;
         const commentId = randomUUID();
@@ -2932,6 +3099,7 @@ export function createProjectsService({
           })
           .where(eq(issues.id, issueId));
         await closeReviewVisit(tx, issueId, "sent_back");
+        await cancelReviewAttempts(tx, { issueIds: [issueId], reason: "sent_back" });
         await recordActivity(tx, {
           projectId: issue.projectId,
           type: "issue_commented",
@@ -3910,6 +4078,7 @@ export function createProjectsService({
           if (existing === undefined) throw new Error("the access grant disappeared");
           return toProjectGrant(existing);
         }
+        const currentLevel = current === undefined ? null : ProjectAccessLevel.parse(current.level);
 
         await tx
           .insert(projectAccessGrants)
@@ -3930,6 +4099,18 @@ export function createProjectsService({
               updatedAt: sql`statement_timestamp()`,
             },
           });
+
+        if (
+          currentLevel !== null &&
+          projectAccessAtLeast(currentLevel, ProjectAccessLevel.enum.contribute) &&
+          !projectAccessAtLeast(input.level, ProjectAccessLevel.enum.contribute)
+        ) {
+          await cancelReviewAttemptsForProjectHuman(tx, {
+            projectId,
+            humanId: target.humanId,
+            reason: "access_revoked",
+          });
+        }
 
         await recordAccessEvent(tx, {
           projectId,
@@ -4001,6 +4182,11 @@ export function createProjectsService({
               eq(projectAccessGrants.humanId, humanId),
             ),
           );
+        await cancelReviewAttemptsForProjectHuman(tx, {
+          projectId,
+          humanId,
+          reason: "access_revoked",
+        });
         await recordAccessEvent(tx, {
           projectId,
           workspaceId: project.workspaceId,
@@ -4013,8 +4199,22 @@ export function createProjectsService({
       });
     },
 
-    revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId) {
-      return revokeMemberProjectAccessInTransaction(tx, workspaceId, humanId, actorHumanId);
+    async revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId) {
+      const grants = await tx
+        .select({ projectId: projectAccessGrants.projectId })
+        .from(projectAccessGrants)
+        .innerJoin(projects, eq(projects.id, projectAccessGrants.projectId))
+        .where(
+          and(eq(projects.workspaceId, workspaceId), eq(projectAccessGrants.humanId, humanId)),
+        );
+      await revokeMemberProjectAccessInTransaction(tx, workspaceId, humanId, actorHumanId);
+      for (const projectId of new Set(grants.map((grant) => grant.projectId))) {
+        await cancelReviewAttemptsForProjectHuman(tx, {
+          projectId,
+          humanId,
+          reason: "access_revoked",
+        });
+      }
     },
 
     applyInvitationGrants(tx, workspaceId, humanId, grantedByHumanId, offered) {
@@ -4234,7 +4434,14 @@ export function createProjectsService({
               handoff: handoffsByVisit.get(row.id) ?? null,
             });
           }
-          return { issueId, currentRequirements, visitCount, visits };
+          const interruption = (await interruptionsFor(tx, [issueId])).get(issueId);
+          return {
+            issueId,
+            currentRequirements,
+            visitCount,
+            visits,
+            interruption: interruption?.attempt == null ? null : interruption,
+          };
         },
         { accessMode: "read only" },
       );
@@ -4908,6 +5115,15 @@ export function createProjectsService({
         if (statusChanged && !canChangeIssueStatus(currentStatus, status, currentNeedsInput)) {
           throw new ProjectsError("issue_needs_input");
         }
+        const leavesReview = statusChanged && currentStatus === IssueStatus.enum.review;
+        const reassignsReview =
+          !leavesReview &&
+          currentStatus === IssueStatus.enum.review &&
+          assigneeChanged &&
+          assigneeHumanId !== null;
+        if (input.expectedReview !== undefined) {
+          await requireExpectedReview(tx, issueId, input.expectedReview);
+        }
 
         if (
           !titleChanged &&
@@ -4971,6 +5187,18 @@ export function createProjectsService({
         if (statusChanged && status === IssueStatus.enum.review) {
           const source = actor.kind === "agent" ? ("handoff" as const) : ("manual" as const);
           await recordReviewEntry(tx, issueId, source, reviewActor);
+        }
+        if (leavesReview) {
+          await cancelReviewAttempts(tx, {
+            issueIds: [issueId],
+            reason: reviewExitReason(status),
+          });
+        } else if (reassignsReview) {
+          await cancelReviewAttempts(tx, {
+            issueIds: [issueId],
+            reason: "reassigned",
+            keepRequestedByHumanId: assigneeHumanId,
+          });
         }
 
         if (statusChanged && status !== IssueStatus.enum.in_progress) {
