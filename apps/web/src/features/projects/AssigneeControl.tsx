@@ -3,15 +3,17 @@ import { Selector } from "@astryxdesign/core/Selector";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
-import type { Issue, IssueDetail } from "@orrery/contract";
+import type { ExpectedReview, Issue, IssueDetail } from "@orrery/contract";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { ApiProblemError } from "../../lib/api.ts";
 import { HumanAvatar } from "../../lib/avatar.tsx";
 import { updateIssue } from "./commands.ts";
 import {
   invalidateReviewQueueForProject,
   issueActivityQuery,
   issueQuery,
+  issueReviewContextQuery,
   issuesQuery,
   projectActivityQuery,
 } from "./queries.ts";
@@ -26,10 +28,13 @@ export function AssigneeControl({
   issue,
   candidates,
   canContribute,
+  expectedReview,
 }: {
   issue: Issue;
   candidates: readonly AssigneeCandidate[];
   canContribute: boolean;
+  /** Fences reassignment out of a review against a changed attempt (#409). */
+  expectedReview?: ExpectedReview | undefined;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -43,7 +48,10 @@ export function AssigneeControl({
     setError(undefined);
     const chosen = candidates.find((candidate) => candidate.value === nextValue);
     try {
-      const updated = await updateIssue(issue.id, { assigneeHumanId: chosen?.humanId ?? null });
+      const updated = await updateIssue(issue.id, {
+        assigneeHumanId: chosen?.humanId ?? null,
+        ...(expectedReview === undefined ? {} : { expectedReview }),
+      });
       queryClient.setQueryData<IssueDetail>(issueQuery(issue.id).queryKey, (old) =>
         old === undefined ? old : { ...old, ...updated },
       );
@@ -58,6 +66,15 @@ export function AssigneeControl({
       ]);
       toast({ body: chosen ? `Assigned to ${chosen.label}.` : "Assignee cleared." });
     } catch (cause) {
+      if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
+          queryClient.invalidateQueries({
+            queryKey: issueReviewContextQuery(issue.id).queryKey,
+          }),
+          invalidateReviewQueueForProject(queryClient, issue.projectId),
+        ]);
+      }
       const msg = cause instanceof Error ? cause.message : "Could not change the assignee.";
       setError(msg);
       toast({ body: msg, type: "error" });

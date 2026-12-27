@@ -166,21 +166,24 @@ const requestStop = createRoute({
   path: "/api/issues/{issueId}/work-sessions/stop-request",
   summary: "Ask the holding agent to stop",
   description:
-    "A human with Contribute or Manage on the project asks the agent holding the live session to stop. The session stays active (shown as stopping) and the agent learns of the request on its next renew or progress check-in. The five-minute lease remains the hard backstop. Agents, Readers and non-members are refused; an inactive or expired session cannot be stopped.",
+    "A human with Contribute or Manage on the project asks the agent holding the live session to stop. An implementation session stays active (shown as stopping) and the agent learns of the stop request on its next renew or progress check-in. A review session stops immediately: its session is ended, tokens are invalidated, the open dispatch is settled and queued work is cancelled, while the issue stays in Review. Pass `expectedReview` to fence a review stop against a changed visit, target or attempt; a mismatch answers `409 review_conflict` with the current state. The five-minute lease remains the hard backstop. Agents, Readers and non-members are refused; an inactive or expired session cannot be stopped.",
   request: {
     params: IssueParams,
     body: { required: false, content: { "application/json": { schema: stopRequestBody } } },
   },
   responses: {
     200: {
-      description: "The session carrying the recorded stop request",
+      description:
+        "The session carrying the recorded stop request, or the ended review session when a review was stopped",
       content: { "application/json": { schema: WorkSession } },
     },
     400: problem("The stop request is invalid"),
     401: problem("Not signed in as a human"),
     403: problem("Only a human with Contribute or Manage on the project may request a stop"),
     404: problem("No such issue is in scope for the caller"),
-    409: problem("The work session is no longer active"),
+    409: problem(
+      "The work session is no longer active, or expectedReview no longer matches the open review (review_conflict)",
+    ),
   },
 });
 
@@ -384,6 +387,7 @@ const statusFor = {
   handoff_requires_dispatch: 409,
   handoff_requires_review: 409,
   issue_assigned_to_other_human: 409,
+  review_conflict: 409,
 } as const satisfies Record<SessionsErrorKind, number>;
 
 function isKind<K extends readonly SessionsErrorKind[]>(
@@ -406,6 +410,9 @@ function failure<K extends readonly SessionsErrorKind[]>(c: Context, error: unkn
       status: statusFor[error.kind],
       code: error.kind,
       title: error.message,
+      ...(error.detail === undefined ? {} : { detail: error.detail }),
+      ...(error.errors === undefined ? {} : { errors: error.errors }),
+      ...(error.review === undefined ? {} : { review: error.review }),
     });
   }
   throw error;
@@ -443,6 +450,7 @@ const stopRequestKinds = [
   "issue_not_found",
   "insufficient_access",
   "session_not_active",
+  "review_conflict",
 ] as const;
 const resumeKinds = [
   "not_signed_in",
@@ -590,6 +598,7 @@ export function createSessionsRest(
           await workActor(c),
           c.req.valid("param").issueId,
           c.req.valid("json")?.reason,
+          c.req.valid("json")?.expectedReview,
         ),
         200,
       );

@@ -32,8 +32,11 @@ import { createOwnershipFeature, ownershipRoutes } from "./ownership/index.ts";
 import { createProjectsFeature, projectAccessAtLeast, projectsRoutes } from "./projects/index.ts";
 import { createRecoveryFeature, recoveryRoutes } from "./recovery/index.ts";
 import {
+  cancelReviewAttempts,
+  cancelReviewAttemptsForProjectHuman,
   createRunnersFeature,
   enqueueCommandForIssue,
+  readReviewInterruptions,
   revokeWorkspaceRunnersForMember,
   runnersRoutes,
   type EnqueueIssueCommand,
@@ -171,6 +174,9 @@ export function createFeatures(
     sessionGate: workSessionGate,
     issueSessionGate,
     releaseIssueWorkSessions,
+    readReviewInterruptions,
+    cancelReviewAttempts,
+    cancelReviewAttemptsForProjectHuman,
 
     evaluateQuestionDeadline: evaluateDeadline,
     onActivity: webhooks.enqueueForActivity,
@@ -261,6 +267,8 @@ export function createFeatures(
     onActivity: webhooks.enqueueForActivity,
     onRunnerCommand: enqueueRunnerCommandForIssue,
     onSessionEnd: rollUpEndedSession,
+    readReviewInterruptions,
+    cancelReviewAttempts,
     log,
   });
   sessionGate = (tx, agentId, workspaceId, issueId) =>

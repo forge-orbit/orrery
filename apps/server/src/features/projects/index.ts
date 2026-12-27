@@ -26,10 +26,14 @@ export { issueWorkTarget } from "./state-machine.ts";
 export { recordReviewEntry } from "./review-context.ts";
 export type { ReviewActor } from "./review-context.ts";
 export type {
+  CancelReviewAttempts,
+  CancelReviewAttemptsForProjectHuman,
   IssueSessionGate,
+  ProjectsErrorDetails,
   ProjectsErrorKind,
   ProjectsService,
   ProjectSummaryCounts,
+  ReadReviewInterruptions,
   ReleaseIssueWorkSessions,
   WorkActor,
   WorkSessionGate,

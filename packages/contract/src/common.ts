@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReviewConflict } from "./review.ts";
 
 
 
@@ -86,6 +87,8 @@ export const Problem = z
     detail: z.string().optional(),
     code: ProblemCode,
     errors: z.array(FieldError).optional(),
+    /** Machine-readable review conflict state, present on `409 review_conflict` (#409). */
+    review: ReviewConflict.optional(),
   })
   .meta({ id: "Problem" });
 export type Problem = z.infer<typeof Problem>;

@@ -1,4 +1,10 @@
-import { type FieldError, PROBLEM_CONTENT_TYPE, Problem, problemType } from "@orrery/contract";
+import {
+  type FieldError,
+  PROBLEM_CONTENT_TYPE,
+  Problem,
+  problemType,
+  type ReviewConflict,
+} from "@orrery/contract";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
@@ -8,6 +14,8 @@ export interface ProblemInput<S extends ContentfulStatusCode = ContentfulStatusC
   title: string;
   detail?: string;
   errors?: FieldError[];
+  /** Machine-readable review state for `409 review_conflict` (#409). */
+  review?: ReviewConflict;
 }
 
 export const problemContent = (description: string) => ({
@@ -15,7 +23,7 @@ export const problemContent = (description: string) => ({
   content: { [PROBLEM_CONTENT_TYPE]: { schema: Problem } },
 });
 
-export function toProblem({ status, code, title, detail, errors }: ProblemInput): Problem {
+export function toProblem({ status, code, title, detail, errors, review }: ProblemInput): Problem {
   return Problem.parse({
     type: problemType(code),
     title,
@@ -23,6 +31,7 @@ export function toProblem({ status, code, title, detail, errors }: ProblemInput)
     code,
     ...(detail === undefined ? {} : { detail }),
     ...(errors === undefined || errors.length === 0 ? {} : { errors }),
+    ...(review === undefined ? {} : { review }),
   });
 }
 

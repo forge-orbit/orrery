@@ -372,10 +372,21 @@ export class LiveRunnerProcess {
 /** One pinned Review attempt opened by the integration fixture. */
 export interface LiveReviewAttempt {
   readonly dispatchId: string;
+  readonly dispatchAttemptId: string;
   readonly sessionId: string;
   readonly runId: string;
   readonly reviewerToken: string;
   readonly supervisorToken: string;
+  readonly reviewVisitId: string;
+  readonly requirementsRevisionId: string;
+  readonly discussionCutoffAt: string;
+  readonly baseSha: string;
+  readonly headSha: string;
+}
+
+export interface LivePendingReviewAttempt {
+  readonly dispatchId: string;
+  readonly dispatchAttemptId: string;
   readonly reviewVisitId: string;
   readonly requirementsRevisionId: string;
   readonly discussionCutoffAt: string;
@@ -785,10 +796,41 @@ export class LiveRunnerWorld {
     });
     return {
       dispatchId: seeded.dispatch.id,
+      dispatchAttemptId: seeded.dispatch.dispatchAttemptId,
       sessionId: seeded.session.id,
       runId: seeded.session.runId,
       reviewerToken: seeded.reviewerToken,
       supervisorToken: seeded.supervisorToken,
+      reviewVisitId: seeded.context.reviewVisitId,
+      requirementsRevisionId: seeded.context.requirementsRevisionId,
+      discussionCutoffAt: seeded.context.discussionCutoffAt,
+      baseSha: seeded.context.baseSha,
+      headSha: seeded.context.headSha,
+    };
+  }
+
+  /**
+   * Private, integration-guarded queued Review attempt (#409): a pending
+   * Dispatch with pinned context and outbox command, no live session or token.
+   */
+  async seedPendingReviewAttempt(
+    issueId: string,
+    runnerId: string,
+    target: { baseSha: string; headSha: string },
+  ): Promise<LivePendingReviewAttempt> {
+    const runners = this.features.find(
+      (feature): feature is RunnersFeature => feature.name === "runners",
+    );
+    if (runners === undefined) throw new Error("the runners feature was not wired");
+    const seeded = await runners.service.seedPendingReviewAttempt({
+      runnerId,
+      issueId,
+      baseSha: target.baseSha,
+      headSha: target.headSha,
+    });
+    return {
+      dispatchId: seeded.dispatch.id,
+      dispatchAttemptId: seeded.dispatch.dispatchAttemptId,
       reviewVisitId: seeded.context.reviewVisitId,
       requirementsRevisionId: seeded.context.requirementsRevisionId,
       discussionCutoffAt: seeded.context.discussionCutoffAt,

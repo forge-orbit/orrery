@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Timestamp } from "./common.ts";
 import { Issue, ReviewHandoffCapture } from "./projects.ts";
+import { ExpectedReview } from "./review.ts";
 
 
 
@@ -296,9 +297,8 @@ export const RequestStopWorkSessionInput = z
       .trim()
       .max(2000)
       .optional()
-      
-      
       .transform((value) => (value === undefined || value === "" ? undefined : value)),
+    expectedReview: ExpectedReview.optional(),
   })
   .meta({ id: "RequestStopWorkSessionInput" });
 export type RequestStopWorkSessionInput = z.infer<typeof RequestStopWorkSessionInput>;

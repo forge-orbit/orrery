@@ -12,6 +12,12 @@ export {
   revokeWorkspaceRunnersForMember,
   RUNNER_ONLINE_WINDOW_SECONDS,
 } from "./service.ts";
+export {
+  buildReviewConflict,
+  cancelReviewAttempts,
+  cancelReviewAttemptsForProjectHuman,
+  readReviewInterruptions,
+} from "./review-interruption.ts";
 export { enqueueCommandForIssue } from "./outbox.ts";
 export type { IssueCommandInput } from "./outbox.ts";
 export {

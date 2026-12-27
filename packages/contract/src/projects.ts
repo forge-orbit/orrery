@@ -2,6 +2,12 @@ import { z } from "zod";
 import { AttachmentMetadata } from "./attachments.ts";
 import { AvatarUrl } from "./auth.ts";
 import { Email, Handle, Timestamp, WorkspaceKind } from "./common.ts";
+import {
+  ExpectedReview,
+  IssueReviewExpectation,
+  ReviewCancellation,
+  ReviewInterruption,
+} from "./review.ts";
 
 
 
@@ -532,6 +538,8 @@ export const UpdateIssueRequest = z
     assigneeHumanId: AssigneeHumanId.nullable().optional(),
     
     parentIssueId: z.string().trim().min(1).max(200).nullable().optional(),
+    /** Expected Review visit, target and attempt; mismatch is 409 `review_conflict`. */
+    expectedReview: ExpectedReview.optional(),
   })
   .meta({ id: "UpdateIssueRequest" });
 export type UpdateIssueRequest = z.infer<typeof UpdateIssueRequest>;
@@ -607,6 +615,10 @@ export const ReviewQueueItem = z
     needsInput: z.boolean(),
     updatedAt: Timestamp,
     actor: Actor.nullable(),
+    /** The open Review visit id, when the issue has one; lets bulk actions fence expectations (#409). */
+    visitId: z.string().nullable().optional(),
+    /** The open review attempt's queued/running warning, when one exists (#409). */
+    interruption: ReviewInterruption.nullable(),
   })
   .meta({ id: "ReviewQueueItem" });
 export type ReviewQueueItem = z.infer<typeof ReviewQueueItem>;
@@ -628,6 +640,18 @@ export const AcceptReviewQueueRequest = z
       .array(z.string().trim().min(1).max(200))
       .min(1, "Choose at least one issue.")
       .max(REVIEW_QUEUE_ACCEPT_MAX),
+    /**
+     * Full selection expectation map. When supplied it must name exactly the
+     * selected issues; each expected visit, target and attempt is validated
+     * under lock before any issue changes.
+     */
+    expectedReviews: z
+      .array(IssueReviewExpectation)
+      .max(REVIEW_QUEUE_ACCEPT_MAX)
+      .refine((rows) => new Set(rows.map((row) => row.issueId)).size === rows.length, {
+        message: "Include at most one expected review per issue.",
+      })
+      .optional(),
   })
   .meta({ id: "AcceptReviewQueueRequest" });
 export type AcceptReviewQueueRequest = z.infer<typeof AcceptReviewQueueRequest>;
@@ -636,6 +660,8 @@ export const AcceptReviewQueueResponse = z
   .object({
     acceptedIds: z.array(z.string()),
     acceptedCount: z.int().nonnegative(),
+    /** Open review attempts cancelled by this acceptance (#409). */
+    cancelledReviews: z.array(ReviewCancellation),
   })
   .meta({ id: "AcceptReviewQueueResponse" });
 export type AcceptReviewQueueResponse = z.infer<typeof AcceptReviewQueueResponse>;
@@ -647,6 +673,7 @@ export const SendBackIssueRequest = z
       .trim()
       .min(1, "Write a comment explaining what should change.")
       .max(20_000),
+    expectedReview: ExpectedReview.optional(),
   })
   .meta({ id: "SendBackIssueRequest" });
 export type SendBackIssueRequest = z.infer<typeof SendBackIssueRequest>;
@@ -791,6 +818,8 @@ export const IssueReviewContext = z
     currentRequirements: IssueRequirementsRevision,
     visitCount: z.int().nonnegative(),
     visits: z.array(IssueReviewVisit),
+    /** The current open review attempt warning, or null when none is open (#409). */
+    interruption: ReviewInterruption.nullable(),
   })
   .meta({ id: "IssueReviewContext" });
 export type IssueReviewContext = z.infer<typeof IssueReviewContext>;

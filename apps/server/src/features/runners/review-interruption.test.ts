@@ -1,0 +1,611 @@
+/**
+ * #409: interrupting Review attempts leaves no reviewer behind. The fixture
+ * drives the real server, Postgres, REST and runner outbox: queued and live
+ * attempts warn on issue and queue reads, every human exit settles the
+ * Dispatch, revokes tokens, ends the Work session and queues cancellation,
+ * stale expectations answer the shared 409 review_conflict Problem, and host
+ * revocation cancels through the same cascade.
+ */
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { createTrace } from "vitest-spock";
+import {
+  ExpectedReview,
+  IssueReviewContext,
+  ReviewQueueResponse,
+  ReviewTarget,
+  ReviewTargetCommit,
+} from "@orrery/contract";
+import {
+  dispatchTokens,
+  issueReviewVisits,
+  issues,
+  runnerCommands,
+  runnerDispatches,
+  workSessions,
+} from "../../db/schema.ts";
+import {
+  field,
+  headCommit,
+  LiveRunnerWorld,
+  recordOf,
+  type LiveCheckout,
+  type LiveEnrollment,
+} from "./live-runner-fixture.ts";
+
+let world: LiveRunnerWorld;
+let enrollment: LiveEnrollment;
+let runnerId: string;
+let checkout: LiveCheckout;
+let baseSha: string;
+let headSha: string;
+
+beforeAll(async () => {
+  world = await LiveRunnerWorld.start();
+  enrollment = await world.enroll("interruption-host");
+  runnerId = await world.registerRunner(enrollment.credential);
+  checkout = await world.checkout("interruption");
+  baseSha = headCommit(checkout);
+  headSha = await world.commit(checkout, "change.txt", "interrupt me\n");
+}, 180_000);
+
+afterAll(async () => {
+  await world.close();
+});
+
+async function reviewIssue(): Promise<string> {
+  const issueId = await world.createIssue(`interrupt-${randomUUID()}`);
+  await world.moveToReview(issueId);
+  return issueId;
+}
+
+async function contextOf(issueId: string): Promise<IssueReviewContext> {
+  const response = await world.api(`/api/issues/${issueId}/review-context`, {
+    cookie: world.cookie,
+  });
+  expect(response.status).toBe(200);
+  return IssueReviewContext.parse(response.body);
+}
+
+async function expectedFromContext(context: IssueReviewContext): Promise<ExpectedReview> {
+  const interruption = context.interruption;
+  const openVisit = context.visits.find((visit) => visit.exitedAt === null);
+  return {
+    visitId: interruption?.visitId ?? openVisit?.id ?? null,
+    attemptId: interruption?.attempt?.dispatchId ?? null,
+    target: interruption?.attempt?.target ?? null,
+  };
+}
+
+async function queueItem(issueId: string) {
+  const response = await world.api(`/api/workspaces/${world.workspaceId}/review-queue`, {
+    cookie: world.cookie,
+  });
+  expect(response.status).toBe(200);
+  const queue = ReviewQueueResponse.parse(response.body);
+  return [...queue.waitingOnYou, ...queue.everyoneElse].find((item) => item.id === issueId);
+}
+
+async function dispatchRow(dispatchId: string) {
+  const [row] = await world.database.db
+    .select()
+    .from(runnerDispatches)
+    .where(eq(runnerDispatches.id, dispatchId));
+  return row;
+}
+
+async function sessionRow(sessionId: string) {
+  const [row] = await world.database.db
+    .select()
+    .from(workSessions)
+    .where(eq(workSessions.id, sessionId));
+  return row;
+}
+
+async function commandsForAttempt(dispatchAttemptId: string) {
+  return world.database.db
+    .select()
+    .from(runnerCommands)
+    .where(eq(runnerCommands.dispatchAttemptId, dispatchAttemptId))
+    .orderBy(asc(runnerCommands.seq));
+}
+
+async function observeInterruption(issueId: string, options: { lateAccepted?: boolean } = {}) {
+  const [issue] = await world.database.db
+    .select({ status: issues.status })
+    .from(issues)
+    .where(eq(issues.id, issueId));
+  if (issue === undefined) throw new Error("the trace issue was not found");
+  const [openVisit] = await world.database.db
+    .select({ id: issueReviewVisits.id })
+    .from(issueReviewVisits)
+    .where(and(eq(issueReviewVisits.issueId, issueId), isNull(issueReviewVisits.exitedAt)))
+    .limit(1);
+  const [latest] = await world.database.db
+    .select({
+      id: runnerDispatches.id,
+      state: runnerDispatches.state,
+      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
+    })
+    .from(runnerDispatches)
+    .where(and(eq(runnerDispatches.issueId, issueId), eq(runnerDispatches.purpose, "review")))
+    .orderBy(desc(runnerDispatches.createdAt), desc(runnerDispatches.id))
+    .limit(1);
+  const attempt =
+    latest === undefined
+      ? "NoAttempt"
+      : latest.state === "pending"
+        ? "Queued"
+        : latest.state === "active" || latest.state === "uncertain"
+          ? "Running"
+          : "Cancelled";
+  const [activeSession] = await world.database.db
+    .select({ id: workSessions.id })
+    .from(workSessions)
+    .where(and(eq(workSessions.issueId, issueId), eq(workSessions.status, "active")))
+    .limit(1);
+  const [liveToken] =
+    latest === undefined
+      ? []
+      : await world.database.db
+          .select({ id: dispatchTokens.id })
+          .from(dispatchTokens)
+          .where(and(eq(dispatchTokens.dispatchId, latest.id), isNull(dispatchTokens.revokedAt)))
+          .limit(1);
+  const [queuedCommand] =
+    latest === undefined || latest.state !== "pending"
+      ? []
+      : await world.database.db
+          .select({ id: runnerCommands.id })
+          .from(runnerCommands)
+          .where(
+            and(
+              eq(runnerCommands.dispatchId, latest.id),
+              eq(runnerCommands.kind, "dispatch"),
+              isNull(runnerCommands.ackedAt),
+            ),
+          )
+          .limit(1);
+  const [cancelCommand] =
+    latest === undefined
+      ? []
+      : await world.database.db
+          .select({ id: runnerCommands.id })
+          .from(runnerCommands)
+          .where(
+            and(
+              eq(runnerCommands.dispatchAttemptId, latest.dispatchAttemptId),
+              eq(runnerCommands.kind, "cancel"),
+            ),
+          )
+          .limit(1);
+  const cancelEnqueued = cancelCommand !== undefined;
+  return {
+    issue_status: issue.status === "review" ? "Review" : issue.status === "todo" ? "Todo" : "Done",
+    visit_open: openVisit !== undefined,
+    attempt,
+    session_active: activeSession !== undefined,
+    token_live: liveToken !== undefined,
+    queued_work: queuedCommand !== undefined,
+    cancel_enqueued: cancelEnqueued,
+    active_cancelled: attempt === "Cancelled" && cancelEnqueued,
+    late_accepted: options.lateAccepted ?? false,
+  };
+}
+
+describe("review interruption across human paths (#409)", () => {
+  it("accepts 40 and 64 hex character review target commits", () => {
+    const sha1 = "a".repeat(40);
+    const sha256 = "b".repeat(64);
+    expect(ReviewTargetCommit.parse(sha1)).toBe(sha1);
+    expect(ReviewTargetCommit.parse(sha256)).toBe(sha256);
+    expect(ReviewTarget.parse({ baseSha: sha256, headSha: sha1 })).toEqual({
+      baseSha: sha256,
+      headSha: sha1,
+    });
+    expect(
+      ExpectedReview.parse({
+        visitId: "visit-1",
+        attemptId: null,
+        target: { baseSha: sha256, headSha: sha256 },
+      }).target?.baseSha,
+    ).toBe(sha256);
+    expect(ReviewTargetCommit.safeParse("a".repeat(41)).success).toBe(false);
+  });
+
+  it("warns for a queued attempt and retires queued work on send-back", async () => {
+    const issueId = await reviewIssue();
+    const pending = await world.seedPendingReviewAttempt(issueId, runnerId, {
+      baseSha,
+      headSha,
+    });
+
+    const context = await contextOf(issueId);
+    expect(context.interruption?.attempt?.state).toBe("queued");
+    expect(context.interruption?.attempt?.dispatchId).toBe(pending.dispatchId);
+    expect(context.interruption?.visitId).toBe(pending.reviewVisitId);
+    expect(context.interruption?.warning).toContain("cancel");
+    const queuedItem = await queueItem(issueId);
+    expect(queuedItem?.visitId).toBe(pending.reviewVisitId);
+    expect(queuedItem?.interruption?.attempt?.state).toBe("queued");
+    expect(queuedItem?.interruption?.warning).toContain("cancel");
+
+    const expected = await expectedFromContext(context);
+    const sentBack = await world.api(`/api/issues/${issueId}/send-back`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { body: "Please adjust the queued attempt.", expectedReview: expected },
+    });
+    expect(sentBack.status).toBe(200);
+    expect(await world.issueStatus(issueId)).toBe("todo");
+
+    const dispatch = await dispatchRow(pending.dispatchId);
+    expect(dispatch?.state).toBe("ended");
+    expect(dispatch?.endedAt).not.toBeNull();
+    const [visit] = await world.database.db
+      .select({ exitedAt: issueReviewVisits.exitedAt })
+      .from(issueReviewVisits)
+      .where(
+        and(
+          eq(issueReviewVisits.issueId, issueId),
+          eq(issueReviewVisits.id, pending.reviewVisitId),
+        ),
+      );
+    expect(visit?.exitedAt).not.toBeNull();
+
+    const commands = await commandsForAttempt(pending.dispatchAttemptId);
+    const dispatchCommand = commands.find((row) => row.kind === "dispatch");
+    expect(dispatchCommand?.ackedAt).not.toBeNull();
+    expect(commands.some((row) => row.kind === "cancel")).toBe(false);
+    expect((await contextOf(issueId)).interruption).toBeNull();
+  });
+
+  it("stops a review immediately and fences later writes with the shared conflict", async () => {
+    const issueId = await reviewIssue();
+    const first = await world.seedReviewAttempt(issueId, runnerId, { baseSha, headSha });
+    const firstContext = await contextOf(issueId);
+    expect(firstContext.interruption?.attempt?.state).toBe("running");
+    expect(firstContext.interruption?.attempt?.dispatchId).toBe(first.dispatchId);
+    const firstExpected = await expectedFromContext(firstContext);
+
+    const stopped = await world.api(`/api/issues/${issueId}/work-sessions/stop-request`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { reason: "review stopped by human", expectedReview: firstExpected },
+    });
+    if (stopped.status !== 200) throw new Error(JSON.stringify(stopped.body));
+    expect(stopped.status).toBe(200);
+    expect(field(stopped.body, "status")).toBe("released");
+    expect(await world.issueStatus(issueId)).toBe("review");
+
+    const firstDispatch = await dispatchRow(first.dispatchId);
+    expect(firstDispatch?.state).toBe("ended");
+    const firstSession = await sessionRow(first.sessionId);
+    expect(firstSession?.status).toBe("released");
+    const [token] = await world.database.db
+      .select({ revokedAt: dispatchTokens.revokedAt })
+      .from(dispatchTokens)
+      .where(eq(dispatchTokens.dispatchId, first.dispatchId));
+    expect(token?.revokedAt).not.toBeNull();
+    const firstCommands = await commandsForAttempt(first.dispatchAttemptId);
+    const cancel = firstCommands.find((row) => row.kind === "cancel");
+    expect(cancel).toBeDefined();
+    expect(recordOf(cancel?.payload)?.reason).toBe("review stopped by human");
+
+    // Fresh attempt is visible; the old expected state is rejected stale.
+    const second = await world.seedReviewAttempt(issueId, runnerId, { baseSha, headSha });
+    const stale = await world.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { status: "todo", expectedReview: firstExpected },
+    });
+    expect(stale.status).toBe(409);
+    expect(field(stale.body, "code")).toBe("review_conflict");
+    const review = recordOf(field(stale.body, "review"));
+    expect(field(review, "issueId")).toBe(issueId);
+    const current = recordOf(field(review, "current"));
+    const currentAttempt = recordOf(field(current, "attempt"));
+    expect(field(currentAttempt, "dispatchId")).toBe(second.dispatchId);
+    expect(field(currentAttempt, "state")).toBe("running");
+    const expected = recordOf(field(review, "expected"));
+    expect(field(expected, "attemptId")).toBe(first.dispatchId);
+    expect(await world.issueStatus(issueId)).toBe("review");
+    expect((await sessionRow(second.sessionId))?.status).toBe("active");
+
+    // Rejected stale writes: the stopped attempt's live credential cannot write.
+    const staleWrite = await world.api(`/api/issues/${issueId}/work-sessions/progress`, {
+      method: "POST",
+      token: first.reviewerToken,
+      body: { summary: "late write after stop" },
+    });
+    expect(staleWrite.status).toBe(401);
+
+    const secondContext = await contextOf(issueId);
+    const secondExpected = await expectedFromContext(secondContext);
+    const moved = await world.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { status: "todo", expectedReview: secondExpected },
+    });
+    expect(moved.status).toBe(200);
+    expect(await world.issueStatus(issueId)).toBe("todo");
+    expect((await sessionRow(second.sessionId))?.status).toBe("released");
+    expect((await dispatchRow(second.dispatchId))?.state).toBe("ended");
+    const secondCommands = await commandsForAttempt(second.dispatchAttemptId);
+    expect(secondCommands.filter((row) => row.kind === "cancel")).toHaveLength(1);
+  });
+
+  it("validates the full bulk selection and cancels mixed queued and live attempts", async () => {
+    const liveIssueId = await reviewIssue();
+    const queuedIssueId = await reviewIssue();
+    const live = await world.seedReviewAttempt(liveIssueId, runnerId, { baseSha, headSha });
+    const queued = await world.seedPendingReviewAttempt(queuedIssueId, runnerId, {
+      baseSha,
+      headSha,
+    });
+    const liveExpected = await expectedFromContext(await contextOf(liveIssueId));
+    const queuedExpected = await expectedFromContext(await contextOf(queuedIssueId));
+
+    const missing = await world.api(`/api/workspaces/${world.workspaceId}/review-queue/accept`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: {
+        issueIds: [liveIssueId, queuedIssueId],
+        expectedReviews: [{ issueId: liveIssueId, ...liveExpected }],
+      },
+    });
+    expect(missing.status).toBe(409);
+    expect(field(missing.body, "code")).toBe("review_conflict");
+    expect(await world.issueStatus(liveIssueId)).toBe("review");
+    expect(await world.issueStatus(queuedIssueId)).toBe("review");
+    expect((await sessionRow(live.sessionId))?.status).toBe("active");
+
+    const stale = await world.api(`/api/workspaces/${world.workspaceId}/review-queue/accept`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: {
+        issueIds: [liveIssueId, queuedIssueId],
+        expectedReviews: [
+          { issueId: liveIssueId, ...liveExpected },
+          {
+            issueId: queuedIssueId,
+            ...queuedExpected,
+            attemptId: "stale-attempt",
+          },
+        ],
+      },
+    });
+    expect(stale.status).toBe(409);
+    expect(field(stale.body, "code")).toBe("review_conflict");
+    expect(await world.issueStatus(liveIssueId)).toBe("review");
+    expect((await dispatchRow(queued.dispatchId))?.state).toBe("pending");
+
+    const extra = await world.api(`/api/workspaces/${world.workspaceId}/review-queue/accept`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: {
+        issueIds: [liveIssueId],
+        expectedReviews: [
+          { issueId: liveIssueId, ...liveExpected },
+          { issueId: queuedIssueId, ...queuedExpected },
+        ],
+      },
+    });
+    expect(extra.status).toBe(409);
+    expect(field(extra.body, "code")).toBe("review_conflict");
+    expect(await world.issueStatus(liveIssueId)).toBe("review");
+
+    const accepted = await world.api(`/api/workspaces/${world.workspaceId}/review-queue/accept`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: {
+        issueIds: [liveIssueId, queuedIssueId],
+        expectedReviews: [
+          { issueId: liveIssueId, ...liveExpected },
+          { issueId: queuedIssueId, ...queuedExpected },
+        ],
+      },
+    });
+    expect(accepted.status).toBe(200);
+    expect(field(accepted.body, "acceptedCount")).toBe(2);
+    const cancellations = field(accepted.body, "cancelledReviews");
+    expect(Array.isArray(cancellations) ? cancellations : []).toHaveLength(2);
+    expect(await world.issueStatus(liveIssueId)).toBe("done");
+    expect(await world.issueStatus(queuedIssueId)).toBe("done");
+    expect((await sessionRow(live.sessionId))?.status).toBe("released");
+    expect((await dispatchRow(live.dispatchId))?.state).toBe("ended");
+    expect((await dispatchRow(queued.dispatchId))?.state).toBe("ended");
+    expect(
+      (await commandsForAttempt(live.dispatchAttemptId)).filter((row) => row.kind === "cancel"),
+    ).toHaveLength(1);
+    expect(
+      (await commandsForAttempt(queued.dispatchAttemptId)).some((row) => row.kind === "cancel"),
+    ).toBe(false);
+    expect((await contextOf(liveIssueId)).interruption).toBeNull();
+    expect((await contextOf(queuedIssueId)).interruption).toBeNull();
+  });
+
+  it("interrupts an active bulk selection when expectedReviews is omitted", async () => {
+    const issueId = await reviewIssue();
+    const queued = await world.seedPendingReviewAttempt(issueId, runnerId, { baseSha, headSha });
+
+    const accepted = await world.api(`/api/workspaces/${world.workspaceId}/review-queue/accept`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { issueIds: [issueId] },
+    });
+    expect(accepted.status).toBe(200);
+    expect(field(accepted.body, "acceptedCount")).toBe(1);
+    const cancellations = field(accepted.body, "cancelledReviews");
+    expect(Array.isArray(cancellations) ? cancellations : []).toHaveLength(1);
+    expect(await world.issueStatus(issueId)).toBe("done");
+    expect((await dispatchRow(queued.dispatchId))?.state).toBe("ended");
+  });
+
+  it("cancels a live review when its host is revoked, leaving the issue in Review", async () => {
+    const host = await world.enroll(`revocation-host-${randomUUID()}`);
+    const hostRunnerId = await world.registerRunner(host.credential);
+    const issueId = await reviewIssue();
+    const attempt = await world.seedReviewAttempt(issueId, hostRunnerId, { baseSha, headSha });
+
+    const revoked = await world.api(`/api/runner-hosts/${host.hostId}/revoke`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: {},
+    });
+    expect(revoked.status).toBe(200);
+    expect(await world.issueStatus(issueId)).toBe("review");
+    expect((await dispatchRow(attempt.dispatchId))?.state).toBe("ended");
+    expect((await sessionRow(attempt.sessionId))?.status).not.toBe("active");
+    const [token] = await world.database.db
+      .select({ revokedAt: dispatchTokens.revokedAt })
+      .from(dispatchTokens)
+      .where(eq(dispatchTokens.dispatchId, attempt.dispatchId));
+    expect(token?.revokedAt).not.toBeNull();
+    const commands = await commandsForAttempt(attempt.dispatchAttemptId);
+    expect(commands.some((row) => row.kind === "cancel")).toBe(true);
+    expect((await contextOf(issueId)).interruption).toBeNull();
+
+    const late = await world.api(`/api/issues/${issueId}`, {
+      token: attempt.reviewerToken,
+    });
+    expect(late.status).toBe(401);
+  });
+
+  it("retires a queued review without a cancel command when its host is revoked", async () => {
+    const host = await world.enroll(`queued-revocation-${randomUUID()}`);
+    const hostRunnerId = await world.registerRunner(host.credential);
+    const issueId = await reviewIssue();
+    const pending = await world.seedPendingReviewAttempt(issueId, hostRunnerId, {
+      baseSha,
+      headSha,
+    });
+    const before = await commandsForAttempt(pending.dispatchAttemptId);
+    expect(before.some((row) => row.kind === "dispatch" && row.ackedAt === null)).toBe(true);
+
+    const revoked = await world.api(`/api/runner-hosts/${host.hostId}/revoke`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: {},
+    });
+    expect(revoked.status).toBe(200);
+    expect((await dispatchRow(pending.dispatchId))?.state).toBe("ended");
+    const after = await commandsForAttempt(pending.dispatchAttemptId);
+    expect(after.some((row) => row.kind === "cancel")).toBe(false);
+    expect(
+      after.filter((row) => row.kind === "dispatch").every((row) => row.ackedAt !== null),
+    ).toBe(true);
+    expect(await world.issueStatus(issueId)).toBe("review");
+    expect((await contextOf(issueId)).interruption).toBeNull();
+  });
+
+  it("conforms interruption transitions to review_interruption.spock (spock trace)", async () => {
+    // Live reviewer stopped by a human, then a late write rejected.
+    const liveIssueId = await reviewIssue();
+    const liveTrace = createTrace(await observeInterruption(liveIssueId));
+    const active = await world.seedReviewAttempt(liveIssueId, runnerId, { baseSha, headSha });
+    liveTrace.step("start_attempt", await observeInterruption(liveIssueId));
+    const stopExpected = await expectedFromContext(await contextOf(liveIssueId));
+    const stopped = await world.api(`/api/issues/${liveIssueId}/work-sessions/stop-request`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { expectedReview: stopExpected },
+    });
+    expect(stopped.status).toBe(200);
+    liveTrace.step("stop_review", await observeInterruption(liveIssueId));
+    const staleStop = await world.api(`/api/issues/${liveIssueId}/work-sessions/stop-request`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { expectedReview: stopExpected },
+    });
+    expect(staleStop.status).toBe(409);
+    expect(field(staleStop.body, "code")).toBe("review_conflict");
+    const lateWrite = await world.api(`/api/issues/${liveIssueId}/work-sessions/progress`, {
+      method: "POST",
+      token: active.reviewerToken,
+      body: { summary: "late write" },
+    });
+    expect(lateWrite.status).toBe(401);
+    liveTrace.step(
+      "late_write",
+      await observeInterruption(liveIssueId, {
+        lateAccepted: lateWrite.status >= 200 && lateWrite.status < 300,
+      }),
+    );
+    await expect(liveTrace).toConformTo("spec/review_interruption.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+
+    // Queued reviewer retired by Send back without a runner cancel command.
+    const queuedIssueId = await reviewIssue();
+    const queuedTrace = createTrace(await observeInterruption(queuedIssueId));
+    await world.seedPendingReviewAttempt(queuedIssueId, runnerId, { baseSha, headSha });
+    queuedTrace.step("queue_attempt", await observeInterruption(queuedIssueId));
+    const queuedExpected = await expectedFromContext(await contextOf(queuedIssueId));
+    const sentBack = await world.api(`/api/issues/${queuedIssueId}/send-back`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { body: "Not yet.", expectedReview: queuedExpected },
+    });
+    expect(sentBack.status).toBe(200);
+    queuedTrace.step("send_back", await observeInterruption(queuedIssueId));
+    const staleQueuedSendBack = await world.api(`/api/issues/${queuedIssueId}/send-back`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { body: "Too late.", expectedReview: queuedExpected },
+    });
+    expect(staleQueuedSendBack.status).toBe(409);
+    expect(field(staleQueuedSendBack.body, "code")).toBe("review_conflict");
+    await expect(queuedTrace).toConformTo("spec/review_interruption.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+
+    // Live reviewer sent back exits Review, ends the session and cancels.
+    const activeIssueId = await reviewIssue();
+    const activeTrace = createTrace(await observeInterruption(activeIssueId));
+    const activeAttempt = await world.seedReviewAttempt(activeIssueId, runnerId, {
+      baseSha,
+      headSha,
+    });
+    activeTrace.step("start_attempt", await observeInterruption(activeIssueId));
+    const activeExpected = {
+      ...(await expectedFromContext(await contextOf(activeIssueId))),
+      attemptId: activeAttempt.dispatchAttemptId,
+    };
+    const activeSentBack = await world.api(`/api/issues/${activeIssueId}/send-back`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { body: "Needs another pass.", expectedReview: activeExpected },
+    });
+    expect(activeSentBack.status).toBe(200);
+    activeTrace.step("send_back", await observeInterruption(activeIssueId));
+    await expect(activeTrace).toConformTo("spec/review_interruption.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+
+    // Queued reviewer accepted by bulk action without a runner cancel command.
+    const acceptIssueId = await reviewIssue();
+    const acceptTrace = createTrace(await observeInterruption(acceptIssueId));
+    await world.seedPendingReviewAttempt(acceptIssueId, runnerId, { baseSha, headSha });
+    acceptTrace.step("queue_attempt", await observeInterruption(acceptIssueId));
+    const acceptExpected = await expectedFromContext(await contextOf(acceptIssueId));
+    const accepted = await world.api(`/api/workspaces/${world.workspaceId}/review-queue/accept`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: {
+        issueIds: [acceptIssueId],
+        expectedReviews: [{ issueId: acceptIssueId, ...acceptExpected }],
+      },
+    });
+    expect(accepted.status).toBe(200);
+    acceptTrace.step("accept", await observeInterruption(acceptIssueId));
+    await expect(acceptTrace).toConformTo("spec/review_interruption.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+});

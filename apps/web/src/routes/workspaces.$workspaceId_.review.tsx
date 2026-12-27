@@ -1,4 +1,6 @@
+import { expectedReviewFor } from "@orrery/contract";
 import { useToast } from "@astryxdesign/core/Toast";
+import { ApiProblemError } from "../lib/api.ts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { sessionQuery } from "../features/accounts/index.ts";
@@ -43,6 +45,8 @@ function WorkspaceReviewQueuePage() {
   if (queue.isError) {
     return <ReviewQueueErrorState error={queue.error} onRetry={() => void queue.refetch()} />;
   }
+  const queueData = queue.data;
+  if (queueData === undefined) return <ReviewQueueLoadingState />;
 
   async function invalidateAfterMutation(issueIds: readonly string[]) {
     await Promise.all([
@@ -56,28 +60,57 @@ function WorkspaceReviewQueuePage() {
     ]);
   }
 
+  function expectedReviewForIssue(issueId: string) {
+    const items = [...queueData.waitingOnYou, ...queueData.everyoneElse];
+    const item = items.find((entry) => entry.id === issueId);
+    return expectedReviewFor(item?.visitId ?? null, item?.interruption ?? null);
+  }
+
   async function handleAcceptIssues(issueIds: string[]) {
-    const result = await acceptReviewQueueIssues(workspaceId, { issueIds });
-    await invalidateAfterMutation(result.acceptedIds);
-    toast({
-      body:
-        result.acceptedCount === 1
-          ? "Accepted 1 issue."
-          : `Accepted ${result.acceptedCount} issues.`,
-    });
+    try {
+      const result = await acceptReviewQueueIssues(workspaceId, {
+        issueIds,
+        expectedReviews: issueIds.map((issueId) => ({
+          issueId,
+          ...expectedReviewForIssue(issueId),
+        })),
+      });
+      await invalidateAfterMutation(result.acceptedIds);
+      toast({
+        body:
+          result.acceptedCount === 1
+            ? "Accepted 1 issue."
+            : `Accepted ${result.acceptedCount} issues.`,
+      });
+    } catch (cause) {
+      if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
+        await invalidateAfterMutation(issueIds);
+      }
+      throw cause;
+    }
   }
 
   async function handleSendBackIssue(issueId: string, body: string) {
-    const updated = await sendBackIssue(issueId, { body });
-    await invalidateAfterMutation([updated.id]);
-    toast({ body: `Sent ${updated.identifier} back to Todo.` });
+    try {
+      const updated = await sendBackIssue(issueId, {
+        body,
+        expectedReview: expectedReviewForIssue(issueId),
+      });
+      await invalidateAfterMutation([updated.id]);
+      toast({ body: `Sent ${updated.identifier} back to Todo.` });
+    } catch (cause) {
+      if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
+        await invalidateAfterMutation([issueId]);
+      }
+      throw cause;
+    }
   }
 
   return (
     <ReviewQueueView
       workspaceId={workspaceId}
       workspaceName={workspace.data?.name}
-      queue={queue.data}
+      queue={queueData}
       onAcceptIssues={handleAcceptIssues}
       onSendBackIssue={handleSendBackIssue}
     />

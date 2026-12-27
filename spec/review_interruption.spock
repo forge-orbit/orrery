@@ -1,0 +1,323 @@
+// Review interruption lifecycle (#409): a human decision that interrupts a
+// queued or live Review attempt leaves no reviewer active. Fencing tokens,
+// ending the session, retiring queued work and enqueueing an active-runner
+// cancellation are the guards; stopping a review alone keeps the issue in
+// Review. Publication versus cancellation is serialized by the shared lock
+// ordering added in this slice (M58).
+
+const FENCE_TOKENS: Bool;
+const END_SESSION: Bool;
+const RETIRE_QUEUED: Bool;
+const ENQUEUE_ACTIVE_CANCEL: Bool;
+const SERIALIZE_PUBLICATION: Bool;
+
+type IssueStatus =
+    | Review
+    | Todo
+    | Done
+
+type AttemptState =
+    | NoAttempt
+    | Queued
+    | Running
+    | Cancelled
+
+type AuthorityLossCause =
+    | Reassign
+    | AccessRevoked
+    | HostRevoked
+    | Deactivated
+
+struct State {
+    issue_status: IssueStatus,
+    visit_open: Bool,
+    attempt: AttemptState,
+    session_active: Bool,
+    token_live: Bool,
+    queued_work: Bool,
+    cancel_enqueued: Bool,
+    active_cancelled: Bool,
+    late_accepted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            issue_status: Review,
+            visit_open: true,
+            attempt: NoAttempt,
+            session_active: false,
+            token_live: false,
+            queued_work: false,
+            cancel_enqueued: false,
+            active_cancelled: false,
+            late_accepted: false,
+        }
+    }
+
+    action queue_attempt(self) -> State {
+        require self.issue_status == Review;
+        require self.visit_open;
+        require self.attempt == NoAttempt;
+        Self {
+            ..self,
+            attempt: Queued,
+            queued_work: true,
+        }
+    }
+
+    action start_attempt(self) -> State {
+        require self.issue_status == Review;
+        require self.visit_open;
+        require self.attempt == NoAttempt;
+        Self {
+            ..self,
+            attempt: Running,
+            session_active: true,
+            token_live: true,
+        }
+    }
+
+    // Stopping a reviewer ever leaves the issue in Review.
+    action stop_review(self) -> State {
+        require self.issue_status == Review;
+        require self.visit_open;
+        require self.attempt == Running;
+        let session_next = if END_SESSION { false } else { self.session_active };
+        let token_next = if FENCE_TOKENS { false } else { self.token_live };
+        let cancel_next = self.cancel_enqueued || ENQUEUE_ACTIVE_CANCEL;
+        Self {
+            ..self,
+            attempt: Cancelled,
+            session_active: session_next,
+            token_live: token_next,
+            queued_work: false,
+            cancel_enqueued: cancel_next,
+            active_cancelled: true,
+        }
+    }
+
+    // Reassignment, project access loss, host revocation and deactivation all
+    // cancel an open attempt without leaving Review.
+    action authority_lost(self, cause: AuthorityLossCause) -> State {
+        require self.issue_status == Review;
+        require self.visit_open;
+        require self.attempt == Queued || self.attempt == Running;
+        let was_active = self.attempt == Running;
+        let was_queued = self.attempt == Queued;
+        let session_next = if was_active {
+            if END_SESSION { false } else { self.session_active }
+        } else {
+            self.session_active
+        };
+        let token_next = if was_active {
+            if FENCE_TOKENS { false } else { self.token_live }
+        } else {
+            self.token_live
+        };
+        let queued_next = if was_queued {
+            if RETIRE_QUEUED { false } else { self.queued_work }
+        } else {
+            self.queued_work
+        };
+        let cancel_next = if was_active {
+            self.cancel_enqueued || ENQUEUE_ACTIVE_CANCEL
+        } else {
+            self.cancel_enqueued
+        };
+        Self {
+            ..self,
+            attempt: Cancelled,
+            session_active: session_next,
+            token_live: token_next,
+            queued_work: queued_next,
+            cancel_enqueued: cancel_next,
+            active_cancelled: was_active,
+        }
+    }
+
+    action send_back(self) -> State {
+        require self.issue_status == Review;
+        require self.visit_open;
+        let was_active = self.attempt == Running;
+        let was_queued = self.attempt == Queued;
+        let attempt_next = if self.attempt == NoAttempt { NoAttempt } else { Cancelled };
+        let session_next = if was_active {
+            if END_SESSION { false } else { self.session_active }
+        } else {
+            self.session_active
+        };
+        let token_next = if was_active {
+            if FENCE_TOKENS { false } else { self.token_live }
+        } else {
+            self.token_live
+        };
+        let queued_next = if was_queued {
+            if RETIRE_QUEUED { false } else { self.queued_work }
+        } else {
+            self.queued_work
+        };
+        let cancel_next = if was_active {
+            self.cancel_enqueued || ENQUEUE_ACTIVE_CANCEL
+        } else {
+            self.cancel_enqueued
+        };
+        Self {
+            ..self,
+            issue_status: Todo,
+            visit_open: false,
+            attempt: attempt_next,
+            session_active: session_next,
+            token_live: token_next,
+            queued_work: queued_next,
+            cancel_enqueued: cancel_next,
+            active_cancelled: was_active,
+        }
+    }
+
+    action accept(self) -> State {
+        require self.issue_status == Review;
+        require self.visit_open;
+        let was_active = self.attempt == Running;
+        let was_queued = self.attempt == Queued;
+        let attempt_next = if self.attempt == NoAttempt { NoAttempt } else { Cancelled };
+        let session_next = if was_active {
+            if END_SESSION { false } else { self.session_active }
+        } else {
+            self.session_active
+        };
+        let token_next = if was_active {
+            if FENCE_TOKENS { false } else { self.token_live }
+        } else {
+            self.token_live
+        };
+        let queued_next = if was_queued {
+            if RETIRE_QUEUED { false } else { self.queued_work }
+        } else {
+            self.queued_work
+        };
+        let cancel_next = if was_active {
+            self.cancel_enqueued || ENQUEUE_ACTIVE_CANCEL
+        } else {
+            self.cancel_enqueued
+        };
+        Self {
+            ..self,
+            issue_status: Done,
+            visit_open: false,
+            attempt: attempt_next,
+            session_active: session_next,
+            token_live: token_next,
+            queued_work: queued_next,
+            cancel_enqueued: cancel_next,
+            active_cancelled: was_active,
+        }
+    }
+
+    // A late write after cancellation must be rejected; with serialization
+    // and fencing it can never reach the attempt.
+    action late_write(self) -> State {
+        require self.attempt == Cancelled;
+        let accepted = if FENCE_TOKENS && SERIALIZE_PUBLICATION { false } else { true };
+        Self {
+            ..self,
+            late_accepted: self.late_accepted || accepted,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.queue_attempt(),
+            self.start_attempt(),
+            self.stop_review(),
+            self.authority_lost(Reassign),
+            self.authority_lost(AccessRevoked),
+            self.authority_lost(HostRevoked),
+            self.authority_lost(Deactivated),
+            self.send_back(),
+            self.accept(),
+            self.late_write(),
+        }
+    }
+
+    fn cancelled_is_fenced(self) -> Bool {
+        (self.attempt == Cancelled) ==> (!self.session_active && !self.token_live)
+    }
+
+    fn cancelled_retires_queued_work(self) -> Bool {
+        (self.attempt == Cancelled) ==> !self.queued_work
+    }
+
+    fn exit_leaves_nothing_active(self) -> Bool {
+        (self.issue_status != Review)
+        ==> (!self.session_active && !self.token_live && !self.queued_work)
+    }
+
+    fn exit_clears_attempt(self) -> Bool {
+        (self.issue_status != Review) ==> (self.attempt == NoAttempt || self.attempt == Cancelled)
+    }
+
+    fn active_cancel_enqueued(self) -> Bool {
+        self.active_cancelled ==> self.cancel_enqueued
+    }
+
+    fn late_writes_rejected(self) -> Bool {
+        !self.late_accepted
+    }
+}
+
+model safe {
+    const FENCE_TOKENS = true;
+    const END_SESSION = true;
+    const RETIRE_QUEUED = true;
+    const ENQUEUE_ACTIVE_CANCEL = true;
+    const SERIALIZE_PUBLICATION = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::cancelled_is_fenced,
+        State::cancelled_retires_queued_work,
+        State::exit_leaves_nothing_active,
+        State::exit_clears_attempt,
+        State::active_cancel_enqueued,
+        State::late_writes_rejected,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity: a cancelled reviewer's token remains usable.
+model bug_token_stays_live {
+    ..safe;
+    const FENCE_TOKENS = false;
+    expect = invariant(State::cancelled_is_fenced);
+}
+
+// Sensitivity: exiting Review leaves the reviewer session active.
+model bug_session_stays_active {
+    ..safe;
+    const END_SESSION = false;
+    expect = invariant(State::cancelled_is_fenced);
+}
+
+// Sensitivity: a queued attempt survives leaving Review.
+model bug_pending_work_survives_exit {
+    ..safe;
+    const RETIRE_QUEUED = false;
+    expect = invariant(State::cancelled_retires_queued_work);
+}
+
+// Sensitivity: an active runner receives no cancellation command on exit.
+model bug_missing_active_cancel {
+    ..safe;
+    const ENQUEUE_ACTIVE_CANCEL = false;
+    expect = invariant(State::active_cancel_enqueued);
+}
+
+// Sensitivity: report publication and cancellation can interleave so a late
+// write is accepted after cancellation.
+model bug_late_write_accepted {
+    ..safe;
+    const SERIALIZE_PUBLICATION = false;
+    expect = invariant(State::late_writes_rejected);
+}
