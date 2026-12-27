@@ -1066,6 +1066,26 @@ describe("review interruption across human paths (#409)", () => {
     });
     expect(destination.status).toBe(201);
     const destinationWorkspaceId = str(field(destination.body, "id"));
+    const blocked = await world.api(`/api/projects/${projectId}/transfer/complete`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { destinationWorkspaceId },
+    });
+    expect(blocked.status).toBe(409);
+    const stillUncertain = await dispatchRow(uncertainAttempt.dispatchId);
+    expect(stillUncertain?.state).toBe("uncertain");
+    expect(stillUncertain?.needsHumanResolution).toBe(true);
+
+    const resolved = await world.api(
+      `/api/runners/dispatches/${uncertainAttempt.dispatchId}/resolve`,
+      {
+        method: "POST",
+        cookie: world.cookie,
+        body: { outcome: "released" },
+      },
+    );
+    expect(resolved.status).toBe(200);
+
     const transferred = await world.api(`/api/projects/${projectId}/transfer/complete`, {
       method: "POST",
       cookie: world.cookie,

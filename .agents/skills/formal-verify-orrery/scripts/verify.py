@@ -3467,7 +3467,7 @@ def extract_code_facts() -> dict[str, Any]:
         in m42_fleet_fn
     )
     m42_deactivation_revoke_hosts = (
-        "revokeRunnerHostsForHuman(tx, humanId, { notifyActivity, onActivity })" in m42_deact_fn
+        "revokeRunnerHostsForHuman(tx, humanId, {\n          notifyActivity,\n          onActivity,\n          locksHeld: true,\n        })" in m42_deact_fn
     )
     m42_host_cascade_runners = (
         m42_host_cascade_fn.find(".update(runners)") >= 0

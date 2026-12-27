@@ -721,9 +721,27 @@ describe("durable review reports (#410)", () => {
     await moveToReviewIn(world.projectId, issueId);
     const attempt = await seedAttempt(issueId);
     const generalKey = await world.createAgentKey();
-    const done = await world.api(`/api/issues/${issueId}`, {
+    const agentDone = await world.api(`/api/issues/${issueId}`, {
       method: "PATCH",
       token: generalKey,
+      body: { status: "done" },
+    });
+    expect(agentDone.status).toBe(409);
+    expect(await world.issueStatus(issueId)).toBe("review");
+    const [activeSessionRow] = await world.database.db
+      .select({ status: workSessions.status })
+      .from(workSessions)
+      .where(eq(workSessions.id, attempt.sessionId));
+    expect(activeSessionRow?.status).toBe("active");
+    const [activeDispatchRow] = await world.database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, attempt.dispatchId));
+    expect(activeDispatchRow?.state).toBe("active");
+
+    const done = await world.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      cookie: world.cookie,
       body: { status: "done" },
     });
     expect(done.status).toBe(200);

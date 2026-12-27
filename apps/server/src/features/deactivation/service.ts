@@ -27,7 +27,11 @@ import {
 } from "../../db/schema.ts";
 import type { SessionAccount } from "../accounts/index.ts";
 import type { NotifyActivity } from "../notifications/index.ts";
-import { enqueueCancelForDispatch, revokeRunnerHostsForHuman } from "../runners/index.ts";
+import {
+  enqueueCancelForDispatch,
+  lockHumanRevocationRows,
+  revokeRunnerHostsForHuman,
+} from "../runners/index.ts";
 import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
 import { releaseOwnedAgentWorkSessions } from "../work-sessions/index.ts";
 
@@ -306,17 +310,25 @@ export function createDeactivationService({
             ),
           );
 
+        // Pre-lock the full deactivation revocation union once in canonical table
+        // order (issues -> runners -> runner_hosts -> runner_dispatches ->
+        // runner_commands -> dispatch_tokens -> work_sessions) before releasing
+        // claims or revoking hosts and runners (#195, ADR-0010).
+        await lockHumanRevocationRows(tx, humanId);
+
         await releaseOwnedAgentWorkSessions(tx, humanId, {
           notifyActivity,
           onActivity,
           onCancelReviewDispatch: (commandTx, input) => enqueueCancelForDispatch(commandTx, input),
           cancelReason: "human_deactivated",
+          locksHeld: true,
         });
 
-        // Revoke Runner hosts and Runners AFTER locking issues so this
-        // transaction respects the global issues -> runners -> runner_dispatches
-        // lock order (#195, ADR-0010).
-        await revokeRunnerHostsForHuman(tx, humanId, { notifyActivity, onActivity });
+        await revokeRunnerHostsForHuman(tx, humanId, {
+          notifyActivity,
+          onActivity,
+          locksHeld: true,
+        });
 
         await recordAccountEvent(tx, {
           humanId,

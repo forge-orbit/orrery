@@ -7116,6 +7116,94 @@ export function createRunnersService(deps: RunnersDeps) {
 export type RunnersService = ReturnType<typeof createRunnersService>;
 
 /**
+ * Lock the complete deactivation revocation row union once in canonical table
+ * order: issues -> runners -> runner_hosts -> runner_dispatches ->
+ * runner_commands -> dispatch_tokens -> work_sessions.
+ */
+export async function lockHumanRevocationRows(tx: DbTransaction, humanId: string): Promise<void> {
+  const activeHosts = await tx
+    .select({ id: runnerHosts.id })
+    .from(runnerHosts)
+    .where(and(eq(runnerHosts.humanId, humanId), isNull(runnerHosts.revokedAt)));
+  const hostIds = sortedLockIds(activeHosts.map((row) => row.id));
+  const activeRunners =
+    hostIds.length === 0
+      ? []
+      : await tx
+          .select({ id: runners.id })
+          .from(runners)
+          .where(and(inArray(runners.hostId, hostIds), isNull(runners.revokedAt)));
+  const runnerIds = sortedLockIds(activeRunners.map((row) => row.id));
+
+  const ownedAgents = tx.select({ id: agents.id }).from(agents).where(eq(agents.humanId, humanId));
+  const claims = await tx
+    .select({ id: workSessions.id, issueId: workSessions.issueId, purpose: workSessions.purpose })
+    .from(workSessions)
+    .where(
+      and(
+        eq(workSessions.status, WorkSessionStatus.enum.active),
+        inArray(workSessions.agentId, ownedAgents),
+      ),
+    );
+  const reviewClaimIds = claims
+    .filter((claim) => claim.purpose === WorkSessionPurpose.enum.review)
+    .map((claim) => claim.id);
+  const reviewDispatches =
+    reviewClaimIds.length === 0
+      ? []
+      : await tx
+          .select({
+            id: runnerDispatches.id,
+            issueId: runnerDispatches.issueId,
+            runnerId: runnerDispatches.runnerId,
+          })
+          .from(runnerDispatches)
+          .where(
+            and(
+              inArray(runnerDispatches.workSessionId, reviewClaimIds),
+              eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+            ),
+          );
+  const reviewDispatchIds = sortedLockIds(reviewDispatches.map((row) => row.id));
+  const reviewCommands =
+    reviewDispatchIds.length === 0
+      ? []
+      : await tx
+          .select({ id: runnerCommands.id })
+          .from(runnerCommands)
+          .where(inArray(runnerCommands.dispatchId, reviewDispatchIds));
+  const reviewTokens =
+    reviewDispatchIds.length === 0
+      ? []
+      : await tx
+          .select({ id: dispatchTokens.id })
+          .from(dispatchTokens)
+          .where(inArray(dispatchTokens.dispatchId, reviewDispatchIds));
+
+  const combinedRunnerIds = sortedLockIds([
+    ...runnerIds,
+    ...reviewDispatches.map((row) => row.runnerId),
+  ]);
+  const runnerSets = await collectRunnerRevocationRows(tx, { runnerIds: combinedRunnerIds });
+  await lockRunnerRevocationRows(tx, {
+    issueIds: sortedLockIds([
+      ...runnerSets.issueIds,
+      ...claims.map((claim) => claim.issueId),
+      ...reviewDispatches.map((row) => row.issueId),
+    ]),
+    runnerIds: sortedLockIds([...runnerSets.runnerIds, ...combinedRunnerIds]),
+    runnerHostIds: hostIds,
+    dispatchIds: sortedLockIds([...runnerSets.dispatchIds, ...reviewDispatchIds]),
+    commandIds: sortedLockIds([...runnerSets.commandIds, ...reviewCommands.map((row) => row.id)]),
+    tokenIds: sortedLockIds([...runnerSets.tokenIds, ...reviewTokens.map((row) => row.id)]),
+    workSessionIds: sortedLockIds([
+      ...runnerSets.workSessionIds,
+      ...claims.map((claim) => claim.id),
+    ]),
+  });
+}
+
+/**
  * Deactivation cascade: revoke every installation-wide Runner host of a human
  * and all of its runners inside the caller's transaction.
  */
@@ -7136,8 +7224,14 @@ export async function revokeRunnerHostsForHuman(
     .from(runners)
     .where(and(inArray(runners.hostId, hostIds), isNull(runners.revokedAt)));
   const runnerIds = sortedLockIds(runnerRows.map((row) => row.id));
-  const sets = await collectRunnerRevocationRows(tx, { runnerIds });
-  const seqs = await lockRunnerRevocationRows(tx, { ...sets, runnerHostIds: hostIds });
+  let seqs: SeqAllocator;
+  if (options.locksHeld === true) {
+    // The deactivation cascade already locked these runner and host rows in order.
+    seqs = await allocateCommandSeqs(tx, runnerIds);
+  } else {
+    const sets = await collectRunnerRevocationRows(tx, { runnerIds });
+    seqs = await lockRunnerRevocationRows(tx, { ...sets, runnerHostIds: hostIds });
+  }
   if (runnerIds.length > 0) {
     await revokeLockedRunners(tx, runnerIds, "human_deactivated", options, seqs);
     await tx.update(runners).set({ revokedAt }).where(inArray(runners.id, runnerIds));
