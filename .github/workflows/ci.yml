@@ -129,8 +129,43 @@ jobs:
       # net::ERR_NETWORK_CHANGED.
       - name: Disable IPv6 DAD on new Docker veth interfaces
         run: sudo sysctl -w net.ipv6.conf.default.accept_dad=0 net.ipv6.conf.default.disable_ipv6=1
+      # The browser specs spawn the real Runner CLI on the host, which proves
+      # confined tool-only review inspection with bubblewrap and util-linux's
+      # prlimit. A missing sandbox fails the Runner capability proof, never a
+      # silent skip.
+      - name: Install bubblewrap for the confined review Runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap apparmor util-linux
+          prlimit --version
+      # Ubuntu restricts unprivileged user namespaces through AppArmor, which
+      # bubblewrap needs. Grant that one permission to /usr/bin/bwrap only, as
+      # Ubuntu documents for a single application; every other process keeps the
+      # restriction. Images without the restriction need nothing here, and a
+      # failed load fails the job rather than being ignored.
+      - name: Allow user namespaces for bubblewrap alone
+        run: |
+          knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ ! -f "$knob" ] || [ "$(cat "$knob")" != "1" ]; then
+            echo "Unprivileged user namespaces are not AppArmor-restricted here; nothing to grant."
+            exit 0
+          fi
+          sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
       # The mail-test profile starts the Mailpit catcher the SMTP checks read from.
       - run: docker compose --profile mail-test up -d --build --wait
+      # Prove the test deployment has the inspection gate enabled on every
+      # serving instance and reports the expected review release protocol.
+      - name: Verify the review inspection release gate
+        run: node scripts/check-review-release.mjs --instance http://localhost:8080
       - name: Install the browser for the Playwright specs
         run: pnpm --filter @orrery/e2e exec playwright install --with-deps chromium
       - name: REST and browser checks, including a restart

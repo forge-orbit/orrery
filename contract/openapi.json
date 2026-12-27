@@ -18,11 +18,34 @@
           },
           "version": {
             "type": "string"
+          },
+          "reviewRelease": {
+            "$ref": "#/components/schemas/ReviewReleaseInfo"
           }
         },
         "required": [
           "status",
           "version"
+        ]
+      },
+      "ReviewReleaseInfo": {
+        "type": "object",
+        "properties": {
+          "protocolVersion": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "inspectionEnabled": {
+            "type": "boolean"
+          }
+        },
+        "default": {
+          "protocolVersion": 0,
+          "inspectionEnabled": false
+        },
+        "required": [
+          "protocolVersion",
+          "inspectionEnabled"
         ]
       },
       "SetupStatus": {

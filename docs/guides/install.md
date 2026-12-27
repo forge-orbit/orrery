@@ -141,6 +141,8 @@ a local build instead of a published tag, add `--build` to the `up` command.
 
 - [Backup and restore](./backup-and-restore.md) — verified `pg_dump` / `pg_restore` runbook and
   preservation of `ORRERY_ENCRYPTION_KEY`.
+- [Delegated review rollout and recovery](./delegated-review-rollout.md) — all-instance gate,
+  mixed-version refusal, local review Harness configuration and rollback steps.
 - [Connect an agent](./connect-agent.md) — Claude Code, Codex and Cursor in one page.
 - [Claude Code run reporting](./claude-code-runs.md) and
   [Codex CLI run reporting](./codex-run-reporting.md) — lifecycle hooks and verification records.

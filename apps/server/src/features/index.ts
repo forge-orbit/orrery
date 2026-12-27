@@ -344,7 +344,11 @@ export function createFeatures(
   };
 
   return [
-    createSystemFeature({ ping: database.ping, checkStorage: () => storage.checkHealth() }),
+    createSystemFeature({
+      ping: database.ping,
+      checkStorage: () => storage.checkHealth(),
+      reviewInspectionEnabled: config.ORRERY_REVIEW_INSPECTION,
+    }),
     accounts,
     avatars,
     attachments,

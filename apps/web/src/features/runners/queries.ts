@@ -43,7 +43,7 @@ export function reviewPreflightStateQuery(issueId: string) {
     refetchInterval: (query) =>
       query.state.data?.preflights.some((preflight) => preflight.state === "pending") === true
         ? 1_500
-        : false,
+        : 4_000,
     retry: (failureCount, error) =>
       !(error instanceof ApiProblemError && error.status === 404) && failureCount < 2,
   });

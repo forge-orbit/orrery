@@ -362,8 +362,13 @@ paths and byte limits.
 - What remains trusted: the Harness executable and declared read-only paths (operator-approved),
   the Runner-written context server, and bubblewrap/kernel isolation. Tests are not run.
 - Delegated inspection is also behind the server rollout guard. Set
-  `ORRERY_REVIEW_INSPECTION=true` (default `false`) on every serving Orrery instance before owners
+  `ORRERY_REVIEW_INSPECTION=true` (default `false`) on **every** serving Orrery instance before owners
   can confirm a comparison and start a review Dispatch; otherwise state stays `409 review_unavailable`.
+  Every instance advertises `reviewRelease` on `/healthz`; follow the
+  [delegated review rollout and recovery runbook](./delegated-review-rollout.md) and run
+  `node scripts/check-review-release.mjs --protocol-only --instance <url>...` before enabling the
+  gate, then `node scripts/check-review-release.mjs --instance <url>...` across all instances after.
+  A mixed fleet with an older server is refused until every instance is upgraded.
   The human confirms a preflight pair and the review Harness/model in the issue UI. The Runner sends
   the frozen requirements, discussion, handoff and pinned comparison in one confined ACP prompt, and
   expects the Harness to answer with one JSON review report in a fenced JSON block (the shape
