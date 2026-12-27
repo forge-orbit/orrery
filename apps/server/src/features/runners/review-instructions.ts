@@ -108,13 +108,17 @@ export async function loadReviewInstructionContext(
     .limit(1);
   if (visit === undefined) return undefined;
 
+  // Compare stored timestamps in SQL: round-tripping the cutoff through a JS
+  // Date truncates Postgres microseconds and can drop a comment at the same
+  // millisecond as the frozen boundary.
   const [totalRow] = await tx
     .select({ total: count() })
     .from(issueComments)
+    .innerJoin(reviewAttemptContexts, eq(reviewAttemptContexts.dispatchId, dispatchId))
     .where(
       and(
         eq(issueComments.issueId, context.issueId),
-        lte(issueComments.createdAt, context.discussionCutoffAt),
+        lte(issueComments.createdAt, reviewAttemptContexts.discussionCutoffAt),
       ),
     );
   const commentRows = await tx
@@ -128,12 +132,13 @@ export async function loadReviewInstructionContext(
       agentName: agents.name,
     })
     .from(issueComments)
+    .innerJoin(reviewAttemptContexts, eq(reviewAttemptContexts.dispatchId, dispatchId))
     .leftJoin(humans, eq(humans.id, issueComments.createdByHumanId))
     .leftJoin(agents, eq(agents.id, issueComments.createdByAgentId))
     .where(
       and(
         eq(issueComments.issueId, context.issueId),
-        lte(issueComments.createdAt, context.discussionCutoffAt),
+        lte(issueComments.createdAt, reviewAttemptContexts.discussionCutoffAt),
       ),
     )
     .orderBy(desc(issueComments.createdAt), desc(issueComments.id))

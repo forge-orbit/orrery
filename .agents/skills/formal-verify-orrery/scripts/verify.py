@@ -5261,7 +5261,8 @@ def extract_code_facts() -> dict[str, Any]:
         and 'c."runner_id" = d."runner_id"' in m55_mig_confirmation_binding
         and 'c."workspace_id" = p."workspace_id"' in m55_mig_confirmation_binding
         and "requirementsRevisionId: context.requirementsRevisionId," in m55_instructions_src
-        and "lte(issueComments.createdAt, context.discussionCutoffAt)" in m55_instructions_src
+        and "innerJoin(reviewAttemptContexts" in m55_instructions_src
+        and "lte(issueComments.createdAt, reviewAttemptContexts.discussionCutoffAt)" in m55_instructions_src
         and "reviewReports" not in m55_instructions_src
         and "async refuseDispatch(" in runners_src
         and "authenticateHostRunnerForDeps(" in m54_refuse_fn
@@ -5451,7 +5452,8 @@ def extract_code_facts() -> dict[str, Any]:
         and "const purpose = input.purpose ?? WorkSessionPurpose.enum.implementation;"
         in runners_src
         and "requirementsRevisionId: context.requirementsRevisionId," in m55_instructions_src
-        and "lte(issueComments.createdAt, context.discussionCutoffAt)" in m55_instructions_src
+        and "innerJoin(reviewAttemptContexts" in m55_instructions_src
+        and "lte(issueComments.createdAt, reviewAttemptContexts.discussionCutoffAt)" in m55_instructions_src
         and "reviewReports" not in m55_instructions_src
     )
 
@@ -5460,6 +5462,7 @@ def extract_code_facts() -> dict[str, Any]:
     # the reusable report view and the review_report.spock trace.
     m58_mig = read_text("db/migrations/0089_strange_puppet_master.sql")
     m58_integrity = read_text("db/migrations/0090_review_report_integrity.sql")
+    m58_check_evidence = read_text("db/migrations/0099_review_check_evidence_unique.sql")
     m58_contract = read_text("packages/contract/src/review-reports.ts")
     m58_notifications_contract = read_text("packages/contract/src/notifications.ts")
     m58_review_mod = read_text("apps/server/src/features/work-sessions/review-reports.ts")
@@ -5647,6 +5650,11 @@ def extract_code_facts() -> dict[str, Any]:
         and "review_evidence_conflict: 409" in m58_runners_rest
         and "sameObservedChecks" in runners_src
         and 'JSON.stringify(existing.checks) === JSON.stringify(parsed.checks)' not in m58_checks_fn
+        and 'CREATE OR REPLACE FUNCTION "require_review_check_report_verify_attempt"()'
+        in m58_check_evidence
+        and 'jsonb_array_length(NEW."checks") = cardinality(c."check_ids")' in m58_check_evidence
+        and "count(DISTINCT item ->> 'id')" in m58_check_evidence
+        and ') = jsonb_array_length(NEW."checks")' in m58_check_evidence
     )
     m58_termination_reasons = (
         "recordReviewTermination" in m58_review_mod
@@ -14564,8 +14572,10 @@ def check_m58(facts: dict[str, Any]) -> CheckResult:
         "apps/server/src/features/workspaces/service.ts",
         "apps/web/src/features/review-reports/ReviewReportView.tsx",
         "apps/web/src/features/review-reports/index.ts",
-        "db/migrations/0084_overconfident_rumiko_fujikawa.sql",
-        "db/migrations/0085_review_report_integrity.sql",
+        "db/migrations/0088_review_attempt_context_latest_revision.sql",
+        "db/migrations/0089_strange_puppet_master.sql",
+        "db/migrations/0090_review_report_integrity.sql",
+        "db/migrations/0099_review_check_evidence_unique.sql",
         "spec/review_report.spock",
     ]
     g = {k: v for k, v in facts.items() if k.startswith("m58_")}

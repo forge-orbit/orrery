@@ -34,9 +34,11 @@ type AttemptState =
     | Idle
     | Queued
     | Running
+    | Uncertain
     | Reported
     | Failed
     | Cancelled
+    | Expired
 
 struct State {
     gate: GateState,
@@ -266,6 +268,27 @@ impl State {
         }
     }
 
+    // A disconnected Runner leaves the claimed attempt uncertain for human
+    // resolution instead of aliasing it into a running or failed attempt.
+    action mark_uncertain(self) -> State {
+        require self.attempt == AttemptState::Running;
+        Self {
+            ..self,
+            attempt: AttemptState::Uncertain,
+        }
+    }
+
+    // A lapsed lease ends a running attempt as expired, distinct from failure,
+    // cancellation and report publication.
+    action expire_attempt(self) -> State {
+        require self.attempt == AttemptState::Running;
+        Self {
+            ..self,
+            attempt: AttemptState::Expired,
+            cleanup_done: CLEANUP_ON_TERMINAL,
+        }
+    }
+
     action fail_running(self) -> State {
         require self.attempt == AttemptState::Running;
         Self {
@@ -296,8 +319,10 @@ impl State {
             self.change_selection(),
             self.claim(),
             self.refuse_at_claim(),
+            self.mark_uncertain(),
             self.execute_checks(),
             self.publish_report(),
+            self.expire_attempt(),
             self.fail_running(),
             self.cancel_attempt(),
         }
@@ -321,7 +346,12 @@ impl State {
     fn verify_claim_was_ready(self) -> Bool {
         (
             self.requested_mode == Mode::Verify
-            && (self.attempt == AttemptState::Running || self.attempt == AttemptState::Reported)
+            && (
+                self.attempt == AttemptState::Running
+                || self.attempt == AttemptState::Reported
+                || self.attempt == AttemptState::Uncertain
+                || self.attempt == AttemptState::Expired
+            )
         )
         ==> self.claimed_ready
     }
@@ -340,8 +370,10 @@ impl State {
 
     fn terminal_cleans_up(self) -> Bool {
         (
-            self.attempt == AttemptState::Reported || self.attempt == AttemptState::Failed
+            self.attempt == AttemptState::Reported
+            || self.attempt == AttemptState::Failed
             || self.attempt == AttemptState::Cancelled
+            || self.attempt == AttemptState::Expired
         )
         ==> self.cleanup_done
     }
