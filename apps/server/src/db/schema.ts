@@ -1074,7 +1074,10 @@ export const issueRequirementsRevisions = pgTable(
     revision: integer("revision").notNull(),
     title: text("title").notNull(),
     body: text("body").notNull().default(""),
-    /** Both null only for the additive backfill of issues that predate #404. */
+    /**
+     * Null for the additive backfill, and for an actor row deleted later; the
+     * captured text stays even when its author does not.
+     */
     createdByHumanId: text("created_by_human_id").references(() => humans.id, {
       onDelete: "set null",
     }),

@@ -663,7 +663,7 @@ export const IssueRequirementsRevision = z
     title: z.string(),
     body: z.string(),
     createdAt: Timestamp,
-    /** Null only for the migration that first captured existing issues. */
+    /** Null for the migration backfill or when the author account was deleted. */
     createdBy: Actor.nullable(),
   })
   .meta({ id: "IssueRequirementsRevision" });
