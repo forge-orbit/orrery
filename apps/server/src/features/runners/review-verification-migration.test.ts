@@ -8,34 +8,36 @@ import { createDb, type Database } from "../../platform/db.ts";
 import { migrate } from "../../platform/migrate.ts";
 
 const MIGRATIONS = new URL("../../../../../db/migrations", import.meta.url).pathname;
-const isVerificationMigration = (file: string) =>
-  file.startsWith("0094_") ||
-  file.startsWith("0095_") ||
-  file.startsWith("0096_") ||
-  file.startsWith("0097_") ||
-  file.startsWith("0098_");
+const FIRST_417_MIGRATION = "0094_";
 
-async function stageUnless(staged: string, skip: (file: string) => boolean) {
-  for (const file of await readdir(MIGRATIONS)) {
-    if (!file.endsWith(".sql") || skip(file)) continue;
+async function stageFiles(staged: string, files: string[]) {
+  for (const file of files) {
     await writeFile(join(staged, file), await readFile(join(MIGRATIONS, file), "utf8"));
   }
 }
 
-describe("review verification migration backfill (#417)", () => {
+describe("review verification migration upgrade (#417)", () => {
   let pg: StartedPostgreSqlContainer;
   let database: Database;
   let staged: string;
+  let contextId: string;
+  let reportId: string;
 
   beforeAll(async () => {
     pg = await new PostgreSqlContainer("postgres:18").start();
     database = createDb(pg.getConnectionUri());
     staged = await mkdtemp(join(tmpdir(), "orrery-review-verification-migration-"));
-    await stageUnless(staged, isVerificationMigration);
+    const allMigrations = (await readdir(MIGRATIONS))
+      .filter((file) => file.endsWith(".sql"))
+      .toSorted();
+    const before417 = allMigrations.filter((file) => file < FIRST_417_MIGRATION);
+    const from417 = allMigrations.filter((file) => file >= FIRST_417_MIGRATION);
+
+    await stageFiles(staged, before417);
     await migrate(database.sql, staged);
 
-    const contextId = randomUUID();
-    const reportId = randomUUID();
+    contextId = randomUUID();
+    reportId = randomUUID();
     const dispatchId = randomUUID();
     const issueId = randomUUID();
     await database.sql.begin(async (tx) => {
@@ -46,7 +48,7 @@ describe("review verification migration backfill (#417)", () => {
           discussion_cutoff_at, base_sha, head_sha, mode
         ) values (
           ${contextId}, ${dispatchId}, ${issueId}, ${randomUUID()}, ${randomUUID()},
-          statement_timestamp(), ${"1".repeat(40)}, ${"2".repeat(40)}, 'verify'
+          statement_timestamp(), ${"1".repeat(40)}, ${"2".repeat(40)}, 'inspect'
         )
       `;
       await tx`
@@ -58,26 +60,15 @@ describe("review verification migration backfill (#417)", () => {
           reviewer_agent_id, reviewer_agent_name
         ) values (
           ${reportId}, ${issueId}, ${dispatchId}, ${randomUUID()}, ${randomUUID()},
-          ${randomUUID()}, 1, 'Legacy requirements', 'Legacy body', statement_timestamp(),
-          ${"1".repeat(40)}, ${"2".repeat(40)}, 'verify', 'recommend_approval',
-          'Legacy verification report', '[]'::jsonb, '[]'::jsonb,
-          ${JSON.stringify([
-            {
-              id: "legacy-unit",
-              label: "Legacy unit tests",
-              status: "passed",
-              durationMs: 4,
-              timedOut: false,
-              outputExceeded: false,
-              processLimitExceeded: false,
-            },
-          ])}::jsonb,
-          ${randomUUID()}, 'Legacy reviewer'
+          ${randomUUID()}, 1, 'Pre-417 requirements', 'Pre-417 body', statement_timestamp(),
+          ${"1".repeat(40)}, ${"2".repeat(40)}, 'inspect', 'recommend_approval',
+          'Pre-417 inspection report', '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+          ${randomUUID()}, 'Pre-417 reviewer'
         )
       `;
     });
 
-    await stageUnless(staged, (file) => !isVerificationMigration(file));
+    await stageFiles(staged, from417);
     await migrate(database.sql, staged);
   }, 180_000);
 
@@ -87,18 +78,31 @@ describe("review verification migration backfill (#417)", () => {
     await rm(staged, { recursive: true, force: true });
   });
 
-  it("backfills pre-existing verify rows from observed checks before adding constraints", async () => {
-    const contexts = await database.sql<{ check_ids: string[]; catalog_revision: string | null }[]>`
-      select check_ids, catalog_revision from review_attempt_contexts where mode = 'verify'
+  it("upgrades pre-417 inspection rows with empty checks and no catalog revision", async () => {
+    const contexts = await database.sql<
+      { id: string; mode: string; check_ids: string[]; catalog_revision: string | null }[]
+    >`
+      select id, mode, check_ids, catalog_revision from review_attempt_contexts
+      where id = ${contextId}
     `;
     expect(contexts).toHaveLength(1);
-    expect(contexts[0]?.check_ids).toEqual(["legacy-unit"]);
-    expect(contexts[0]?.catalog_revision).toBeNull();
+    expect(contexts[0]).toMatchObject({
+      mode: "inspect",
+      check_ids: [],
+      catalog_revision: null,
+    });
 
-    const reports = await database.sql<{ check_ids: string[] }[]>`
-      select check_ids from review_reports where mode = 'verify'
+    const reports = await database.sql<
+      { id: string; mode: string; check_ids: string[]; summary: string }[]
+    >`
+      select id, mode, check_ids, summary from review_reports where id = ${reportId}
     `;
-    expect(reports[0]?.check_ids).toEqual(["legacy-unit"]);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      mode: "inspect",
+      check_ids: [],
+      summary: "Pre-417 inspection report",
+    });
   });
 
   it("still rejects new verify rows with an empty check selection", async () => {
