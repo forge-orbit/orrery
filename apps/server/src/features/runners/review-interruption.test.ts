@@ -6,24 +6,29 @@
  * stale expectations answer the shared 409 review_conflict Problem, and host
  * revocation cancels through the same cascade.
  */
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { createTrace } from "vitest-spock";
 import { IssueReviewContext, ReviewQueueResponse, type ExpectedReview } from "@orrery/contract";
 import {
+  browserSessions,
   dispatchTokens,
+  humans,
   issueReviewVisits,
   issues,
   runnerCommands,
   runnerDispatches,
   workSessions,
+  workspaceMemberships,
 } from "../../db/schema.ts";
+import { tokenHash } from "../../platform/tokens.ts";
 import {
   field,
   headCommit,
   LiveRunnerWorld,
   recordOf,
+  str,
   type LiveCheckout,
   type LiveEnrollment,
 } from "./live-runner-fixture.ts";
@@ -60,6 +65,142 @@ async function contextOf(issueId: string): Promise<IssueReviewContext> {
   });
   expect(response.status).toBe(200);
   return IssueReviewContext.parse(response.body);
+}
+
+async function insertMember(): Promise<{ humanId: string; email: string; cookie: string }> {
+  const email = `review-member-${randomUUID()}@example.com`;
+  const [human] = await world.database.db
+    .insert(humans)
+    .values({
+      id: randomUUID(),
+      email,
+      passwordHash: "scrypt$anything",
+      emailVerifiedAt: sql`statement_timestamp()`,
+    })
+    .returning({ id: humans.id });
+  if (human === undefined) throw new Error("member human was not created");
+  const token = randomBytes(32).toString("base64url");
+  await world.database.db.insert(browserSessions).values({
+    id: randomUUID(),
+    humanId: human.id,
+    tokenHash: tokenHash(token),
+    expiresAt: sql`statement_timestamp() + interval '1 hour'`,
+  });
+  return { humanId: human.id, email, cookie: `orrery_session=${token}` };
+}
+
+async function createSharedProject(): Promise<{ workspaceId: string; projectId: string }> {
+  const workspace = await world.api("/api/workspaces", {
+    method: "POST",
+    cookie: world.cookie,
+    body: { name: `Shared review ${randomUUID()}` },
+  });
+  if (workspace.status !== 201) {
+    throw new Error(`shared workspace creation failed: ${JSON.stringify(workspace.body)}`);
+  }
+  const workspaceId = str(field(workspace.body, "id"));
+  const project = await world.api(`/api/workspaces/${workspaceId}/projects`, {
+    method: "POST",
+    cookie: world.cookie,
+    body: {
+      name: "Shared review project",
+      key: `SR${randomBytes(3).toString("hex").toUpperCase()}`,
+    },
+  });
+  if (project.status !== 201) {
+    throw new Error(`shared project creation failed: ${JSON.stringify(project.body)}`);
+  }
+  return { workspaceId, projectId: str(field(project.body, "id")) };
+}
+
+async function addSharedMemberWithRunner(workspaceId: string, projectId: string) {
+  const member = await insertMember();
+  await world.database.db.insert(workspaceMemberships).values({
+    id: randomUUID(),
+    workspaceId,
+    humanId: member.humanId,
+    isOwner: false,
+  });
+  const grant = await world.api(`/api/projects/${projectId}/access`, {
+    method: "PATCH",
+    cookie: world.cookie,
+    body: { email: member.email, level: "contribute" },
+  });
+  if (grant.status !== 200) {
+    throw new Error(`project grant failed: ${JSON.stringify(grant.body)}`);
+  }
+  const agent = await world.api("/api/agents", {
+    method: "POST",
+    cookie: member.cookie,
+    body: { name: `member-agent-${randomUUID().slice(0, 8)}` },
+  });
+  if (agent.status !== 201) {
+    throw new Error(`member agent creation failed: ${JSON.stringify(agent.body)}`);
+  }
+  const agentId = str(field(agent.body, "id"));
+  const host = await world.enroll(`shared-host-${randomUUID().slice(0, 8)}`, {
+    cookie: member.cookie,
+    humanId: member.humanId,
+  });
+  const registeredRunnerId = await world.registerRunner(host.credential, {
+    agentId,
+    workspaceId,
+    projectId,
+  });
+  return { ...member, agentId, host, runnerId: registeredRunnerId };
+}
+
+async function createSharedReviewIssue(projectId: string): Promise<string> {
+  const issue = await world.api(`/api/projects/${projectId}/issues`, {
+    method: "POST",
+    cookie: world.cookie,
+    body: { title: `shared-review-${randomUUID()}` },
+  });
+  if (issue.status !== 201) {
+    throw new Error(`shared issue creation failed: ${JSON.stringify(issue.body)}`);
+  }
+  const issueId = str(field(issue.body, "id"));
+  const moved = await world.api(`/api/issues/${issueId}`, {
+    method: "PATCH",
+    cookie: world.cookie,
+    body: { status: "review" },
+  });
+  if (moved.status !== 200) {
+    throw new Error(`shared issue move to review failed: ${JSON.stringify(moved.body)}`);
+  }
+  return issueId;
+}
+
+async function assertReviewAttemptCancelled(
+  issueId: string,
+  attempt: {
+    dispatchId: string;
+    dispatchAttemptId: string;
+    sessionId: string;
+    reviewerToken: string;
+  },
+  expectedReason: string,
+) {
+  expect(await world.issueStatus(issueId)).toBe("review");
+  expect((await dispatchRow(attempt.dispatchId))?.state).toBe("ended");
+  expect((await sessionRow(attempt.sessionId))?.status).toBe("released");
+  const tokens = await world.database.db
+    .select({ revokedAt: dispatchTokens.revokedAt })
+    .from(dispatchTokens)
+    .where(eq(dispatchTokens.dispatchId, attempt.dispatchId));
+  expect(tokens.length).toBeGreaterThan(0);
+  expect(tokens.every((row) => row.revokedAt !== null)).toBe(true);
+  const commands = await commandsForAttempt(attempt.dispatchAttemptId);
+  const cancel = commands.find((row) => row.kind === "cancel");
+  expect(cancel).toBeDefined();
+  expect(recordOf(cancel?.payload)?.reason).toBe(expectedReason);
+  expect((await contextOf(issueId)).interruption).toBeNull();
+  const late = await world.api(`/api/issues/${issueId}/work-sessions/progress`, {
+    method: "POST",
+    token: attempt.reviewerToken,
+    body: { summary: "late write after authority loss" },
+  });
+  expect(late.status).toBe(401);
 }
 
 async function expectedFromContext(context: IssueReviewContext): Promise<ExpectedReview> {
@@ -473,6 +614,80 @@ describe("review interruption across human paths (#409)", () => {
     ).toBe(true);
     expect(await world.issueStatus(issueId)).toBe("review");
     expect((await contextOf(issueId)).interruption).toBeNull();
+  });
+
+  it("cancels a review attempt when project access is downgraded or removed", async () => {
+    const { workspaceId, projectId } = await createSharedProject();
+    const member = await addSharedMemberWithRunner(workspaceId, projectId);
+    const downgradedIssue = await createSharedReviewIssue(projectId);
+    const downgradedAttempt = await world.seedReviewAttempt(downgradedIssue, member.runnerId, {
+      baseSha,
+      headSha,
+    });
+    expect((await contextOf(downgradedIssue)).interruption?.attempt?.dispatchId).toBe(
+      downgradedAttempt.dispatchId,
+    );
+
+    const downgraded = await world.api(`/api/projects/${projectId}/access`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { email: member.email, level: "read" },
+    });
+    expect(downgraded.status).toBe(200);
+    await assertReviewAttemptCancelled(downgradedIssue, downgradedAttempt, "access_revoked");
+
+    const restored = await world.api(`/api/projects/${projectId}/access`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { email: member.email, level: "contribute" },
+    });
+    expect(restored.status).toBe(200);
+    const removedIssue = await createSharedReviewIssue(projectId);
+    const removedAttempt = await world.seedReviewAttempt(removedIssue, member.runnerId, {
+      baseSha,
+      headSha,
+    });
+    const removed = await world.api(`/api/projects/${projectId}/access/${member.humanId}`, {
+      method: "DELETE",
+      cookie: world.cookie,
+    });
+    expect(removed.status).toBe(204);
+    await assertReviewAttemptCancelled(removedIssue, removedAttempt, "access_revoked");
+  });
+
+  it("cancels a review attempt when its workspace member is removed", async () => {
+    const { workspaceId, projectId } = await createSharedProject();
+    const member = await addSharedMemberWithRunner(workspaceId, projectId);
+    const issueId = await createSharedReviewIssue(projectId);
+    const attempt = await world.seedReviewAttempt(issueId, member.runnerId, {
+      baseSha,
+      headSha,
+    });
+
+    const removed = await world.api(`/api/workspaces/${workspaceId}/members/${member.humanId}`, {
+      method: "DELETE",
+      cookie: world.cookie,
+    });
+    expect(removed.status).toBe(204);
+    await assertReviewAttemptCancelled(issueId, attempt, "member_removed");
+  });
+
+  it("cancels a review attempt when its human is deactivated", async () => {
+    const { workspaceId, projectId } = await createSharedProject();
+    const member = await addSharedMemberWithRunner(workspaceId, projectId);
+    const issueId = await createSharedReviewIssue(projectId);
+    const attempt = await world.seedReviewAttempt(issueId, member.runnerId, {
+      baseSha,
+      headSha,
+    });
+
+    const deactivated = await world.api(`/api/admin/accounts/${member.humanId}/deactivate`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: {},
+    });
+    expect(deactivated.status).toBe(200);
+    await assertReviewAttemptCancelled(issueId, attempt, "human_deactivated");
   });
 
   it("conforms interruption transitions to review_interruption.spock (spock trace)", async () => {

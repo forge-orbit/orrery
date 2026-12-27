@@ -615,7 +615,10 @@ export class LiveRunnerWorld {
   }
 
   /** Enroll a real Runner host through the device-code flow. */
-  async enroll(displayName: string): Promise<LiveEnrollment> {
+  async enroll(
+    displayName: string,
+    options: { cookie?: string; humanId?: string } = {},
+  ): Promise<LiveEnrollment> {
     const configDir = join(this.root, `config-${displayName}`);
     const dataDir = join(configDir, "data");
     await mkdir(dataDir, { recursive: true });
@@ -635,7 +638,7 @@ export class LiveRunnerWorld {
     const userCode = str(field(created.body, "userCode"));
     const approved = await this.api(
       `/api/runners/device-codes/${encodeURIComponent(userCode)}/approve`,
-      { method: "POST", cookie: this.cookie },
+      { method: "POST", cookie: options.cookie ?? this.cookie },
     );
     if (approved.status !== 200) throw new Error(`device code approval failed: ${approved.status}`);
     const exchanged = await this.api("/api/runners/device-codes/token", {
@@ -667,7 +670,7 @@ export class LiveRunnerWorld {
       credentialPath,
       credential,
       hostId,
-      humanId: this.adminHumanId,
+      humanId: options.humanId ?? this.adminHumanId,
     };
   }
 
@@ -711,17 +714,22 @@ export class LiveRunnerWorld {
     return str(field(response.body, "id"));
   }
 
-  /** Register a Runner for this workspace/project through the real route. */
+  /** Register a Runner for a workspace/project through the real route. */
   async registerRunner(
     credential: string,
-    options: { agentId?: string; capabilities?: string[] } = {},
+    options: {
+      agentId?: string;
+      capabilities?: string[];
+      workspaceId?: string;
+      projectId?: string;
+    } = {},
   ): Promise<string> {
     const response = await this.api("/api/runners/register", {
       method: "POST",
       token: credential,
       body: {
-        workspaceId: this.workspaceId,
-        projectId: this.projectId,
+        workspaceId: options.workspaceId ?? this.workspaceId,
+        projectId: options.projectId ?? this.projectId,
         agentId: options.agentId ?? this.agentId,
         repoFingerprint: sha256("live-runner-fixture"),
         capabilities: options.capabilities ?? [],
