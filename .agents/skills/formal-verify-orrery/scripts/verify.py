@@ -340,7 +340,8 @@ def extract_code_facts() -> dict[str, Any]:
         # #37 moved the grant revocation into the shared cleanup tail: the removal must
         # call that tail, and the tail must still revoke the departing member's grants.
         and "endMembership(" in remove_member_fn
-        and "revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId)" in end_membership_fn
+        and "revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId, locksHeld)"
+        in end_membership_fn
     )
 
     # M9: These source markers select transitions in a bounded design model. They do
@@ -524,7 +525,8 @@ def extract_code_facts() -> dict[str, Any]:
         # #37: removeMember delegates the cleanup to endMembership; both the call and the
         # key revocation inside the tail must be present for a rejoin to stay revoked.
         "endMembership(" in remove_member_fn
-        and "revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId)" in end_membership_fn
+        and "revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId, locksHeld)"
+        in end_membership_fn
         and "revokedAt: sql`now()`" in revoke_member_fn
         and "isNull(agentApiKeys.revokedAt)" in revoke_member_fn
         and "AgentKeyEventType.enum.agent_key_revoked" in revoke_member_fn
@@ -1247,11 +1249,11 @@ def extract_code_facts() -> dict[str, Any]:
 
     m18_release_in_remove = (
         "endMembership(" in remove_member_fn
-        and "releaseMemberWorkSessions(tx, workspaceId, humanId)" in end_membership_fn
+        and "releaseMemberWorkSessions(tx, workspaceId, humanId, locksHeld)" in end_membership_fn
     )
     m18_release_in_leave = (
         "endMembership(" in leave_fn
-        and "releaseMemberWorkSessions(tx, workspaceId, humanId)" in end_membership_fn
+        and "releaseMemberWorkSessions(tx, workspaceId, humanId, locksHeld)" in end_membership_fn
     )
     m18_active_only = "eq(workSessions.status, WorkSessionStatus.enum.active)" in release_fn
     m18_release_status_guard = ordered(
@@ -1284,12 +1286,14 @@ def extract_code_facts() -> dict[str, Any]:
     m18_recheck_membership = "humanStillHasWorkspaceAccess(tx, project.workspaceId, humanId)" in require_access_fn
     m18_personal_scope = "workspace.personalOwnerHumanId === humanId" in sess_src
     m18_revoke_keys = (
-        "revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId)" in end_membership_fn
+        "revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId, locksHeld)"
+        in end_membership_fn
         and "endMembership(" in remove_member_fn
         and "endMembership(" in leave_fn
     )
     m18_revoke_grants = (
-        "revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId)" in end_membership_fn
+        "revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId, locksHeld)"
+        in end_membership_fn
         and "endMembership(" in remove_member_fn
         and "endMembership(" in leave_fn
     )
@@ -3471,7 +3475,7 @@ def extract_code_facts() -> dict[str, Any]:
         < m42_host_cascade_fn.find(".update(runnerHosts)")
     )
     m42_member_revoke_runners = (
-        "revokeMemberWorkspaceRunners?.(tx, workspaceId, humanId)" in m42_end_membership_fn
+        "revokeMemberWorkspaceRunners?.(tx, workspaceId, humanId, locksHeld)" in m42_end_membership_fn
     )
     m42_member_scope_only = (
         ".update(runners)" in m42_member_cascade_fn
@@ -3504,7 +3508,7 @@ def extract_code_facts() -> dict[str, Any]:
     list_dispatch_fn = slice_between(runners_src, "async listIssueDispatches(", "async acceptDispatch(")
     accept_dispatch_fn = slice_between(runners_src, "async acceptDispatch(", "async revokeRunnerHost(")
     dispatchable_fn = slice_between(
-        runners_src, "async function assertIssueDispatchable(", "async function revokeDispatchTokensForRunners("
+        runners_src, "async function assertIssueDispatchable(", "export interface RevokeRunnerOptions"
     )
     resolve_key_fn = slice_between(
         agents_dispatch_service,
@@ -3677,7 +3681,7 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m44_cascade_reasons = (
         all(reason in runners_src for reason in ("host_revoked", "human_deactivated", "member_removed"))
-        and "await cancelDispatchesForRunners(tx, ids, reason);" in runners_src
+        and "await cancelDispatchesForRunners(tx, ids, reason, { seqs, prelocked: true });" in runners_src
     )
     m44_shared_notifier = (
         "const notifier = deps.sql === undefined ? undefined : createCommandNotifier(deps.sql);" in runners_src
@@ -3934,13 +3938,13 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m46_revoke_fn = slice_between(
         runners_src,
-        "async function revokeDispatchTokensForRunners(",
+        "async function revokeLockedRunners(",
         "/** One ack write shared by implicit cursor advance",
     )
     m46_offline_idempotent = (
         "if (runner.revokedAt !== null) return { runnerId, revokedRunners: 0 };" in m46_offline_fn
-        and 'revokeDispatchTokensForRunners(tx, [runnerId], "runner_offline"' in m46_offline_fn
-        and "cancelDispatchesForRunners(tx, ids, reason)" in m46_revoke_fn
+        and 'revokeLockedRunners(\n          tx,\n          [runnerId],\n          "runner_offline",' in m46_offline_fn
+        and "cancelDispatchesForRunners(tx, ids, reason, { seqs, prelocked: true })" in m46_revoke_fn
     )
     m46_answer_in_tx = (
         "db.transaction(async (tx) =>" in m46_answer_fn
