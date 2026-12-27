@@ -4,6 +4,8 @@ import type {
   IssueComment,
   IssueDetail,
   Question,
+  ReviewAttempt,
+  ReviewInterruption,
   ReviewQueueItem,
   ReviewQueueResponse,
 } from "@orrery/contract";
@@ -32,8 +34,10 @@ import {
   getReviewGroupLabel,
   getReviewLinkKindLabel,
   getSelectableItemIds,
+  getSelectedInterruptedItems,
   pruneSelectedIds,
   resolveActiveIssueId,
+  ReviewQueueBulkInterruptionWarning,
   ReviewQueueErrorState,
   ReviewQueueInspectorContent,
   ReviewQueueLoadingState,
@@ -47,18 +51,30 @@ vi.mock("../../lib/Link.tsx", () => ({
   Link: ({
     to,
     params,
+    hash,
+    search,
     children,
+    ...rest
   }: {
     to: string;
     params?: Record<string, string>;
+    hash?: string;
+    search?: Record<string, string | undefined>;
     children: ReactNode;
+    [key: `data-${string}`]: string | undefined;
   }) => {
-    const href = Object.entries(params ?? {}).reduce(
+    let href = Object.entries(params ?? {}).reduce(
       (path, [key, value]) => path.replace(`$${key}`, value),
       to,
     );
+    const query = Object.entries(search ?? {})
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => `${key}=${encodeURIComponent(value ?? "")}`)
+      .join("&");
+    if (query !== "") href += `?${query}`;
+    if (hash !== undefined) href += `#${hash}`;
     return (
-      <AstryxLink as="a" href={href}>
+      <AstryxLink as="a" href={href} {...rest}>
         {children}
       </AstryxLink>
     );
@@ -110,6 +126,50 @@ function makeItem(
     },
     visitId: null,
     interruption: null,
+    latestAttempt: null,
+    currentRecommendations: [],
+    reviewersDisagree: false,
+    ...overrides,
+  };
+}
+
+function makeAttempt(overrides: Partial<ReviewAttempt> = {}): ReviewAttempt {
+  return {
+    dispatchId: "dispatch-1",
+    issueId: "issue-1",
+    runnerId: "runner-1",
+    workSessionId: "session-1",
+    state: "running",
+    terminationReason: null,
+    recommendation: null,
+    reportId: null,
+    agentId: "agent-1",
+    baseSha: "a".repeat(40),
+    headSha: "b".repeat(40),
+    reviewVisitId: "visit-1",
+    requirementsRevisionId: "rev-1",
+    mode: "inspect",
+    queuedAt: nowIso,
+    acceptedAt: nowIso,
+    endedAt: null,
+    ...overrides,
+  };
+}
+
+function makeInterruption(overrides: Partial<ReviewInterruption> = {}): ReviewInterruption {
+  const attempt = overrides.attempt ?? {
+    dispatchId: "dispatch-1",
+    dispatchAttemptId: "attempt-1",
+    state: "running",
+    visitId: "visit-1",
+    requestedByHumanId: "human-1",
+    target: { baseSha: "a".repeat(40), headSha: "b".repeat(40) },
+  };
+  return {
+    issueId: "issue-1",
+    visitId: "visit-1",
+    attempt,
+    warning: null,
     ...overrides,
   };
 }
@@ -659,5 +719,263 @@ describe("ReviewQueueView rendering", () => {
     expect(html).toContain("Feedback");
     expect(html).toContain("Send back");
     expect(html).toContain("Cancel");
+  });
+
+  it("renders latest attempts, current recommendations, report and action links (#414)", () => {
+    const runningAttempt = makeAttempt({
+      dispatchId: "dispatch-run",
+      runnerId: "runner-7",
+      state: "running",
+    });
+    const runningItem = makeItem({
+      id: "issue-run",
+      identifier: "OJ-1",
+      title: "Review in progress",
+      visitId: "visit-1",
+      latestAttempt: runningAttempt,
+      interruption: makeInterruption({
+        issueId: "issue-run",
+        attempt: {
+          dispatchId: "dispatch-run",
+          dispatchAttemptId: "attempt-run",
+          state: "running",
+          visitId: "visit-1",
+          requestedByHumanId: "human-1",
+          target: { baseSha: "a".repeat(40), headSha: "b".repeat(40) },
+        },
+      }),
+    });
+    const conflictItem = makeItem({
+      id: "issue-conflict",
+      identifier: "OJ-2",
+      title: "Conflicting review reports",
+      latestAttempt: makeAttempt({
+        dispatchId: "dispatch-fail",
+        runnerId: "runner-8",
+        state: "failed",
+        terminationReason: "failed",
+        recommendation: null,
+        reportId: null,
+        endedAt: nowIso,
+      }),
+      currentRecommendations: [
+        { reportId: "report-a", recommendation: "recommend_approval" },
+        { reportId: "report-b", recommendation: "request_changes" },
+      ],
+      reviewersDisagree: true,
+    });
+    const historicalItem = makeItem({
+      id: "issue-old",
+      identifier: "OJ-3",
+      title: "Old review visit",
+      latestAttempt: makeAttempt({
+        dispatchId: "dispatch-old",
+        runnerId: "runner-9",
+        state: "reported",
+        recommendation: "recommend_approval",
+        reportId: "report-old",
+      }),
+      currentRecommendations: [],
+      reviewersDisagree: false,
+    });
+    const queue: ReviewQueueResponse = {
+      waitingOnYou: [runningItem, conflictItem],
+      everyoneElse: [historicalItem],
+      waitingOnYouCount: 2,
+      everyoneElseCount: 1,
+      totalCount: 3,
+    };
+
+    const html = renderToStaticMarkup(
+      <ReviewQueueView
+        workspaceId="ws-1"
+        queue={queue}
+        onAcceptIssues={async () => {}}
+        onSendBackIssue={async () => {}}
+      />,
+    );
+
+    expect(html).toContain('data-review-queue-latest-attempt="running"');
+    expect(html).toContain('data-review-queue-latest-attempt="failed"');
+    expect(html).toContain('data-review-queue-latest-attempt="reported"');
+    expect(html).toContain("Latest attempt");
+    expect(html).toContain("Running");
+    expect(html).toContain("Open live progress");
+    expect(html).toContain("View attempt");
+    expect(html).toContain("Failed without a report");
+    expect(html).toContain(
+      'href="/live/runner-7/dispatch-run?issueId=issue-run&amp;workspaceId=ws-1"',
+    );
+    expect(html).toContain(
+      'href="/live/runner-8/dispatch-fail?issueId=issue-conflict&amp;workspaceId=ws-1"',
+    );
+
+    // Single-row warnings use the shared interruption state.
+    expect(html).toContain('data-review-row-interruption="running"');
+    expect(html).toContain("A review is running. Acting now will cancel it.");
+    expect(html).toContain('data-review-interruption="running"');
+    expect(html).toContain('data-review-latest-attempt-state="running"');
+
+    // Report links target stable report anchors; disagreement stays visible.
+    expect(html).toContain('href="/issues/issue-conflict#review-report-report-a"');
+    expect(html).toContain('href="/issues/issue-conflict#review-report-report-b"');
+    expect(html).toContain('data-review-report-link="report-a"');
+    expect(html).toContain('data-review-report-link="report-b"');
+    expect(html).toContain("Recommend approval");
+    expect(html).toContain("Request changes");
+    expect(html).toContain("Reviewers disagree");
+    expect(html).toContain('data-review-disagree-token=""');
+
+    // Stable #delegate-review hash and review-history navigation.
+    expect(html).toContain('href="/issues/issue-conflict#delegate-review"');
+    expect(html).toContain('href="/issues/issue-conflict#review-history"');
+    expect(html).toContain('data-review-delegate-link=""');
+    expect(html).toContain('data-review-history-link=""');
+
+    // Historical/outdated reports are omitted from current recommendations.
+    expect(html).toContain('data-review-queue-current-recommendations="0"');
+    expect(html).toContain("No current recommendations");
+    expect(html).not.toContain('data-review-report-link="report-old"');
+    expect(html).toContain('data-review-evidence="row"');
+  });
+
+  it("renders the inspector review evidence and shared interruption warning", () => {
+    const item = makeItem({
+      id: "issue-run",
+      identifier: "OJ-1",
+      title: "Review in progress",
+      visitId: "visit-1",
+      latestAttempt: makeAttempt({
+        dispatchId: "dispatch-run",
+        runnerId: "runner-7",
+        state: "running",
+      }),
+      currentRecommendations: [
+        { reportId: "report-a", recommendation: "recommend_approval" },
+        { reportId: "report-b", recommendation: "request_changes" },
+      ],
+      reviewersDisagree: true,
+      interruption: makeInterruption({
+        issueId: "issue-run",
+        attempt: {
+          dispatchId: "dispatch-run",
+          dispatchAttemptId: "attempt-run",
+          state: "running",
+          visitId: "visit-1",
+          requestedByHumanId: "human-1",
+          target: { baseSha: "a".repeat(40), headSha: "b".repeat(40) },
+        },
+      }),
+    });
+    const html = withQueryClient(
+      <ReviewQueueInspectorContent
+        item={item}
+        workspaceId="ws-1"
+        issueDetail={makeIssueDetail({ id: "issue-run", identifier: "OJ-1" })}
+        issueLoading={false}
+        issueError={null}
+        comments={[]}
+        commentsLoading={false}
+        commentsError={null}
+        blockedBy={[]}
+        questions={undefined}
+        accessLevel="contribute"
+      />,
+    );
+
+    expect(html).toContain("Review evidence");
+    expect(html).toContain('data-review-evidence="inspector"');
+    expect(html).toContain('data-review-interruption="running"');
+    expect(html).toContain('data-review-interruption-dispatch="dispatch-run"');
+    expect(html).toContain("A review is running. Acting now will cancel it.");
+    expect(html).toContain(
+      'href="/live/runner-7/dispatch-run?issueId=issue-run&amp;workspaceId=ws-1"',
+    );
+    expect(html).toContain('href="/issues/issue-run#review-report-report-a"');
+    expect(html).toContain('href="/issues/issue-run#review-report-report-b"');
+    expect(html).toContain('href="/issues/issue-run#delegate-review"');
+    expect(html).toContain('href="/issues/issue-run#review-history"');
+    expect(html).toContain("Reviewers disagree");
+  });
+
+  it("renders the bulk interruption warning from selected shared #409 evidence (#414)", () => {
+    const queuedItem = makeItem({
+      id: "issue-bulk",
+      identifier: "OJ-10",
+      title: "Bulk interrupted review",
+      latestAttempt: makeAttempt({
+        dispatchId: "dispatch-q",
+        state: "queued",
+        acceptedAt: null,
+      }),
+      interruption: makeInterruption({
+        issueId: "issue-bulk",
+        attempt: {
+          dispatchId: "dispatch-q",
+          dispatchAttemptId: "attempt-q",
+          state: "queued",
+          visitId: "visit-1",
+          requestedByHumanId: "human-1",
+          target: null,
+        },
+        warning: "A queued review will be cancelled by accepting this issue.",
+      }),
+    });
+    const plainItem = makeItem({ id: "issue-plain", identifier: "OJ-11" });
+
+    expect(
+      getSelectedInterruptedItems([queuedItem, plainItem], new Set(["issue-bulk", "issue-plain"])),
+    ).toEqual([queuedItem]);
+    expect(getSelectedInterruptedItems([queuedItem, plainItem], new Set(["issue-plain"]))).toEqual(
+      [],
+    );
+
+    const html = renderToStaticMarkup(
+      <ReviewQueueBulkInterruptionWarning items={[queuedItem, plainItem]} />,
+    );
+    expect(html).toContain('data-review-bulk-interruption=""');
+    expect(html).toContain('data-review-bulk-interruption-item="issue-bulk"');
+    expect(html).not.toContain('data-review-bulk-interruption-item="issue-plain"');
+    expect(html).toContain("Accepting selected issues will cancel their active reviews.");
+    expect(html).toContain("OJ-10 · Bulk interrupted review");
+    expect(html).toContain('data-review-interruption="queued"');
+    expect(html).toContain("A queued review will be cancelled by accepting this issue.");
+    expect(renderToStaticMarkup(<ReviewQueueBulkInterruptionWarning items={[plainItem]} />)).toBe(
+      "",
+    );
+  });
+
+  it("warns in SendBackDialog before interrupting an active review (#414)", () => {
+    const item = makeItem({
+      id: "issue-send-back",
+      identifier: "OJ-12",
+      interruption: makeInterruption({
+        issueId: "issue-send-back",
+        attempt: {
+          dispatchId: "dispatch-sb",
+          dispatchAttemptId: "attempt-sb",
+          state: "uncertain",
+          visitId: "visit-1",
+          requestedByHumanId: "human-1",
+          target: null,
+        },
+      }),
+      latestAttempt: makeAttempt({ dispatchId: "dispatch-sb", state: "uncertain" }),
+    });
+    const html = renderToStaticMarkup(
+      <SendBackDialog
+        item={item}
+        comment=""
+        onCommentChange={() => {}}
+        fieldError={null}
+        error={null}
+        isSubmitting={false}
+        onOpenChange={() => {}}
+        onSubmit={() => {}}
+      />,
+    );
+    expect(html).toContain('data-review-interruption="uncertain"');
+    expect(html).toContain('data-review-interruption-dispatch="dispatch-sb"');
+    expect(html).toContain("A review attempt is uncertain. Acting now will cancel it.");
   });
 });

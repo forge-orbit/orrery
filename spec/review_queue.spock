@@ -1,0 +1,311 @@
+// Review queue evidence projection (#401, #414). Each queue item compresses the
+// #413 review status into the latest attempt, current recommendations and a
+// disagreement flag. Only current reports are listed; outdated and historical
+// reports disappear from the queue while remaining available in issue history.
+// The latest attempt stays separate from completed reports, opposing current
+// recommendations stay visible together, and an open queued/running/uncertain
+// attempt carries the cancellation warning.
+
+const FILTER_CURRENT: Bool;
+const SEPARATE_LATEST: Bool;
+const KEEP_OPPOSING: Bool;
+const WARN_OPEN: Bool;
+
+type Attempt =
+    | NoAttempt
+    | Queued
+    | Running
+    | Uncertain
+    | Cancelled
+    | Expired
+    | Failed
+    | Reported
+
+struct State {
+    visit_current: Bool,
+    requirements_current: Bool,
+    approval_current: Bool,
+    changes_current: Bool,
+    approval_listed: Bool,
+    changes_listed: Bool,
+    disagreement: Bool,
+    latest_attempt: Attempt,
+    warning: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            visit_current: true,
+            requirements_current: true,
+            approval_current: false,
+            changes_current: false,
+            approval_listed: false,
+            changes_listed: false,
+            disagreement: false,
+            latest_attempt: NoAttempt,
+            warning: false,
+        }
+    }
+
+    action publish_approval(self) -> State {
+        require self.visit_current;
+        require self.requirements_current;
+        require !self.approval_current;
+        let disagreement_next = if KEEP_OPPOSING { self.changes_current } else { false };
+        Self {
+            ..self,
+            approval_current: true,
+            approval_listed: true,
+            disagreement: disagreement_next,
+            latest_attempt: Reported,
+            warning: false,
+        }
+    }
+
+    action publish_changes(self) -> State {
+        require self.visit_current;
+        require self.requirements_current;
+        require !self.changes_current;
+        let disagreement_next = if KEEP_OPPOSING { self.approval_current } else { false };
+        Self {
+            ..self,
+            changes_current: true,
+            approval_listed: self.approval_listed,
+            changes_listed: true,
+            disagreement: disagreement_next,
+            latest_attempt: Reported,
+            warning: false,
+        }
+    }
+
+    // A newer failed attempt never hides current report advice in the queue.
+    action fail_latest(self) -> State {
+        require self.latest_attempt == Reported;
+        let approval_listed_next = if SEPARATE_LATEST { self.approval_listed } else { false };
+        let changes_listed_next = if SEPARATE_LATEST { self.changes_listed } else { false };
+        let disagreement_next = if SEPARATE_LATEST { self.disagreement } else { false };
+        Self {
+            ..self,
+            approval_listed: approval_listed_next,
+            changes_listed: changes_listed_next,
+            disagreement: disagreement_next,
+            latest_attempt: Failed,
+            warning: false,
+        }
+    }
+
+    // Outdated reports are no longer current advice in the queue.
+    action edit_requirements(self) -> State {
+        require self.visit_current;
+        require self.requirements_current;
+        require self.approval_current
+        || self.changes_current
+        || self.approval_listed
+        || self.changes_listed;
+        let approval_listed_next = if FILTER_CURRENT { false } else { self.approval_listed };
+        let changes_listed_next = if FILTER_CURRENT { false } else { self.changes_listed };
+        let disagreement_next = if FILTER_CURRENT { false } else { self.disagreement };
+        Self {
+            ..self,
+            requirements_current: false,
+            approval_current: false,
+            changes_current: false,
+            approval_listed: approval_listed_next,
+            changes_listed: changes_listed_next,
+            disagreement: disagreement_next,
+        }
+    }
+
+    // Reports from an earlier Review visit become historical, not current.
+    action new_visit(self) -> State {
+        require self.visit_current;
+        let approval_listed_next = if FILTER_CURRENT { false } else { self.approval_listed };
+        let changes_listed_next = if FILTER_CURRENT { false } else { self.changes_listed };
+        let disagreement_next = if FILTER_CURRENT { false } else { self.disagreement };
+        Self {
+            ..self,
+            visit_current: false,
+            approval_current: false,
+            changes_current: false,
+            approval_listed: approval_listed_next,
+            changes_listed: changes_listed_next,
+            disagreement: disagreement_next,
+        }
+    }
+
+    action queue_latest(self) -> State {
+        require self.latest_attempt != Queued && self.latest_attempt != Running;
+        require self.latest_attempt != Uncertain;
+        let approval_listed_next = if SEPARATE_LATEST { self.approval_listed } else { false };
+        let changes_listed_next = if SEPARATE_LATEST { self.changes_listed } else { false };
+        let disagreement_next = if SEPARATE_LATEST { self.disagreement } else { false };
+        let warning_next = if WARN_OPEN { true } else { false };
+        Self {
+            ..self,
+            approval_listed: approval_listed_next,
+            changes_listed: changes_listed_next,
+            disagreement: disagreement_next,
+            latest_attempt: Queued,
+            warning: warning_next,
+        }
+    }
+
+    action start_latest(self) -> State {
+        require self.latest_attempt != Running && self.latest_attempt != Uncertain;
+        let approval_listed_next = if SEPARATE_LATEST { self.approval_listed } else { false };
+        let changes_listed_next = if SEPARATE_LATEST { self.changes_listed } else { false };
+        let disagreement_next = if SEPARATE_LATEST { self.disagreement } else { false };
+        let warning_next = if WARN_OPEN { true } else { false };
+        Self {
+            ..self,
+            approval_listed: approval_listed_next,
+            changes_listed: changes_listed_next,
+            disagreement: disagreement_next,
+            latest_attempt: Running,
+            warning: warning_next,
+        }
+    }
+
+    action mark_uncertain(self) -> State {
+        require self.latest_attempt == Running;
+        let warning_next = if WARN_OPEN { true } else { false };
+        Self {
+            ..self,
+            latest_attempt: Uncertain,
+            warning: warning_next,
+        }
+    }
+
+    action expire_latest(self) -> State {
+        require self.latest_attempt == Running
+        || self.latest_attempt == Queued
+        || self.latest_attempt == Uncertain;
+        let approval_listed_next = if SEPARATE_LATEST { self.approval_listed } else { false };
+        let changes_listed_next = if SEPARATE_LATEST { self.changes_listed } else { false };
+        let disagreement_next = if SEPARATE_LATEST { self.disagreement } else { false };
+        Self {
+            ..self,
+            approval_listed: approval_listed_next,
+            changes_listed: changes_listed_next,
+            disagreement: disagreement_next,
+            latest_attempt: Expired,
+            warning: false,
+        }
+    }
+
+    action cancel_latest(self) -> State {
+        require self.latest_attempt == Queued
+        || self.latest_attempt == Running
+        || self.latest_attempt == Uncertain;
+        let approval_listed_next = if SEPARATE_LATEST { self.approval_listed } else { false };
+        let changes_listed_next = if SEPARATE_LATEST { self.changes_listed } else { false };
+        let disagreement_next = if SEPARATE_LATEST { self.disagreement } else { false };
+        Self {
+            ..self,
+            approval_listed: approval_listed_next,
+            changes_listed: changes_listed_next,
+            disagreement: disagreement_next,
+            latest_attempt: Cancelled,
+            warning: false,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.publish_approval(),
+            self.publish_changes(),
+            self.fail_latest(),
+            self.edit_requirements(),
+            self.new_visit(),
+            self.queue_latest(),
+            self.start_latest(),
+            self.mark_uncertain(),
+            self.expire_latest(),
+            self.cancel_latest(),
+        }
+    }
+
+    fn outdated_not_listed(self) -> Bool {
+        ((!self.visit_current) || (!self.requirements_current))
+        ==> ((!self.approval_listed) && (!self.changes_listed) && (!self.disagreement))
+    }
+
+    fn listed_reports_are_current(self) -> Bool {
+        (self.approval_listed ==> self.approval_current)
+        && (self.changes_listed ==> self.changes_current)
+    }
+
+    fn current_reports_listed(self) -> Bool {
+        (self.approval_current ==> self.approval_listed)
+        && (self.changes_current ==> self.changes_listed)
+    }
+
+    fn opposing_reports_stay_visible(self) -> Bool {
+        (self.approval_current && self.changes_current)
+        ==> (self.approval_listed && self.changes_listed && self.disagreement)
+    }
+
+    fn open_attempt_warns(self) -> Bool {
+        (
+            self.latest_attempt == Queued || self.latest_attempt == Running
+            || self.latest_attempt == Uncertain
+        )
+        ==> self.warning
+    }
+
+    fn warning_requires_open_attempt(self) -> Bool {
+        self.warning
+        ==> (
+            self.latest_attempt == Queued || self.latest_attempt == Running
+            || self.latest_attempt == Uncertain
+        )
+    }
+}
+
+model safe {
+    const FILTER_CURRENT = true;
+    const SEPARATE_LATEST = true;
+    const KEEP_OPPOSING = true;
+    const WARN_OPEN = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::outdated_not_listed,
+        State::listed_reports_are_current,
+        State::current_reports_listed,
+        State::opposing_reports_stay_visible,
+        State::open_attempt_warns,
+        State::warning_requires_open_attempt,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity: outdated or historical reports stay listed as current in the queue.
+model bug_stale_reports_listed {
+    ..safe;
+    const FILTER_CURRENT = false;
+    expect = invariant(State::outdated_not_listed);
+}
+
+// Sensitivity: a newer failed attempt clears current report recommendations.
+model bug_latest_attempt_hides_reports {
+    ..safe;
+    const SEPARATE_LATEST = false;
+    expect = invariant(State::current_reports_listed);
+}
+
+// Sensitivity: opposing current recommendations hide one side or disagreement.
+model bug_disagreement_hidden {
+    ..safe;
+    const KEEP_OPPOSING = false;
+    expect = invariant(State::opposing_reports_stay_visible);
+}
+
+// Sensitivity: an open queued/running/uncertain attempt carries no interruption warning.
+model bug_open_attempt_no_warning {
+    ..safe;
+    const WARN_OPEN = false;
+    expect = invariant(State::open_attempt_warns);
+}

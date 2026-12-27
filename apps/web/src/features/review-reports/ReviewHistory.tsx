@@ -7,19 +7,22 @@ import {
   groupReviewReportAssessments,
   type IssueReviewStatus,
   type ReviewAttempt,
-  type ReviewAttemptState,
   type ReviewFreshnessReason,
   type ReviewReportAssessment,
   type ReviewReportFreshnessState,
 } from "@orrery/contract";
 import { useQuery } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { problemMessage } from "../../lib/api.ts";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { formatFullDateTime } from "../../lib/time.ts";
 import { issueReviewStatusQuery } from "./queries.ts";
+import { scrollReviewHashTarget } from "./hash-scroll.ts";
 import { ReviewReportView } from "./ReviewReportView.tsx";
 import {
   REVIEW_TERMINATION_LABELS,
+  reviewAttemptStateLabel,
+  reviewAttemptStateTone,
   reviewRecommendationText,
   reviewRecommendationTone,
   shortReviewReportCommit,
@@ -43,31 +46,8 @@ const FRESHNESS_REASON_LABELS: Record<ReviewFreshnessReason, string> = {
   requirements_changed: "Requirements changed",
 };
 
-const ATTEMPT_STATE_LABELS: Record<ReviewAttemptState, string> = {
-  queued: "Queued",
-  running: "Running",
-  failed: "Failed",
-  cancelled: "Cancelled",
-  expired: "Expired",
-  uncertain: "Uncertain",
-  reported: "Reported",
-};
-
-const ATTEMPT_STATE_TONES: Record<
-  ReviewAttemptState,
-  "green" | "orange" | "red" | "gray" | "teal" | "blue"
-> = {
-  queued: "gray",
-  running: "teal",
-  failed: "red",
-  cancelled: "gray",
-  expired: "gray",
-  uncertain: "orange",
-  reported: "blue",
-};
-
 function LatestAttemptSummary({ attempt }: { attempt: ReviewAttempt }) {
-  const stateLabel = ATTEMPT_STATE_LABELS[attempt.state];
+  const stateLabel = reviewAttemptStateLabel(attempt.state);
   const timeline = [
     `queued ${formatFullDateTime(attempt.queuedAt)}`,
     ...(attempt.acceptedAt === null ? [] : [`accepted ${formatFullDateTime(attempt.acceptedAt)}`]),
@@ -84,7 +64,7 @@ function LatestAttemptSummary({ attempt }: { attempt: ReviewAttempt }) {
         <Heading level={3} color="inherit">
           Latest attempt
         </Heading>
-        <Token label={stateLabel} color={ATTEMPT_STATE_TONES[attempt.state]} size="sm" />
+        <Token label={stateLabel} color={reviewAttemptStateTone(attempt.state)} size="sm" />
         {attempt.recommendation !== null && (
           <Token
             label={reviewRecommendationText(attempt.recommendation)}
@@ -244,9 +224,15 @@ function ReportGroup({
 export function ReviewHistoryView({ status }: { status: IssueReviewStatus }) {
   const grouped = groupReviewReportAssessments(status.reports);
   const hasReports = status.reports.length > 0;
+  const historyRef = useCallback(
+    (node: HTMLElement | null) => scrollReviewHashTarget(node, "review-history"),
+    [],
+  );
 
   return (
     <Stack
+      ref={historyRef}
+      id="review-history"
       gap={4}
       data-review-history={status.issueId}
       data-review-disagreement={String(status.reviewersDisagree)}

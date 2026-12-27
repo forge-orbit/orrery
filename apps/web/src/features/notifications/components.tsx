@@ -102,6 +102,7 @@ export function NotificationRow({
           ref={linkRef}
           to="/issues/$issueId"
           params={{ issueId: notification.issue.id }}
+          {...(notification.kind === "review_result" ? { hash: "review-history" } : {})}
           color={unread ? "primary" : "secondary"}
           onClick={() => {
             if (unread) void onRead(notification.id);

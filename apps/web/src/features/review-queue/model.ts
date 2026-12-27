@@ -148,6 +148,16 @@ export function formatReviewFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Selected queue items whose open attempt would be cancelled by a bulk action. */
+export function getSelectedInterruptedItems(
+  orderedItems: readonly ReviewQueueItem[],
+  selectedIds: ReadonlySet<string>,
+): ReviewQueueItem[] {
+  return orderedItems.filter(
+    (item) => selectedIds.has(item.id) && item.interruption?.attempt != null,
+  );
+}
+
 export function getReviewLinkKindLabel(kind: IssueLinkKind): string {
   return REVIEW_LINK_KIND_LABELS[kind];
 }

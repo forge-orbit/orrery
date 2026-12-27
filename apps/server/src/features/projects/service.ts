@@ -18,6 +18,7 @@ import {
   type AcceptReviewQueueRequest,
   type AcceptReviewQueueResponse,
   type CreateIssueCommentRequest,
+  emptyReviewQueueEvidence,
   type CreateIssueLinkRequest,
   type CreateIssueRequest,
   type CreateKnowledgeEntryRequest,
@@ -52,6 +53,7 @@ import {
   type ProjectTelemetry,
   type ProjectTelemetryWindow,
   type PurgeResult,
+  type ReviewQueueEvidence,
   type ReviewQueueItem,
   type ReviewQueueResponse,
   type SendBackIssueRequest,
@@ -2101,6 +2103,11 @@ export type ReadReviewInterruptions = (
   issueIds: readonly string[],
 ) => Promise<Map<string, ReviewInterruption>>;
 
+export type ReadReviewQueueEvidence = (
+  tx: DbTransaction,
+  issueIds: readonly string[],
+) => Promise<Map<string, ReviewQueueEvidence>>;
+
 export type CancelReviewAttempts = (
   tx: DbTransaction,
   input: {
@@ -2131,6 +2138,8 @@ export interface ProjectsDeps {
   releaseIssueWorkSessions?: ReleaseIssueWorkSessions | undefined;
   /** Wired by the feature registry (#409); absent in service tests without reviews. */
   readReviewInterruptions?: ReadReviewInterruptions | undefined;
+  /** Wired by the feature registry (#414); absent in service tests without review evidence. */
+  readReviewQueueEvidence?: ReadReviewQueueEvidence | undefined;
   cancelReviewAttempts?: CancelReviewAttempts | undefined;
   cancelReviewAttemptsForProjectHuman?: CancelReviewAttemptsForProjectHuman | undefined;
   cancelReviewDispatch?: CancelReviewDispatch | undefined;
@@ -2642,6 +2651,11 @@ export function createProjectsService({
         { issueId, visitId: null, attempt: null, warning: null },
       ]),
     ),
+  readReviewQueueEvidence = async (
+    _tx: DbTransaction,
+    issueIds: readonly string[],
+  ): Promise<Map<string, ReviewQueueEvidence>> =>
+    new Map(issueIds.map((issueId) => [issueId, emptyReviewQueueEvidence()])),
   cancelReviewAttempts = async () => [],
   cancelReviewAttemptsForProjectHuman = async () => [],
   cancelReviewDispatch,
@@ -2881,6 +2895,7 @@ export function createProjectsService({
           const issueIds = rows.map((row) => row.id);
           const labels = await loadLabelsForIssues(tx, issueIds);
           const interruptions = await interruptionsFor(tx, issueIds);
+          const evidence = await readReviewQueueEvidence(tx, issueIds);
           const handoffActors = new Map<string, Actor>();
           if (issueIds.length > 0) {
             const activityRows = await tx
@@ -2939,6 +2954,9 @@ export function createProjectsService({
                 (interruptions.get(row.id)?.attempt ?? null) === null
                   ? null
                   : (interruptions.get(row.id) ?? null),
+              latestAttempt: evidence.get(row.id)?.latestAttempt ?? null,
+              currentRecommendations: evidence.get(row.id)?.currentRecommendations ?? [],
+              reviewersDisagree: evidence.get(row.id)?.reviewersDisagree ?? false,
             };
             if (row.assigneeHumanId === humanId) waitingOnYou.push(item);
             else everyoneElse.push(item);

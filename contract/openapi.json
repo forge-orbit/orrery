@@ -2198,6 +2198,18 @@
                 ]
               }
             ]
+          },
+          "latestAttempt": {
+            "$ref": "#/components/schemas/ReviewAttempt"
+          },
+          "currentRecommendations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewQueueRecommendation"
+            }
+          },
+          "reviewersDisagree": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -2213,7 +2225,10 @@
           "needsInput",
           "updatedAt",
           "actor",
-          "interruption"
+          "interruption",
+          "latestAttempt",
+          "currentRecommendations",
+          "reviewersDisagree"
         ]
       },
       "IssuePriority": {
@@ -2356,6 +2371,185 @@
           "humanId",
           "displayName",
           "avatarUrl"
+        ]
+      },
+      "ReviewAttempt": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "runnerId": {
+            "type": "string"
+          },
+          "workSessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewAttemptState"
+          },
+          "terminationReason": {
+            "$ref": "#/components/schemas/ReviewTerminationReason"
+          },
+          "recommendation": {
+            "$ref": "#/components/schemas/ReviewRecommendation"
+          },
+          "reportId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "baseSha": {
+            "$ref": "#/components/schemas/ReviewReportCommit"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/ReviewReportCommit"
+          },
+          "reviewVisitId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requirementsRevisionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewMode"
+          },
+          "queuedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "acceptedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "endedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "dispatchId",
+          "issueId",
+          "runnerId",
+          "workSessionId",
+          "state",
+          "terminationReason",
+          "recommendation",
+          "reportId",
+          "agentId",
+          "baseSha",
+          "headSha",
+          "reviewVisitId",
+          "requirementsRevisionId",
+          "mode",
+          "queuedAt",
+          "acceptedAt",
+          "endedAt"
+        ]
+      },
+      "ReviewAttemptState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "failed",
+          "cancelled",
+          "expired",
+          "uncertain",
+          "reported"
+        ]
+      },
+      "ReviewTerminationReason": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "failed",
+          "cancelled",
+          "expired",
+          null
+        ]
+      },
+      "ReviewRecommendation": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "recommend_approval",
+          "request_changes",
+          "inconclusive",
+          null
+        ]
+      },
+      "ReviewReportCommit": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+      },
+      "ReviewMode": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "inspect",
+          "verify",
+          null
+        ]
+      },
+      "ReviewQueueRecommendation": {
+        "type": "object",
+        "properties": {
+          "reportId": {
+            "type": "string"
+          },
+          "recommendation": {
+            "$ref": "#/components/schemas/ReviewRecommendation"
+          }
+        },
+        "required": [
+          "reportId",
+          "recommendation"
         ]
       },
       "AcceptReviewQueueResponse": {
@@ -5894,25 +6088,6 @@
           "discussionCutoffAt"
         ]
       },
-      "ReviewReportCommit": {
-        "type": "string",
-        "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
-      },
-      "ReviewMode": {
-        "type": "string",
-        "enum": [
-          "inspect",
-          "verify"
-        ]
-      },
-      "ReviewRecommendation": {
-        "type": "string",
-        "enum": [
-          "recommend_approval",
-          "request_changes",
-          "inconclusive"
-        ]
-      },
       "ReviewFinding": {
         "type": "object",
         "properties": {
@@ -6163,173 +6338,6 @@
           "$ref": "#/components/schemas/ReviewAttempt"
         }
       },
-      "ReviewAttempt": {
-        "type": "object",
-        "properties": {
-          "dispatchId": {
-            "type": "string"
-          },
-          "issueId": {
-            "type": "string"
-          },
-          "workSessionId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "state": {
-            "$ref": "#/components/schemas/ReviewAttemptState"
-          },
-          "terminationReason": {
-            "$ref": "#/components/schemas/ReviewTerminationReason"
-          },
-          "recommendation": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ReviewRecommendation"
-              },
-              {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            ]
-          },
-          "reportId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "agentId": {
-            "type": "string"
-          },
-          "baseSha": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ReviewReportCommit"
-              },
-              {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            ]
-          },
-          "headSha": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ReviewReportCommit"
-              },
-              {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            ]
-          },
-          "reviewVisitId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "requirementsRevisionId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "mode": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ReviewMode"
-              },
-              {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            ]
-          },
-          "queuedAt": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "acceptedAt": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Timestamp"
-              },
-              {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            ]
-          },
-          "endedAt": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Timestamp"
-              },
-              {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            ]
-          }
-        },
-        "required": [
-          "dispatchId",
-          "issueId",
-          "workSessionId",
-          "state",
-          "terminationReason",
-          "recommendation",
-          "reportId",
-          "agentId",
-          "baseSha",
-          "headSha",
-          "reviewVisitId",
-          "requirementsRevisionId",
-          "mode",
-          "queuedAt",
-          "acceptedAt",
-          "endedAt"
-        ]
-      },
-      "ReviewAttemptState": {
-        "type": "string",
-        "enum": [
-          "queued",
-          "running",
-          "failed",
-          "cancelled",
-          "expired",
-          "uncertain",
-          "reported"
-        ]
-      },
-      "ReviewTerminationReason": {
-        "type": [
-          "string",
-          "null"
-        ],
-        "enum": [
-          "failed",
-          "cancelled",
-          "expired",
-          null
-        ]
-      },
       "IssueReviewStatus": {
         "type": "object",
         "properties": {
@@ -6352,17 +6360,7 @@
             }
           },
           "latestAttempt": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ReviewAttempt"
-              },
-              {
-                "type": [
-                  "object",
-                  "null"
-                ]
-              }
-            ]
+            "$ref": "#/components/schemas/ReviewAttempt"
           },
           "reviewersDisagree": {
             "type": "boolean"
@@ -15426,7 +15424,7 @@
     "/api/workspaces/{workspaceId}/review-queue": {
       "get": {
         "summary": "The workspace Review queue",
-        "description": "Human-only. Lists every non-trashed issue in `review` across non-trashed projects the caller can read, grouped into `waitingOnYou` (assigned to the caller) and `everyoneElse`, oldest first by `updatedAt`, with group counts and `totalCount`. Ungranted and trashed projects and issues are omitted, and each item includes its display fields and the nullable handing-off actor from the latest `issue_review_handoff` activity.",
+        "description": "Human-only. Lists every non-trashed issue in `review` across non-trashed projects the caller can read, grouped into `waitingOnYou` (assigned to the caller) and `everyoneElse`, oldest first by `updatedAt`, with group counts and `totalCount`. Ungranted and trashed projects and issues are omitted, and each item includes its display fields, the nullable handing-off actor from the latest `issue_review_handoff` activity, the latest review attempt (queued, running, failed, cancelled, expired, uncertain or reported) separate from the compact current report recommendations derived with the issue review-status freshness rules, and whether current reviewers disagree. Full report bodies and findings are never included.",
         "parameters": [
           {
             "schema": {

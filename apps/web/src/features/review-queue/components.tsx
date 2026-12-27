@@ -25,7 +25,8 @@ import { StatusPill } from "../../lib/StatusPill.tsx";
 import { HumanAvatar } from "../../lib/avatar.tsx";
 import { formatFullDateTime, relativeTime } from "../../lib/time.ts";
 import { AgentBadge } from "../agents/index.ts";
-import { LabelGroup } from "../projects/index.ts";
+import { LabelGroup, ReviewInterruptionWarning } from "../projects/index.ts";
+import { ReviewQueueEvidenceSummary } from "./evidence.tsx";
 import { ReviewQueueInspector } from "./inspector.tsx";
 import {
   canInspectShortcutTarget,
@@ -43,6 +44,7 @@ import {
   getOrderedReviewItems,
   getReviewGroupLabel,
   getSelectableItemIds,
+  getSelectedInterruptedItems,
   pruneSelectedIds,
   resolveActiveIssueId,
   toggleGroupSelectedIds,
@@ -117,6 +119,7 @@ export function ReviewQueueView({
 
   const selectedIds = pruneSelectedIds(rawSelectedIds, queue);
   const selectedArray = Array.from(selectedIds);
+  const selectedInterruptedItems = getSelectedInterruptedItems(orderedItems, selectedIds);
   const isBusy = isBulkAccepting || acceptingIds.size > 0;
 
   // Resolve send-back target by stable ID from the live queue first, falling back to
@@ -404,6 +407,8 @@ export function ReviewQueueView({
           />
         )}
 
+        <ReviewQueueBulkInterruptionWarning items={selectedInterruptedItems} />
+
         {queue.totalCount === 0 ? (
           <Card variant="default" padding={6} data-review-empty="">
             <Stack ref={emptyStateRef} tabIndex={-1}>
@@ -507,6 +512,7 @@ export function ReviewQueueView({
               <Stack gap={4} data-review-queue-list-column="">
                 <ReviewQueueGroupCard
                   groupKey="waiting"
+                  workspaceId={workspaceId}
                   heading={formatWaitingHeading(queue.waitingOnYouCount)}
                   items={queue.waitingOnYou}
                   selectedIds={selectedIds}
@@ -535,6 +541,7 @@ export function ReviewQueueView({
 
                 <ReviewQueueGroupCard
                   groupKey="others"
+                  workspaceId={workspaceId}
                   heading={formatEveryoneElseHeading(queue.everyoneElseCount)}
                   items={queue.everyoneElse}
                   selectedIds={selectedIds}
@@ -565,6 +572,7 @@ export function ReviewQueueView({
               {activeItem !== null && (
                 <ReviewQueueInspector
                   item={activeItem}
+                  workspaceId={workspaceId}
                   position={activePosition}
                   hasPrev={hasPrev}
                   hasNext={hasNext}
@@ -601,8 +609,42 @@ export function ReviewQueueView({
   );
 }
 
+/**
+ * Bulk acceptance warning (#414): lists each selected issue whose open review
+ * attempt would be cancelled, reusing the shared #409 warning and messages.
+ */
+export function ReviewQueueBulkInterruptionWarning({
+  items,
+}: {
+  items: readonly ReviewQueueItem[];
+}) {
+  const interrupted = items.filter((item) => item.interruption?.attempt != null);
+  if (interrupted.length === 0) return null;
+  return (
+    <Stack
+      gap={2}
+      data-review-bulk-interruption=""
+      role="region"
+      aria-label="Bulk review interruption warning"
+    >
+      <Text as="p" display="block" type="supporting" size="sm" weight="semibold" color="primary">
+        Accepting selected issues will cancel their active reviews.
+      </Text>
+      {interrupted.map((item) => (
+        <Stack key={item.id} gap={1} data-review-bulk-interruption-item={item.id}>
+          <Text as="span" type="body" size="sm" weight="semibold" color="primary">
+            {`${item.identifier} · ${item.title}`}
+          </Text>
+          <ReviewInterruptionWarning interruption={item.interruption} />
+        </Stack>
+      ))}
+    </Stack>
+  );
+}
+
 interface ReviewQueueGroupCardProps {
   groupKey: ReviewQueueGroupKey;
+  workspaceId: string;
   heading: string;
   items: readonly ReviewQueueItem[];
   selectedIds: ReadonlySet<string>;
@@ -625,6 +667,7 @@ interface ReviewQueueGroupCardProps {
 
 function ReviewQueueGroupCard({
   groupKey,
+  workspaceId,
   heading,
   items,
   selectedIds,
@@ -700,6 +743,7 @@ function ReviewQueueGroupCard({
               <ReviewQueueRow
                 key={item.id}
                 item={item}
+                workspaceId={workspaceId}
                 isSelected={selectedIds.has(item.id)}
                 isActive={activeIssueId === item.id}
                 isAccepting={acceptingIds.has(item.id)}
@@ -724,6 +768,7 @@ function ReviewQueueGroupCard({
 
 interface ReviewQueueRowProps {
   item: ReviewQueueItem;
+  workspaceId: string;
   isSelected: boolean;
   isActive: boolean;
   isAccepting: boolean;
@@ -741,6 +786,7 @@ interface ReviewQueueRowProps {
 
 function ReviewQueueRow({
   item,
+  workspaceId,
   isSelected,
   isActive,
   isAccepting,
@@ -952,6 +998,7 @@ function ReviewQueueRow({
         <StackItem size="fill" data-review-row-body="">
           <Stack gap={2}>
             {mainInfo}
+            <ReviewQueueEvidenceSummary item={item} workspaceId={workspaceId} variant="row" />
             {actorMetadata}
             {rowActions}
           </Stack>
@@ -959,7 +1006,10 @@ function ReviewQueueRow({
       ) : (
         <>
           <StackItem size="fill" data-review-row-body="">
-            {mainInfo}
+            <Stack gap={2}>
+              {mainInfo}
+              <ReviewQueueEvidenceSummary item={item} workspaceId={workspaceId} variant="row" />
+            </Stack>
           </StackItem>
           <StackItem size="static" data-review-row-trailing="">
             <Stack direction="horizontal" align="center" gap={3}>
@@ -1038,6 +1088,7 @@ export function SendBackDialog({
               {...(error.description === undefined ? {} : { description: error.description })}
             />
           )}
+          {item !== null && <ReviewInterruptionWarning interruption={item.interruption} />}
           <TextArea
             label="Feedback"
             htmlName="body"

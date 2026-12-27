@@ -34,6 +34,7 @@ export type {
   ProjectsService,
   ProjectSummaryCounts,
   ReadReviewInterruptions,
+  ReadReviewQueueEvidence,
   ReleaseIssueWorkSessions,
   WorkActor,
   WorkSessionGate,

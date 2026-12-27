@@ -29,7 +29,12 @@ import {
   type NotifyActivity,
 } from "./notifications/index.ts";
 import { createOwnershipFeature, ownershipRoutes } from "./ownership/index.ts";
-import { createProjectsFeature, projectAccessAtLeast, projectsRoutes } from "./projects/index.ts";
+import {
+  createProjectsFeature,
+  projectAccessAtLeast,
+  projectsRoutes,
+  type ReadReviewQueueEvidence,
+} from "./projects/index.ts";
 import { createRecoveryFeature, recoveryRoutes } from "./recovery/index.ts";
 import {
   cancelReviewAttempts,
@@ -51,6 +56,7 @@ import { createWebhooksFeature, webhooksRoutes } from "./webhooks/index.ts";
 import {
   claimInTransaction,
   createSessionsFeature,
+  loadReviewQueueEvidence,
   releaseIssueWorkSessions,
   releaseMemberWorkSessions,
   sessionsRoutes,
@@ -169,6 +175,16 @@ export function createFeatures(
       return wiredAttachmentSeams.purgeForTrash(tx, holders, projectIds);
     },
   };
+  // #414: queue evidence is derived by work-sessions from the #413 status
+  // rules, but projects is built first, so it resolves the reader lazily like
+  // the review interruption seam above.
+  let wiredReviewQueueEvidence: ReadReviewQueueEvidence | undefined;
+  const readReviewQueueEvidence: ReadReviewQueueEvidence = (tx, issueIds) => {
+    if (wiredReviewQueueEvidence === undefined) {
+      throw new Error("review queue evidence is not wired");
+    }
+    return wiredReviewQueueEvidence(tx, issueIds);
+  };
   const projects = createProjectsFeature({
     db: database.db,
     sessionReader: accounts.sessionReader,
@@ -177,6 +193,7 @@ export function createFeatures(
     issueSessionGate,
     releaseIssueWorkSessions,
     readReviewInterruptions,
+    readReviewQueueEvidence,
     cancelReviewAttempts,
     cancelReviewAttemptsForProjectHuman,
     cancelReviewDispatch: (commandTx, input) => enqueueCancelForDispatch(commandTx, input),
@@ -276,6 +293,7 @@ export function createFeatures(
   });
   sessionGate = (tx, agentId, workspaceId, issueId) =>
     sessions.agentHoldsSession(tx, agentId, workspaceId, issueId);
+  wiredReviewQueueEvidence = loadReviewQueueEvidence;
 
   trashSessionGate = (tx, issueId) => sessions.issueHasLiveSession(tx, issueId);
 

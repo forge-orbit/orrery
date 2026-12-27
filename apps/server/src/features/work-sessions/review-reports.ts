@@ -13,7 +13,7 @@ import {
   type ReviewReport,
   type ReviewReportStatus,
 } from "@orrery/contract";
-import { and, desc, eq, getTableColumns, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import {
   issueReviewVisits,
   reviewAttemptContexts,
@@ -108,6 +108,7 @@ export async function loadReviewReports(
 type AttemptRow = {
   dispatchId: string;
   issueId: string;
+  runnerId: string;
   workSessionId: string | null;
   dispatchState: string;
   agentId: string;
@@ -158,6 +159,7 @@ function toReviewAttempt(row: AttemptRow): ReviewAttempt {
   return {
     dispatchId: row.dispatchId,
     issueId: row.issueId,
+    runnerId: row.runnerId,
     workSessionId: row.workSessionId,
     state,
     terminationReason,
@@ -175,34 +177,72 @@ function toReviewAttempt(row: AttemptRow): ReviewAttempt {
   };
 }
 
+const attemptColumns = {
+  dispatchId: runnerDispatches.id,
+  issueId: runnerDispatches.issueId,
+  runnerId: runnerDispatches.runnerId,
+  workSessionId: runnerDispatches.workSessionId,
+  dispatchState: runnerDispatches.state,
+  agentId: runnerDispatches.agentId,
+  queuedAt: runnerDispatches.createdAt,
+  acceptedAt: runnerDispatches.acceptedAt,
+  endedAt: runnerDispatches.endedAt,
+  sessionStatus: workSessions.status,
+  sessionIsLive: sql<
+    boolean | null
+  >`${workSessions.id} is not null and ${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
+  reportId: reviewReports.id,
+  recommendation: reviewReports.recommendation,
+  terminationReason: reviewAttemptTerminations.reason,
+  baseSha: reviewAttemptContexts.baseSha,
+  headSha: reviewAttemptContexts.headSha,
+  reviewVisitId: reviewAttemptContexts.reviewVisitId,
+  requirementsRevisionId: reviewAttemptContexts.requirementsRevisionId,
+  mode: reviewAttemptContexts.mode,
+};
+
+function selectAttempts(tx: DbTransaction) {
+  return tx
+    .select(attemptColumns)
+    .from(runnerDispatches)
+    .leftJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
+    .leftJoin(reviewReports, eq(reviewReports.dispatchId, runnerDispatches.id))
+    .leftJoin(
+      reviewAttemptTerminations,
+      eq(reviewAttemptTerminations.dispatchId, runnerDispatches.id),
+    )
+    .leftJoin(reviewAttemptContexts, eq(reviewAttemptContexts.dispatchId, runnerDispatches.id));
+}
+
 /** Every review-purpose Dispatch for one issue with its derived attempt state. */
 export async function loadReviewAttempts(
   tx: DbTransaction,
   issueId: string,
 ): Promise<ReviewAttempt[]> {
+  const rows = await selectAttempts(tx)
+    .where(
+      and(
+        eq(runnerDispatches.issueId, issueId),
+        eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+      ),
+    )
+    .orderBy(desc(runnerDispatches.createdAt), desc(runnerDispatches.id));
+  return rows.map(toReviewAttempt);
+}
+
+/**
+ * The latest review-purpose Dispatch per issue in one bounded query; the
+ * Review queue uses this instead of loading every historical attempt per row.
+ */
+export async function loadLatestReviewAttempts(
+  tx: DbTransaction,
+  issueIds: readonly string[],
+): Promise<Map<string, ReviewAttempt>> {
+  const ids = [...new Set(issueIds)].toSorted();
+  const result = new Map<string, ReviewAttempt>();
+  if (ids.length === 0) return result;
   const rows = await tx
-    .select({
-      dispatchId: runnerDispatches.id,
-      issueId: runnerDispatches.issueId,
-      workSessionId: runnerDispatches.workSessionId,
-      dispatchState: runnerDispatches.state,
-      agentId: runnerDispatches.agentId,
-      queuedAt: runnerDispatches.createdAt,
-      acceptedAt: runnerDispatches.acceptedAt,
-      endedAt: runnerDispatches.endedAt,
-      sessionStatus: workSessions.status,
-      sessionIsLive: sql<
-        boolean | null
-      >`${workSessions.id} is not null and ${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
-      reportId: reviewReports.id,
-      recommendation: reviewReports.recommendation,
-      terminationReason: reviewAttemptTerminations.reason,
-      baseSha: reviewAttemptContexts.baseSha,
-      headSha: reviewAttemptContexts.headSha,
-      reviewVisitId: reviewAttemptContexts.reviewVisitId,
-      requirementsRevisionId: reviewAttemptContexts.requirementsRevisionId,
-      mode: reviewAttemptContexts.mode,
-    })
+    .selectDistinctOn([runnerDispatches.issueId], attemptColumns)
     .from(runnerDispatches)
     .leftJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
     .leftJoin(reviewReports, eq(reviewReports.dispatchId, runnerDispatches.id))
@@ -213,12 +253,15 @@ export async function loadReviewAttempts(
     .leftJoin(reviewAttemptContexts, eq(reviewAttemptContexts.dispatchId, runnerDispatches.id))
     .where(
       and(
-        eq(runnerDispatches.issueId, issueId),
+        inArray(runnerDispatches.issueId, ids),
         eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
       ),
     )
-    .orderBy(desc(runnerDispatches.createdAt), desc(runnerDispatches.id));
-  return rows.map(toReviewAttempt);
+    .orderBy(runnerDispatches.issueId, desc(runnerDispatches.createdAt), desc(runnerDispatches.id));
+  for (const row of rows) {
+    result.set(row.issueId, toReviewAttempt(row));
+  }
+  return result;
 }
 
 /** Lost-reply reconciliation: the authenticated Runner asks what happened. */
