@@ -72,6 +72,30 @@ _Avoid_: Model, agent
 An attempt to work on one issue, coordinated within a run. A work session can include subagents, and an issue has at most one active work session.
 _Avoid_: Run, agent
 
+**Purpose**:
+The intent a work session and its dispatch share for one issue: implementation or review. A purpose is fixed when the dispatch is created and stays implementation for historical records.
+_Avoid_: Mode, type, kind
+
+**Review session**:
+A work session in which an agent assesses an implementation against the issue's requirements while the issue remains in Review. The agent advises the human who decides whether to accept the work or send it back.
+_Avoid_: Handoff, approval
+
+**Review target**:
+The exact changes a human asks an agent to assess for an issue, identified by the starting and ending revisions.
+_Avoid_: Latest changes, working copy
+
+**Review report**:
+An agent's assessment of one review target against the issue's requirements. It records the recommendation, findings, checks and limitations of a single review session.
+_Avoid_: Approval, handoff
+
+**Visit to Review**:
+One continuous stay of an issue in Review, opened whenever the issue enters Review, including a manual move or a runner handoff, and closed when it leaves. A visit keeps the requirements revision and discussion boundary it began with.
+_Avoid_: Review session, attempt
+
+**Requirements revision**:
+An immutable snapshot of an issue's title and body, appended only when either changes. Labels, priority, assignment and comments do not create one; a visit and a report refer to the revision they assessed.
+_Avoid_: Version, edit
+
 **Assignee**:
 The single human accountable for an issue's delivery and review. Never an agent; execution is tracked separately through work sessions and claims.
 _Avoid_: Owner, worker, agent assignee
@@ -93,7 +117,7 @@ A project-scoped tag attached to issues for categorization and filtering.
 _Avoid_: Tag, type, category
 
 **Handoff**:
-Completing a work session by moving its issue to Review for human inspection rather than closing it directly.
+Completing an implementation work session by moving the issue to Review for human inspection.
 _Avoid_: Close, release
 
 **Trash**:

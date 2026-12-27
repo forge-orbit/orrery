@@ -10,6 +10,7 @@ import {
   avatarUrlFor,
   InvitationStatus,
   ProjectAccessEventType,
+  WorkSessionPurpose,
   WorkspaceKind,
 } from "@orrery/contract";
 import { and, eq, gt, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
@@ -24,6 +25,7 @@ import {
   projectTransferAuthorizations,
   projects,
   questions,
+  runnerDispatches,
   webhookDeliveries,
   webhookProjects,
   webhooks,
@@ -38,7 +40,9 @@ import {
 import type { DbTransaction } from "../../platform/db.ts";
 import { tokenHash as hashToken } from "../../platform/tokens.ts";
 import type { SessionAccount } from "../accounts/index.ts";
+import type { NotifyActivity } from "../notifications/index.ts";
 import { revokeProjectRunners } from "../runners/index.ts";
+import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
 import { loadProjectSummaryCounts, type ProjectSummaryCounts } from "../projects/index.ts";
 import { transferAuthorizationMachine } from "./state-machine.ts";
 
@@ -83,6 +87,8 @@ const AUTHORIZATION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 export interface TransfersDeps {
   db: PostgresJsDatabase;
+  notifyActivity?: NotifyActivity | undefined;
+  onActivity?: EnqueueWebhookActivity | undefined;
 }
 
 export interface TransfersService {
@@ -326,7 +332,7 @@ async function liveWork(
   tx: DbTransaction,
   projectId: string,
 ): Promise<{ issueId: string; number: number; title: string }[]> {
-  return tx
+  const activeSessions = await tx
     .select({ issueId: issues.id, number: issues.number, title: issues.title })
     .from(workSessions)
     .innerJoin(issues, eq(workSessions.issueId, issues.id))
@@ -338,6 +344,23 @@ async function liveWork(
       ),
     )
     .orderBy(issues.number);
+  const uncertainReviews = await tx
+    .select({ issueId: issues.id, number: issues.number, title: issues.title })
+    .from(runnerDispatches)
+    .innerJoin(issues, eq(runnerDispatches.issueId, issues.id))
+    .where(
+      and(
+        eq(issues.projectId, projectId),
+        eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+        eq(runnerDispatches.state, "uncertain"),
+        isNull(runnerDispatches.endedAt),
+      ),
+    )
+    .orderBy(issues.number);
+  const byIssue = new Map<string, { issueId: string; number: number; title: string }>();
+  for (const row of activeSessions) byIssue.set(row.issueId, row);
+  for (const row of uncertainReviews) byIssue.set(row.issueId, row);
+  return [...byIssue.values()].toSorted((a, b) => a.number - b.number);
 }
 
 // A human assignee stays only if they can access the destination workspace as
@@ -590,7 +613,8 @@ async function acceptInTransaction(
   tx: DbTransaction,
   auth: AuthorizationLike,
   acceptorHumanId: string,
-  newKey?: string,
+  newKey: string | undefined,
+  options: Pick<TransfersDeps, "notifyActivity" | "onActivity"> = {},
 ): Promise<Project> {
   const [row] = await tx
     .select()
@@ -724,6 +748,20 @@ async function acceptInTransaction(
       .limit(1);
     if (liveSession !== undefined) throw new TransfersError("active_work");
 
+    const [uncertainReview] = await tx
+      .select({ id: runnerDispatches.id })
+      .from(runnerDispatches)
+      .where(
+        and(
+          inArray(runnerDispatches.issueId, issueIdList),
+          eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+          eq(runnerDispatches.state, "uncertain"),
+          isNull(runnerDispatches.endedAt),
+        ),
+      )
+      .limit(1);
+    if (uncertainReview !== undefined) throw new TransfersError("active_work");
+
     const expiredSessions = await tx
       .update(workSessions)
       .set({
@@ -760,9 +798,11 @@ async function acceptInTransaction(
 
   await tx.delete(projectAccessGrants).where(eq(projectAccessGrants.projectId, auth.projectId));
   await tx.delete(agentApiKeyProjects).where(eq(agentApiKeyProjects.projectId, auth.projectId));
-  // Source-workspace Runners and their pending/uncertain dispatches must not
-  // survive the transfer or block dispatch in the destination workspace.
-  await revokeProjectRunners(tx, source.id, auth.projectId);
+  // Source-workspace Runners and their pending/active dispatches must not
+  // survive the transfer or block dispatch in the destination workspace;
+  // uncertain review attempts already blocked the transfer above so they wait
+  // for explicit human resolution instead of being settled automatically.
+  await revokeProjectRunners(tx, source.id, auth.projectId, options);
   // Keep the source workspace's webhook scopes from widening: remove the transferred
   // project from their explicit project lists but leave all_projects untouched.
   const sourceWebhookIds = tx
@@ -923,7 +963,12 @@ async function acceptInTransaction(
   return readProjectView(tx, auth.projectId, "manage");
 }
 
-export function createTransfersService({ db }: TransfersDeps): TransfersService {
+export function createTransfersService({
+  db,
+  notifyActivity,
+  onActivity,
+}: TransfersDeps): TransfersService {
+  const runnerOptions = { notifyActivity, onActivity };
   return {
     async preview(account, projectId, destinationWorkspaceId) {
       if (account === null) throw new TransfersError("not_signed_in");
@@ -1033,7 +1078,7 @@ export function createTransfersService({ db }: TransfersDeps): TransfersService 
       return db.transaction(async (tx) => {
         await lockOwnershipWrites(tx);
         const row = await pendingAuthorizationByToken(tx, token, true);
-        return acceptInTransaction(tx, row, account.humanId, key);
+        return acceptInTransaction(tx, row, account.humanId, key, runnerOptions);
       });
     },
 
@@ -1068,6 +1113,7 @@ export function createTransfersService({ db }: TransfersDeps): TransfersService 
           },
           account.humanId,
           key,
+          runnerOptions,
         );
       });
     },

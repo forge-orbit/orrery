@@ -1,0 +1,2 @@
+ALTER TABLE "review_attempt_contexts" DROP CONSTRAINT "review_attempt_contexts_sha_format";--> statement-breakpoint
+ALTER TABLE "review_attempt_contexts" ADD CONSTRAINT "review_attempt_contexts_sha_format" CHECK ("review_attempt_contexts"."base_sha" ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' and "review_attempt_contexts"."head_sha" ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$');

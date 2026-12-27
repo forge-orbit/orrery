@@ -533,6 +533,174 @@
       "when": 1798295797268,
       "tag": "0075_futuristic_paper_doll",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1798360136086,
+      "tag": "0076_easy_dreaming_celestial",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1798360148703,
+      "tag": "0077_preserve_purpose",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1798362360702,
+      "tag": "0078_tough_paladin",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1798362362790,
+      "tag": "0079_backfill_review_visits_and_requirements",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1798362364896,
+      "tag": "0080_enforce_review_context_immutability",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1798365401541,
+      "tag": "0081_unique_next_avengers",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1798374516155,
+      "tag": "0082_red_sumo",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1798374521461,
+      "tag": "0083_review_attempt_context_immutability",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1798375688498,
+      "tag": "0084_zippy_grim_reaper",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1798378652886,
+      "tag": "0085_medical_rhino",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1798378678825,
+      "tag": "0086_review_preflight_immutability",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1798378693002,
+      "tag": "0087_review_preflight_latest_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1798378699916,
+      "tag": "0088_review_attempt_context_latest_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1798379891732,
+      "tag": "0089_strange_puppet_master",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1798379899737,
+      "tag": "0090_review_report_integrity",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1798382029937,
+      "tag": "0091_condemned_rage",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1798382041398,
+      "tag": "0092_review_attempt_confirmation_binding",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1798386364904,
+      "tag": "0093_loud_angel",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1798391467353,
+      "tag": "0094_good_black_bolt",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1798391477593,
+      "tag": "0095_review_verification_wiring",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1798393265848,
+      "tag": "0096_flashy_raider",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1798393275499,
+      "tag": "0097_review_catalog_revision_trigger",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1798393868765,
+      "tag": "0098_review_report_requires_check_evidence",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1798395404620,
+      "tag": "0099_review_check_evidence_unique",
+      "breakpoints": true
     }
   ]
 }

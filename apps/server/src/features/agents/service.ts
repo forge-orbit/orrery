@@ -22,6 +22,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { DEFAULT_API_KEY_RATE_LIMITS } from "../../platform/api-key.ts";
 import type { DbTransaction } from "../../platform/db.ts";
 import { uniqueConstraintName } from "../../platform/errors.ts";
+import { lockRows, sortedLockIds } from "../../platform/locks.ts";
 import { tokenHash } from "../../platform/tokens.ts";
 import {
   agentApiKeyProjects,
@@ -404,7 +405,30 @@ export async function revokeMemberWorkspaceKeys(
   workspaceId: string,
   humanId: string,
   actorHumanId: string,
+  options: { locksHeld?: boolean | undefined } = {},
 ): Promise<void> {
+  const ownedAgents = tx.select({ id: agents.id }).from(agents).where(eq(agents.humanId, humanId));
+  if (options.locksHeld !== true) {
+    const candidates = await tx
+      .select({ id: agentApiKeys.id })
+      .from(agentApiKeys)
+      .where(
+        and(
+          eq(agentApiKeys.workspaceId, workspaceId),
+          isNull(agentApiKeys.revokedAt),
+          inArray(agentApiKeys.agentId, ownedAgents),
+        ),
+      );
+    const ids = sortedLockIds(candidates.map((row) => row.id));
+    if (ids.length > 0) {
+      await lockRows(
+        tx,
+        tx.select({ id: agentApiKeys.id }).from(agentApiKeys).where(inArray(agentApiKeys.id, ids)),
+        agentApiKeys,
+        { strength: "update" },
+      );
+    }
+  }
   const revoked = await tx
     .update(agentApiKeys)
     .set({ revokedAt: sql`now()`, revokedByHumanId: actorHumanId })
@@ -412,10 +436,7 @@ export async function revokeMemberWorkspaceKeys(
       and(
         eq(agentApiKeys.workspaceId, workspaceId),
         isNull(agentApiKeys.revokedAt),
-        inArray(
-          agentApiKeys.agentId,
-          tx.select({ id: agents.id }).from(agents).where(eq(agents.humanId, humanId)),
-        ),
+        inArray(agentApiKeys.agentId, ownedAgents),
       ),
     )
     .returning({ id: agentApiKeys.id, agentId: agentApiKeys.agentId });
@@ -517,7 +538,9 @@ async function resolveDispatchTokenInTransaction(
   if (
     !byToken &&
     (credential.dispatchScope === undefined ||
-      JSON.stringify(credential.dispatchScope) !== JSON.stringify(scope))
+      JSON.stringify(credential.dispatchScope) !== JSON.stringify(scope) ||
+      credential.dispatchRole !== token.role ||
+      credential.dispatchPurpose !== dispatch.purpose)
   ) {
     throw new AgentsError("dispatch_token_invalid");
   }
@@ -544,6 +567,8 @@ async function resolveDispatchTokenInTransaction(
     validity: AgentKeyValidity.enum.never,
     projects: [{ projectId: token.projectId, projectName: row.projectName, level }],
     dispatchScope: scope,
+    dispatchPurpose: dispatch.purpose,
+    dispatchRole: token.role,
   };
 }
 

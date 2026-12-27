@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Timestamp } from "./common.ts";
-import { Issue } from "./projects.ts";
+import { Issue, ReviewHandoffCapture } from "./projects.ts";
+import { ExpectedReview } from "./review.ts";
 
 
 
@@ -18,6 +19,87 @@ export const DispatchState = z
   .enum(["pending", "active", "uncertain", "ended"])
   .meta({ id: "DispatchState" });
 export type DispatchState = z.infer<typeof DispatchState>;
+
+/**
+ * Immutable intent shared by a Dispatch and its Work session. Historical rows
+ * and requests that omit it are implementation work, so older servers and
+ * clients keep their existing behavior during a rolling upgrade.
+ */
+export const WorkSessionPurpose = z
+  .enum(["implementation", "review"])
+  .meta({ id: "WorkSessionPurpose" });
+export type WorkSessionPurpose = z.infer<typeof WorkSessionPurpose>;
+
+/**
+ * What a Dispatch credential may do for its attempt (#408). Workers are the
+ * historical single-token implementation agent. A Review attempt splits its
+ * authority: the reviewer reads scoped context, reports telemetry and submits
+ * the report; the supervisor keeps renewal and release. The role is private
+ * to the server: a supervisor secret is handed only to the supervising Runner
+ * process, never to the reviewer harness.
+ */
+export const DispatchCredentialRole = z
+  .enum(["worker", "reviewer", "supervisor"])
+  .meta({ id: "DispatchCredentialRole" });
+export type DispatchCredentialRole = z.infer<typeof DispatchCredentialRole>;
+
+/** The credential-relevant part of an AgentIdentity; absent fields are older tokens. */
+export interface DispatchCredentialSplitInput {
+  dispatchScope?: unknown;
+  dispatchPurpose?: WorkSessionPurpose | undefined;
+  dispatchRole?: DispatchCredentialRole | undefined;
+}
+
+export type DispatchCredentialSplit =
+  | { kind: "implementation-worker" }
+  | { kind: "review-reviewer" }
+  | { kind: "review-supervisor" }
+  | { kind: "denied" };
+
+/**
+ * Which authority a Dispatch credential carries (#408). Anything that is not a
+ * known split fails closed instead of borrowing the implementation authority.
+ */
+export function dispatchCredentialSplit(
+  credential: DispatchCredentialSplitInput,
+): DispatchCredentialSplit {
+  if (credential.dispatchScope === undefined) return { kind: "denied" };
+  const role = credential.dispatchRole ?? "worker";
+  const purpose = credential.dispatchPurpose ?? "implementation";
+  if (purpose === "implementation") {
+    return role === "worker" ? { kind: "implementation-worker" } : { kind: "denied" };
+  }
+  if (role === "supervisor") return { kind: "review-supervisor" };
+  if (role === "reviewer") return { kind: "review-reviewer" };
+  return { kind: "denied" };
+}
+
+/** A write a live session can be asked to accept. */
+export type SessionWriteOperation = "renew" | "release" | "telemetry" | "report";
+
+/**
+ * The purpose-sensitive session gate (#408), shared by the review slices
+ * (#409/#410/#411). Implementation sessions keep their historical rules. A
+ * Review session is default-deny: the attempt-bound supervisor credential holds
+ * renewal and release; the reviewer credential reads, reports own-session
+ * telemetry and submits the report. A general API key of the same agent gets
+ * nothing, with or without a session id.
+ */
+export function sessionWriteAllowed(
+  purpose: WorkSessionPurpose,
+  credential: DispatchCredentialSplitInput,
+  operation: SessionWriteOperation,
+): boolean {
+  if (purpose !== "review") return true;
+  const split = dispatchCredentialSplit(credential);
+  if (split.kind === "review-supervisor") {
+    return operation === "renew" || operation === "release";
+  }
+  if (split.kind === "review-reviewer") {
+    return operation === "telemetry" || operation === "report";
+  }
+  return false;
+}
 
 /**
  * Nullable response shape kept under its own component id so the shared
@@ -88,6 +170,11 @@ export const WorkSession = z
     workspaceId: z.string(),
     issueId: z.string(),
     status: WorkSessionStatus,
+    /**
+     * Defaulted so a new client can parse an older server's session payload
+     * during a rolling upgrade; Orrery always writes the column explicitly.
+     */
+    purpose: WorkSessionPurpose.default(WorkSessionPurpose.enum.implementation),
     
     
     leaseExpiresAt: Timestamp,
@@ -188,6 +275,8 @@ export const StopWorkSessionInput = SessionTelemetry.extend({
     .union([WorkSessionOutcome, WorkCompletionOutcome])
     .default("completed"),
   sessionId: SessionFence.optional(),
+  /** Runner-captured handoff comparison, reported before teardown (#405). */
+  handoff: ReviewHandoffCapture.optional(),
 }).meta({ id: "StopWorkSessionInput" });
 export type StopWorkSessionInput = z.infer<typeof StopWorkSessionInput>;
 export type StopOutcome = z.infer<typeof StopWorkSessionInput>["outcome"];
@@ -208,9 +297,8 @@ export const RequestStopWorkSessionInput = z
       .trim()
       .max(2000)
       .optional()
-      
-      
       .transform((value) => (value === undefined || value === "" ? undefined : value)),
+    expectedReview: ExpectedReview.optional(),
   })
   .meta({ id: "RequestStopWorkSessionInput" });
 export type RequestStopWorkSessionInput = z.infer<typeof RequestStopWorkSessionInput>;

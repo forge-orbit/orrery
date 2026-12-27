@@ -17,6 +17,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { createTrace } from "vitest-spock";
 import {
   agentApiKeyProjects,
+  agents,
   browserSessions,
   humans,
   issues as issuesTable,
@@ -26,6 +27,10 @@ import {
   projectTransferAuthorizations,
   projects,
   questions,
+  reviewAttemptTerminations,
+  runnerDispatches,
+  runnerHosts,
+  runners,
   runs,
   workSessions,
   workspaceEvents,
@@ -44,6 +49,7 @@ import { createAgentsFeature, type AgentAuthenticator } from "../agents/index.ts
 import { createHistoryFeature } from "../history/index.ts";
 import { createInboxService, type InboxService } from "../inbox/index.ts";
 import { createProjectsFeature, type WorkSessionGate } from "../projects/index.ts";
+import { revokeProjectRunners } from "../runners/index.ts";
 import { createSessionsFeature, type SessionsService } from "../work-sessions/index.ts";
 import { createWorkspacesFeature } from "../workspaces/index.ts";
 import { createTransfersFeature } from "./index.ts";
@@ -464,6 +470,12 @@ afterAll(async () => {
 
 afterEach(async () => {
   await database.db.transaction(async (tx) => {
+    await tx.execute(sql`delete from review_attempt_terminations`);
+    await tx.execute(sql`delete from dispatch_tokens`);
+    await tx.execute(sql`delete from runner_commands`);
+    await tx.execute(sql`delete from runner_dispatches`);
+    await tx.execute(sql`delete from runners`);
+    await tx.execute(sql`delete from runner_hosts`);
     await tx.execute(sql`delete from questions`);
     await tx.execute(sql`delete from work_sessions`);
     await tx.execute(sql`delete from project_transfer_authorizations`);
@@ -2015,5 +2027,187 @@ describe("issue creation racing a transfer against real Postgres", () => {
       release();
       await holding.catch(() => {});
     }
+  });
+});
+
+async function seedReviewDispatch(input: {
+  workspaceId: string;
+  projectId: string;
+  issueId: string;
+  humanId: string;
+  state: "pending" | "active" | "uncertain";
+  needsHumanResolution: boolean;
+}) {
+  const hostId = randomUUID();
+  const runnerId = randomUUID();
+  const dispatchId = randomUUID();
+  const agentId = randomUUID();
+  const runId = randomUUID();
+  const sessionId = randomUUID();
+  const attemptId = randomUUID();
+  await database.db.insert(runnerHosts).values({
+    id: hostId,
+    humanId: input.humanId,
+    displayName: "Transfer test host",
+    platform: "linux",
+    credentialHash: tokenHash(randomBytes(16).toString("base64url")),
+  });
+  await database.db.insert(agents).values({
+    id: agentId,
+    humanId: input.humanId,
+    name: `transfer-review-agent-${agentId.slice(0, 8)}`,
+  });
+  await database.db.insert(runners).values({
+    id: runnerId,
+    hostId,
+    workspaceId: input.workspaceId,
+    projectId: input.projectId,
+    agentId,
+    displayName: "Transfer test runner",
+    repoFingerprint: "a".repeat(64),
+  });
+  await database.db.insert(runs).values({
+    id: runId,
+    agentId,
+    workspaceId: input.workspaceId,
+  });
+  await database.db.insert(workSessions).values({
+    id: sessionId,
+    agentId,
+    runId,
+    workspaceId: input.workspaceId,
+    issueId: input.issueId,
+    purpose: "review",
+    status: "active",
+    leaseExpiresAt: sql`statement_timestamp() - interval '1 minute'`,
+  });
+  await database.db.insert(runnerDispatches).values({
+    id: dispatchId,
+    runnerId,
+    workspaceId: input.workspaceId,
+    projectId: input.projectId,
+    issueId: input.issueId,
+    requestedByHumanId: input.humanId,
+    agentId,
+    dispatchAttemptId: attemptId,
+    purpose: "review",
+    state: input.state,
+    runId,
+    workSessionId: sessionId,
+    needsHumanResolution: input.needsHumanResolution,
+    acceptedAt: sql`statement_timestamp() - interval '2 minutes'`,
+    ...(input.state === "uncertain"
+      ? { disconnectedAt: sql`statement_timestamp() - interval '1 minute'` }
+      : {}),
+  });
+  return { hostId, runnerId, dispatchId, agentId, sessionId };
+}
+
+describe("uncertain review dispatches on project transfer", () => {
+  it("lists expired-lease uncertain review attempts in preview and blocks transfer with 409", async () => {
+    const sourceW1 = await sharedSource("Uncertain Review Source");
+    const destW2 = await createSharedWorkspace(
+      sourceW1.cookie,
+      "Uncertain Review Dest",
+      ADMIN_EMAIL,
+    );
+    const issueId = await createIssue(
+      sourceW1.cookie,
+      sourceW1.project.id,
+      "Uncertain review issue",
+    );
+    const [owner] = await database.db
+      .select({ id: humans.id })
+      .from(humans)
+      .where(eq(humans.email, ADMIN_EMAIL))
+      .limit(1);
+    if (owner === undefined) throw new Error("missing admin human");
+
+    const seeded = await seedReviewDispatch({
+      workspaceId: sourceW1.workspaceId,
+      projectId: sourceW1.project.id,
+      issueId,
+      humanId: owner.id,
+      state: "uncertain",
+      needsHumanResolution: true,
+    });
+
+    const view = await preview(sourceW1.cookie, sourceW1.project.id, destW2.workspaceId);
+    expect(view.activeWork.count).toBe(1);
+    expect(view.activeWork.issues[0]).toMatchObject({
+      issueId,
+      title: "Uncertain review issue",
+    });
+
+    const authorization = await authorize(sourceW1.cookie, sourceW1.project.id, destW2.workspaceId);
+    await expectProblem(await accept(sourceW1.cookie, authorization.token), 409, "active_work");
+
+    const [dispatch] = await database.db
+      .select({
+        state: runnerDispatches.state,
+        endedAt: runnerDispatches.endedAt,
+        needsHumanResolution: runnerDispatches.needsHumanResolution,
+      })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, seeded.dispatchId));
+    expect(dispatch).toEqual({
+      state: "uncertain",
+      endedAt: null,
+      needsHumanResolution: true,
+    });
+
+    const terminations = await database.db
+      .select({ id: reviewAttemptTerminations.id })
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, seeded.dispatchId));
+    expect(terminations).toHaveLength(0);
+  });
+
+  it("revokeProjectRunners preserves uncertain review dispatches without settling or ending them", async () => {
+    const sourceW1 = await sharedSource("Revoke Uncertain Source");
+    const issueId = await createIssue(
+      sourceW1.cookie,
+      sourceW1.project.id,
+      "Uncertain review issue",
+    );
+    const [owner] = await database.db
+      .select({ id: humans.id })
+      .from(humans)
+      .where(eq(humans.email, ADMIN_EMAIL))
+      .limit(1);
+    if (owner === undefined) throw new Error("missing admin human");
+
+    const seeded = await seedReviewDispatch({
+      workspaceId: sourceW1.workspaceId,
+      projectId: sourceW1.project.id,
+      issueId,
+      humanId: owner.id,
+      state: "uncertain",
+      needsHumanResolution: true,
+    });
+
+    await database.db.transaction((tx) =>
+      revokeProjectRunners(tx, sourceW1.workspaceId, sourceW1.project.id),
+    );
+
+    const [dispatch] = await database.db
+      .select({
+        state: runnerDispatches.state,
+        endedAt: runnerDispatches.endedAt,
+        needsHumanResolution: runnerDispatches.needsHumanResolution,
+      })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, seeded.dispatchId));
+    expect(dispatch).toEqual({
+      state: "uncertain",
+      endedAt: null,
+      needsHumanResolution: true,
+    });
+
+    const terminations = await database.db
+      .select({ id: reviewAttemptTerminations.id })
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, seeded.dispatchId));
+    expect(terminations).toHaveLength(0);
   });
 });

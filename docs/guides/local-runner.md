@@ -332,6 +332,148 @@ marks the attempt `uncertain` instead of auto-rerunning it:
 > privileges. If you need hard OS confinement, run `orrery-runner` inside a container, VM, or OS
 > sandbox wrapper (`bwrap`, `sandbox-exec`).
 
+### Tool-only review inspection
+
+Review inspection is a separate execution path from implementation dispatches. A declared
+tool-only Harness runs inside bubblewrap with no shell, no `env`, no Git, no package manager,
+no host config, no credentials, no sockets and no network; `PATH` points at a nonexistent
+directory, and only the Harness runtime's individually resolved shared-library files are
+mounted (never `/usr/lib`, which can contain command entry points). It reads the pinned base and head trees and the bounded patch only through a
+Runner-written stdio MCP server (`review_read_manifest`, `review_list_files`,
+`review_read_diff`, `review_read_file`), whose reads are confined to the export root by real
+paths and byte limits.
+
+- The typed capability is published with the live Harness catalog: `reviewSupport.inspection`
+  (mode `tool_only`, backend `bubblewrap`, network `isolated`, `denialVerified`) per Harness
+  and `reviewSupport.targetResolution` for the Runner. Unsupported or unverified
+  advertisements are refused; a Runner is never downgraded to an unconfined run.
+- Target resolution accepts a full commit id or an exact local branch name per side, requires
+  base-ancestor-of-head and a nonempty tree difference, and never uses an implicit merge base,
+  a network fetch or the current `HEAD`.
+- Before advertising, the Runner proves on this host that a confined process cannot execute a
+  shell, `env` or Git, reach a TCP or unix socket, read a host file or credential, or write
+  outside its private workspace — while still reading the pin and running its own runtime.
+  The proof runs again for every process: a cached or server-stored catalog never supplies a
+  previous `reviewSupport` advertisement, and a failed fresh proof withdraws the capability.
+- Only an explicitly declared Harness is eligible: set
+  `"review": { "integration": "tool-only", "readOnlyPaths": [...] }` in `harnesses.json`.
+  `readOnlyPaths` are the only extra host paths exposed (for example local model weights);
+  broad roots and home directories are refused. Because inspection has no network and no
+  secrets, the usable model path is a Harness that reaches its model without them (for
+  example an in-process local model). Provider-backed Harnesses are ineligible in this slice.
+- What remains trusted: the Harness executable and declared read-only paths (operator-approved),
+  the Runner-written context server, and bubblewrap/kernel isolation. Tests are not run.
+- The review `dispatch` command carries the confirmed base/head pair. Before calling `acceptDispatch`
+  the Runner independently verifies the exact commit ids, the complete pinned tree/blob content,
+  the confirmed Harness/model, typed support and a fresh confinement proof. If any of those is lost
+  after preflight, the Runner refuses the pending Dispatch through the host-authenticated
+  `/api/runners/{runnerId}/dispatches/{dispatchId}/refuse` route: the attempt is durably settled as
+  failed history/activity with no Run or Work session and the command is acknowledged so it is never
+  auto-retried. Implementation commands carry no `review` block and keep their existing behavior.
+  The supervisor rechecks mode, pair, Harness, support, proof and target again after acceptance.
+- Delegated inspection is also behind the server rollout guard. Set
+  `ORRERY_REVIEW_INSPECTION=true` (default `false`) on **every** serving Orrery instance before owners
+  can confirm a comparison and start a review Dispatch; otherwise state stays `409 review_unavailable`.
+  Every instance advertises `reviewRelease` on `/healthz`; follow the
+  [delegated review rollout and recovery runbook](./delegated-review-rollout.md) and run
+  `node scripts/check-review-release.mjs --protocol-only --instance <url>...` before enabling the
+  gate, then `node scripts/check-review-release.mjs --instance <url>...` across all instances after.
+  A mixed fleet with an older server is refused until every instance is upgraded.
+  The human confirms a preflight pair and the review Harness/model in the issue UI. The Runner sends
+  the frozen requirements, discussion, handoff and pinned comparison in one confined ACP prompt, and
+  expects the Harness to answer with one JSON review report in a fenced JSON block (the shape
+  and invariants are in the prompt). The Runner reports progress, publishes the report with its
+  reviewer credential, reconciles a lost acknowledgment through the Runner review-status route, and
+  releases a failed or cancelled attempt without moving the issue out of Review.
+- An operator-declared tool-only Harness must be able to run without network or credentials. The ACP
+  `command` is an absolute executable (for example `node` with a local script) and any required
+  script, runtime asset or local model weights must be listed in `readOnlyPaths`; the command still
+  needs its normal shared-library closure, which the Runner resolves automatically. See
+  `apps/runner/README.md` for a complete `harnesses.json` example.
+
+### Fixed verification checks
+
+A Runner owner may also opt into isolated verification. Checks are defined locally in
+`checks.json` next to `harnesses.json`; a review request can only select ids from that file. The
+model and the server never supply a command, argument or environment.
+
+```json
+{
+  "runtimePaths": ["/usr/bin/node", "/usr/lib/node_modules/pnpm"],
+  "limits": {
+    "timeoutMs": 120000,
+    "maxOutputBytes": 4194304,
+    "maxWorkBytes": 536870912,
+    "maxTmpBytes": 268435456,
+    "maxProcesses": 64,
+    "maxRunMs": 600000
+  },
+  "checks": [
+    {
+      "id": "unit",
+      "label": "Unit tests",
+      "command": "/usr/bin/node",
+      "args": ["--test", "apps/runner/src"],
+      "env": { "CI": "1" },
+      "timeoutMs": 60000
+    },
+    {
+      "id": "integration",
+      "label": "Postgres integration",
+      "command": "/usr/bin/node",
+      "args": ["--test", "apps/server/src"],
+      "requiredServices": ["postgres"]
+    }
+  ]
+}
+```
+
+- `command` is an absolute path to an approved executable. `args` are fixed. `runtimePaths` are
+  the only extra host files or directories bound read-only; the repository, Runner state,
+  home directories, `/etc`, `/usr/bin` (as a directory), sockets and credentials are refused.
+- Every run exports the pinned head commit on the host, binds that export read-only at
+  `/export`, and copies it into a sized tmpfs workspace at `/work`. The only writable storage is
+  `/work` (`maxWorkBytes`, default 512 MiB) and `/tmp` (`maxTmpBytes`, default 256 MiB, which
+  also holds `HOME`). There is no writable host bind, so a check cannot fill the host
+  filesystem; writes past the tmpfs size fail with `ENOSPC`. An export larger than
+  `maxWorkBytes` is refused before any check starts. There is no shared Git metadata, no
+  network namespace, no host socket and no inherited environment.
+- Budgets: per-check wall timeout, total run deadline, stdout byte cap, and inherited
+  `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_FSIZE` and `RLIMIT_NOFILE` hard limits via `prlimit`
+  (bubblewrap 0.13 has no `--rlimit-*`). Because the kernel counts `RLIMIT_NPROC` per real
+  user rather than per sandbox, a Runner-side monitor instead walks the sandbox's descendant
+  processes in procfs every 10 ms and SIGKILLs the tree when it exceeds `maxProcesses`
+  (default 64). A cancellation or non-zero exit kills the process group and removes the
+  environment; the next `orrery-runner start` reclaims environments left by a hard crash.
+  Residual limits: a sub-10 ms fork burst can transiently exceed `maxProcesses` before the
+  monitor kills it, thread counts are not part of `maxProcesses` (they are bounded by
+  `RLIMIT_AS`/`RLIMIT_CPU`), and a check that needs subprocesses is allowed them up to the
+  process budget.
+- Checks that need network access or a service are reported `skipped` with a reason instead of
+  being run unconfined. A check whose tool is not installed is `skipped` as `tool_unavailable`.
+  A check not reached before cancellation or the overall deadline is `unrun` with
+  `cancelled`/`budget_exhausted`; a check whose own (possibly deadline-clamped) timeout expires
+  is `failed` with `timedOut: true`. Nothing that did not exit 0 is reported `passed`.
+- The typed capability is published as `reviewSupport.verification` per Runner and Harness:
+  mode `isolated_checks`, backend `bubblewrap`, network `isolated`, the complete check list,
+  effective limits, an opaque `catalogRevision` (SHA-256 of the full declarations: command,
+  args, env, required services, runtime paths and limits) and `denialVerified`. It is only
+  `supported` after a real denial probe passes; an unconfigured or unverified Runner keeps
+  inspection available and refuses verification instead of downgrading it. A `runtimePaths`
+  entry inside the checkout or the Runner's config/data/state directories is refused by the
+  startup and pre-claim proofs, not only after a verify attempt is claimed.
+- The explicit `Verify with tests` UI mode is available only when the separate server gate
+  `ORRERY_REVIEW_VERIFICATION=true` is open and the selected Harness advertises verified
+  checks; the human must tick the exact approved checks and confirm the selection and its
+  opaque catalog revision. If the catalog/capability or declaration (even same id/label with
+  changed command, args or limits) changes before claim or execution, the attempt is refused
+  (`review_catalog_changed`) rather than downgraded. Raw command strings and paths stay on the
+  Runner. Trusted Runner check outcomes are shown separately from the reviewer's text and
+  missing/skipped checks are disclosed.
+
+> Verification runs repository code from the pinned head. Treat the approved checks and the
+> toolchain paths as trusted configuration, and keep the host free of secrets reachable by them.
+
 ### Revocation and offboarding
 
 - **Revoke a Runner host** in the Orrery UI to revoke the host credential and every Runner
@@ -372,7 +514,7 @@ marks the attempt `uncertain` instead of auto-rerunning it:
 | `--cancel-grace-ms N` | `ORRERY_CANCEL_GRACE_MS` | `2000` | `start`, `work` | `SIGTERM` → `SIGKILL` grace period in ms |
 | `--worktree-root PATH` | `ORRERY_WORKTREE_ROOT` | `../.orrery-worktrees` | `start`, `work` | Parent directory for per-slot git worktrees |
 | `-v, --version` | — | — | all | Print the runner version and exit (no enrollment needed) |
-| — | `ORRERY_RUNNER_CONFIG_DIR` | `$XDG_CONFIG_HOME/orrery` (`~/.config/orrery`) | all | Portable user config (`harnesses.json`); also isolates `data/`, `state/`, `cache/` subdirs when the specific overrides below are unset |
+| — | `ORRERY_RUNNER_CONFIG_DIR` | `$XDG_CONFIG_HOME/orrery` (`~/.config/orrery`) | all | Portable user config (`harnesses.json`, `checks.json`); also isolates `data/`, `state/`, `cache/` subdirs when the specific overrides below are unset |
 | — | `ORRERY_RUNNER_DATA_DIR` | `$XDG_DATA_HOME/orrery` (`~/.local/share/orrery`) | all | Machine-local identity & bindings (`runner-credential.json`, `repos.json`, `0600`); disables legacy `~/.config/orrery` fallback when explicitly set |
 | — | `ORRERY_RUNNER_STATE_DIR` | `$XDG_STATE_HOME/orrery` (`~/.local/state/orrery`) | `start`, `work` | Runtime stream spools (`runs/<dispatchAttemptId>/stream.jsonl`) and per-checkout locks (`locks/runner-<fp>.lock`) |
 | — | `ORRERY_RUNNER_CACHE_DIR` | `$XDG_CACHE_HOME/orrery` (`~/.cache/orrery`) | `start`, `work` | Regenerable Harness catalog caches (`harness-catalog-<fp>*.json`) |

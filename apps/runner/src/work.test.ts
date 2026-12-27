@@ -13,7 +13,9 @@ const flags = vi.hoisted(() => ({ noOpencode: false }));
 const captured = vi.hoisted(() => ({
   command: undefined as DispatchCommandPayload | undefined,
   getTargetsCalls: 0,
+  catalog: null as unknown,
   registeredAgentId: undefined as string | undefined,
+  registerKeys: [] as string[],
 }));
 
 const runner = {
@@ -139,6 +141,7 @@ vi.mock("./client.ts", () => {
     }
     async registerRunner(input: { agentId?: string }) {
       captured.registeredAgentId = input.agentId;
+      captured.registerKeys = Object.keys(input);
       return runner;
     }
     async reconnect() {
@@ -194,6 +197,10 @@ vi.mock("./client.ts", () => {
     }
     async pollCommands() {
       return new Promise<never>(() => undefined);
+    }
+    async putCatalog(_runnerId: string, catalog: unknown) {
+      captured.catalog = catalog;
+      return { harnessCatalog: catalog };
     }
     async markRunnerOffline() {
       return { runnerId: "runner-1", revokedRunners: 1 };
@@ -255,6 +262,17 @@ describe("one-shot work execution options (#241)", () => {
       model: "stub-deep",
       effort: "high",
     });
+    // A one-shot Runner advertises target resolution only: it publishes no
+    // Harness catalog, so it must not claim per-Harness inspection (#406).
+    expect(captured.registerKeys).not.toContain("harnessCatalog");
+    expect(captured.catalog).toMatchObject({
+      harnesses: [],
+      reviewSupport: {
+        version: 1,
+        targetResolution: { version: 1, supported: true },
+      },
+    });
+    expect(captured.catalog).not.toHaveProperty("reviewSupport.verification");
   });
 
   it("fails fast when the default opencode Harness is missing (#266)", async () => {

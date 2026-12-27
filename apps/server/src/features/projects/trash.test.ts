@@ -8,7 +8,7 @@ import {
   projectTools,
 } from "@orrery/contract";
 import type { AgentIdentity } from "@orrery/contract";
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createTrace } from "vitest-spock";
 import {
@@ -24,6 +24,8 @@ import {
   issueDependencies,
   issueLabels,
   issueLinks,
+  issueRequirementsRevisions,
+  issueReviewVisits,
   issues,
   knowledgeEntries,
   notifications,
@@ -1817,6 +1819,17 @@ describe("issue trash", () => {
             gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
           ),
         );
+      const [openVisit] = await database.db
+        .select({ requirementsRevisionId: issueReviewVisits.requirementsRevisionId })
+        .from(issueReviewVisits)
+        .where(and(eq(issueReviewVisits.issueId, issueId), isNull(issueReviewVisits.exitedAt)))
+        .limit(1);
+      const [latestRevision] = await database.db
+        .select({ id: issueRequirementsRevisions.id })
+        .from(issueRequirementsRevisions)
+        .where(eq(issueRequirementsRevisions.issueId, issueId))
+        .orderBy(desc(issueRequirementsRevisions.revision))
+        .limit(1);
       const statusMap: Record<string, string> = {
         backlog: "Backlog",
         todo: "Todo",
@@ -1832,6 +1845,10 @@ describe("issue trash", () => {
         trashed: row.deletedAt !== null,
         purged: row.purgedAt !== null,
         closed_at: row.closedAt !== null,
+        open_visit: openVisit !== undefined,
+        requirements_fresh:
+          openVisit === undefined ||
+          (latestRevision !== undefined && latestRevision.id === openVisit.requirementsRevisionId),
       };
     };
 
@@ -1883,7 +1900,16 @@ describe("issue trash", () => {
 
     await expect(trace).toConformTo("spec/issue_lifecycle.spock", {
       model: "safe",
-      requireFields: ["status", "needs_input", "session", "trashed", "purged", "closed_at"],
+      requireFields: [
+        "status",
+        "needs_input",
+        "session",
+        "trashed",
+        "purged",
+        "closed_at",
+        "open_visit",
+        "requirements_fresh",
+      ],
     });
   });
 });

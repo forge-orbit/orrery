@@ -17,11 +17,38 @@ export {
   claimInTransaction,
   issueCarriesLabel,
   releaseIssueWorkSessions,
+  releaseMemberWorkSessions,
+  releaseOwnedAgentWorkSessions,
+  reviewTerminationReasonForSession,
+  settleReviewAttempt,
   SessionsError,
   toSession,
   wantedLabels,
 } from "./service.ts";
-export type { ClaimInTransactionDeps, SessionsErrorKind, SessionsService } from "./service.ts";
+export type {
+  ClaimInTransactionDeps,
+  ReleaseIssueSessionsOptions,
+  ReleaseOwnedSessionsOptions,
+  ReviewCancelOptions,
+  ReviewCancelCommand,
+  ReviewSessionFacts,
+  SessionsErrorKind,
+  SessionsService,
+} from "./service.ts";
+export {
+  loadReviewReportStatus,
+  loadReviewReports,
+  loadReviewAttempts,
+  loadTrustedCheckReport,
+  recordReviewTermination,
+  toReviewReport,
+} from "./review-reports.ts";
+export {
+  deriveReviewReportFreshness,
+  loadIssueReviewStatus,
+  loadReviewQueueEvidence,
+  type ReviewFreshnessContext,
+} from "./review-status.ts";
 
 export type SessionsFeatureDeps = SessionsDeps & {
   sessionReader: SessionReader;
@@ -57,6 +84,8 @@ export function createSessionsFeature(deps: SessionsFeatureDeps): SessionsFeatur
     onActivity: deps.onActivity,
     onRunnerCommand: deps.onRunnerCommand,
     onSessionEnd: deps.onSessionEnd,
+    readReviewInterruptions: deps.readReviewInterruptions,
+    cancelReviewAttempts: deps.cancelReviewAttempts,
     log: deps.log,
   });
   return {

@@ -36,6 +36,7 @@ import { HumanAvatar } from "../../lib/avatar.tsx";
 import { formatDeadlineStatus, formatFullDateTime, relativeTime } from "../../lib/time.ts";
 import { AgentBadge } from "../agents/index.ts";
 import { isPendingQuestion, issueQuestionsQuery } from "../inbox/index.ts";
+import { ReviewQueueEvidenceSummary } from "./evidence.tsx";
 import {
   issueBlockedByQuery,
   issueCommentsQuery,
@@ -63,6 +64,7 @@ export interface ReviewQueueInspectorError {
 
 export interface ReviewQueueInspectorContentProps {
   item: ReviewQueueItem;
+  workspaceId?: string | undefined;
   issueDetail: IssueDetail | undefined;
   issueLoading: boolean;
   issueError: unknown;
@@ -81,6 +83,7 @@ export interface ReviewQueueInspectorContentProps {
 
 export function ReviewQueueInspectorContent({
   item,
+  workspaceId,
   issueDetail,
   issueLoading,
   issueError,
@@ -209,6 +212,13 @@ export function ReviewQueueInspectorContent({
           </Text>
         </Stack>
       </Stack>
+
+      <ReviewQueueEvidenceSummary
+        item={item}
+        workspaceId={workspaceId}
+        variant="inspector"
+        canDelegate={accessLevel !== undefined && !isReadOnly}
+      />
 
       {isReadOnly && (
         <FeedbackBanner
@@ -617,6 +627,7 @@ function ReviewQueueInspectorFooter({
 
 export interface ReviewQueueInspectorProps {
   item: ReviewQueueItem;
+  workspaceId?: string | undefined;
   position: ReviewQueuePosition | null;
   hasPrev: boolean;
   hasNext: boolean;
@@ -637,12 +648,14 @@ export interface ReviewQueueInspectorProps {
 
 function ReviewQueueInspectorQueries({
   item,
+  workspaceId,
   bannerError,
   onDismissError,
   headingRef,
   children,
 }: {
   item: ReviewQueueItem;
+  workspaceId?: string | undefined;
   bannerError?: ReviewQueueInspectorError | null | undefined;
   onDismissError?: (() => void) | undefined;
   headingRef?: RefObject<HTMLHeadingElement | null> | undefined;
@@ -668,6 +681,7 @@ function ReviewQueueInspectorQueries({
   const content = (
     <ReviewQueueInspectorContent
       item={item}
+      workspaceId={workspaceId}
       issueDetail={issue.data}
       issueLoading={issue.isPending}
       issueError={issue.isError ? issue.error : null}
@@ -690,6 +704,7 @@ function ReviewQueueInspectorQueries({
 
 export function ReviewQueueInspector({
   item,
+  workspaceId,
   position,
   hasPrev,
   hasNext,
@@ -714,6 +729,7 @@ export function ReviewQueueInspector({
     return (
       <ReviewQueueInspectorQueries
         item={item}
+        workspaceId={workspaceId}
         bannerError={bannerError}
         onDismissError={onDismissError}
         headingRef={headingRef}
@@ -780,6 +796,7 @@ export function ReviewQueueInspector({
   return (
     <ReviewQueueInspectorQueries
       item={item}
+      workspaceId={workspaceId}
       bannerError={bannerError}
       onDismissError={onDismissError}
       headingRef={headingRef}

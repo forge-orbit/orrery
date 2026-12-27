@@ -18,11 +18,39 @@
           },
           "version": {
             "type": "string"
+          },
+          "reviewRelease": {
+            "$ref": "#/components/schemas/ReviewReleaseInfo"
           }
         },
         "required": [
           "status",
           "version"
+        ]
+      },
+      "ReviewReleaseInfo": {
+        "type": "object",
+        "properties": {
+          "protocolVersion": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "inspectionEnabled": {
+            "type": "boolean"
+          },
+          "verificationEnabled": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "default": {
+          "protocolVersion": 0,
+          "inspectionEnabled": false,
+          "verificationEnabled": false
+        },
+        "required": [
+          "protocolVersion",
+          "inspectionEnabled"
         ]
       },
       "SetupStatus": {
@@ -76,6 +104,9 @@
             "items": {
               "$ref": "#/components/schemas/FieldError"
             }
+          },
+          "review": {
+            "$ref": "#/components/schemas/ReviewConflict"
           }
         },
         "required": [
@@ -102,6 +133,150 @@
         "required": [
           "pointer",
           "detail"
+        ]
+      },
+      "ReviewConflict": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "expected": {
+            "$ref": "#/components/schemas/ExpectedReview"
+          },
+          "current": {
+            "$ref": "#/components/schemas/ReviewInterruption"
+          }
+        },
+        "required": [
+          "issueId",
+          "expected",
+          "current"
+        ]
+      },
+      "ExpectedReview": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "visitId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "attemptId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewTarget"
+          }
+        },
+        "required": [
+          "visitId",
+          "attemptId",
+          "target"
+        ]
+      },
+      "ReviewTarget": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "baseSha": {
+            "$ref": "#/components/schemas/ReviewTargetCommit"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/ReviewTargetCommit"
+          }
+        },
+        "required": [
+          "baseSha",
+          "headSha"
+        ]
+      },
+      "ReviewTargetCommit": {
+        "type": "string",
+        "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+      },
+      "ReviewInterruption": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "visitId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempt": {
+            "$ref": "#/components/schemas/ReviewAttemptSummary"
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "issueId",
+          "visitId",
+          "attempt",
+          "warning"
+        ]
+      },
+      "ReviewAttemptSummary": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "dispatchAttemptId": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OpenReviewAttemptState"
+          },
+          "visitId": {
+            "type": "string"
+          },
+          "requestedByHumanId": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewTarget"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "dispatchAttemptId",
+          "state",
+          "visitId",
+          "requestedByHumanId",
+          "target"
+        ]
+      },
+      "OpenReviewAttemptState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "uncertain"
         ]
       },
       "SetupAdminRequest": {
@@ -954,6 +1129,12 @@
           },
           "dispatchScope": {
             "$ref": "#/components/schemas/DispatchScope"
+          },
+          "dispatchPurpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
+          "dispatchRole": {
+            "$ref": "#/components/schemas/DispatchCredentialRole"
           }
         },
         "required": [
@@ -1032,6 +1213,21 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 200
+      },
+      "WorkSessionPurpose": {
+        "type": "string",
+        "enum": [
+          "implementation",
+          "review"
+        ]
+      },
+      "DispatchCredentialRole": {
+        "type": "string",
+        "enum": [
+          "worker",
+          "reviewer",
+          "supervisor"
+        ]
       },
       "SmtpSettingsResponse": {
         "type": "object",
@@ -2011,6 +2207,37 @@
                 ]
               }
             ]
+          },
+          "visitId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "interruption": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReviewInterruption"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "latestAttempt": {
+            "$ref": "#/components/schemas/ReviewAttempt"
+          },
+          "currentRecommendations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewQueueRecommendation"
+            }
+          },
+          "reviewersDisagree": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -2025,7 +2252,11 @@
           "assignee",
           "needsInput",
           "updatedAt",
-          "actor"
+          "actor",
+          "interruption",
+          "latestAttempt",
+          "currentRecommendations",
+          "reviewersDisagree"
         ]
       },
       "IssuePriority": {
@@ -2170,6 +2401,208 @@
           "avatarUrl"
         ]
       },
+      "ReviewAttempt": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "runnerId": {
+            "type": "string"
+          },
+          "workSessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewAttemptState"
+          },
+          "terminationReason": {
+            "$ref": "#/components/schemas/ReviewTerminationReason"
+          },
+          "recommendation": {
+            "$ref": "#/components/schemas/ReviewRecommendation"
+          },
+          "reportId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "baseSha": {
+            "$ref": "#/components/schemas/ReviewReportCommit"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/ReviewReportCommit"
+          },
+          "reviewVisitId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requirementsRevisionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewMode"
+          },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32,
+            "default": []
+          },
+          "catalogRevision": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
+          "queuedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "acceptedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "endedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "dispatchId",
+          "issueId",
+          "runnerId",
+          "workSessionId",
+          "state",
+          "terminationReason",
+          "recommendation",
+          "reportId",
+          "agentId",
+          "baseSha",
+          "headSha",
+          "reviewVisitId",
+          "requirementsRevisionId",
+          "mode",
+          "queuedAt",
+          "acceptedAt",
+          "endedAt"
+        ]
+      },
+      "ReviewAttemptState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "failed",
+          "cancelled",
+          "expired",
+          "uncertain",
+          "reported"
+        ]
+      },
+      "ReviewTerminationReason": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "failed",
+          "cancelled",
+          "expired",
+          null
+        ]
+      },
+      "ReviewRecommendation": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "recommend_approval",
+          "request_changes",
+          "inconclusive",
+          null
+        ]
+      },
+      "ReviewReportCommit": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+      },
+      "ReviewMode": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "inspect",
+          "verify",
+          null
+        ]
+      },
+      "ReviewCheckId": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+      },
+      "Sha256Hex": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^[0-9a-f]{64}$",
+        "default": null
+      },
+      "ReviewQueueRecommendation": {
+        "type": "object",
+        "properties": {
+          "reportId": {
+            "type": "string"
+          },
+          "recommendation": {
+            "$ref": "#/components/schemas/ReviewRecommendation"
+          }
+        },
+        "required": [
+          "reportId",
+          "recommendation"
+        ]
+      },
       "AcceptReviewQueueResponse": {
         "type": "object",
         "properties": {
@@ -2182,11 +2615,44 @@
           "acceptedCount": {
             "type": "integer",
             "minimum": 0
+          },
+          "cancelledReviews": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCancellation"
+            }
           }
         },
         "required": [
           "acceptedIds",
-          "acceptedCount"
+          "acceptedCount",
+          "cancelledReviews"
+        ]
+      },
+      "ReviewCancellation": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "visitId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempt": {
+            "$ref": "#/components/schemas/ReviewAttemptSummary"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issueId",
+          "visitId",
+          "attempt",
+          "reason"
         ]
       },
       "AcceptReviewQueueRequest": {
@@ -2201,10 +2667,52 @@
             },
             "minItems": 1,
             "maxItems": 200
+          },
+          "expectedReviews": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueReviewExpectation"
+            },
+            "maxItems": 200
           }
         },
         "required": [
           "issueIds"
+        ]
+      },
+      "IssueReviewExpectation": {
+        "type": "object",
+        "properties": {
+          "visitId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "attemptId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewTarget"
+          },
+          "issueId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "visitId",
+          "attemptId",
+          "target",
+          "issueId"
         ]
       },
       "Issue": {
@@ -2357,6 +2865,9 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 20000
+          },
+          "expectedReview": {
+            "$ref": "#/components/schemas/ExpectedReview"
           }
         },
         "required": [
@@ -3054,6 +3565,326 @@
           "downloadUrl"
         ]
       },
+      "IssueReviewContext": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "currentRequirements": {
+            "$ref": "#/components/schemas/IssueRequirementsRevision"
+          },
+          "visitCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "visits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueReviewVisit"
+            }
+          },
+          "interruption": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReviewInterruption"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "issueId",
+          "currentRequirements",
+          "visitCount",
+          "visits",
+          "interruption"
+        ]
+      },
+      "IssueRequirementsRevision": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "createdBy": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "issueId",
+          "revision",
+          "title",
+          "body",
+          "createdAt",
+          "createdBy"
+        ]
+      },
+      "IssueReviewVisit": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "source": {
+            "$ref": "#/components/schemas/IssueReviewVisitSource"
+          },
+          "enteredAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "exitedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "exitReason": {
+            "$ref": "#/components/schemas/IssueReviewVisitExitReason"
+          },
+          "requirements": {
+            "$ref": "#/components/schemas/IssueRequirementsRevision"
+          },
+          "discussionBoundary": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "commentsBeforeBoundary": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "newerComments": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "latestCommentAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "requirementsChanged": {
+            "type": "boolean"
+          },
+          "handoff": {
+            "$ref": "#/components/schemas/IssueReviewHandoff"
+          }
+        },
+        "required": [
+          "id",
+          "issueId",
+          "sequence",
+          "source",
+          "enteredAt",
+          "exitedAt",
+          "exitReason",
+          "requirements",
+          "discussionBoundary",
+          "commentsBeforeBoundary",
+          "newerComments",
+          "latestCommentAt",
+          "requirementsChanged",
+          "handoff"
+        ]
+      },
+      "IssueReviewVisitSource": {
+        "type": "string",
+        "enum": [
+          "handoff",
+          "manual",
+          "backfill"
+        ]
+      },
+      "IssueReviewVisitExitReason": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "accepted",
+          "sent_back",
+          "moved",
+          null
+        ]
+      },
+      "IssueReviewHandoff": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewHandoffState"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ReviewHandoffReason"
+          },
+          "baseCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "branchName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceDispatchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceRunnerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceRunnerName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceRunnerOwner": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "sourceAgentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceAgentName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceHarness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capturedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "reason",
+          "baseCommit",
+          "headCommit",
+          "branchName",
+          "sourceDispatchId",
+          "sourceRunnerId",
+          "sourceRunnerName",
+          "sourceRunnerOwner",
+          "capturedAt"
+        ]
+      },
+      "ReviewHandoffState": {
+        "type": "string",
+        "enum": [
+          "captured",
+          "awaiting_commit",
+          "manual"
+        ]
+      },
+      "ReviewHandoffReason": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "capture_failed",
+          "no_commit",
+          "session_ended",
+          null
+        ]
+      },
+      "ReviewHandoffCommit": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+      },
       "EmptyProjectTrashRequest": {
         "type": "object",
         "properties": {
@@ -3100,6 +3931,9 @@
             ],
             "minLength": 1,
             "maxLength": 200
+          },
+          "expectedReview": {
+            "$ref": "#/components/schemas/ExpectedReview"
           }
         }
       },
@@ -3293,6 +4127,10 @@
           "issue_edited",
           "issue_commented",
           "issue_review_handoff",
+          "issue_review_report",
+          "issue_review_failed",
+          "issue_review_cancelled",
+          "issue_review_expired",
           "issue_closed",
           "issue_reopened",
           "issue_dependency_added",
@@ -4657,6 +5495,9 @@
           "status": {
             "$ref": "#/components/schemas/WorkSessionStatus"
           },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
           "leaseExpiresAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -4820,6 +5661,86 @@
         "enum": [
           "review",
           "done"
+        ]
+      },
+      "ReviewHandoffCapture": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "captured"
+                ]
+              },
+              "baseCommit": {
+                "$ref": "#/components/schemas/ReviewHandoffCommit"
+              },
+              "headCommit": {
+                "$ref": "#/components/schemas/ReviewHandoffCommit"
+              },
+              "branchName": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 255
+              }
+            },
+            "required": [
+              "state",
+              "baseCommit",
+              "headCommit",
+              "branchName"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "awaiting_commit"
+                ]
+              },
+              "baseCommit": {
+                "$ref": "#/components/schemas/ReviewHandoffCommit"
+              },
+              "branchName": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 255
+              }
+            },
+            "required": [
+              "state",
+              "baseCommit",
+              "branchName"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "manual"
+                ]
+              },
+              "reason": {
+                "$ref": "#/components/schemas/ReviewHandoffReason"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ]
+          }
         ]
       },
       "ResumeWorkSessionResult": {
@@ -5114,6 +6035,699 @@
           "$ref": "#/components/schemas/SessionActivity"
         }
       },
+      "ReviewReport": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "dispatchId": {
+            "type": "string"
+          },
+          "workSessionId": {
+            "type": "string"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/ReviewReportSnapshot"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewMode"
+          },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32,
+            "default": []
+          },
+          "recommendation": {
+            "$ref": "#/components/schemas/ReviewRecommendation"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "limitations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewFinding"
+            }
+          },
+          "reviewer": {
+            "$ref": "#/components/schemas/ReviewReportReviewer"
+          },
+          "observedChecks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckOutcome"
+            }
+          },
+          "observedCheckRun": {
+            "$ref": "#/components/schemas/ReviewCheckRunSummary"
+          },
+          "runnerChecksReported": {
+            "type": "boolean"
+          },
+          "testsNotRun": {
+            "type": "boolean"
+          },
+          "missingContent": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "submittedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "issueId",
+          "dispatchId",
+          "workSessionId",
+          "snapshot",
+          "mode",
+          "recommendation",
+          "summary",
+          "limitations",
+          "findings",
+          "reviewer",
+          "observedChecks",
+          "runnerChecksReported",
+          "testsNotRun",
+          "missingContent",
+          "submittedAt"
+        ]
+      },
+      "ReviewReportSnapshot": {
+        "type": "object",
+        "properties": {
+          "baseSha": {
+            "$ref": "#/components/schemas/ReviewReportCommit"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/ReviewReportCommit"
+          },
+          "reviewVisitId": {
+            "type": "string"
+          },
+          "reviewVisitSequence": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "requirementsRevisionId": {
+            "type": "string"
+          },
+          "requirementsRevision": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "requirementsTitle": {
+            "type": "string"
+          },
+          "requirementsBody": {
+            "type": "string"
+          },
+          "discussionCutoffAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "baseSha",
+          "headSha",
+          "reviewVisitId",
+          "reviewVisitSequence",
+          "requirementsRevisionId",
+          "requirementsRevision",
+          "requirementsTitle",
+          "requirementsBody",
+          "discussionCutoffAt"
+        ]
+      },
+      "ReviewFinding": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ReviewFindingId"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/ReviewFindingSeverity"
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "suggestedAction": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "path": {
+            "$ref": "#/components/schemas/ReviewFindingPath"
+          },
+          "line": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "link": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "id",
+          "severity",
+          "evidence",
+          "suggestedAction",
+          "link"
+        ]
+      },
+      "ReviewFindingId": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+      },
+      "ReviewFindingSeverity": {
+        "type": "string",
+        "enum": [
+          "blocker",
+          "major",
+          "minor",
+          "info"
+        ]
+      },
+      "ReviewFindingPath": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1000
+      },
+      "ReviewReportReviewer": {
+        "type": "object",
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agentId",
+          "name",
+          "harness",
+          "model"
+        ]
+      },
+      "ReviewCheckOutcome": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ReviewCheckId"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewCheckStatus"
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exitCode": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "timedOut": {
+            "type": "boolean"
+          },
+          "outputExceeded": {
+            "type": "boolean"
+          },
+          "processLimitExceeded": {
+            "type": "boolean"
+          },
+          "skipReason": {
+            "$ref": "#/components/schemas/ReviewCheckSkipReason"
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "status",
+          "durationMs",
+          "timedOut",
+          "outputExceeded",
+          "processLimitExceeded"
+        ]
+      },
+      "ReviewCheckStatus": {
+        "type": "string",
+        "enum": [
+          "passed",
+          "failed",
+          "skipped",
+          "unrun"
+        ]
+      },
+      "ReviewCheckSkipReason": {
+        "type": "string",
+        "enum": [
+          "network_unavailable",
+          "service_unavailable",
+          "tool_unavailable",
+          "cancelled",
+          "budget_exhausted"
+        ]
+      },
+      "ReviewCheckRunSummary": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "backend": {
+            "$ref": "#/components/schemas/ReviewConfinementBackend"
+          },
+          "network": {
+            "$ref": "#/components/schemas/ReviewInspectionNetwork"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ReviewCheckLimits"
+          },
+          "exported": {
+            "$ref": "#/components/schemas/ReviewCheckExportSummary"
+          },
+          "catalogRevision": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          }
+        },
+        "default": null,
+        "required": [
+          "backend",
+          "network",
+          "limits",
+          "exported"
+        ]
+      },
+      "ReviewConfinementBackend": {
+        "type": "string",
+        "enum": [
+          "bubblewrap"
+        ]
+      },
+      "ReviewInspectionNetwork": {
+        "type": "string",
+        "enum": [
+          "isolated"
+        ]
+      },
+      "ReviewCheckLimits": {
+        "type": "object",
+        "properties": {
+          "timeoutMs": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 900000
+          },
+          "maxOutputBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 16777216
+          },
+          "maxCpuSeconds": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 900
+          },
+          "maxAddressSpaceBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 17179869184
+          },
+          "maxFileSizeBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 1073741824
+          },
+          "maxOpenFiles": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 65536
+          },
+          "maxWorkBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 8589934592
+          },
+          "maxTmpBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 4294967296
+          },
+          "maxProcesses": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 1024
+          },
+          "maxRunMs": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 3600000
+          }
+        },
+        "required": [
+          "timeoutMs",
+          "maxOutputBytes",
+          "maxCpuSeconds",
+          "maxAddressSpaceBytes",
+          "maxFileSizeBytes",
+          "maxOpenFiles",
+          "maxWorkBytes",
+          "maxTmpBytes",
+          "maxProcesses",
+          "maxRunMs"
+        ]
+      },
+      "ReviewCheckExportSummary": {
+        "type": "object",
+        "properties": {
+          "files": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "files",
+          "bytes"
+        ]
+      },
+      "SubmitReviewReportBody": {
+        "type": "object",
+        "properties": {
+          "recommendation": {
+            "$ref": "#/components/schemas/ReviewRecommendation"
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8000
+          },
+          "limitations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewLimitation"
+            },
+            "maxItems": 20
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewFindingInput"
+            },
+            "maxItems": 50
+          },
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "recommendation",
+          "summary",
+          "limitations",
+          "findings"
+        ]
+      },
+      "ReviewLimitation": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      },
+      "ReviewFindingInput": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ReviewFindingId"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/ReviewFindingSeverity"
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "suggestedAction": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "path": {
+            "$ref": "#/components/schemas/ReviewFindingPath"
+          },
+          "line": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "severity",
+          "evidence",
+          "suggestedAction"
+        ]
+      },
+      "ReviewReportsResponse": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/ReviewReport"
+        }
+      },
+      "ReviewAttemptsResponse": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/ReviewAttempt"
+        }
+      },
+      "IssueReviewStatus": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "currentRequirements": {
+            "$ref": "#/components/schemas/ReviewStatusRequirements"
+          },
+          "openVisit": {
+            "$ref": "#/components/schemas/ReviewStatusOpenVisit"
+          },
+          "currentComparison": {
+            "$ref": "#/components/schemas/ReviewStatusComparison"
+          },
+          "reports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewReportAssessment"
+            }
+          },
+          "latestAttempt": {
+            "$ref": "#/components/schemas/ReviewAttempt"
+          },
+          "reviewersDisagree": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "issueId",
+          "currentRequirements",
+          "openVisit",
+          "currentComparison",
+          "reports",
+          "latestAttempt",
+          "reviewersDisagree"
+        ]
+      },
+      "ReviewStatusRequirements": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ]
+      },
+      "ReviewStatusOpenVisit": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "requirementsRevisionId": {
+            "type": "string"
+          },
+          "discussionBoundary": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "sequence",
+          "requirementsRevisionId",
+          "discussionBoundary"
+        ]
+      },
+      "ReviewStatusComparison": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "baseSha": {
+            "$ref": "#/components/schemas/ReviewReportCommit"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/ReviewReportCommit"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ReviewComparisonSource"
+          }
+        },
+        "required": [
+          "baseSha",
+          "headSha",
+          "source"
+        ]
+      },
+      "ReviewComparisonSource": {
+        "type": "string",
+        "enum": [
+          "handoff",
+          "confirmation",
+          "attempt"
+        ]
+      },
+      "ReviewReportAssessment": {
+        "type": "object",
+        "properties": {
+          "report": {
+            "$ref": "#/components/schemas/ReviewReport"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/ReviewReportFreshness"
+          }
+        },
+        "required": [
+          "report",
+          "freshness"
+        ]
+      },
+      "ReviewReportFreshness": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/ReviewReportFreshnessState"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewFreshnessReason"
+            },
+            "maxItems": 3
+          },
+          "sameVisit": {
+            "type": "boolean"
+          },
+          "comparisonChanged": {
+            "type": "boolean"
+          },
+          "requirementsChanged": {
+            "type": "boolean"
+          },
+          "newerDiscussion": {
+            "type": "boolean"
+          },
+          "newerCommentCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "state",
+          "reasons",
+          "sameVisit",
+          "comparisonChanged",
+          "requirementsChanged",
+          "newerDiscussion",
+          "newerCommentCount"
+        ]
+      },
+      "ReviewReportFreshnessState": {
+        "type": "string",
+        "enum": [
+          "current",
+          "outdated",
+          "historical"
+        ]
+      },
+      "ReviewFreshnessReason": {
+        "type": "string",
+        "enum": [
+          "earlier_visit",
+          "comparison_changed",
+          "requirements_changed"
+        ]
+      },
       "ActiveWorkSessionsResponse": {
         "type": "array",
         "items": {
@@ -5140,6 +6754,9 @@
           },
           "status": {
             "$ref": "#/components/schemas/WorkSessionStatus"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
           },
           "leaseExpiresAt": {
             "$ref": "#/components/schemas/Timestamp"
@@ -5623,7 +7240,8 @@
           "handoff",
           "needs_input",
           "session_expired",
-          "issue_mentioned"
+          "issue_mentioned",
+          "review_result"
         ]
       },
       "NotificationProject": {
@@ -6787,10 +8405,6 @@
         "type": "string",
         "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
       },
-      "Sha256Hex": {
-        "type": "string",
-        "pattern": "^[0-9a-f]{64}$"
-      },
       "DeviceCodePreview": {
         "type": "object",
         "properties": {
@@ -6990,6 +8604,9 @@
           },
           "probedAt": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "reviewSupport": {
+            "$ref": "#/components/schemas/ReviewSupport"
           }
         },
         "required": [
@@ -7027,6 +8644,9 @@
           },
           "probedAt": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "reviewSupport": {
+            "$ref": "#/components/schemas/HarnessReviewSupport"
           }
         },
         "required": [
@@ -7089,6 +8709,176 @@
         "enum": [
           "known",
           "unknown"
+        ]
+      },
+      "HarnessReviewSupport": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "inspection": {
+            "$ref": "#/components/schemas/ReviewInspectionSupport"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/ReviewVerificationSupport"
+          }
+        },
+        "required": [
+          "version",
+          "inspection"
+        ]
+      },
+      "ReviewInspectionSupport": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewInspectionMode"
+          },
+          "backend": {
+            "$ref": "#/components/schemas/ReviewConfinementBackend"
+          },
+          "network": {
+            "$ref": "#/components/schemas/ReviewInspectionNetwork"
+          },
+          "denialVerified": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "version",
+          "supported",
+          "denialVerified"
+        ]
+      },
+      "ReviewInspectionMode": {
+        "type": "string",
+        "enum": [
+          "tool_only"
+        ]
+      },
+      "ReviewVerificationSupport": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewVerificationMode"
+          },
+          "backend": {
+            "$ref": "#/components/schemas/ReviewConfinementBackend"
+          },
+          "network": {
+            "$ref": "#/components/schemas/ReviewInspectionNetwork"
+          },
+          "denialVerified": {
+            "type": "boolean"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckDeclaration"
+            },
+            "maxItems": 32
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ReviewCheckLimits"
+          },
+          "catalogRevision": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "version",
+          "supported",
+          "denialVerified",
+          "checks"
+        ]
+      },
+      "ReviewVerificationMode": {
+        "type": "string",
+        "enum": [
+          "isolated_checks"
+        ]
+      },
+      "ReviewCheckDeclaration": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ReviewCheckId"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ]
+      },
+      "ReviewSupport": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "targetResolution": {
+            "$ref": "#/components/schemas/ReviewTargetResolutionSupport"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/ReviewVerificationSupport"
+          }
+        },
+        "required": [
+          "version",
+          "targetResolution"
+        ]
+      },
+      "ReviewTargetResolutionSupport": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "version",
+          "supported"
         ]
       },
       "RunnerPresence": {
@@ -7495,6 +9285,9 @@
           "state": {
             "$ref": "#/components/schemas/DispatchState"
           },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
           "prompt": {
             "$ref": "#/components/schemas/NullableDispatchPrompt"
           },
@@ -7645,6 +9438,27 @@
           "prompt": {
             "$ref": "#/components/schemas/DispatchPrompt"
           },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
+          "reviewConfirmationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewMode"
+          },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32
+          },
+          "catalogRevision": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"
           },
@@ -7681,6 +9495,614 @@
           "dispatches"
         ]
       },
+      "ReviewPreflightStateResponse": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "openVisit": {
+            "$ref": "#/components/schemas/ReviewPreflightOpenVisit"
+          },
+          "eligibility": {
+            "$ref": "#/components/schemas/ReviewPreflightEligibility"
+          },
+          "runners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewPreflightRunnerOption"
+            },
+            "maxItems": 64
+          },
+          "preflights": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewPreflight"
+            },
+            "maxItems": 20
+          },
+          "verificationEnabled": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "issueId",
+          "openVisit",
+          "eligibility",
+          "runners",
+          "preflights"
+        ]
+      },
+      "ReviewPreflightOpenVisit": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "requirementsRevisionId": {
+            "type": "string"
+          },
+          "currentRequirementsRevisionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requirementsChanged": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "sequence",
+          "requirementsRevisionId",
+          "currentRequirementsRevisionId",
+          "requirementsChanged"
+        ]
+      },
+      "ReviewPreflightEligibility": {
+        "type": "object",
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewEligibilityReasonDetail"
+            },
+            "maxItems": 20
+          }
+        },
+        "required": [
+          "eligible",
+          "reasons"
+        ]
+      },
+      "ReviewEligibilityReasonDetail": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ReviewEligibilityReason"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "ReviewEligibilityReason": {
+        "type": "string",
+        "enum": [
+          "review_unavailable",
+          "not_contributor",
+          "issue_not_in_review",
+          "issue_needs_input",
+          "not_assignee",
+          "no_open_visit",
+          "active_work",
+          "uncertain_dispatch",
+          "runner_not_found",
+          "runner_not_owned",
+          "runner_unavailable",
+          "runner_wrong_project",
+          "agent_unavailable",
+          "review_support_missing",
+          "review_support_version_unsupported",
+          "review_target_resolution_unsupported"
+        ]
+      },
+      "ReviewPreflightRunnerOption": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "displayName": {
+            "$ref": "#/components/schemas/RunnerHostDisplayName"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "agentName": {
+            "type": "string"
+          },
+          "presence": {
+            "$ref": "#/components/schemas/RunnerPresence"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewEligibilityReasonDetail"
+            },
+            "maxItems": 20
+          }
+        },
+        "required": [
+          "id",
+          "displayName",
+          "agentId",
+          "agentName",
+          "presence",
+          "eligible",
+          "reasons"
+        ]
+      },
+      "ReviewPreflight": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "runnerId": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "runnerDisplayName": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RunnerHostDisplayName"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "reviewVisitId": {
+            "type": "string"
+          },
+          "requirementsRevisionId": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ReviewPreflightSource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewPreflightState"
+          },
+          "baseInput": {
+            "$ref": "#/components/schemas/ReviewRevisionInput"
+          },
+          "headInput": {
+            "$ref": "#/components/schemas/ReviewRevisionInput"
+          },
+          "baseCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "fileCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "additions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "deletions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewPreflightFile"
+            },
+            "maxItems": 200
+          },
+          "filesTruncated": {
+            "type": "boolean"
+          },
+          "failureReason": {
+            "$ref": "#/components/schemas/ReviewPreflightFailureReason"
+          },
+          "failureSide": {
+            "$ref": "#/components/schemas/ReviewPreflightFailureSide"
+          },
+          "failureMessage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 400
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "resolvedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "confirmation": {
+            "$ref": "#/components/schemas/ReviewTargetConfirmation"
+          }
+        },
+        "required": [
+          "id",
+          "issueId",
+          "runnerId",
+          "runnerDisplayName",
+          "reviewVisitId",
+          "requirementsRevisionId",
+          "source",
+          "state",
+          "baseInput",
+          "headInput",
+          "baseCommit",
+          "headCommit",
+          "fileCount",
+          "additions",
+          "deletions",
+          "files",
+          "filesTruncated",
+          "failureReason",
+          "failureSide",
+          "failureMessage",
+          "createdAt",
+          "resolvedAt",
+          "confirmation"
+        ]
+      },
+      "ReviewPreflightSource": {
+        "type": "string",
+        "enum": [
+          "handoff",
+          "manual"
+        ]
+      },
+      "ReviewPreflightState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "resolved",
+          "failed"
+        ]
+      },
+      "ReviewRevisionInput": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "ReviewPreflightFile": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "previousPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewPreflightFileStatus"
+          },
+          "additions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deletions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "binary": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "status",
+          "additions",
+          "deletions",
+          "binary"
+        ]
+      },
+      "ReviewPreflightFileStatus": {
+        "type": "string",
+        "enum": [
+          "added",
+          "modified",
+          "deleted",
+          "renamed",
+          "copied",
+          "type_changed"
+        ]
+      },
+      "ReviewPreflightFailureReason": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "git_unavailable",
+          "invalid_target",
+          "target_not_found",
+          "target_not_a_commit",
+          "base_not_ancestor",
+          "empty_change",
+          "command_expired",
+          null
+        ]
+      },
+      "ReviewPreflightFailureSide": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "base",
+          "head",
+          null
+        ]
+      },
+      "ReviewTargetConfirmation": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "preflightId": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "runnerId": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "reviewVisitId": {
+            "type": "string"
+          },
+          "requirementsRevisionId": {
+            "type": "string"
+          },
+          "baseCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "confirmedByHumanId": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "preflightId",
+          "issueId",
+          "runnerId",
+          "reviewVisitId",
+          "requirementsRevisionId",
+          "baseCommit",
+          "headCommit",
+          "confirmedByHumanId",
+          "createdAt"
+        ]
+      },
+      "CreateReviewPreflightRequest": {
+        "type": "object",
+        "properties": {
+          "runnerId": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewPreflightTarget"
+          }
+        },
+        "required": [
+          "runnerId",
+          "target"
+        ]
+      },
+      "ReviewPreflightTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "handoff"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manual"
+                ]
+              },
+              "base": {
+                "$ref": "#/components/schemas/ReviewRevisionInput"
+              },
+              "head": {
+                "$ref": "#/components/schemas/ReviewRevisionInput"
+              }
+            },
+            "required": [
+              "kind",
+              "base",
+              "head"
+            ]
+          }
+        ]
+      },
+      "ConfirmReviewPreflightRequest": {
+        "type": "object",
+        "properties": {
+          "runnerId": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "reviewVisitId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "requirementsRevisionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "baseCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          }
+        },
+        "required": [
+          "runnerId",
+          "reviewVisitId",
+          "requirementsRevisionId",
+          "baseCommit",
+          "headCommit"
+        ]
+      },
+      "ReviewPreflightResultRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "resolved"
+                ]
+              },
+              "baseCommit": {
+                "$ref": "#/components/schemas/ReviewHandoffCommit"
+              },
+              "headCommit": {
+                "$ref": "#/components/schemas/ReviewHandoffCommit"
+              },
+              "fileCount": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "additions": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "deletions": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ReviewPreflightFile"
+                },
+                "maxItems": 200
+              }
+            },
+            "required": [
+              "state",
+              "baseCommit",
+              "headCommit",
+              "fileCount",
+              "additions",
+              "deletions",
+              "files"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "failed"
+                ]
+              },
+              "reason": {
+                "$ref": "#/components/schemas/ReviewPreflightFailureReason"
+              },
+              "side": {
+                "$ref": "#/components/schemas/ReviewPreflightFailureSide"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ]
+          }
+        ]
+      },
       "DispatchAcceptance": {
         "type": "object",
         "properties": {
@@ -7696,6 +10118,9 @@
           "dispatchToken": {
             "type": "string",
             "minLength": 1
+          },
+          "review": {
+            "$ref": "#/components/schemas/ReviewAcceptance"
           }
         },
         "required": [
@@ -7796,6 +10221,251 @@
           "lastHeartbeatAt"
         ]
       },
+      "ReviewAcceptance": {
+        "type": "object",
+        "properties": {
+          "reviewerToken": {
+            "type": "string",
+            "minLength": 1
+          },
+          "supervisorToken": {
+            "type": "string",
+            "minLength": 1
+          },
+          "context": {
+            "$ref": "#/components/schemas/ReviewInstructionContext"
+          }
+        },
+        "required": [
+          "reviewerToken",
+          "supervisorToken",
+          "context"
+        ]
+      },
+      "ReviewInstructionContext": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "reviewVisitId": {
+            "type": "string"
+          },
+          "reviewVisitSequence": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "requirementsRevisionId": {
+            "type": "string"
+          },
+          "requirementsRevision": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "requirementsTitle": {
+            "type": "string"
+          },
+          "requirementsBody": {
+            "type": "string"
+          },
+          "discussionCutoffAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "discussionTotal": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "discussion": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewContextComment"
+            },
+            "maxItems": 20
+          },
+          "baseSha": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewMode"
+          },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32,
+            "default": []
+          },
+          "catalogRevision": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
+          "handoff": {
+            "$ref": "#/components/schemas/ReviewContextHandoff"
+          },
+          "implementation": {
+            "$ref": "#/components/schemas/ReviewImplementationSummary"
+          }
+        },
+        "required": [
+          "issueId",
+          "reviewVisitId",
+          "reviewVisitSequence",
+          "requirementsRevisionId",
+          "requirementsRevision",
+          "requirementsTitle",
+          "requirementsBody",
+          "discussionCutoffAt",
+          "discussionTotal",
+          "discussion",
+          "baseSha",
+          "headSha",
+          "mode",
+          "handoff",
+          "implementation"
+        ]
+      },
+      "ReviewContextComment": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "authorName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 20000
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "authorName",
+          "body",
+          "createdAt"
+        ]
+      },
+      "ReviewContextHandoff": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/ReviewHandoffState"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ReviewHandoffReason"
+          },
+          "baseCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "branchName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceDispatchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "reason",
+          "baseCommit",
+          "headCommit",
+          "branchName",
+          "sourceDispatchId"
+        ]
+      },
+      "ReviewImplementationSummary": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agentName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agentId",
+          "agentName",
+          "harness",
+          "model"
+        ]
+      },
+      "RefuseDispatchRequest": {
+        "type": "object",
+        "properties": {
+          "dispatchAttemptId": {
+            "$ref": "#/components/schemas/DispatchAttemptId"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ReviewDispatchRefusalReason"
+          }
+        },
+        "required": [
+          "dispatchAttemptId",
+          "reason"
+        ]
+      },
+      "ReviewDispatchRefusalReason": {
+        "type": "string",
+        "enum": [
+          "review_target_required",
+          "review_target_unavailable",
+          "review_target_mismatch",
+          "review_content_unavailable",
+          "review_harness_unavailable",
+          "review_model_unavailable",
+          "review_inspection_unsupported",
+          "review_inspection_unverified",
+          "review_support_missing",
+          "review_support_version_unsupported",
+          "review_verification_unsupported",
+          "review_verification_unverified",
+          "review_verification_mode_unsupported",
+          "review_check_not_allowed",
+          "review_catalog_changed"
+        ]
+      },
       "RunnerCommandsResponse": {
         "type": "object",
         "properties": {
@@ -7826,6 +10496,9 @@
           },
           {
             "$ref": "#/components/schemas/ProbeCatalogRunnerCommand"
+          },
+          {
+            "$ref": "#/components/schemas/ResolveReviewTargetRunnerCommand"
           }
         ],
         "discriminator": {
@@ -7835,7 +10508,8 @@
             "cancel": "#/components/schemas/CancelRunnerCommand",
             "input_resolved": "#/components/schemas/InputResolvedRunnerCommand",
             "probe_model": "#/components/schemas/ProbeModelRunnerCommand",
-            "probe_catalog": "#/components/schemas/ProbeCatalogRunnerCommand"
+            "probe_catalog": "#/components/schemas/ProbeCatalogRunnerCommand",
+            "resolve_review_target": "#/components/schemas/ResolveReviewTargetRunnerCommand"
           }
         }
       },
@@ -7908,8 +10582,14 @@
           "agentId": {
             "type": "string"
           },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
           "prompt": {
             "$ref": "#/components/schemas/DispatchPrompt"
+          },
+          "review": {
+            "$ref": "#/components/schemas/ReviewDispatchCommand"
           },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"
@@ -7928,6 +10608,36 @@
           "projectId",
           "workspaceId",
           "agentId"
+        ]
+      },
+      "ReviewDispatchCommand": {
+        "type": "object",
+        "properties": {
+          "baseSha": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewMode"
+          },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32,
+            "default": []
+          },
+          "catalogRevision": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          }
+        },
+        "required": [
+          "baseSha",
+          "headSha",
+          "mode"
         ]
       },
       "CancelRunnerCommand": {
@@ -8198,6 +10908,81 @@
       "ProbeCatalogCommandPayload": {
         "type": "object",
         "properties": {}
+      },
+      "ResolveReviewTargetRunnerCommand": {
+        "type": "object",
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "runnerId": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "seq": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "dispatchId": {
+            "type": "null"
+          },
+          "dispatchAttemptId": {
+            "type": "null"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "resolve_review_target"
+            ]
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ResolveReviewTargetCommandPayload"
+          }
+        },
+        "required": [
+          "commandId",
+          "runnerId",
+          "seq",
+          "createdAt",
+          "expiresAt",
+          "dispatchId",
+          "dispatchAttemptId",
+          "kind",
+          "payload"
+        ]
+      },
+      "ResolveReviewTargetCommandPayload": {
+        "type": "object",
+        "properties": {
+          "preflightId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "issueId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "base": {
+            "$ref": "#/components/schemas/ReviewRevisionInput"
+          },
+          "head": {
+            "$ref": "#/components/schemas/ReviewRevisionInput"
+          }
+        },
+        "required": [
+          "preflightId",
+          "issueId",
+          "base",
+          "head"
+        ]
       },
       "AckCommandsResponse": {
         "type": "object",
@@ -8720,6 +11505,94 @@
           "rolledUp"
         ]
       },
+      "ReviewReportStatus": {
+        "type": "object",
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewAttemptState"
+          },
+          "terminationReason": {
+            "$ref": "#/components/schemas/ReviewTerminationReason"
+          },
+          "report": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReviewReport"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "dispatchId",
+          "issueId",
+          "state",
+          "terminationReason",
+          "report"
+        ]
+      },
+      "ReviewRunnerCheckReport": {
+        "type": "object",
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "runnerId": {
+            "type": "string"
+          },
+          "reportedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckOutcome"
+            }
+          },
+          "run": {
+            "$ref": "#/components/schemas/ReviewCheckRunSummary"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "issueId",
+          "runnerId",
+          "reportedAt",
+          "checks"
+        ]
+      },
+      "ReviewRunnerCheckReportRequest": {
+        "type": "object",
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckOutcome"
+            },
+            "maxItems": 32
+          },
+          "run": {
+            "$ref": "#/components/schemas/ReviewCheckRunSummary"
+          }
+        },
+        "required": [
+          "checks"
+        ]
+      },
       "AutoClaimResponse": {
         "type": "object",
         "properties": {
@@ -8762,6 +11635,27 @@
           },
           "prompt": {
             "$ref": "#/components/schemas/DispatchPrompt"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
+          "reviewConfirmationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewMode"
+          },
+          "checkIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckId"
+            },
+            "maxItems": 32
+          },
+          "catalogRevision": {
+            "$ref": "#/components/schemas/Sha256Hex"
           },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"
@@ -12985,7 +15879,7 @@
     "/api/workspaces/{workspaceId}/review-queue": {
       "get": {
         "summary": "The workspace Review queue",
-        "description": "Human-only. Lists every non-trashed issue in `review` across non-trashed projects the caller can read, grouped into `waitingOnYou` (assigned to the caller) and `everyoneElse`, oldest first by `updatedAt`, with group counts and `totalCount`. Ungranted and trashed projects and issues are omitted, and each item includes its display fields and the nullable handing-off actor from the latest `issue_review_handoff` activity.",
+        "description": "Human-only. Lists every non-trashed issue in `review` across non-trashed projects the caller can read, grouped into `waitingOnYou` (assigned to the caller) and `everyoneElse`, oldest first by `updatedAt`, with group counts and `totalCount`. Ungranted and trashed projects and issues are omitted, and each item includes its display fields, the nullable handing-off actor from the latest `issue_review_handoff` activity, the latest review attempt (queued, running, failed, cancelled, expired, uncertain or reported) separate from the compact current report recommendations derived with the issue review-status freshness rules, and whether current reviewers disagree. Full report bodies and findings are never included.",
         "parameters": [
           {
             "schema": {
@@ -13055,7 +15949,7 @@
     "/api/workspaces/{workspaceId}/review-queue/accept": {
       "post": {
         "summary": "Accept review issues in bulk",
-        "description": "Human Contribute or Manage only. Deduplicates the requested issue ids, locks them in canonical ascending id order, verifies every issue belongs to this workspace, is non-trashed with a non-trashed parent project, is in `review`, and has no unanswered `needsInput`, then transitions all of them to `done` with `closedAt` set and records project activity and webhooks. Any failure aborts the whole transaction so zero issues change; ungranted or foreign-workspace ids answer as missing.",
+        "description": "Human Contribute or Manage only. Deduplicates the requested issue ids, locks them in canonical ascending id order, verifies every issue belongs to this workspace, is non-trashed with a non-trashed parent project, is in `review`, and has no unanswered `needsInput`, then transitions all of them to `done` with `closedAt` set and records project activity and webhooks. Any failure aborts the whole transaction so zero issues change; ungranted or foreign-workspace ids answer as missing. Open review attempts are cancelled atomically and returned as `cancelledReviews`: queued work is retired, active runners receive a cancel command, tokens are revoked and sessions ended, while each issue still ends in `done`. Pass `expectedReviews` with one entry per selected issue to fence the selection under lock; a stale visit, target, attempt or selection answers `409 review_conflict` with the current state before anything changes.",
         "parameters": [
           {
             "schema": {
@@ -13130,7 +16024,7 @@
             }
           },
           "409": {
-            "description": "An issue is not in review or has an unanswered question",
+            "description": "An issue is not in review, has an unanswered question, or the review selection changed (review_conflict)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13145,7 +16039,7 @@
     "/api/issues/{issueId}/send-back": {
       "post": {
         "summary": "Send a review issue back for changes",
-        "description": "Human Contribute or Manage only. Atomically inserts the required trimmed feedback comment, transitions the issue from `review` to `todo`, clears `closedAt`, records project activity and webhooks, notifies `@handle` mentions via `issue_mentioned`, and notifies the human assignee when set and distinct from the actor. Read-only members, non-review issues, trashed issues, and issues in trashed projects are rejected without partial writes.",
+        "description": "Human Contribute or Manage only. Atomically inserts the required trimmed feedback comment, transitions the issue from `review` to `todo`, clears `closedAt`, cancels any open review attempt (ending its session, revoking tokens, settling the dispatch and enqueueing cancellation for a live runner), records project activity and webhooks, notifies `@handle` mentions via `issue_mentioned`, and notifies the human assignee when set and distinct from the actor. Pass `expectedReview` to fence the action under lock; a mismatch answers `409 review_conflict`. Read-only members, non-review issues, trashed issues, and issues in trashed projects are rejected without partial writes.",
         "parameters": [
           {
             "schema": {
@@ -13220,7 +16114,7 @@
             }
           },
           "409": {
-            "description": "The issue is not in review",
+            "description": "The issue is not in review, or the review changed (review_conflict)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14691,7 +17585,7 @@
     "/api/issues/{issueId}": {
       "get": {
         "summary": "One issue the caller can access",
-        "description": "The issue's title, Markdown body, status, authorship, and structured links (each with its kind). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+        "description": "The issue's title, Markdown body, status, authorship, and structured links (each with its kind). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access. Review visits and requirements history are read from `/api/issues/{issueId}/review-context`.",
         "parameters": [
           {
             "schema": {
@@ -14830,7 +17724,7 @@
       },
       "patch": {
         "summary": "Edit, close, or reopen an issue",
-        "description": "Contribute or Manage. Every field is optional. A title, body, assignee or priority change records an edit; a status change records a close or a reopen; `parentIssueId` sets or clears a one-level parent in the same project. Set `assigneeHumanId` to a human id or null to clear it; the identity must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. A request that changes nothing returns the issue unchanged and records no event. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+        "description": "Contribute or Manage. Every field is optional. A title, body, assignee or priority change records an edit; a status change records a close or a reopen; `parentIssueId` sets or clears a one-level parent in the same project. Set `assigneeHumanId` to a human id or null to clear it; the identity must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. Leaving Review or reassigning a Review issue to an ineligible human cancels any open review attempt atomically (session ended, tokens revoked, dispatch settled, cancellation queued for an active runner). Pass `expectedReview` to fence the write under lock; a mismatch answers `409 review_conflict` with the current state. A request that changes nothing returns the issue unchanged and records no event. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
         "parameters": [
           {
             "schema": {
@@ -14905,7 +17799,77 @@
             }
           },
           "409": {
-            "description": "The parent already has a parent or has subtasks of its own, the agent holds no live work session for this issue, or an unanswered question blocks moving the issue to review or closing it",
+            "description": "The parent already has a parent or has subtasks of its own, the agent holds no live work session for this issue, an unanswered question blocks moving the issue to review or closing it, or the review changed (review_conflict)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/review-context": {
+      "get": {
+        "summary": "The issue's Review visits and requirements revisions",
+        "description": "Read access. Returns the current requirements revision plus the newest 50 visits to Review, newest first, with `visitCount` reporting the full history. Each visit freezes the requirements revision and the discussion boundary it began with: `commentsBeforeBoundary` counts comments included in its context and `newerComments` counts those that arrived later, while `requirementsChanged` is true when the title or body changed after the visit started. Each visit also carries its nullable `handoff` comparison (captured base/head, awaiting human commit, or manual selection with its reason) linked to the source dispatch and runner. `interruption` is the current open review attempt warning (queued, running or uncertain), or null when none is open. Trash hides this context with the issue; purge deletes it.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The issue's requirements history and visits to Review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueReviewContext"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The issue id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is not permitted for this operation",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No issue with this id is accessible to the caller",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15216,6 +18180,16 @@
           },
           "404": {
             "description": "No project with this id is accessible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A trashed issue still has an unresolved uncertain dispatch",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18005,7 +20979,7 @@
     "/api/issues/{issueId}/work-sessions/stop": {
       "post": {
         "summary": "Complete or release a live session",
-        "description": "End the live session this agent holds. Stopping is distinct from closing the issue; the outcome records whether the work completed or was released for another worker. An optional sessionId fences a delayed completion from an expired session.",
+        "description": "End the live session this agent holds. Stopping is distinct from closing the issue; the outcome records whether the work completed or was released for another worker. An optional sessionId fences a delayed completion from an expired session. On a review handoff, a dispatch-scoped runner may include the optional `handoff` comparison captured before teardown; the server never commits or pushes.",
         "parameters": [
           {
             "schema": {
@@ -18052,6 +21026,9 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 200
+                  },
+                  "handoff": {
+                    "$ref": "#/components/schemas/ReviewHandoffCapture"
                   }
                 }
               }
@@ -18125,7 +21102,7 @@
     "/api/issues/{issueId}/work-sessions/stop-request": {
       "post": {
         "summary": "Ask the holding agent to stop",
-        "description": "A human with Contribute or Manage on the project asks the agent holding the live session to stop. The session stays active (shown as stopping) and the agent learns of the request on its next renew or progress check-in. The five-minute lease remains the hard backstop. Agents, Readers and non-members are refused; an inactive or expired session cannot be stopped.",
+        "description": "A human with Contribute or Manage on the project asks the agent holding the live session to stop. An implementation session stays active (shown as stopping) and the agent learns of the stop request on its next renew or progress check-in. A review session stops immediately: its session is ended, tokens are invalidated, the open dispatch is settled and queued work is cancelled, while the issue stays in Review. Pass `expectedReview` to fence a review stop against a changed visit, target or attempt; a mismatch answers `409 review_conflict` with the current state. The five-minute lease remains the hard backstop. Agents, Readers and non-members are refused; an inactive or expired session cannot be stopped.",
         "parameters": [
           {
             "schema": {
@@ -18148,6 +21125,9 @@
                   "reason": {
                     "type": "string",
                     "maxLength": 2000
+                  },
+                  "expectedReview": {
+                    "$ref": "#/components/schemas/ExpectedReview"
                   }
                 }
               }
@@ -18156,7 +21136,7 @@
         },
         "responses": {
           "200": {
-            "description": "The session carrying the recorded stop request",
+            "description": "The session carrying the recorded stop request, or the ended review session when a review was stopped",
             "content": {
               "application/json": {
                 "schema": {
@@ -18206,7 +21186,7 @@
             }
           },
           "409": {
-            "description": "The work session is no longer active",
+            "description": "The work session is no longer active, or expectedReview no longer matches the open review (review_conflict)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18659,6 +21639,306 @@
           },
           "404": {
             "description": "No such issue or work session is in scope for the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/work-sessions/report": {
+      "post": {
+        "summary": "Publish the durable report of a live Review attempt",
+        "description": "Reviewer credential only. Validates the recommendation, summary, limitations and findings, then atomically stores the immutable report (with the pinned target, requirements snapshot, reviewer surface, mode and any trusted runner-observed checks), completes the session, revokes the attempt credentials, records project activity and enqueues one deduplicated result notification to the requester and current assignee. A duplicate submission never replaces the report or repeats side effects; reconcile a lost reply through the authenticated runner review-status route. Raw logs, credentials and owner-only output are never stored or returned in a report.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitReviewReportBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The immutable review report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The review report is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A reviewer credential is required, or it is invalid or revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This credential has no review report authority",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue is in scope for this attempt",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The review attempt is not live, the issue is not in Review, or a report already exists",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/review-reports": {
+      "get": {
+        "summary": "List durable review reports for an issue",
+        "description": "Read access to the issue's project. Returns every immutable report newest first, including its pinned comparison, requirements snapshot, reviewer surface, mode, findings with stable report-local links, reviewer assessment and separately labelled runner-observed checks. Inspection reports show that tests were not run; missing checks are disclosed. Raw owner-only logs never appear. Trash hides reports with the issue; purge deletes them.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The issue's review reports",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewReportsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The issue id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid or revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read access is required to read this issue",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue is in scope for the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/review-attempts": {
+      "get": {
+        "summary": "List review attempts and their distinct states for an issue",
+        "description": "Read access to the issue's project. Distinguishes queued, running, failed, cancelled, expired and uncertain attempts from a reported attempt, which carries its recommendation (an inconclusive report is a reported attempt, never a failure). Trash hides attempts with the issue; purge deletes them.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The issue's review attempts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewAttemptsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The issue id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid or revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read access is required to read this issue",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue is in scope for the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/review-status": {
+      "get": {
+        "summary": "Explain review report freshness, disagreement and the latest attempt",
+        "description": "Read access to the issue's project. Returns the issue's latest requirements revision, any open Review visit, the currently selected comparison, every durable report with its derived freshness (`current`, `outdated` or `historical`), and the latest Review attempt separately. Requirements are compared with the latest revision, never the frozen visit entry snapshot; comments after a report's discussion cutoff set `newerDiscussion` without outdating the report; a changed selected comparison or requirements marks a same-visit report outdated; reports from earlier visits are historical. Opposing current recommendations both remain in the list and set `reviewersDisagree`. Local commit availability is not part of this read: missing objects affect reruns only. Trash hides this status with the issue; purge deletes it.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The issue's review history status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueReviewStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The issue id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid or revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read access is required to read this issue",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue is in scope for the caller",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21316,7 +24596,7 @@
     "/api/issues/{issueId}/dispatches": {
       "post": {
         "summary": "Delegate an issue to one of your online Runners",
-        "description": "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed.",
+        "description": "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed. The optional purpose defaults to implementation; review requires a confirmed comparison (`reviewConfirmationId`), an explicit review-capable Harness and the open rollout gate, and is refused with `409 review_unavailable` while the gate is closed.",
         "parameters": [
           {
             "schema": {
@@ -21500,6 +24780,342 @@
         }
       }
     },
+    "/api/issues/{issueId}/review-preflight": {
+      "get": {
+        "summary": "Read review comparison eligibility and preflights for an issue",
+        "description": "Requires project Read; hidden issues return 404. Lists the caller's project Runners with typed availability reasons and the current Review visit's preflights. A confirmation is included only while the signed-in human is currently eligible to confirm it, and no local checkout path is ever returned.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Eligibility, Runner options and recent preflights for this Review visit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPreflightStateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The review preflight request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue is accessible to you",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Preview an authorized review comparison on one of your Runners",
+        "description": "Owner-only on the selected Runner and gated on the review rollout flag. Accepts the captured handoff pair or two explicit local branch names/full commit IDs, stores a durable outbox command, and returns a pending preflight; the Runner resolves both revisions in its own checkout and reports the pair, changed file count and bounded summary.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateReviewPreflightRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The pending review comparison preflight",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPreflight"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The review preflight request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the Runner host owner may request or confirm a review comparison",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue is accessible to you",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The review rollout gate is closed, the issue or Runner is ineligible, or the confirmation is obsolete",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/review-preflight/{preflightId}/confirm": {
+      "post": {
+        "summary": "Confirm a resolved review comparison pair",
+        "description": "Binds the confirmation to the exact commit pair, Runner, Review visit and requirements revision. Refuses pending, failed, mismatched or obsolete confirmations, and returns the same confirmation when repeated. Requires the same human eligibility as preflight creation.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "preflightId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmReviewPreflightRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The human's confirmation of the resolved comparison",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewTargetConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The review preflight request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the Runner host owner may request or confirm a review comparison",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue is accessible to you",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The review rollout gate is closed, the issue or Runner is ineligible, or the confirmation is obsolete",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runners/{runnerId}/review-preflights/{preflightId}/result": {
+      "post": {
+        "summary": "Report one resolved or failed review comparison target",
+        "description": "Runner host credential only, for that Runner's own preflight. Settles a pending preflight once with the exact commit pair and bounded change summary, or a stable failure reason; repeating the same result is idempotent and a different result conflicts. Never accepts a local path.",
+        "parameters": [
+          {
+            "schema": {
+              "$ref": "#/components/schemas/RunnerId"
+            },
+            "required": true,
+            "name": "runnerId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "preflightId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewPreflightResultRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The settled review comparison preflight",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPreflight"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The review preflight result is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The Runner host credential is invalid or was revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such preflight exists for this Runner",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The preflight already settled with a different result, or review is disabled",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runners/dispatches/{dispatchId}": {
       "get": {
         "summary": "Read one Dispatch's metadata, including its custom prompt",
@@ -21561,7 +25177,7 @@
     "/api/runners/{runnerId}/dispatches/{dispatchId}/accept": {
       "post": {
         "summary": "Accept a Dispatch from a Runner host",
-        "description": "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction.",
+        "description": "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction. A review-purpose attempt returns split reviewer and supervisor credentials plus its frozen prompt context after revalidating the rollout gate, confirmation and Harness capability; it is refused with `409 review_unavailable` while review is disabled.",
         "parameters": [
           {
             "schema": {
@@ -21643,6 +25259,102 @@
           },
           "429": {
             "description": "Too many failed dispatch attempts; try again later",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runners/{runnerId}/dispatches/{dispatchId}/refuse": {
+      "post": {
+        "summary": "Refuse a queued Review Dispatch before claim",
+        "description": "Runner host credential only. After local pre-claim revalidation of the pinned object pair/content, Harness, model, capability and confinement proof refuses a Review Dispatch, this settles the pending Dispatch as a failed attempt with history and no Run or Work session. Replays are idempotent; an already accepted or ended-by-other-cause Dispatch is never rewritten.",
+        "parameters": [
+          {
+            "schema": {
+              "$ref": "#/components/schemas/RunnerId"
+            },
+            "required": true,
+            "name": "runnerId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/DispatchId"
+            },
+            "required": true,
+            "name": "dispatchId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefuseDispatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The settled Dispatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dispatch"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The refusal request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The Runner host credential is invalid or was revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The Runner host cannot contribute to this project",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such pending Review Dispatch is accessible",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The Dispatch is no longer pending or the attempt does not match",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22101,6 +25813,188 @@
         }
       }
     },
+    "/api/runners/{runnerId}/dispatches/{dispatchId}/review-status": {
+      "get": {
+        "summary": "Reconcile the outcome of a Review attempt after a lost report reply",
+        "description": "Runner host credential only. Reports the attempt's queued, running, failed, cancelled, expired, uncertain or reported state, its distinct termination reason and the immutable report when published. Used to recover from a lost publication reply after the reviewer credential is revoked; issue Trash masks the attempt and report.",
+        "parameters": [
+          {
+            "schema": {
+              "$ref": "#/components/schemas/RunnerId"
+            },
+            "required": true,
+            "name": "runnerId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/DispatchId"
+            },
+            "required": true,
+            "name": "dispatchId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The review attempt status and report if published",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewReportStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The observed check report is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The Runner host credential is invalid or was revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The Runner host cannot report checks to this project",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Runner or review Dispatch is accessible",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The review attempt is not a live verification attempt or evidence conflicts",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runners/{runnerId}/dispatches/{dispatchId}/review-checks": {
+      "post": {
+        "summary": "Report trusted Runner-observed checks for a verification attempt",
+        "description": "Runner host credential only and distinct from the reviewer credential: the server records bounded check outcomes (id, label, status, duration, timeout/limit flags and optional short skip reason/detail), never raw logs. Accepted only for a live verification-mode review attempt. Replaying identical outcomes is idempotent; different outcomes conflict and never replace the first report. Inspection-mode attempts stay Tests not run.",
+        "parameters": [
+          {
+            "schema": {
+              "$ref": "#/components/schemas/RunnerId"
+            },
+            "required": true,
+            "name": "runnerId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/DispatchId"
+            },
+            "required": true,
+            "name": "dispatchId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewRunnerCheckReportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The recorded runner-observed checks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewRunnerCheckReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The observed check report is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The Runner host credential is invalid or was revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The Runner host cannot report checks to this project",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Runner or review Dispatch is accessible",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The review attempt is not a live verification attempt or evidence conflicts",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runners/{runnerId}/auto-claim": {
       "post": {
         "summary": "Atomically claim the next ready issue for a Runner",
@@ -22202,7 +26096,7 @@
     "/api/runners/{runnerId}/dispatches": {
       "post": {
         "summary": "Create a Dispatch for an explicitly resolved issue",
-        "description": "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path.",
+        "description": "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path. The optional purpose defaults to implementation; review requires a confirmed comparison, explicit review Harness and the open rollout gate, and is refused with `409 review_unavailable` while the gate is closed.",
         "parameters": [
           {
             "schema": {

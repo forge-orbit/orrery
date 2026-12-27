@@ -1326,6 +1326,65 @@ describe("work sessions against real Postgres", () => {
     expect(identity.agentId).toBe(f.agentId);
   });
 
+  it("refuses a handoff comparison from a session without a dispatch", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Handoff without dispatch");
+    const runId = await newRun(identity);
+    const claim = await postJson(
+      `/api/issues/${issue.id}/work-sessions`,
+      { runId },
+      undefined,
+      f.secret,
+    );
+    expect(claim.status).toBe(201);
+
+    const refused = await postJson(
+      `/api/issues/${issue.id}/work-sessions/stop`,
+      {
+        outcome: "review",
+        handoff: {
+          state: "captured",
+          baseCommit: "a".repeat(40),
+          headCommit: "b".repeat(40),
+          branchName: null,
+        },
+      },
+      undefined,
+      f.secret,
+    );
+    await expectProblem(refused, 409, "handoff_requires_dispatch");
+
+    // A handoff is only valid on a review stop, never a release or completion.
+    const wrongOutcome = await postJson(
+      `/api/issues/${issue.id}/work-sessions/stop`,
+      {
+        outcome: "released",
+        handoff: {
+          state: "captured",
+          baseCommit: "a".repeat(40),
+          headCommit: "b".repeat(40),
+          branchName: null,
+        },
+      },
+      undefined,
+      f.secret,
+    );
+    await expectProblem(wrongOutcome, 409, "handoff_requires_review");
+
+    // The refused stop rolled back: the session is still active and no visit opened.
+    const stillActive = await getJson(`/api/issues/${issue.id}/work-sessions`, undefined, f.secret);
+    expect(stillActive.status).toBe(200);
+    expect(WorkSession.parse(await stillActive.json()).status).toBe("active");
+    const released = await postJson(
+      `/api/issues/${issue.id}/work-sessions/stop`,
+      { outcome: "released" },
+      undefined,
+      f.secret,
+    );
+    expect(released.status).toBe(200);
+  });
+
   it("translates a ProjectsError from listIssues into a SessionsError when access lapses after the eligibility check", async () => {
     const f = await bootstrap();
     const identity = await identityFor(f.secret);
@@ -2877,6 +2936,41 @@ describe("agent assignment and the ready queue (#84)", () => {
     expect((await sessionsService.readyWork(agent, f.projectId)).map((i) => i.id)).toContain(
       blocked.id,
     );
+  });
+
+  it("opens a handoff visit that keeps its captured requirements after later edits (#404)", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const agent = { kind: "agent" as const, identity };
+    const issue = await humanIssue(f, "Review handoff");
+    await sessionsService.claim(agent, { issueId: issue.id, runId: await newRun(identity) });
+    await sessionsService.stop(agent, issue.id, "completed");
+    expect(await issueStatus(issue.id)).toMatchObject({ status: "review" });
+
+    const context = await projectsService.getIssueReviewContext(humanActor(f), issue.id);
+    expect(context.visits).toHaveLength(1);
+    expect(context.visits[0]).toMatchObject({
+      sequence: 1,
+      source: "handoff",
+      requirementsChanged: false,
+      newerComments: 0,
+    });
+    expect(context.visits[0]?.requirements).toMatchObject({ revision: 1, title: "Review handoff" });
+
+    await projectsService.updateIssue(humanActor(f), issue.id, {
+      body: "Requirements added while reviewing.",
+    });
+    const after = await projectsService.getIssueReviewContext(humanActor(f), issue.id);
+    expect(after.currentRequirements).toMatchObject({
+      revision: 2,
+      body: "Requirements added while reviewing.",
+    });
+    expect(after.visits[0]?.requirements).toMatchObject({ revision: 1, body: "" });
+    expect(after.visits[0]?.requirementsChanged).toBe(true);
+
+    await projectsService.sendBackIssue(humanActor(f), issue.id, { body: "Rework." });
+    const sentBack = await projectsService.getIssueReviewContext(humanActor(f), issue.id);
+    expect(sentBack.visits[0]?.exitReason).toBe("sent_back");
   });
 
   it("answers a REST claim on a non-todo issue with 409 issue_blocked", async () => {

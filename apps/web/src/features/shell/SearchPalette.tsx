@@ -11,6 +11,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
 import {
+  expectedReviewFor,
   type Issue,
   type IssueDetail,
   IssuePriority,
@@ -57,7 +58,10 @@ import {
   issueActivityQuery,
   issueQuery,
   issuesQuery,
+  issueReviewContextQuery,
+  useReviewDecision,
   issueStatusLabels,
+  latestReviewVisit,
   PRIORITY_LABELS,
   projectActivityQuery,
   projectQuery,
@@ -68,6 +72,7 @@ import {
 import { EmptyState } from "../../lib/EmptyState.tsx";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { LoadingRows } from "../../lib/LoadingRows.tsx";
+import { invalidateIssueReviewQueries } from "../../lib/review-query-keys.ts";
 import { OverlayDialog } from "../../lib/Overlay.tsx";
 import { PriorityBadge } from "../../lib/PriorityBadge.tsx";
 import { useAppShortcuts } from "../../lib/shortcuts.ts";
@@ -739,7 +744,7 @@ export function SearchPalette({
   const [actionError, setActionError] = useState<string>();
   const [sendBackTarget, setSendBackTarget] = useState<Pick<
     Issue,
-    "id" | "projectId" | "identifier"
+    "id" | "projectId" | "identifier" | "status"
   > | null>(null);
 
   const debounceTimerRef = useRef<number | undefined>(undefined);
@@ -772,6 +777,20 @@ export function SearchPalette({
     ...issuesQuery(activeIssue?.projectId ?? ""),
     enabled: isOpen && activeIssue !== null && canContributeToProject(activeProject),
   });
+  const decision = useReviewDecision();
+  const reviewIssue = sendBackTarget ?? activeIssue;
+  const sendBackReviewContext = useQuery({
+    ...issueReviewContextQuery(reviewIssue?.id ?? ""),
+    enabled: (sendBackTarget !== null || isOpen) && reviewIssue?.status === "review",
+  });
+  const sendBackReviewVisit =
+    sendBackReviewContext.data === undefined
+      ? null
+      : latestReviewVisit(sendBackReviewContext.data.visits);
+  const sendBackExpectedReview =
+    reviewIssue?.status === "review" && sendBackReviewContext.isSuccess
+      ? expectedReviewFor(sendBackReviewVisit?.id ?? null, sendBackReviewContext.data.interruption)
+      : undefined;
 
   const quickCreateProject = pickQuickCreateProject(projects, activeProject);
 
@@ -829,9 +848,36 @@ export function SearchPalette({
     }, SEARCH_DEBOUNCE_MS);
   }
 
-  async function applyIssuePatch(
+  function applyIssuePatch(
     issue: IssueDetail,
     patch: { status?: IssueStatus; priority?: IssuePriority },
+    successMessage: string,
+  ) {
+    if (issue.status !== "review" || patch.status === undefined) {
+      void saveIssuePatch(issue, patch, successMessage);
+      return;
+    }
+    if (!sendBackExpectedReview || reviewIssue?.id !== issue.id) {
+      setActionError("Checking for active reviews. Please try again.");
+      void sendBackReviewContext.refetch();
+      return;
+    }
+    decision.request({
+      title: `Move ${issue.identifier} to ${issueStatusLabels[patch.status]}?`,
+      action: "Move and cancel review",
+      affected: sendBackExpectedReview.attemptId ? [issue.identifier + " · " + issue.title] : [],
+      proceed: () =>
+        saveIssuePatch(issue, { ...patch, expectedReview: sendBackExpectedReview }, successMessage),
+    });
+  }
+
+  async function saveIssuePatch(
+    issue: IssueDetail,
+    patch: {
+      status?: IssueStatus;
+      priority?: IssuePriority;
+      expectedReview?: ReturnType<typeof expectedReviewFor>;
+    },
     successMessage: string,
   ) {
     if (actionBusy) return;
@@ -856,6 +902,11 @@ export function SearchPalette({
       handleOpenChange(false);
       toast({ body: successMessage });
     } catch (cause) {
+      if (patch.expectedReview)
+        await Promise.all([
+          invalidateIssueReviewQueries(queryClient, issue.id),
+          queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
+        ]);
       const msg = cause instanceof Error ? cause.message : "Could not update the issue.";
       setActionError(msg);
       toast({ body: msg, type: "error" });
@@ -882,7 +933,7 @@ export function SearchPalette({
         return;
       }
     }
-    void applyIssuePatch(
+    applyIssuePatch(
       issue,
       { status: nextStatus },
       `Moved ${issue.identifier} to ${issueStatusLabels[nextStatus]}.`,
@@ -1019,6 +1070,7 @@ export function SearchPalette({
           id: activeIssue.id,
           projectId: activeIssue.projectId,
           identifier: activeIssue.identifier,
+          status: activeIssue.status,
         });
         return;
       case "issue-copy-link":
@@ -1028,14 +1080,14 @@ export function SearchPalette({
         requestIssueStatusChange(activeIssue, command.status);
         return;
       case "issue-confirm-close":
-        void applyIssuePatch(
+        applyIssuePatch(
           activeIssue,
           { status: command.status },
           `Moved ${activeIssue.identifier} to ${issueStatusLabels[command.status]}.`,
         );
         return;
       case "issue-priority":
-        void applyIssuePatch(
+        applyIssuePatch(
           activeIssue,
           { priority: command.priority },
           `Priority set to ${PRIORITY_LABELS[command.priority]}.`,
@@ -1115,7 +1167,7 @@ export function SearchPalette({
       {!hideTrigger && <SearchPaletteTrigger onClick={() => handleOpenChange(true)} />}
 
       <OverlayDialog
-        isOpen={isOpen}
+        isOpen={isOpen && !decision.dialog}
         onOpenChange={handleOpenChange}
         purpose="info"
         title={dialogTitle}
@@ -1376,6 +1428,7 @@ export function SearchPalette({
         </Stack>
       </OverlayDialog>
 
+      {decision.dialog}
       {sendBackTarget !== null && (
         <SendBackDialog
           isOpen
@@ -1383,6 +1436,8 @@ export function SearchPalette({
             if (!open) setSendBackTarget(null);
           }}
           issue={sendBackTarget}
+          expectedReview={sendBackExpectedReview}
+          interruption={sendBackReviewContext.data?.interruption}
         />
       )}
     </>

@@ -2,11 +2,13 @@ import {
   DeviceCodePreview,
   Dispatch,
   IssueDispatchesResponse,
+  ReviewPreflightStateResponse,
   StreamResponse,
   WorkspaceRunnersFleet,
 } from "@orrery/contract";
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { ApiProblemError, getJson } from "../../lib/api.ts";
+import { reviewPreflightStateQueryKey } from "../../lib/review-query-keys.ts";
 import { accumulateStream, type StreamAccumulator } from "./stream.ts";
 
 export function workspaceRunnersQueryKey(workspaceId: string) {
@@ -26,6 +28,27 @@ export function workspaceRunnersQuery(workspaceId: string, live = false) {
 
 export function issueDispatchesQueryKey(issueId: string) {
   return ["issues", issueId, "dispatches"] as const;
+}
+
+export { reviewPreflightStateQueryKey } from "../../lib/review-query-keys.ts";
+
+/** #407: eligibility, Runner options and recent preflight previews for a Review visit. */
+export function reviewPreflightStateQuery(issueId: string) {
+  return queryOptions({
+    queryKey: reviewPreflightStateQueryKey(issueId),
+    queryFn: () =>
+      getJson(`/api/issues/${encodeURIComponent(issueId)}/review-preflight`, (value) =>
+        ReviewPreflightStateResponse.parse(value),
+      ),
+    refetchInterval: (query) => {
+      if (query.state.status === "error" || query.state.data === undefined) return false;
+      return query.state.data.preflights.some((preflight) => preflight.state === "pending")
+        ? 1_500
+        : 4_000;
+    },
+    retry: (failureCount, error) =>
+      !(error instanceof ApiProblemError && error.status === 404) && failureCount < 2,
+  });
 }
 
 export function issueDispatchesQuery(issueId: string) {

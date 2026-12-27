@@ -371,6 +371,88 @@ describe("serialized catalog publication", () => {
     expect(peak).toBe(1);
   });
 
+  it("strips cached review support on read and write so a cold start never advertises a prior proof", async () => {
+    const dir = makeDir();
+    const support = {
+      version: 1 as const,
+      targetResolution: { version: 1 as const, supported: true },
+    };
+    const entrySupport = {
+      version: 1 as const,
+      inspection: {
+        version: 1 as const,
+        supported: true,
+        mode: "tool_only" as const,
+        backend: "bubblewrap" as const,
+        network: "isolated" as const,
+        denialVerified: true,
+      },
+    };
+    const base = catalogOf(AT, entryOf(knownModel, AT));
+    const cached: HarnessCatalog = {
+      ...base,
+      reviewSupport: support,
+      harnesses: [{ ...base.harnesses[0]!, reviewSupport: entrySupport }],
+    };
+    writeFileSync(catalogCachePath(fingerprintA, dir), JSON.stringify(cached));
+
+    const loaded = readCachedCatalog(fingerprintA, dir);
+    expect(loaded).toEqual(base);
+    expect(loaded?.reviewSupport).toBeUndefined();
+    expect(loaded?.harnesses[0]?.reviewSupport).toBeUndefined();
+
+    const publisher = new CatalogPublisher({
+      client: { putCatalog: async (_runnerId, value) => ({ harnessCatalog: value }) },
+      runnerId: "runner-cache",
+      repoFingerprint: fingerprintA,
+      initial: cached,
+      cacheDir: dir,
+    });
+    expect(publisher.current).toEqual(base);
+    await publisher.publish(cached);
+    expect(publisher.current.reviewSupport).toEqual(support);
+    expect(publisher.current.harnesses[0]?.reviewSupport).toEqual(entrySupport);
+    expect(readFileSync(catalogCachePath(fingerprintA, dir), "utf8")).not.toContain(
+      "reviewSupport",
+    );
+    expect(readCachedCatalog(fingerprintA, dir)).toEqual(base);
+  });
+
+  it("ignores review support from a server-stored initial catalog until fresh proof", () => {
+    const dir = makeDir();
+    const base = catalogOf(AT, entryOf(knownModel, AT));
+    const initial: HarnessCatalog = {
+      ...base,
+      reviewSupport: { version: 1, targetResolution: { version: 1, supported: true } },
+      harnesses: [
+        {
+          ...base.harnesses[0]!,
+          reviewSupport: {
+            version: 1,
+            inspection: {
+              version: 1,
+              supported: true,
+              mode: "tool_only",
+              backend: "bubblewrap",
+              network: "isolated",
+              denialVerified: true,
+            },
+          },
+        },
+      ],
+    };
+    const publisher = new CatalogPublisher({
+      client: { putCatalog: async () => ({}) },
+      runnerId: "runner-initial",
+      repoFingerprint: fingerprintA,
+      initial,
+      cacheDir: dir,
+    });
+    expect(publisher.current.reviewSupport).toBeUndefined();
+    expect(publisher.current.harnesses[0]?.reviewSupport).toBeUndefined();
+    expect(publisher.current.harnesses[0]?.models).toEqual(base.harnesses[0]?.models);
+  });
+
   it("treats a corrupt cache file as no cache instead of aborting startup", () => {
     const dir = makeDir();
     writeFileSync(catalogCachePath(fingerprintA, dir), "{truncated-json");

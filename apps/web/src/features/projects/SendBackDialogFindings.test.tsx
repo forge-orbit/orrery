@@ -1,0 +1,130 @@
+import type { ReviewInterruption, ReviewReport } from "@orrery/contract";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { ApiProblemError } from "../../lib/api.ts";
+import { issueReviewStatusQueryKey } from "../../lib/review-query-keys.ts";
+import { SendBackDialog, reviewConflictInterruption } from "./SendBackDialog.tsx";
+
+const report = (overrides: Partial<ReviewReport> = {}): ReviewReport => ({
+  id: "report-a",
+  issueId: "issue-1",
+  dispatchId: "dispatch-a",
+  workSessionId: "session-a",
+  snapshot: {
+    baseSha: "a".repeat(40),
+    headSha: "b".repeat(40),
+    reviewVisitId: "visit-a",
+    reviewVisitSequence: 2,
+    requirementsRevisionId: "rev-a",
+    requirementsRevision: 3,
+    requirementsTitle: "Quote findings",
+    requirementsBody: "Body",
+    discussionCutoffAt: "2026-12-27T10:00:00.000Z",
+  },
+  mode: "inspect",
+  checkIds: [],
+  recommendation: "request_changes",
+  summary: "Summary",
+  limitations: [],
+  findings: [
+    {
+      id: "blocker-1",
+      severity: "blocker",
+      evidence: "The report path drops the snapshot.",
+      suggestedAction: "Freeze the snapshot in the report row.",
+      path: "apps/server/review.ts",
+      line: 12,
+      link: "#review-report-a-finding-blocker-1",
+    },
+  ],
+  reviewer: { agentId: "agent-a", name: "Reviewer bot", harness: "claude", model: "sonnet" },
+  observedChecks: [],
+  observedCheckRun: null,
+  runnerChecksReported: false,
+  testsNotRun: true,
+  missingContent: [],
+  submittedAt: "2026-12-27T11:00:00.000Z",
+  ...overrides,
+});
+
+const runningInterruption: ReviewInterruption = {
+  issueId: "issue-1",
+  visitId: "visit-a",
+  attempt: {
+    dispatchId: "dispatch-a",
+    dispatchAttemptId: "attempt-a",
+    state: "running",
+    visitId: "visit-a",
+    requestedByHumanId: "human-1",
+    target: { baseSha: "a".repeat(40), headSha: "b".repeat(40) },
+  },
+  warning: "A review is running. Acting now will cancel it.",
+};
+
+function renderDialog(
+  reports: readonly ReviewReport[],
+  options: { interruption?: ReviewInterruption | null } = {},
+): string {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  client.setQueryData([...issueReviewStatusQueryKey("issue-1"), "live"], {
+    reports: reports.map((item) => ({ report: item, freshness: { state: "current" } })),
+  });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <SendBackDialog
+        isOpen
+        onOpenChange={() => {}}
+        issue={{ id: "issue-1", projectId: "project-1", identifier: "OR-412" }}
+        interruption={options.interruption}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+describe("SendBackDialog findings and interruption (#412)", () => {
+  it("shows selectable review findings and the interruption warning inside the dialog", () => {
+    const html = renderDialog([report({})], { interruption: runningInterruption });
+    expect(html).toContain("Feedback");
+    expect(html).toContain("Review findings");
+    expect(html).toContain('data-review-finding-option="report-a:blocker-1"');
+    expect(html).toContain('data-review-finding-link="#review-report-a-finding-blocker-1"');
+    expect(html).toContain("blocker-1 · blocker");
+    expect(html).toContain("apps/server/review.ts:12");
+    expect(html).toContain('data-review-interruption="running"');
+    expect(html).toContain("A review is running. Acting now will cancel it.");
+  });
+
+  it("keeps the existing editable free-text feedback when there are no findings", () => {
+    const html = renderDialog([], { interruption: null });
+    expect(html).toContain("Feedback");
+    expect(html).toContain("data-send-back-form");
+    expect(html).not.toContain("Review findings");
+    expect(html).not.toContain("data-review-interruption");
+  });
+
+  it("extracts the current interruption from a review conflict Problem", () => {
+    const error = new ApiProblemError({
+      type: "urn:orrery:problem:review_conflict",
+      title: "The review changed before this action. Refresh the issue and try again.",
+      status: 409,
+      code: "review_conflict",
+      detail: "The review changed before this action. Refresh and try again.",
+      errors: [
+        {
+          pointer: "/expectedReview",
+          detail: "The review visit, target or open attempt no longer matches.",
+        },
+      ],
+      review: {
+        issueId: "issue-1",
+        expected: null,
+        current: runningInterruption,
+      },
+    });
+    expect(reviewConflictInterruption(error)).toEqual(runningInterruption);
+    expect(reviewConflictInterruption(new Error("not a conflict"))).toBeNull();
+  });
+});

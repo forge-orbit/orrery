@@ -9,10 +9,15 @@ import {
   HostCredentialResponse,
   IssueResolveResponse,
   ReconnectResponse,
+  ReviewPreflight,
+  ReviewReport,
+  ReviewReportStatus,
+  ReviewRunnerCheckReport,
   Runner,
   RunnerCommandsResponse,
   RunnerOfflineResponse,
   RunnerTargetsResponse,
+  WorkSession,
   type AckCommandsRequest,
   type AutoClaimRequest,
   type CommandsQuery,
@@ -22,8 +27,12 @@ import {
   type HeartbeatRequest,
   type IssueResolveRequest,
   type ReconnectRequest,
+  type RefuseDispatchRequest,
   type RegisterRunnerRequest,
+  type ReviewPreflightResultRequest,
+  type ReviewRunnerCheckReportRequest,
   type RunnerDispatchRequest,
+  type SubmitReviewReportBody,
 } from "@orrery/contract";
 
 export class RunnerRequestError extends Error {
@@ -157,6 +166,23 @@ export class OrreryClient {
     );
   }
 
+  /** Report a review target resolution result for one preflight (#407). */
+  async reportReviewPreflightResult(
+    runnerId: string,
+    preflightId: string,
+    input: ReviewPreflightResultRequest,
+  ) {
+    return ReviewPreflight.parse(
+      await this.request(
+        `/api/runners/${encodeURIComponent(runnerId)}/review-preflights/${encodeURIComponent(preflightId)}/result`,
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+      ),
+    );
+  }
+
   /** Poll the durable outbox; `waitMs > 0` uses long-poll with a periodic fallback. */
   async pollCommands(runnerId: string, query: Partial<CommandsQuery> = {}) {
     const params = new URLSearchParams();
@@ -183,6 +209,19 @@ export class OrreryClient {
       await this.request(
         `/api/runners/${encodeURIComponent(runnerId)}/dispatches/${encodeURIComponent(dispatchId)}/accept`,
         { method: "POST" },
+      ),
+    );
+  }
+
+  /**
+   * #401/#411: report a local pre-claim refusal through the authenticated
+   * host channel so the pending Review Dispatch settles as failed history.
+   */
+  async refuseDispatch(runnerId: string, dispatchId: string, input: RefuseDispatchRequest) {
+    return Dispatch.parse(
+      await this.request(
+        `/api/runners/${encodeURIComponent(runnerId)}/dispatches/${encodeURIComponent(dispatchId)}/refuse`,
+        { method: "POST", body: JSON.stringify(input) },
       ),
     );
   }
@@ -247,5 +286,64 @@ export class OrreryClient {
       method: "POST",
       body: JSON.stringify({ sessionId }),
     });
+  }
+
+  /** Progress telemetry on the attempt's own Reviewer credential (#411). */
+  async reportProgress(
+    issueId: string,
+    input: { summary: string; sessionId?: string },
+  ): Promise<WorkSession> {
+    return WorkSession.parse(
+      await this.request(`/api/issues/${encodeURIComponent(issueId)}/work-sessions/progress`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    );
+  }
+
+  /** Publish the immutable review report with the reviewer credential (#410/#411). */
+  async submitReviewReport(issueId: string, body: SubmitReviewReportBody): Promise<ReviewReport> {
+    return ReviewReport.parse(
+      await this.request(`/api/issues/${encodeURIComponent(issueId)}/work-sessions/report`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    );
+  }
+
+  /** Host-credential status reconciliation after a lost report acknowledgment (#410/#411). */
+  async getReviewStatus(runnerId: string, dispatchId: string): Promise<ReviewReportStatus> {
+    return ReviewReportStatus.parse(
+      await this.request(
+        `/api/runners/${encodeURIComponent(runnerId)}/dispatches/${encodeURIComponent(dispatchId)}/review-status`,
+      ),
+    );
+  }
+
+  /** Host-credential trusted check evidence for a live verify attempt (#417). */
+  async reportReviewChecks(
+    runnerId: string,
+    dispatchId: string,
+    input: ReviewRunnerCheckReportRequest,
+  ): Promise<ReviewRunnerCheckReport> {
+    return ReviewRunnerCheckReport.parse(
+      await this.request(
+        `/api/runners/${encodeURIComponent(runnerId)}/dispatches/${encodeURIComponent(dispatchId)}/review-checks`,
+        { method: "POST", body: JSON.stringify(input) },
+      ),
+    );
+  }
+
+  /** Release a live session with the attempt's supervisor credential (#409/#411). */
+  async stopWorkSession(
+    issueId: string,
+    input: { outcome: "released"; sessionId: string },
+  ): Promise<WorkSession> {
+    return WorkSession.parse(
+      await this.request(`/api/issues/${encodeURIComponent(issueId)}/work-sessions/stop`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    );
   }
 }

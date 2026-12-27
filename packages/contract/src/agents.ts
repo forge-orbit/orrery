@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ProjectAccessLevel } from "./projects.ts";
 import { Timestamp } from "./common.ts";
 import { DispatchScope } from "./runners.ts";
+import { DispatchCredentialRole, WorkSessionPurpose } from "./sessions.ts";
 
 
 
@@ -208,6 +209,13 @@ export const AgentIdentity = z
     projects: z.array(AgentKeyProject),
     /** Present only for `orr_dt_...` credentials; absent for API keys. */
     dispatchScope: DispatchScope.optional(),
+    /**
+     * The purpose of the Dispatch a credential is bound to. Absent on API
+     * keys and older servers, where implementation is the only behavior.
+     */
+    dispatchPurpose: WorkSessionPurpose.optional(),
+    /** Which half of a Dispatch's authority this credential carries (#408). */
+    dispatchRole: DispatchCredentialRole.optional(),
   })
   .meta({ id: "AgentIdentity" });
 export type AgentIdentity = z.infer<typeof AgentIdentity>;

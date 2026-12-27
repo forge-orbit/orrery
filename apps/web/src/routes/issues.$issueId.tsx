@@ -14,6 +14,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
 import {
+  expectedReviewFor,
   type Actor,
   type AttachmentMetadata,
   type Issue,
@@ -51,9 +52,11 @@ import {
   IssuePriorityControls,
   issueQuery,
   issuesQuery,
+  issueReviewContextQuery,
   issueStatusLabels,
   LabelGroup,
   MentionMarkdown,
+  latestReviewVisit,
   missingProjectAccessHumanIds,
   PRIORITY_LABELS,
   projectAccessHumanIdsQuery,
@@ -64,14 +67,25 @@ import {
   removeBlockedBy,
   removeIssueLink,
   ResourceLoadError,
+  ReviewHandoffCard,
   SendBackDialog,
   Subtasks,
   subtasksOf,
+  ReviewInterruptionWarning,
+  useReviewDecision,
   type TimelineEntry,
   TitleBodyForm,
   updateIssue,
 } from "../features/projects/index.ts";
-import { DelegateToRunner } from "../features/runners/index.ts";
+import {
+  issueReviewStatusQueryKey,
+  ReviewHistorySection,
+} from "../features/review-reports/index.ts";
+import {
+  DelegateToRunner,
+  ReviewDelegationCard,
+  ReviewPreflightCard,
+} from "../features/runners/index.ts";
 import { workspaceRunsQuery } from "../features/runs/index.ts";
 import {
   activeSessionsQuery,
@@ -79,6 +93,9 @@ import {
   SessionStatus,
 } from "../features/work-sessions/index.ts";
 import { workspaceMembersQuery, workspaceQuery } from "../features/workspaces/index.ts";
+import { ApiProblemError } from "../lib/api.ts";
+import { HashAnchorTarget } from "../lib/HashAnchorTarget.tsx";
+import { invalidateIssueReviewQueries } from "../lib/review-query-keys.ts";
 import { ActorAvatar } from "../lib/actor.tsx";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { FeedbackBanner } from "../lib/FeedbackBanner.tsx";
@@ -339,6 +356,17 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const toast = useToast();
   const { inspector, session: inspectorSession } = Route.useSearch();
   const { data: issue } = useSuspenseQuery(issueQuery(issueId));
+  const decision = useReviewDecision();
+  const reviewContext = useQuery({
+    ...issueReviewContextQuery(issueId),
+    enabled: issue.status === "review",
+  });
+  const reviewVisit =
+    reviewContext.data === undefined ? null : latestReviewVisit(reviewContext.data.visits);
+  const expectedReview =
+    issue.status === "review" && reviewContext.isSuccess
+      ? expectedReviewFor(reviewVisit?.id ?? null, reviewContext.data.interruption)
+      : undefined;
   const { data: comments } = useSuspenseQuery(issueCommentsQuery(issueId));
   const { data: issueActivity } = useSuspenseQuery(issueActivityQuery(issueId));
   const { data: project } = useSuspenseQuery(projectQuery(issue.projectId));
@@ -448,11 +476,28 @@ function IssuePageContent({ issueId }: { issueId: string }) {
     setEditorRevision((current) => current + 1);
   }
 
-  async function applyStatus(next: IssueStatus) {
+  function applyStatus(next: IssueStatus) {
+    if (issue.status === "review" && expectedReview === undefined) {
+      setStatusError("Review status is unavailable. Refresh before changing status.");
+      void reviewContext.refetch();
+      return;
+    }
+    decision.request({
+      title: `Move ${issue.identifier} to ${issueStatusLabels[next]}?`,
+      action: "Move and cancel review",
+      affected: expectedReview?.attemptId ? [issue.identifier + " · " + issue.title] : [],
+      proceed: () => saveStatus(next),
+    });
+  }
+
+  async function saveStatus(next: IssueStatus) {
     setStatusSubmitting(true);
     setStatusError(undefined);
     try {
-      const updated = await updateIssue(issue.id, { status: next });
+      const updated = await updateIssue(issue.id, {
+        status: next,
+        ...(expectedReview === undefined ? {} : { expectedReview }),
+      });
       queryClient.setQueryData<IssueDetail>(issueQuery(issue.id).queryKey, (old) =>
         old === undefined ? old : { ...old, ...updated },
       );
@@ -463,9 +508,17 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
         invalidateProjectReadyWork(queryClient, issue.projectId),
         invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
+        invalidateIssueReviewQueries(queryClient, issue.id),
       ]);
       toast({ body: `Moved ${issue.identifier} to ${issueStatusLabels[next]}.` });
     } catch (cause) {
+      if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
+          invalidateIssueReviewQueries(queryClient, issue.id),
+          invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
+        ]);
+      }
       const msg = cause instanceof Error ? cause.message : "Could not change the issue.";
       setStatusError(msg);
       toast({ body: msg, type: "error" });
@@ -484,7 +537,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       setWarnedCloseTarget(next);
       return;
     }
-    void applyStatus(next);
+    applyStatus(next);
   }
 
   async function onDelete() {
@@ -648,6 +701,16 @@ function IssuePageContent({ issueId }: { issueId: string }) {
 
   const banners = (
     <>
+      {issue.status === "review" && reviewContext.isError && (
+        <FeedbackBanner status="error" role="alert" title="Could not check for active reviews">
+          <Button
+            type="button"
+            size="sm"
+            label="Retry"
+            onClick={() => void reviewContext.refetch()}
+          />
+        </FeedbackBanner>
+      )}
       {statusError !== undefined && (
         <FeedbackBanner
           status="error"
@@ -680,7 +743,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                   size="sm"
                   isDisabled={statusSubmitting}
                   isLoading={statusSubmitting}
-                  onClick={() => void applyStatus(warnedCloseTarget)}
+                  onClick={() => applyStatus(warnedCloseTarget)}
                 />
                 <Button
                   type="button"
@@ -751,6 +814,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                       queryKey: issueActivityQuery(issue.id).queryKey,
                     }),
                     invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
+                    invalidateIssueReviewQueries(queryClient, issue.id),
                   ]);
                   closeEditor();
                   toast({ body: "Issue updated." });
@@ -790,6 +854,53 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           <Subtasks issue={issue} issues={projectIssues} canContribute={canContribute} />
         </Stack>
       </Card>
+
+      {issue.status === "review" &&
+        reviewContext.data?.interruption !== null &&
+        reviewContext.data?.interruption !== undefined && (
+          <ReviewInterruptionWarning interruption={reviewContext.data.interruption} />
+        )}
+      {issue.status === "review" && reviewVisit !== null && (
+        <ReviewHandoffCard
+          issueId={issue.id}
+          workspaceId={project.workspaceId}
+          visit={reviewVisit}
+        />
+      )}
+
+      {issue.status === "review" && (
+        <ReviewPreflightCard
+          issueId={issue.id}
+          hasCapturedHandoff={reviewVisit?.handoff?.state === "captured"}
+        />
+      )}
+
+      {issue.status === "review" && (
+        <HashAnchorTarget id="delegate-review">
+          <ReviewDelegationCard
+            issueLabel={issue.identifier + " · " + issue.title}
+            issueId={issue.id}
+            workspaceId={project.workspaceId}
+            canDelegate={canContribute}
+            activeSession={activeSession}
+            implementation={
+              reviewVisit?.handoff === null || reviewVisit?.handoff === undefined
+                ? null
+                : {
+                    agentName: reviewVisit.handoff.sourceAgentName ?? null,
+                    harness: reviewVisit.handoff.sourceHarness ?? null,
+                    model: reviewVisit.handoff.sourceModel ?? null,
+                  }
+            }
+          />
+        </HashAnchorTarget>
+      )}
+
+      <ReviewHistorySection
+        issueId={issue.id}
+        workspaceId={project.workspaceId}
+        isInReview={issue.status === "review"}
+      />
 
       <Card padding={4}>
         <Stack gap={4}>
@@ -994,7 +1105,13 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             </Stack>
           )}
 
-          <AssigneeControl issue={issue} candidates={candidates} canContribute={canContribute} />
+          <AssigneeControl
+            issue={issue}
+            candidates={candidates}
+            canContribute={canContribute}
+            requesterId={reviewContext.data?.interruption?.attempt?.requestedByHumanId}
+            expectedReview={expectedReview}
+          />
 
           <IssueLabels issue={issue} labels={projectLabels} canContribute={canContribute} />
 
@@ -1025,8 +1142,11 @@ function IssuePageContent({ issueId }: { issueId: string }) {
               session={activeSession}
               issueId={issue.id}
               projectId={issue.projectId}
-              canContribute={canContribute}
+              canContribute={
+                canContribute && (issue.status !== "review" || expectedReview !== undefined)
+              }
               issueView={{ effort: activeSession.effort }}
+              expectedReview={expectedReview}
               studioLink={
                 activeSession.runnerId && activeSession.dispatchId ? (
                   <Link
@@ -1059,6 +1179,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             agents={myAgents.map((agent) => ({ id: agent.id, name: agent.name }))}
             assignee={issue.assignee}
             canDelegate={canContribute}
+            delegateEnabled={issue.status === "todo"}
             workspaceDefaultHarness={workspace.defaultHarness}
             workspaceDefaultEffort={workspace.defaultEffort}
           />
@@ -1100,6 +1221,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
 
   return (
     <>
+      {decision.dialog}
       <Layout
         padding={0}
         header={
@@ -1149,6 +1271,8 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             onOpenChange={setSendBackOpen}
             issue={issue}
             agentName={activeRun?.agentName}
+            expectedReview={expectedReview}
+            interruption={issue.status === "review" ? reviewContext.data?.interruption : undefined}
           />
           <AlertDialog
             isOpen={confirmTrashOpen}
@@ -1429,6 +1553,7 @@ function CommentForm({
         queryClient.invalidateQueries({ queryKey: issueCommentsQuery(issueId).queryKey }),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: issueActivityQuery(issueId).queryKey }),
+        queryClient.invalidateQueries({ queryKey: issueReviewStatusQueryKey(issueId) }),
       ]);
       onBodyChange("");
       toast({ body: "Comment added." });
