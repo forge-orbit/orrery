@@ -725,14 +725,24 @@ export function resolveCheckRuntimePath(
   denyRoots: readonly string[] = [],
 ): string {
   const real = realExistingPath(label, value);
+  const lexical = resolve(value);
   if (CHECK_FORBIDDEN_ROOTS.has(real) || insideRoot("/home", real) || isSensitiveCheckPath(real)) {
     throw new ConfinementError(
       "invalid_path",
       `${label} '${real}' is too broad or sensitive to expose to a check sandbox; declare a specific toolchain file or directory.`,
     );
   }
-  for (const denyRoot of denyRoots) {
-    if (insideRoot(resolve(denyRoot), real)) {
+  const expandedDenyRoots = denyRoots.flatMap((denyRoot) => {
+    const resolved = resolve(denyRoot);
+    try {
+      const canonical = realpathSync(resolved);
+      return canonical === resolved ? [resolved] : [resolved, canonical];
+    } catch {
+      return [resolved];
+    }
+  });
+  for (const denyRoot of expandedDenyRoots) {
+    if (insideRoot(denyRoot, real) || insideRoot(denyRoot, lexical)) {
       throw new ConfinementError(
         "invalid_path",
         `${label} '${real}' is inside Runner or repository state and cannot be bound into a check sandbox.`,
@@ -752,7 +762,6 @@ export function resolveCheckRuntimePath(
       `${label} is not a regular file or directory: '${real}'.`,
     );
   }
-  const resolvedDenyRoots = denyRoots.map((denyRoot) => resolve(denyRoot));
   assertSafeReadOnlyTree(
     label,
     real,
@@ -761,7 +770,7 @@ export function resolveCheckRuntimePath(
       CHECK_FORBIDDEN_ROOTS.has(target) ||
       insideRoot("/home", target) ||
       isSensitiveCheckPath(target) ||
-      resolvedDenyRoots.some((denyRoot) => insideRoot(denyRoot, target)),
+      expandedDenyRoots.some((denyRoot) => insideRoot(denyRoot, target)),
   );
   return real;
 }
