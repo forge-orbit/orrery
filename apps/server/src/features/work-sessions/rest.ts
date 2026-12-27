@@ -379,6 +379,7 @@ const statusFor = {
   agents_cannot_request_stop: 403,
   session_not_active: 409,
   session_not_found: 404,
+  review_unavailable: 409,
   issue_assigned_to_other_human: 409,
 } as const satisfies Record<SessionsErrorKind, number>;
 

@@ -1,0 +1,27 @@
+---
+status: proposed
+---
+
+# Delegate review as a separate work session purpose
+
+A human may want a second opinion on a handoff before deciding whether to accept it. Sending the issue back to Todo would advertise it for implementation again. Adding a board status for each kind of running agent would make the board depend on how the team executes work.
+
+Keep the [six issue statuses](0005-issue-workflow-and-derived-needs-input.md). A dispatch and its work session share one immutable purpose, implementation or review. Implementation retains its existing transitions. A review session starts and ends in Review, holds the issue's single claim, and produces an advisory report. A human can still accept or send back without a report. A reviewer cannot make that decision.
+
+A dispatch and its work session store the purpose in Postgres with a shared default of implementation, so existing rows and requests that omit it keep their current behavior. A composite foreign key rejects a session whose purpose differs from its dispatch, and a trigger rejects any later change. Until every serving instance enforces these rules, the server refuses review delegation with a stable `review_unavailable` Problem; enabling it is an operator step after a full fleet upgrade.
+
+Reuse [runner dispatch](0010-local-agent-runner-and-live-streaming.md) for supervision, leases, cancellation and history. A parallel review service would duplicate these mechanisms and introduce a second way to reserve an issue. A prompt alone would leave the reviewer with implementation permissions. Enforce the purpose at both the server and the runner.
+
+Keep the [ownership rules](0013-human-only-issue-assignees-and-owner-delegation.md). Review requires explicit human delegation and a fresh run. Sequential reviewers can use the same agent or different agents. Review never enters the ready-work queue.
+
+## Evidence and authority
+
+Pin the comparison before execution. Branches can move after handoff, and a checkout fingerprint identifies a local path under [ADR-0012](0012-runner-cli-origin-pinning-target-discovery-and-local-bindings.md). Use the project and exact Git object IDs for the comparison. Another authorized checkout can supply identical objects. A remote URL would expose repository metadata and would exclude local repositories.
+
+Publish one immutable report and end its session in the same transaction. Ordinary comments cannot distinguish a partial response from a completed review. Keep independent assessments available even when they disagree.
+
+The existing ACP permission policy cannot confine a harness that runs its own tools. Offer inspection only through a restricted execution environment with bounded reads. Expose test execution as a separate, opt-in capability requiring a disposable sandbox. A runner that cannot enforce the requested mode must refuse the review.
+
+## Adoption
+
+The [proposed workflow and release checks](../design/delegated-review.md) describe the changes required before adoption. This proposal leaves the accepted implementation workflow in force. On acceptance, amend ADR-0005 for review claims, ADR-0010 for restricted execution and ADR-0013 for cancellation on loss of review eligibility.

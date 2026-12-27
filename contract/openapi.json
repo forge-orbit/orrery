@@ -4657,6 +4657,9 @@
           "status": {
             "$ref": "#/components/schemas/WorkSessionStatus"
           },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
           "leaseExpiresAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -4772,6 +4775,14 @@
           "released",
           "expired"
         ]
+      },
+      "WorkSessionPurpose": {
+        "type": "string",
+        "enum": [
+          "implementation",
+          "review"
+        ],
+        "default": "implementation"
       },
       "PlanSteps": {
         "type": [
@@ -5140,6 +5151,9 @@
           },
           "status": {
             "$ref": "#/components/schemas/WorkSessionStatus"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
           },
           "leaseExpiresAt": {
             "$ref": "#/components/schemas/Timestamp"
@@ -7495,6 +7509,9 @@
           "state": {
             "$ref": "#/components/schemas/DispatchState"
           },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
           "prompt": {
             "$ref": "#/components/schemas/NullableDispatchPrompt"
           },
@@ -7644,6 +7661,9 @@
           },
           "prompt": {
             "$ref": "#/components/schemas/DispatchPrompt"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
           },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"
@@ -7907,6 +7927,9 @@
           },
           "agentId": {
             "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
           },
           "prompt": {
             "$ref": "#/components/schemas/DispatchPrompt"
@@ -8762,6 +8785,9 @@
           },
           "prompt": {
             "$ref": "#/components/schemas/DispatchPrompt"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
           },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"

@@ -46,7 +46,13 @@ import type {
   WorkSession,
   WorkspaceRunnersFleet,
 } from "@orrery/contract";
-import { RunnerCommand, SessionDiagnostic, StreamChunk, WorkSessionStatus } from "@orrery/contract";
+import {
+  RunnerCommand,
+  SessionDiagnostic,
+  StreamChunk,
+  WorkSessionPurpose,
+  WorkSessionStatus,
+} from "@orrery/contract";
 import {
   and,
   asc,
@@ -193,7 +199,8 @@ export type RunnersErrorKind =
   | "stream_batch_too_large"
   | "stream_rate_limited"
   | "stream_rollup_failed"
-  | "probe_rate_limited";
+  | "probe_rate_limited"
+  | "review_unavailable";
 
 const messages: Record<RunnersErrorKind, string> = {
   not_signed_in: "Sign in to approve a Runner host.",
@@ -237,6 +244,8 @@ const messages: Record<RunnersErrorKind, string> = {
   stream_rollup_failed: "The stream rollup expired before its blob could be activated.",
   probe_rate_limited:
     "This catalog probe was requested too recently; retry after the indicated interval.",
+  review_unavailable:
+    "Review delegation is not enabled on this installation until every serving instance enforces it.",
 };
 
 export class RunnersError extends Error {
@@ -270,7 +279,7 @@ export type ProjectAccessAtLeast = (
 export type ClaimWorkSession = (
   tx: DbTransaction,
   identity: AgentIdentity,
-  input: { issueId: string; runId: string },
+  input: { issueId: string; runId: string; purpose: WorkSessionPurpose },
 ) => Promise<WorkSession>;
 
 export interface RunnersDeps {
@@ -515,6 +524,7 @@ const dispatchBaseFields = {
   agentId: runnerDispatches.agentId,
   dispatchAttemptId: runnerDispatches.dispatchAttemptId,
   state: runnerDispatches.state,
+  purpose: runnerDispatches.purpose,
   prompt: runnerDispatches.prompt,
   harness: runnerDispatches.harness,
   model: runnerDispatches.model,
@@ -543,6 +553,7 @@ type DispatchRow = {
   agentId: string;
   dispatchAttemptId: string;
   state: Dispatch["state"];
+  purpose: Dispatch["purpose"];
   prompt: string | null;
   harness: string | null;
   model: string | null;
@@ -569,6 +580,7 @@ const toDispatch = (row: DispatchRow): Dispatch => ({
   agentId: row.agentId,
   dispatchAttemptId: row.dispatchAttemptId,
   state: row.state,
+  purpose: row.purpose,
   prompt: row.prompt,
   harness: row.harness,
   model: row.model,
@@ -1782,6 +1794,18 @@ interface DispatchCreationInput extends DispatchOptions {
   agentId: string;
   requestedByHumanId: string;
   prompt: string | undefined;
+  purpose: WorkSessionPurpose;
+}
+
+/**
+ * #403 rollout guard: review is not served until every instance enforces its
+ * lifecycle and authorization rules. Refuse before writing any Dispatch or
+ * command, so an old Runner can never receive a review attempt.
+ */
+function assertReviewAvailable(purpose: WorkSessionPurpose): void {
+  if (purpose !== WorkSessionPurpose.enum.implementation) {
+    throw new RunnersError("review_unavailable");
+  }
 }
 
 /**
@@ -1895,6 +1919,7 @@ function assertHarnessAvailable(
  * enqueue the command in the same transaction without drifting fields.
  */
 async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput) {
+  assertReviewAvailable(input.purpose);
   const [created] = await tx
     .insert(runnerDispatches)
     .values({
@@ -1906,6 +1931,7 @@ async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput
       requestedByHumanId: input.requestedByHumanId,
       agentId: input.agentId,
       dispatchAttemptId: randomUUID(),
+      purpose: input.purpose,
       state: "pending",
       prompt: input.prompt ?? null,
       harness: input.harness ?? null,
@@ -1922,6 +1948,7 @@ async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput
     projectId: input.projectId,
     workspaceId: input.workspaceId,
     agentId: input.agentId,
+    purpose: input.purpose,
     ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
     ...(input.harness === undefined ? {} : { harness: input.harness }),
     ...(input.model === undefined ? {} : { model: input.model }),
@@ -1935,6 +1962,7 @@ async function insertDispatchLocked(
   tx: DbTransaction,
   input: DispatchCreationInput,
 ): Promise<Dispatch> {
+  assertReviewAvailable(input.purpose);
   const [uncertain] = await tx
     .select({ id: runnerDispatches.id })
     .from(runnerDispatches)
@@ -2783,6 +2811,8 @@ export function createRunnersService(deps: RunnersDeps) {
       input: CreateDispatchRequest,
     ): Promise<Dispatch> {
       const human = requireAccount(account);
+      const purpose = input.purpose ?? WorkSessionPurpose.enum.implementation;
+      assertReviewAvailable(purpose);
       return db.transaction(async (tx) => {
         const [issue] = await tx
           .select({
@@ -2947,6 +2977,7 @@ export function createRunnersService(deps: RunnersDeps) {
           agentId,
           requestedByHumanId: human.humanId,
           prompt,
+          purpose,
           harness: input.harness,
           model: input.model,
           effort: input.effort,
@@ -3137,6 +3168,7 @@ export function createRunnersService(deps: RunnersDeps) {
               agentId: runner.agentId,
               requestedByHumanId: host.humanId,
               prompt: undefined,
+              purpose: WorkSessionPurpose.enum.implementation,
               harness: undefined,
               model: undefined,
               effort: undefined,
@@ -3171,6 +3203,7 @@ export function createRunnersService(deps: RunnersDeps) {
       const requestedPrompt = input.prompt ?? "";
       // Same normalization as the manual path: trimmed, empty means omitted.
       const prompt = requestedPrompt.trim() === "" ? undefined : requestedPrompt.trim();
+      const purpose = input.purpose ?? WorkSessionPurpose.enum.implementation;
       return db.transaction(async (tx) => {
         // Read-only live check, then lock projects -> issues -> runners.
         const scanned = await authenticateHostRunnerForDeps(
@@ -3223,6 +3256,7 @@ export function createRunnersService(deps: RunnersDeps) {
           true,
           "contribute",
         );
+        assertReviewAvailable(purpose);
         if (
           issue === undefined ||
           issue.deletedAt !== null ||
@@ -3241,6 +3275,7 @@ export function createRunnersService(deps: RunnersDeps) {
           agentId: runner.agentId,
           requestedByHumanId: host.humanId,
           prompt,
+          purpose,
           harness: input.harness,
           model: input.model,
           effort: input.effort,
@@ -3641,6 +3676,7 @@ export function createRunnersService(deps: RunnersDeps) {
             { strength: "update" },
           );
           if (dispatch === undefined) throw new RunnersError("dispatch_not_found");
+          assertReviewAvailable(dispatch.purpose);
           if (!canAcceptDispatch(dispatch.state)) {
             // A redelivered dispatch command (the ack had not committed) must be
             // idempotent: reuse the existing Run and Work session, never claim a
@@ -3785,6 +3821,7 @@ export function createRunnersService(deps: RunnersDeps) {
             session = await claimWorkSession(tx, claimIdentity, {
               issueId: dispatch.issueId,
               runId: runRow.id,
+              purpose: dispatch.purpose,
             });
           } catch (error) {
             if (error instanceof SessionsError) {

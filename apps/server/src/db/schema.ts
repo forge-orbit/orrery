@@ -27,6 +27,7 @@ import {
   SessionActivityKind,
   TransferAuthorizationStatus,
   WorkSessionStatus,
+  WorkSessionPurpose,
   WorkspaceKind,
   SmtpSecurity,
   StoredObjectStatus,
@@ -41,6 +42,7 @@ import {
   customType,
   date,
   doublePrecision,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -48,6 +50,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 
@@ -1103,6 +1106,7 @@ export const workSessions = pgTable(
       .$type<WorkSessionStatus>()
       .notNull()
       .default(WorkSessionStatus.enum.active),
+    purpose: text("purpose").$type<WorkSessionPurpose>().notNull().default("implementation"),
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }).notNull(),
     progress: text("progress").notNull().default(""),
     progressUpdatedAt: timestamp("progress_updated_at", { withTimezone: true }),
@@ -1130,6 +1134,10 @@ export const workSessions = pgTable(
     check(
       "work_sessions_status",
       sql`${t.status} in (${sql.raw(sqlLiteralList(WorkSessionStatus))})`,
+    ),
+    check(
+      "work_sessions_purpose",
+      sql`${t.purpose} in (${sql.raw(sqlLiteralList(WorkSessionPurpose))})`,
     ),
 
     check(
@@ -1186,6 +1194,8 @@ export const workSessions = pgTable(
     uniqueIndex("one_active_work_session_per_issue")
       .on(t.issueId)
       .where(sql`${t.status} = ${sql.raw(`'${WorkSessionStatus.enum.active}'`)}`),
+    /** Composite target for the Dispatch purpose match enforced by Postgres. */
+    unique("work_sessions_id_purpose").on(t.id, t.purpose),
     index("work_sessions_agent_created").on(t.agentId, t.createdAt),
     index("work_sessions_run_created").on(t.runId, t.createdAt),
     index("work_sessions_issue_created").on(t.issueId, t.createdAt),
@@ -1870,6 +1880,8 @@ export const runnerDispatches = pgTable(
     model: text("model"),
     /** Chosen reasoning effort; null means no effort override. */
     effort: text("effort"),
+    /** Immutable intent shared with the linked Work session (defaults for legacy rows). */
+    purpose: text("purpose").$type<WorkSessionPurpose>().notNull().default("implementation"),
     state: text("state").$type<DispatchState>().notNull().default("pending"),
     runId: text("run_id").references(() => runs.id),
     workSessionId: text("work_session_id").references(() => workSessions.id),
@@ -1891,6 +1903,10 @@ export const runnerDispatches = pgTable(
     check(
       "runner_dispatches_state",
       sql`${t.state} in (${sql.raw(sqlLiteralList(DispatchState))})`,
+    ),
+    check(
+      "runner_dispatches_purpose",
+      sql`${t.purpose} in (${sql.raw(sqlLiteralList(WorkSessionPurpose))})`,
     ),
     check(
       "runner_dispatches_sequence_nonnegative",
@@ -1915,6 +1931,15 @@ export const runnerDispatches = pgTable(
             or ((${t.acceptedAt} is null) and (${t.runId} is null) and (${t.workSessionId} is null))))`,
     ),
     uniqueIndex("runner_dispatches_one_attempt").on(t.dispatchAttemptId),
+    /**
+     * Postgres enforces that a Dispatch can only link a Work session with the
+     * same immutable purpose, closing the gap between racy service code paths.
+     */
+    foreignKey({
+      name: "runner_dispatches_work_session_purpose",
+      columns: [t.workSessionId, t.purpose],
+      foreignColumns: [workSessions.id, workSessions.purpose],
+    }),
     index("runner_dispatches_runner_created").on(t.runnerId, t.createdAt),
     index("runner_dispatches_issue_created").on(t.issueId, t.createdAt),
     index("runner_dispatches_pending_runner")
