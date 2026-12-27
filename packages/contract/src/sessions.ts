@@ -20,6 +20,16 @@ export const DispatchState = z
 export type DispatchState = z.infer<typeof DispatchState>;
 
 /**
+ * Immutable intent shared by a Dispatch and its Work session. Historical rows
+ * and requests that omit it are implementation work, so older servers and
+ * clients keep their existing behavior during a rolling upgrade.
+ */
+export const WorkSessionPurpose = z
+  .enum(["implementation", "review"])
+  .meta({ id: "WorkSessionPurpose" });
+export type WorkSessionPurpose = z.infer<typeof WorkSessionPurpose>;
+
+/**
  * Nullable response shape kept under its own component id so the shared
  * DispatchState enum stays non-null in OpenAPI instead of inheriting
  * nullability from `.nullable()`.
@@ -88,6 +98,11 @@ export const WorkSession = z
     workspaceId: z.string(),
     issueId: z.string(),
     status: WorkSessionStatus,
+    /**
+     * Defaulted so a new client can parse an older server's session payload
+     * during a rolling upgrade; Orrery always writes the column explicitly.
+     */
+    purpose: WorkSessionPurpose.default(WorkSessionPurpose.enum.implementation),
     
     
     leaseExpiresAt: Timestamp,

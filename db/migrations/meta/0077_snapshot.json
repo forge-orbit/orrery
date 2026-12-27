@@ -1,6 +1,6 @@
 {
-  "id": "d7864af6-4ea3-4022-b467-82e0af2ec02a",
-  "prevId": "f44b6710-7f79-4961-8eaf-5cc6ca08e040",
+  "id": "5dcbdfa7-95df-4dbf-866a-b2fe08424491",
+  "prevId": "97d9c907-db6f-486c-bb7e-9c86da05cc31",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2383,295 +2383,6 @@
         "issue_links_url_http_s": {
           "name": "issue_links_url_http_s",
           "value": "\"issue_links\".\"url\" ~* '^https?://'"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.issue_requirements_revisions": {
-      "name": "issue_requirements_revisions",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "issue_id": {
-          "name": "issue_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "revision": {
-          "name": "revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "title": {
-          "name": "title",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "body": {
-          "name": "body",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "created_by_human_id": {
-          "name": "created_by_human_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_by_agent_id": {
-          "name": "created_by_agent_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "one_requirements_revision_per_issue_and_number": {
-          "name": "one_requirements_revision_per_issue_and_number",
-          "columns": [
-            {
-              "expression": "issue_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "revision",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "with": {},
-          "method": "btree",
-          "concurrently": false
-        }
-      },
-      "foreignKeys": {
-        "issue_requirements_revisions_issue_id_issues_id_fk": {
-          "name": "issue_requirements_revisions_issue_id_issues_id_fk",
-          "tableFrom": "issue_requirements_revisions",
-          "columnsFrom": ["issue_id"],
-          "tableTo": "issues",
-          "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
-        },
-        "issue_requirements_revisions_created_by_human_id_humans_id_fk": {
-          "name": "issue_requirements_revisions_created_by_human_id_humans_id_fk",
-          "tableFrom": "issue_requirements_revisions",
-          "columnsFrom": ["created_by_human_id"],
-          "tableTo": "humans",
-          "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "set null"
-        },
-        "issue_requirements_revisions_created_by_agent_id_agents_id_fk": {
-          "name": "issue_requirements_revisions_created_by_agent_id_agents_id_fk",
-          "tableFrom": "issue_requirements_revisions",
-          "columnsFrom": ["created_by_agent_id"],
-          "tableTo": "agents",
-          "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "set null"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "issue_requirements_revisions_number_positive": {
-          "name": "issue_requirements_revisions_number_positive",
-          "value": "\"issue_requirements_revisions\".\"revision\" > 0"
-        },
-        "issue_requirements_revisions_not_both_authors": {
-          "name": "issue_requirements_revisions_not_both_authors",
-          "value": "not (\"issue_requirements_revisions\".\"created_by_human_id\" is not null and \"issue_requirements_revisions\".\"created_by_agent_id\" is not null)"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.issue_review_visits": {
-      "name": "issue_review_visits",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "issue_id": {
-          "name": "issue_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "sequence": {
-          "name": "sequence",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "requirements_revision_id": {
-          "name": "requirements_revision_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source": {
-          "name": "source",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "entered_at": {
-          "name": "entered_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "discussion_boundary_at": {
-          "name": "discussion_boundary_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "exited_at": {
-          "name": "exited_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "exit_reason": {
-          "name": "exit_reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "one_review_visit_number_per_issue": {
-          "name": "one_review_visit_number_per_issue",
-          "columns": [
-            {
-              "expression": "issue_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "sequence",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "with": {},
-          "method": "btree",
-          "concurrently": false
-        },
-        "one_open_review_visit_per_issue": {
-          "name": "one_open_review_visit_per_issue",
-          "columns": [
-            {
-              "expression": "issue_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "with": {},
-          "method": "btree",
-          "where": "\"issue_review_visits\".\"exited_at\" is null",
-          "concurrently": false
-        },
-        "issue_review_visits_issue_entered": {
-          "name": "issue_review_visits_issue_entered",
-          "columns": [
-            {
-              "expression": "issue_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "entered_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "with": {},
-          "method": "btree",
-          "concurrently": false
-        }
-      },
-      "foreignKeys": {
-        "issue_review_visits_issue_id_issues_id_fk": {
-          "name": "issue_review_visits_issue_id_issues_id_fk",
-          "tableFrom": "issue_review_visits",
-          "columnsFrom": ["issue_id"],
-          "tableTo": "issues",
-          "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
-        },
-        "issue_review_visits_requirements_revision_id_issue_requirements_revisions_id_fk": {
-          "name": "issue_review_visits_requirements_revision_id_issue_requirements_revisions_id_fk",
-          "tableFrom": "issue_review_visits",
-          "columnsFrom": ["requirements_revision_id"],
-          "tableTo": "issue_requirements_revisions",
-          "columnsTo": ["id"],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "issue_review_visits_sequence_positive": {
-          "name": "issue_review_visits_sequence_positive",
-          "value": "\"issue_review_visits\".\"sequence\" > 0"
-        },
-        "issue_review_visits_source": {
-          "name": "issue_review_visits_source",
-          "value": "\"issue_review_visits\".\"source\" in ('handoff', 'manual', 'backfill')"
-        },
-        "issue_review_visits_exit_reason": {
-          "name": "issue_review_visits_exit_reason",
-          "value": "\"issue_review_visits\".\"exit_reason\" is null or \"issue_review_visits\".\"exit_reason\" in ('accepted', 'sent_back', 'moved')"
-        },
-        "issue_review_visits_exit_pair": {
-          "name": "issue_review_visits_exit_pair",
-          "value": "(\"issue_review_visits\".\"exited_at\" is null) = (\"issue_review_visits\".\"exit_reason\" is null)"
-        },
-        "issue_review_visits_exit_after_entry": {
-          "name": "issue_review_visits_exit_after_entry",
-          "value": "\"issue_review_visits\".\"exited_at\" is null or \"issue_review_visits\".\"exited_at\" >= \"issue_review_visits\".\"entered_at\""
         }
       },
       "isRLSEnabled": false
@@ -5404,6 +5115,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "purpose": {
+          "name": "purpose",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'implementation'"
+        },
         "state": {
           "name": "state",
           "type": "text",
@@ -5643,6 +5361,15 @@
           "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
+        },
+        "runner_dispatches_work_session_purpose": {
+          "name": "runner_dispatches_work_session_purpose",
+          "tableFrom": "runner_dispatches",
+          "columnsFrom": ["work_session_id", "purpose"],
+          "tableTo": "work_sessions",
+          "columnsTo": ["id", "purpose"],
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -5652,6 +5379,10 @@
         "runner_dispatches_state": {
           "name": "runner_dispatches_state",
           "value": "\"runner_dispatches\".\"state\" in ('pending', 'active', 'uncertain', 'ended')"
+        },
+        "runner_dispatches_purpose": {
+          "name": "runner_dispatches_purpose",
+          "value": "\"runner_dispatches\".\"purpose\" in ('implementation', 'review')"
         },
         "runner_dispatches_sequence_nonnegative": {
           "name": "runner_dispatches_sequence_nonnegative",
@@ -7051,6 +6782,13 @@
           "notNull": true,
           "default": "'active'"
         },
+        "purpose": {
+          "name": "purpose",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'implementation'"
+        },
         "lease_expires_at": {
           "name": "lease_expires_at",
           "type": "timestamp with time zone",
@@ -7290,12 +7028,22 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "work_sessions_id_purpose": {
+          "name": "work_sessions_id_purpose",
+          "columns": ["id", "purpose"],
+          "nullsNotDistinct": false
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "work_sessions_status": {
           "name": "work_sessions_status",
           "value": "\"work_sessions\".\"status\" in ('active', 'completed', 'released', 'expired')"
+        },
+        "work_sessions_purpose": {
+          "name": "work_sessions_purpose",
+          "value": "\"work_sessions\".\"purpose\" in ('implementation', 'review')"
         },
         "work_sessions_stop_request": {
           "name": "work_sessions_stop_request",

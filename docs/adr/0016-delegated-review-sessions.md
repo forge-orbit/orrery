@@ -8,6 +8,8 @@ A human may want a second opinion on a handoff before deciding whether to accept
 
 Keep the [six issue statuses](0005-issue-workflow-and-derived-needs-input.md). A dispatch and its work session share one immutable purpose, implementation or review. Implementation retains its existing transitions. A review session starts and ends in Review, holds the issue's single claim, and produces an advisory report. A human can still accept or send back without a report. A reviewer cannot make that decision.
 
+A dispatch and its work session store the purpose in Postgres with a shared default of implementation, so existing rows and requests that omit it keep their current behavior. A composite foreign key rejects a session whose purpose differs from its dispatch, and a trigger rejects any later change. Until every serving instance enforces these rules, the server refuses review delegation with a stable `review_unavailable` Problem; enabling it is an operator step after a full fleet upgrade.
+
 Reuse [runner dispatch](0010-local-agent-runner-and-live-streaming.md) for supervision, leases, cancellation and history. A parallel review service would duplicate these mechanisms and introduce a second way to reserve an issue. A prompt alone would leave the reviewer with implementation permissions. Enforce the purpose at both the server and the runner.
 
 Keep the [ownership rules](0013-human-only-issue-assignees-and-owner-delegation.md). Review requires explicit human delegation and a fresh run. Sequential reviewers can use the same agent or different agents. Review never enters the ready-work queue.

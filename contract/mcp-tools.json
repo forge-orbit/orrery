@@ -6873,6 +6873,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -6978,6 +6982,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -7001,6 +7006,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -7124,6 +7136,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -7229,6 +7245,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -7252,6 +7269,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -7417,6 +7441,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -7522,6 +7550,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -7545,6 +7574,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -7694,6 +7730,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -7799,6 +7839,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -7822,6 +7863,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -7925,6 +7973,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -8030,6 +8082,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -8053,6 +8106,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -8202,6 +8262,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -8307,6 +8371,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -8330,6 +8395,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -8439,6 +8511,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -8544,6 +8620,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -8567,6 +8644,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -9058,6 +9142,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -9163,6 +9251,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -9186,6 +9275,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {

@@ -12,11 +12,13 @@ import {
   KnowledgeEntry,
   Problem,
   Runner,
+  WorkSession,
 } from "@orrery/contract";
 import { and, eq, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import sharp from "sharp";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createTrace } from "vitest-spock";
 import {
   agents,
   browserSessions,
@@ -1390,5 +1392,236 @@ describe("single-Dispatch live access boundary (#239/#257)", () => {
       409,
       "issue_not_dispatchable",
     );
+  });
+});
+
+describe("delegated review purpose (#403)", () => {
+  it("keeps implementation semantics through handoff (spock trace)", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential);
+    const issue = await createIssue(`purpose-trace-${randomUUID()}`);
+
+    const created = await request(`/api/issues/${issue.id}/dispatches`, {
+      method: "POST",
+      body: { runnerId: runner.id },
+      cookie: adminCookie,
+    });
+    expect(created.status).toBe(201);
+    const dispatch = Dispatch.parse(await created.json());
+    expect(dispatch.purpose).toBe("implementation");
+    expect((await dispatchCommand(dispatch.id)).payload).toMatchObject({
+      purpose: "implementation",
+    });
+
+    const observe = async () => {
+      const [fresh] = await database.db
+        .select({ status: issues.status })
+        .from(issues)
+        .where(eq(issues.id, issue.id));
+      if (fresh === undefined) throw new Error("the trace issue was not found");
+      const [session] = await database.db
+        .select({
+          status: workSessions.status,
+          purpose: workSessions.purpose,
+        })
+        .from(workSessions)
+        .where(eq(workSessions.issueId, issue.id))
+        .orderBy(workSessions.createdAt);
+      return {
+        issue_status:
+          fresh.status === "todo"
+            ? "Todo"
+            : fresh.status === "in_progress"
+              ? "InProgress"
+              : "Review",
+        dispatch_purpose: dispatch.purpose === "review" ? "Review" : "Implementation",
+        session_purpose: session?.purpose === "review" ? "Review" : "Implementation",
+        session_active: session?.status === "active",
+        review_claimed: false,
+      };
+    };
+    const trace = createTrace(await observe());
+
+    const accepted = await request(`/api/runners/${runner.id}/dispatches/${dispatch.id}/accept`, {
+      method: "POST",
+      token: host.credential,
+    });
+    expect(accepted.status).toBe(200);
+    const acceptance = DispatchAcceptance.parse(await accepted.json());
+    expect(acceptance.session.purpose).toBe("implementation");
+    trace.step("claim_implementation", await observe());
+
+    const stopped = await request(`/api/issues/${issue.id}/work-sessions/stop`, {
+      method: "POST",
+      body: { outcome: "review" },
+      token: acceptance.dispatchToken,
+    });
+    expect(stopped.status).toBe(200);
+    trace.step("stop_implementation", await observe());
+
+    await expect(trace).toConformTo("spec/delegated_review.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("refuses review delegation before writing a dispatch, command or session", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential);
+    const issue = await createIssue(`purpose-refusal-${randomUUID()}`);
+
+    await expectProblem(
+      await request(`/api/issues/${issue.id}/dispatches`, {
+        method: "POST",
+        body: { runnerId: runner.id, purpose: "review" },
+        cookie: adminCookie,
+      }),
+      409,
+      "review_unavailable",
+    );
+    await expectProblem(
+      await request(`/api/runners/${runner.id}/dispatches`, {
+        method: "POST",
+        body: { issueId: issue.id, purpose: "review" },
+        token: host.credential,
+      }),
+      409,
+      "review_unavailable",
+    );
+
+    expect(
+      await database.db
+        .select({ id: runnerDispatches.id })
+        .from(runnerDispatches)
+        .where(eq(runnerDispatches.issueId, issue.id)),
+    ).toEqual([]);
+    expect(
+      await database.db
+        .select({ id: runnerCommands.id })
+        .from(runnerCommands)
+        .where(eq(runnerCommands.runnerId, runner.id)),
+    ).toEqual([]);
+    expect(
+      await database.db
+        .select({ id: workSessions.id })
+        .from(workSessions)
+        .where(eq(workSessions.issueId, issue.id)),
+    ).toEqual([]);
+    const [fresh] = await database.db
+      .select({ status: issues.status })
+      .from(issues)
+      .where(eq(issues.id, issue.id));
+    expect(fresh).toEqual({ status: "todo" });
+
+    // A directly seeded review attempt must still fail closed rather than
+    // borrowing the implementation claim path.
+    const reviewDispatchId = randomUUID();
+    await database.db.insert(runnerDispatches).values({
+      id: reviewDispatchId,
+      runnerId: runner.id,
+      workspaceId,
+      projectId,
+      issueId: issue.id,
+      requestedByHumanId: adminHumanId,
+      agentId: defaultAgentId,
+      dispatchAttemptId: randomUUID(),
+      purpose: "review",
+      state: "pending",
+    });
+    await expectProblem(
+      await request(`/api/runners/${runner.id}/dispatches/${reviewDispatchId}/accept`, {
+        method: "POST",
+        token: host.credential,
+      }),
+      409,
+      "review_unavailable",
+    );
+    expect(
+      await database.db
+        .select({ id: workSessions.id })
+        .from(workSessions)
+        .where(eq(workSessions.issueId, issue.id)),
+    ).toEqual([]);
+  });
+
+  it("defaults omitted purpose to implementation and enforces purpose binding in Postgres", async () => {
+    const { issue, dispatch, acceptance } = await acceptedFixture();
+    const session = acceptance.session;
+    expect(dispatch.purpose).toBe("implementation");
+    expect(session.purpose).toBe("implementation");
+
+    // A new client can still parse an older server's payload.
+    const legacyDispatch = Object.fromEntries(
+      Object.entries(dispatch).filter(([key]) => key !== "purpose"),
+    );
+    expect(Dispatch.parse(legacyDispatch).purpose).toBe("implementation");
+    const legacySession = Object.fromEntries(
+      Object.entries(session).filter(([key]) => key !== "purpose"),
+    );
+    expect(WorkSession.parse(legacySession).purpose).toBe("implementation");
+
+    // A row written without the column takes the additive default.
+    const [legacySessionRow] = await database.db
+      .insert(workSessions)
+      .values({
+        id: randomUUID(),
+        agentId: session.agentId,
+        runId: session.runId,
+        workspaceId,
+        issueId: issue.id,
+        status: "released",
+        leaseExpiresAt: sql`statement_timestamp() + interval '5 minutes'`,
+      })
+      .returning();
+    expect(legacySessionRow?.purpose).toBe("implementation");
+
+    // Purpose is immutable once written.
+    await expect(
+      database.db
+        .update(workSessions)
+        .set({ purpose: "review" })
+        .where(eq(workSessions.id, session.id)),
+    ).rejects.toBeInstanceOf(Error);
+    await expect(
+      database.db
+        .update(runnerDispatches)
+        .set({ purpose: "review" })
+        .where(eq(runnerDispatches.id, dispatch.id)),
+    ).rejects.toBeInstanceOf(Error);
+
+    // A Dispatch can only link a Work session with the same purpose.
+    const [reviewSession] = await database.db
+      .insert(workSessions)
+      .values({
+        id: randomUUID(),
+        agentId: session.agentId,
+        runId: session.runId,
+        workspaceId,
+        issueId: issue.id,
+        status: "completed",
+        purpose: "review",
+        leaseExpiresAt: sql`statement_timestamp() + interval '5 minutes'`,
+      })
+      .returning();
+    await expect(
+      database.db
+        .update(runnerDispatches)
+        .set({ workSessionId: reviewSession!.id })
+        .where(eq(runnerDispatches.id, dispatch.id)),
+    ).rejects.toBeInstanceOf(Error);
+
+    // The pre-existing one-active-claim index still covers both purposes.
+    await expect(
+      database.db.insert(workSessions).values({
+        id: randomUUID(),
+        agentId: session.agentId,
+        runId: session.runId,
+        workspaceId,
+        issueId: issue.id,
+        status: "active",
+        purpose: "implementation",
+        leaseExpiresAt: sql`statement_timestamp() + interval '5 minutes'`,
+      }),
+    ).rejects.toBeInstanceOf(Error);
   });
 });

@@ -633,6 +633,7 @@ const statusFor = {
   stream_rollup_failed: 409,
   probe_rate_limited: 429,
   targets_too_large: 409,
+  review_unavailable: 409,
 } as const satisfies Record<RunnersErrorKind, Status>;
 
 function runnersProblem<S extends Status>(c: Context, status: S, error: RunnersError) {
