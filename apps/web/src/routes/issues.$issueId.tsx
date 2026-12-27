@@ -356,7 +356,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
   const { inspector, session: inspectorSession } = Route.useSearch();
   const { data: issue } = useSuspenseQuery(issueQuery(issueId));
   const reviewContext = useQuery({
-    ...issueReviewContextQuery(issueId, issue.status === "review"),
+    ...issueReviewContextQuery(issueId),
     enabled: issue.status === "review",
   });
   const reviewVisit =

@@ -4,7 +4,8 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, it } from "node:test";
-import { checkReviewRelease } from "./check-review-release.mjs";
+import { REVIEW_RELEASE_PROTOCOL_VERSION as CONTRACT_PROTOCOL } from "../packages/contract/src/health.ts";
+import { checkReviewRelease, REVIEW_RELEASE_PROTOCOL_VERSION } from "./check-review-release.mjs";
 
 const execFileAsync = promisify(execFile);
 const script = fileURLToPath(new URL("./check-review-release.mjs", import.meta.url));
@@ -25,14 +26,14 @@ async function runCli(args) {
   }
 }
 
-async function serveHealth(health) {
+async function serveHealth(health, status = 200) {
   const server = createServer((request, response) => {
     if (request.url !== "/healthz" && request.url !== "/readyz") {
       response.writeHead(404).end();
       return;
     }
     const body = typeof health === "function" ? health() : health;
-    response.writeHead(200, { "content-type": "application/json" });
+    response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify(body));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -74,6 +75,10 @@ afterEach(async () => {
 });
 
 describe("check-review-release", () => {
+  it("keeps its protocol version in step with the shared contract", () => {
+    assert.equal(REVIEW_RELEASE_PROTOCOL_VERSION, CONTRACT_PROTOCOL);
+  });
+
   it("passes only when every serving instance reports protocol 1 with the gate enabled", async () => {
     const first = await serveHealth(enabled());
     const second = await serveHealth(enabled());
@@ -143,6 +148,16 @@ describe("check-review-release", () => {
     const empty = await checkReviewRelease({ instances: [] });
     assert.equal(empty.ok, false);
     assert.match(empty.problems.join("\n"), /at least one --instance/);
+
+    const unavailable = await serveHealth({ status: "ok" }, 503);
+    const nonOk = await checkReviewRelease({ instances: [unavailable] });
+    assert.equal(nonOk.ok, false);
+    assert.match(nonOk.problems.join("\n"), /healthz answered HTTP 503/);
+
+    const degraded = await serveHealth({ status: "degraded" });
+    const unhealthy = await checkReviewRelease({ instances: [degraded] });
+    assert.equal(unhealthy.ok, false);
+    assert.match(unhealthy.problems.join("\n"), /health status is "degraded"/);
   });
 
   it("exits zero from the CLI for an enabled fleet and non-zero for a disabled one", async () => {

@@ -40,10 +40,12 @@ export function reviewPreflightStateQuery(issueId: string) {
       getJson(`/api/issues/${encodeURIComponent(issueId)}/review-preflight`, (value) =>
         ReviewPreflightStateResponse.parse(value),
       ),
-    refetchInterval: (query) =>
-      query.state.data?.preflights.some((preflight) => preflight.state === "pending") === true
+    refetchInterval: (query) => {
+      if (query.state.status === "error" || query.state.data === undefined) return false;
+      return query.state.data.preflights.some((preflight) => preflight.state === "pending")
         ? 1_500
-        : 4_000,
+        : 4_000;
+    },
     retry: (failureCount, error) =>
       !(error instanceof ApiProblemError && error.status === 404) && failureCount < 2,
   });

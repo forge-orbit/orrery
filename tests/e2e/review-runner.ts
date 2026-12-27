@@ -30,6 +30,40 @@ const stringOr = (value: unknown, fallback = ""): string =>
 
 const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
 
+function childExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+/** SIGTERM, then SIGKILL after the grace period, always waiting for the exit. */
+async function terminateChild(child: ChildProcess, graceMs = 10_000): Promise<void> {
+  if (childExited(child)) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (graceTimer !== undefined) clearTimeout(graceTimer);
+      if (killTimer !== undefined) clearTimeout(killTimer);
+      child.off("exit", finish);
+      resolve();
+    };
+    graceTimer = setTimeout(() => {
+      if (childExited(child)) {
+        finish();
+        return;
+      }
+      child.kill("SIGKILL");
+      killTimer = setTimeout(finish, 2_000);
+      killTimer.unref();
+    }, graceMs);
+    graceTimer.unref();
+    child.once("exit", finish);
+    child.kill("SIGTERM");
+  });
+}
+
 function git(cwd: string, args: readonly string[]): string {
   const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
   if (result.status !== 0) {
@@ -319,34 +353,16 @@ export async function startReviewRunnerFixture(
       headCommit,
       root,
       async stop() {
-        if (runningChild.exitCode !== null || runningChild.signalCode !== null) return;
-        await new Promise<void>((resolve) => {
-          let settled = false;
-          const finish = () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            runningChild.off("exit", finish);
-            resolve();
-          };
-          const timer = setTimeout(() => {
-            if (!settled) runningChild.kill("SIGKILL");
-            finish();
-          }, 10_000);
-          timer.unref();
-          runningChild.once("exit", finish);
-          runningChild.kill("SIGTERM");
-        });
+        await terminateChild(runningChild);
       },
       async cleanup() {
+        await terminateChild(runningChild);
         await rm(root, { recursive: true, force: true });
       },
     };
     return fixture;
   } catch (error) {
-    if (child !== undefined && child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGKILL");
-    }
+    if (child !== undefined) await terminateChild(child, 2_000);
     await rm(root, { recursive: true, force: true }).catch(() => {});
     throw error;
   }

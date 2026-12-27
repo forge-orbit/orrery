@@ -60,34 +60,10 @@ jobs:
       # denial tests, so this job installs bubblewrap and util-linux's prlimit,
       # and makes a missing or unusable sandbox a failure, never a skip.
       # ORRERY_REVIEW_CONFINEMENT_REQUIRED and ORRERY_REVIEW_CHECKS_REQUIRED
-      # below enforce that.
+      # below enforce that. The script also grants AppArmor's user-namespace
+      # permission to /usr/bin/bwrap alone on Ubuntu hosts.
       - name: Install bubblewrap for the confinement tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap apparmor util-linux
-          prlimit --version
-      # Ubuntu restricts unprivileged user namespaces through AppArmor, which
-      # bubblewrap needs. Grant that one permission to /usr/bin/bwrap only, as
-      # Ubuntu documents for a single application; every other process keeps the
-      # restriction. Images without the restriction need nothing here, and a
-      # failed load fails the job rather than being ignored.
-      - name: Allow user namespaces for bubblewrap alone
-        run: |
-          knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
-          if [ ! -f "$knob" ] || [ "$(cat "$knob")" != "1" ]; then
-            echo "Unprivileged user namespaces are not AppArmor-restricted here; nothing to grant."
-            exit 0
-          fi
-          sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
-          abi <abi/4.0>,
-          include <tunables/global>
-
-          profile bwrap /usr/bin/bwrap flags=(unconfined) {
-            userns,
-            include if exists <local/bwrap>
-          }
-          PROFILE
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+        run: bash scripts/install-bubblewrap-ci.sh
       # Includes the live Runner suites: real Postgres, real device-code
       # enrollment, real denial tests for confined inspection, disposable Git
       # checkouts and the pinned legacy Runner protocol baseline (#401/#402).
@@ -132,34 +108,10 @@ jobs:
       # The browser specs spawn the real Runner CLI on the host, which proves
       # confined tool-only review inspection with bubblewrap and util-linux's
       # prlimit. A missing sandbox fails the Runner capability proof, never a
-      # silent skip.
+      # silent skip. The script also grants AppArmor's user-namespace
+      # permission to /usr/bin/bwrap alone on Ubuntu hosts.
       - name: Install bubblewrap for the confined review Runner
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap apparmor util-linux
-          prlimit --version
-      # Ubuntu restricts unprivileged user namespaces through AppArmor, which
-      # bubblewrap needs. Grant that one permission to /usr/bin/bwrap only, as
-      # Ubuntu documents for a single application; every other process keeps the
-      # restriction. Images without the restriction need nothing here, and a
-      # failed load fails the job rather than being ignored.
-      - name: Allow user namespaces for bubblewrap alone
-        run: |
-          knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
-          if [ ! -f "$knob" ] || [ "$(cat "$knob")" != "1" ]; then
-            echo "Unprivileged user namespaces are not AppArmor-restricted here; nothing to grant."
-            exit 0
-          fi
-          sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
-          abi <abi/4.0>,
-          include <tunables/global>
-
-          profile bwrap /usr/bin/bwrap flags=(unconfined) {
-            userns,
-            include if exists <local/bwrap>
-          }
-          PROFILE
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+        run: bash scripts/install-bubblewrap-ci.sh
       # The mail-test profile starts the Mailpit catcher the SMTP checks read from.
       - run: docker compose --profile mail-test up -d --build --wait
       # Prove the test deployment has the inspection gate enabled on every

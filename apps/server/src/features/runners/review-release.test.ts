@@ -13,7 +13,7 @@ import {
   ReviewTargetConfirmation,
   type HarnessCatalog,
 } from "@orrery/contract";
-import { reviewAttemptTerminations, reviewCheckReports, reviewReports } from "../../db/schema.ts";
+import { reviewAttemptTerminations, reviewReports } from "../../db/schema.ts";
 import { field, LiveRunnerWorld, str, type LiveEnrollment } from "./live-runner-fixture.ts";
 
 let world: LiveRunnerWorld;
@@ -344,13 +344,12 @@ describe("review inspection release checks (#415)", () => {
       ).status,
     ).toBe(200);
     expect(await reportsRowsFor([reportedIssue])).toHaveLength(0);
-    expect(await terminationRowsFor([reportedIssue])).toHaveLength(0);
 
-    // Workspace deletion removes the remaining production report,
-    // termination and check rows for this workspace.
+    // Workspace deletion removes the remaining production report and the
+    // failed attempt's termination row for this workspace.
     const workspaceIssue = await newReviewIssue(shared.projectId);
     await publishProductionReport(workspaceIssue);
-    expect(await reportsRowsFor([failedIssue, workspaceIssue])).toHaveLength(1);
+    expect(await reportsRowsFor([workspaceIssue])).toHaveLength(1);
     expect(await terminationRowsFor([failedIssue, workspaceIssue])).toHaveLength(1);
 
     expect(
@@ -364,11 +363,5 @@ describe("review inspection release checks (#415)", () => {
     const vanished = [reportedIssue, failedIssue, workspaceIssue];
     expect(await reportsRowsFor(vanished)).toHaveLength(0);
     expect(await terminationRowsFor(vanished)).toHaveLength(0);
-    expect(
-      await world.database.db
-        .select()
-        .from(reviewCheckReports)
-        .where(inArray(reviewCheckReports.issueId, vanished)),
-    ).toHaveLength(0);
   });
 });

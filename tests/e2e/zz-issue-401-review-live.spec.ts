@@ -440,6 +440,51 @@ test("interrupting a held real-runner attempt cancels it and leaves the issue in
   }
 });
 
+test("Review keeps delegation unavailable until a comparison is confirmed, Todo keeps Delegate to Runner, and the delegate deep link scrolls", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const current = await ensureFixture();
+  const issueId = await createReviewIssue(
+    current,
+    `Unavailable review ${randomUUID().slice(0, 6)}`,
+    "Waiting for a confirmed comparison.",
+  );
+  const context = await browser.newContext({ baseURL: baseUrl });
+  const page = await context.newPage();
+  try {
+    await signIn(page);
+    await page.goto(`/issues/${issueId}`);
+    await expect(page.locator("[data-review-delegation]")).toHaveAttribute(
+      "data-review-delegation",
+      "unavailable",
+    );
+    await expect(page.locator("[data-review-delegation-next-step]")).toContainText(
+      "Preview and confirm a comparison",
+    );
+    await expect(page.locator("[data-review-delegation-trigger]")).toBeDisabled();
+    await expect(page.locator("[data-delegate-trigger]")).toHaveCount(0);
+
+    const todo = await admin.post(`/api/projects/${current.projectId}/issues`, {
+      data: { title: `Todo delegate ${randomUUID().slice(0, 6)}` },
+    });
+    expect(todo.status(), await todo.text()).toBe(201);
+    const todoId = text(field(await todo.json(), "id"), "todo issue id");
+    await page.goto(`/issues/${todoId}`);
+    await expect(page.locator("[data-delegate-trigger]")).toBeVisible();
+    await expect(page.locator("[data-review-delegation]")).toHaveCount(0);
+
+    // The fragment target mounts after async data loading and scrolls itself.
+    await page.setViewportSize({ width: 1000, height: 420 });
+    await page.goto(`/issues/${issueId}#delegate-review`);
+    const delegateAnchor = page.locator("#delegate-review");
+    await expect(delegateAnchor).toBeVisible({ timeout: 15_000 });
+    await expect(delegateAnchor).toBeInViewport();
+  } finally {
+    await context.close();
+  }
+});
+
 test("production-runner reports survive Trash/restore then purge with the issue and workspace", async ({
   browser,
 }) => {

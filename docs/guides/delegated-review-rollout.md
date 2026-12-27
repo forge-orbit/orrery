@@ -14,9 +14,9 @@ code always enforces the review lifecycle, authorization and storage rules even 
 guard is off; older servers do not. Review delegation must therefore stay unavailable while
 **any** serving instance still runs an older server:
 
-- While the guard is off, preview, confirmation, review dispatch, acceptance and review status
-  answer `review_unavailable`. Implementation delegation, Todo auto-claim and completion keep
-  their existing behaviour.
+- While the guard is off, preview, confirmation, review dispatch and acceptance answer
+  `review_unavailable`. Existing report and history reads stay available. Implementation
+  delegation, Todo auto-claim and completion keep their existing behaviour.
 - Older Runners do not advertise review capability and stay implementation-only. The server
   refuses review preflight/dispatch for them and never sends a review or preflight command to
   them.
