@@ -289,12 +289,6 @@ dialog[data-app-sidebar] nav > * {
   background: var(--orrery-attention-fill);
 }
 
-[data-sidebar-projects-add] {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
 [data-project-nav] > div > button {
   padding-inline: var(--spacing-2);
   border-radius: var(--orrery-radius);
@@ -391,12 +385,7 @@ dialog[data-app-sidebar] nav > * {
     justify-content: center;
   }
 
-  [data-sidebar-projects-add] {
-    min-inline-size: var(--orrery-control-size);
-    margin-inline-end: calc(-1 * var(--spacing-2));
-  }
-
-  [data-app-sidebar] a:has([data-sidebar-hub-link]) {
+  [data-app-sidebar] a:has(:is([data-sidebar-hub-link], [data-sidebar-projects-link])) {
     display: inline-flex;
     align-items: center;
   }
