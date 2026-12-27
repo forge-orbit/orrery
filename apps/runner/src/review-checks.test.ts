@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -733,6 +734,18 @@ describe("check isolation proof runtime path guard", () => {
       if (saved === undefined) delete process.env.ORRERY_RUNNER_CONFIG_DIR;
       else process.env.ORRERY_RUNNER_CONFIG_DIR = saved;
     }
+  });
+
+  it("refuses a symlink inside a denied root even when its target lies outside", () => {
+    const root = makeRoot("orrery-runtime-symlink-");
+    const denyDir = join(root, "repo");
+    const linkInside = join(denyDir, "env");
+    mkdirSync(denyDir, { recursive: true });
+    symlinkSync("/usr/bin/env", linkInside);
+
+    expect(() => resolveCheckRuntimePath("Check toolchain path", linkInside, [denyDir])).toThrow(
+      /inside Runner or repository state/,
+    );
   });
 });
 
