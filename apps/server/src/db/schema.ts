@@ -11,6 +11,8 @@ import {
   IssuePriority,
   IssueReviewVisitExitReason,
   IssueReviewVisitSource,
+  ReviewHandoffReason,
+  ReviewHandoffState,
   IssueStatus,
   type IssueActivityDetail,
   MAX_PLAN_STEP_TITLE_LENGTH,
@@ -2130,5 +2132,57 @@ export const runnerCommands = pgTable(
       .on(t.runnerId, t.seq)
       .where(sql`${t.ackedAt} is null`),
     index("runner_commands_attempt_kind").on(t.dispatchAttemptId, t.kind),
+  ],
+);
+
+/**
+ * The comparison captured for one Review visit at implementation handoff
+ * (#405). The runner reports it before teardown; the row is append-only and
+ * links the visit to its source Dispatch and Runner. A dirty worktree stays
+ * `awaiting_commit` and a failed or early capture is `manual`.
+ */
+export const issueReviewHandoffs = pgTable(
+  "issue_review_handoffs",
+  {
+    id: text("id").primaryKey(),
+    visitId: text("visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    sourceDispatchId: text("source_dispatch_id").references(() => runnerDispatches.id, {
+      onDelete: "set null",
+    }),
+    sourceRunnerId: text("source_runner_id").references(() => runners.id, {
+      onDelete: "set null",
+    }),
+    sourceRunnerName: text("source_runner_name"),
+    sourceRunnerOwnerHumanId: text("source_runner_owner_human_id").references(() => humans.id, {
+      onDelete: "set null",
+    }),
+    state: text("state").$type<ReviewHandoffState>().notNull(),
+    reason: text("reason").$type<ReviewHandoffReason>(),
+    baseCommit: text("base_commit"),
+    headCommit: text("head_commit"),
+    branchName: text("branch_name"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_handoff_per_visit").on(t.visitId),
+    check(
+      "issue_review_handoffs_state",
+      sql`${t.state} in (${sql.raw(sqlLiteralList(ReviewHandoffState))})`,
+    ),
+    check(
+      "issue_review_handoffs_reason",
+      sql`${t.reason} is null or ${t.reason} in (${sql.raw(sqlLiteralList(ReviewHandoffReason))})`,
+    ),
+    check(
+      "issue_review_handoffs_commits_format",
+      sql`(${t.baseCommit} is null or ${t.baseCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$') and (${t.headCommit} is null or ${t.headCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$')`,
+    ),
+    check(
+      "issue_review_handoffs_shape",
+      sql`(${t.state} = 'captured' and ${t.baseCommit} is not null and ${t.headCommit} is not null and ${t.baseCommit} <> ${t.headCommit} and ${t.reason} is null) or (${t.state} = 'awaiting_commit' and ${t.baseCommit} is not null and ${t.headCommit} is null and ${t.reason} is null) or (${t.state} = 'manual' and ${t.baseCommit} is null and ${t.headCommit} is null and ${t.reason} is not null)`,
+    ),
+    index("issue_review_handoffs_runner_created").on(t.sourceRunnerId, t.createdAt),
   ],
 );

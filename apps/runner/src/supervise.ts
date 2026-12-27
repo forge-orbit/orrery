@@ -3,6 +3,7 @@ import type {
   DispatchAcceptance,
   DispatchCommandPayload,
   InputResolvedCommandPayload,
+  ReviewHandoffCapture,
   SessionDiagnostic,
 } from "@orrery/contract";
 import { AcpStdioClient } from "./acp.ts";
@@ -22,10 +23,12 @@ import { McpAuthError, RunnerMcpClient } from "./mcp-client.ts";
 import { createStreamSpool, spoolDirectory, type StreamSpool } from "./spool.ts";
 import type { Slot, SlotController, SlotPool } from "./slots.ts";
 import {
+  captureReviewHandoff,
   cleanupWorktree,
   createWorktree,
   inspectWorktree,
   type WorktreeHandle,
+  type WorktreeState,
 } from "./worktree.ts";
 
 export interface SupervisionOptions {
@@ -568,44 +571,61 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
           : "turn_finished";
     write(`ACP exited (code ${exit.code ?? "null"}, signal ${exit.signal ?? "none"}); ${reason}.`);
 
-    // Report branch and dirty state while the claim (and token) are still live.
-    const state = await inspectWorktree(worktree);
-    let pruned = false;
+    // Capture the handoff comparison while the claim (and token) are still
+    // live, before teardown can prune or delete anything (#405). A failed
+    // inspection preserves the worktree and still records manual selection
+    // instead of releasing the claim.
+    let state: WorktreeState | undefined;
+    let handoff: ReviewHandoffCapture = { state: "manual", reason: "capture_failed" };
     try {
-      const summary =
-        state.dirty || state.unpushed || pausedByDeadline
-          ? `Worktree preserved: ${worktree.branch} (dirty=${state.dirty}, unpushed=${state.unpushed}, paused=${pausedByDeadline})`
-          : `Worktree clean and pushed: ${worktree.branch}`;
-      await mcp.callTool("log_session_activity", {
-        issueId,
-        kind: "status",
-        summary,
-        sessionId,
-        detail: {
-          worktree: {
-            branch: worktree.branch,
-            directory: worktree.path.split("/").pop() ?? worktree.path,
-            dirty: state.dirty,
-            unpushed: state.unpushed,
-            ahead: state.ahead,
-            preserved: state.dirty || state.unpushed || pausedByDeadline,
-          },
-        },
-      });
+      state = await inspectWorktree(worktree);
+      handoff = await captureReviewHandoff(worktree, state);
     } catch (error) {
-      const offline =
-        error instanceof McpAuthError ||
-        (error instanceof RunnerRequestError && error.status === 401);
-      write(
-        offline
-          ? "Session already ended or token revoked; skipped worktree report."
-          : `Could not report worktree state to Orrery: ${String(error)}`,
-      );
+      write(`Could not inspect worktree before teardown: ${String(error)}`);
+    }
+    let pruned = false;
+    if (state !== undefined) {
+      try {
+        const summary =
+          state.dirty || state.unpushed || pausedByDeadline
+            ? `Worktree preserved: ${worktree.branch} (dirty=${state.dirty}, unpushed=${state.unpushed}, paused=${pausedByDeadline})`
+            : `Worktree clean and pushed: ${worktree.branch}`;
+        await mcp.callTool("log_session_activity", {
+          issueId,
+          kind: "status",
+          summary,
+          sessionId,
+          detail: {
+            worktree: {
+              branch: worktree.branch,
+              directory: worktree.path.split("/").pop() ?? worktree.path,
+              dirty: state.dirty,
+              unpushed: state.unpushed,
+              ahead: state.ahead,
+              head: state.head,
+              preserved: state.dirty || state.unpushed || pausedByDeadline,
+            },
+          },
+        });
+      } catch (error) {
+        const offline =
+          error instanceof McpAuthError ||
+          (error instanceof RunnerRequestError && error.status === 401);
+        write(
+          offline
+            ? "Session already ended or token revoked; skipped worktree report."
+            : `Could not report worktree state to Orrery: ${String(error)}`,
+        );
+      }
     }
 
     // A require_human deadline released the claim and told us to stop: keep
     // even a clean worktree so re-dispatch can resume the same local context.
-    pruned = pausedByDeadline ? false : await cleanupWorktree(worktree, state, write);
+    // When inspection failed, preserve it too: never destroy unknown local work.
+    pruned =
+      pausedByDeadline || state === undefined
+        ? false
+        : await cleanupWorktree(worktree, state, write);
     if (pausedByDeadline) {
       write(`Preserved ${worktree.branch} after the question deadline paused the session.`);
     }
@@ -632,7 +652,12 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
       let stopOutcome: "review" | "released" = normal ? "review" : "released";
       if (status === "active") {
         try {
-          await mcp.callTool("stop_session", { issueId, outcome: stopOutcome, sessionId });
+          await mcp.callTool(
+            "stop_session",
+            stopOutcome === "review"
+              ? { issueId, outcome: stopOutcome, sessionId, handoff }
+              : { issueId, outcome: stopOutcome, sessionId },
+          );
           write(`Stopped work session as ${stopOutcome}.`);
         } catch (error) {
           write(`Could not stop work session (${stopOutcome}): ${String(error)}`);
@@ -656,9 +681,9 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
       controller.outcome = "revoked";
     }
 
-    if (state.dirty || state.unpushed || pausedByDeadline) {
+    if ((state?.dirty ?? true) || (state?.unpushed ?? false) || pausedByDeadline) {
       write(
-        `Preserved ${worktree.branch} (dirty=${state.dirty}, unpushed=${state.unpushed}, paused=${pausedByDeadline}, pruned=${pruned}).`,
+        `Preserved ${worktree.branch} (dirty=${state?.dirty ?? "unknown"}, unpushed=${state?.unpushed ?? "unknown"}, paused=${pausedByDeadline}, pruned=${pruned}).`,
       );
     }
   } catch (error) {

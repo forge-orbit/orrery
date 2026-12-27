@@ -3191,6 +3191,9 @@
           },
           "requirementsChanged": {
             "type": "boolean"
+          },
+          "handoff": {
+            "$ref": "#/components/schemas/IssueReviewHandoff"
           }
         },
         "required": [
@@ -3206,7 +3209,8 @@
           "commentsBeforeBoundary",
           "newerComments",
           "latestCommentAt",
-          "requirementsChanged"
+          "requirementsChanged",
+          "handoff"
         ]
       },
       "IssueReviewVisitSource": {
@@ -3228,6 +3232,109 @@
           "moved",
           null
         ]
+      },
+      "IssueReviewHandoff": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewHandoffState"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ReviewHandoffReason"
+          },
+          "baseCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "branchName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceDispatchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceRunnerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceRunnerName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceRunnerOwner": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "capturedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "reason",
+          "baseCommit",
+          "headCommit",
+          "branchName",
+          "sourceDispatchId",
+          "sourceRunnerId",
+          "sourceRunnerName",
+          "sourceRunnerOwner",
+          "capturedAt"
+        ]
+      },
+      "ReviewHandoffState": {
+        "type": "string",
+        "enum": [
+          "captured",
+          "awaiting_commit",
+          "manual"
+        ]
+      },
+      "ReviewHandoffReason": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "capture_failed",
+          "no_commit",
+          "session_ended",
+          null
+        ]
+      },
+      "ReviewHandoffCommit": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
       },
       "EmptyProjectTrashRequest": {
         "type": "object",
@@ -5006,6 +5113,86 @@
         "enum": [
           "review",
           "done"
+        ]
+      },
+      "ReviewHandoffCapture": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "captured"
+                ]
+              },
+              "baseCommit": {
+                "$ref": "#/components/schemas/ReviewHandoffCommit"
+              },
+              "headCommit": {
+                "$ref": "#/components/schemas/ReviewHandoffCommit"
+              },
+              "branchName": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 255
+              }
+            },
+            "required": [
+              "state",
+              "baseCommit",
+              "headCommit",
+              "branchName"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "awaiting_commit"
+                ]
+              },
+              "baseCommit": {
+                "$ref": "#/components/schemas/ReviewHandoffCommit"
+              },
+              "branchName": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 255
+              }
+            },
+            "required": [
+              "state",
+              "baseCommit",
+              "branchName"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "manual"
+                ]
+              },
+              "reason": {
+                "$ref": "#/components/schemas/ReviewHandoffReason"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ]
+          }
         ]
       },
       "ResumeWorkSessionResult": {
@@ -15232,7 +15419,7 @@
     "/api/issues/{issueId}/review-context": {
       "get": {
         "summary": "The issue's Review visits and requirements revisions",
-        "description": "Read access. Returns the current requirements revision plus the newest 50 visits to Review, newest first, with `visitCount` reporting the full history. Each visit freezes the requirements revision and the discussion boundary it began with: `commentsBeforeBoundary` counts comments included in its context and `newerComments` counts those that arrived later, while `requirementsChanged` is true when the title or body changed after the visit started. Trash hides this context with the issue; purge deletes it.",
+        "description": "Read access. Returns the current requirements revision plus the newest 50 visits to Review, newest first, with `visitCount` reporting the full history. Each visit freezes the requirements revision and the discussion boundary it began with: `commentsBeforeBoundary` counts comments included in its context and `newerComments` counts those that arrived later, while `requirementsChanged` is true when the title or body changed after the visit started. Each visit also carries its nullable `handoff` comparison (captured base/head, awaiting human commit, or manual selection with its reason) linked to the source dispatch and runner. Trash hides this context with the issue; purge deletes it.",
         "parameters": [
           {
             "schema": {
@@ -18387,7 +18574,7 @@
     "/api/issues/{issueId}/work-sessions/stop": {
       "post": {
         "summary": "Complete or release a live session",
-        "description": "End the live session this agent holds. Stopping is distinct from closing the issue; the outcome records whether the work completed or was released for another worker. An optional sessionId fences a delayed completion from an expired session.",
+        "description": "End the live session this agent holds. Stopping is distinct from closing the issue; the outcome records whether the work completed or was released for another worker. An optional sessionId fences a delayed completion from an expired session. On a review handoff, a dispatch-scoped runner may include the optional `handoff` comparison captured before teardown; the server never commits or pushes.",
         "parameters": [
           {
             "schema": {
@@ -18434,6 +18621,9 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 200
+                  },
+                  "handoff": {
+                    "$ref": "#/components/schemas/ReviewHandoffCapture"
                   }
                 }
               }

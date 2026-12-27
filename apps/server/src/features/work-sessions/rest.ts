@@ -141,7 +141,7 @@ const stop = createRoute({
   path: "/api/issues/{issueId}/work-sessions/stop",
   summary: "Complete or release a live session",
   description:
-    "End the live session this agent holds. Stopping is distinct from closing the issue; the outcome records whether the work completed or was released for another worker. An optional sessionId fences a delayed completion from an expired session.",
+    "End the live session this agent holds. Stopping is distinct from closing the issue; the outcome records whether the work completed or was released for another worker. An optional sessionId fences a delayed completion from an expired session. On a review handoff, a dispatch-scoped runner may include the optional `handoff` comparison captured before teardown; the server never commits or pushes.",
   request: {
     params: IssueParams,
     body: { required: true, content: { "application/json": { schema: stopBody } } },
@@ -380,6 +380,7 @@ const statusFor = {
   session_not_active: 409,
   session_not_found: 404,
   review_unavailable: 409,
+  handoff_requires_dispatch: 409,
   issue_assigned_to_other_human: 409,
 } as const satisfies Record<SessionsErrorKind, number>;
 
@@ -425,7 +426,12 @@ const writeKinds = [
   "insufficient_access",
   "session_required",
 ] as const;
-const stopKinds = [...writeKinds, "issue_needs_input", "issue_blocked"] as const;
+const stopKinds = [
+  ...writeKinds,
+  "issue_needs_input",
+  "issue_blocked",
+  "handoff_requires_dispatch",
+] as const;
 const stopRequestKinds = [
   "human_sign_in_required",
   "agents_cannot_request_stop",
@@ -563,6 +569,7 @@ export function createSessionsRest(
           body.outcome,
           body.sessionId,
           telemetryOf(body),
+          body.handoff,
         ),
         200,
       );

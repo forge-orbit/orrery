@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import type { ReviewHandoffCapture } from "@orrery/contract";
 
 const run = promisify(execFile);
 
@@ -22,6 +23,8 @@ export interface WorktreeState {
   dirty: boolean;
   unpushed: boolean;
   ahead: number;
+  /** Current commit of the worktree branch. */
+  head: string;
 }
 
 export interface WorktreeOptions {
@@ -95,6 +98,7 @@ export async function createWorktree(
 export async function inspectWorktree(handle: WorktreeHandle): Promise<WorktreeState> {
   const status = await git(handle.path, ["status", "--porcelain", "--untracked-files=all"]);
   const dirty = status !== "";
+  const head = await git(handle.path, ["rev-parse", "HEAD"]);
   const upstreamAhead = await tryGit(handle.path, ["rev-list", "--count", "@{u}..HEAD"]);
   const aheadFromBase = await tryGit(handle.path, [
     "rev-list",
@@ -102,7 +106,36 @@ export async function inspectWorktree(handle: WorktreeHandle): Promise<WorktreeS
     `${handle.baseSha}..HEAD`,
   ]);
   const ahead = Number(upstreamAhead ?? aheadFromBase ?? "0");
-  return { dirty, unpushed: ahead > 0, ahead: Number.isFinite(ahead) ? ahead : 0 };
+  return { dirty, unpushed: ahead > 0, ahead: Number.isFinite(ahead) ? ahead : 0, head };
+}
+
+/**
+ * Build the handoff comparison captured before teardown (#405). The runner
+ * never commits or pushes: a dirty worktree keeps only its original base and
+ * awaits a human commit, and an unchanged or diverged branch needs manual
+ * selection instead of inventing a comparison.
+ */
+export async function captureReviewHandoff(
+  handle: WorktreeHandle,
+  state: WorktreeState,
+): Promise<ReviewHandoffCapture> {
+  const branchName = handle.branch === "" ? null : handle.branch;
+  if (state.dirty) {
+    return { state: "awaiting_commit", baseCommit: handle.baseSha, branchName };
+  }
+  if (state.head === handle.baseSha) {
+    return { state: "manual", reason: "no_commit" };
+  }
+  const ancestor = await tryGit(handle.path, [
+    "merge-base",
+    "--is-ancestor",
+    handle.baseSha,
+    state.head,
+  ]);
+  if (ancestor === undefined) {
+    return { state: "manual", reason: "capture_failed" };
+  }
+  return { state: "captured", baseCommit: handle.baseSha, headCommit: state.head, branchName };
 }
 
 /**

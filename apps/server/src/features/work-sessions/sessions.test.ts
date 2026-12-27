@@ -1326,6 +1326,48 @@ describe("work sessions against real Postgres", () => {
     expect(identity.agentId).toBe(f.agentId);
   });
 
+  it("refuses a handoff comparison from a session without a dispatch", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Handoff without dispatch");
+    const runId = await newRun(identity);
+    const claim = await postJson(
+      `/api/issues/${issue.id}/work-sessions`,
+      { runId },
+      undefined,
+      f.secret,
+    );
+    expect(claim.status).toBe(201);
+
+    const refused = await postJson(
+      `/api/issues/${issue.id}/work-sessions/stop`,
+      {
+        outcome: "review",
+        handoff: {
+          state: "captured",
+          baseCommit: "a".repeat(40),
+          headCommit: "b".repeat(40),
+          branchName: null,
+        },
+      },
+      undefined,
+      f.secret,
+    );
+    await expectProblem(refused, 409, "handoff_requires_dispatch");
+
+    // The refused stop rolled back: the session is still active and no visit opened.
+    const stillActive = await getJson(`/api/issues/${issue.id}/work-sessions`, undefined, f.secret);
+    expect(stillActive.status).toBe(200);
+    expect(WorkSession.parse(await stillActive.json()).status).toBe("active");
+    const released = await postJson(
+      `/api/issues/${issue.id}/work-sessions/stop`,
+      { outcome: "released" },
+      undefined,
+      f.secret,
+    );
+    expect(released.status).toBe(200);
+  });
+
   it("translates a ProjectsError from listIssues into a SessionsError when access lapses after the eligibility check", async () => {
     const f = await bootstrap();
     const identity = await identityFor(f.secret);

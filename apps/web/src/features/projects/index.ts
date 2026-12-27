@@ -78,12 +78,21 @@ export {
 } from "./SendBackDialog.tsx";
 export { TitleBodyForm } from "./TitleBodyForm.tsx";
 export { buildTimeline, groupLabelEvents, type TimelineEntry } from "./timeline.ts";
+export { ReviewHandoffCard } from "./ReviewHandoffCard.tsx";
+export {
+  latestReviewVisit,
+  shortReviewCommit,
+  summarizeReviewHandoff,
+  type ReviewHandoffSummary,
+  type ReviewHandoffTone,
+} from "./review-handoff.ts";
 export {
   issueActivityQuery,
   issueBlockedByQuery,
   issueBlockingQuery,
   issueCommentsQuery,
   issueQuery,
+  issueReviewContextQuery,
   issuesQuery,
   mentionCandidatesQuery,
   knowledgeEntriesQuery,

@@ -1,6 +1,7 @@
 import {
   IssueCommentsResponse,
   IssueDetail,
+  IssueReviewContext,
   IssuesResponse,
   MentionCandidatesResponse,
   KnowledgeEntriesResponse,
@@ -166,6 +167,15 @@ export const issueQuery = (issueId: string) =>
     queryKey: ["issues", issueId],
     queryFn: () =>
       getJson(`/api/issues/${encodeURIComponent(issueId)}`, (value) => IssueDetail.parse(value)),
+  });
+
+export const issueReviewContextQuery = (issueId: string) =>
+  queryOptions({
+    queryKey: ["issues", issueId, "review-context"],
+    queryFn: () =>
+      getJson(`/api/issues/${encodeURIComponent(issueId)}/review-context`, (value) =>
+        IssueReviewContext.parse(value),
+      ),
   });
 
 export const issueBlockedByQuery = (issueId: string) =>
