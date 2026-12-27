@@ -10,6 +10,7 @@ import { delay } from "./delay.ts";
 import { loadUserHarnesses, resolveDefaultHarness, validateExplicitHarness } from "./harnesses.ts";
 import { resolveCredentialedOrigin } from "./origin.ts";
 import { resolveWorkAgent } from "./resolution.ts";
+import { resolveReviewPreflight } from "./review-preflight.ts";
 import { detectReviewSupport, withReviewSupport } from "./review-support.ts";
 import { SlotPool, type SlotController, type SupervisionOutcome } from "./slots.ts";
 import { sweepOrphanedSpools } from "./spool.ts";
@@ -222,6 +223,7 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
         }
         await reportActiveReconnect("command poll recovered");
         let ackTarget = afterSeq;
+        let reportBlocked = false;
         for (const command of batch.commands) {
           if (command.seq <= afterSeq) continue;
           if (command.dispatchAttemptId === attemptId) {
@@ -233,9 +235,35 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
               );
               activeController?.requestResumeInput(command.payload);
             }
+          } else if (command.kind === "resolve_review_target") {
+            // One-shot Runners advertise the same capabilities, so they must
+            // answer a preflight command instead of silently eating it.
+            const result = await resolveReviewPreflight(
+              options.repoPath ?? process.cwd(),
+              command.payload,
+            );
+            try {
+              await pollClient.reportReviewPreflightResult(
+                runner.id,
+                command.payload.preflightId,
+                result,
+              );
+            } catch (error) {
+              if (error instanceof RunnerRequestError && error.status === 401) {
+                activeController?.requestCancel("revoked");
+                sessionAbort.abort();
+                return;
+              }
+              // Do not ack past a failed report: leave the command durable so
+              // this poll retries it instead of stranding the Server preflight.
+              write(`One-shot review preflight report failed; retrying: ${String(error)}`);
+              reportBlocked = true;
+              break;
+            }
           }
           ackTarget = command.seq;
         }
+        if (reportBlocked) continue;
         if (ackTarget > afterSeq) {
           try {
             await pollClient.ackCommands(runner.id, { upToSeq: ackTarget });

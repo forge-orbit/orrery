@@ -74,7 +74,7 @@ import {
   TitleBodyForm,
   updateIssue,
 } from "../features/projects/index.ts";
-import { DelegateToRunner } from "../features/runners/index.ts";
+import { DelegateToRunner, ReviewPreflightCard } from "../features/runners/index.ts";
 import { workspaceRunsQuery } from "../features/runs/index.ts";
 import {
   activeSessionsQuery,
@@ -805,6 +805,13 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           issueId={issue.id}
           workspaceId={project.workspaceId}
           visit={reviewVisit}
+        />
+      )}
+
+      {issue.status === "review" && (
+        <ReviewPreflightCard
+          issueId={issue.id}
+          hasCapturedHandoff={reviewVisit?.handoff?.state === "captured"}
         />
       )}
 

@@ -1,3 +1,4 @@
+import type { ReviewPreflightFailureSide } from "@orrery/contract";
 import {
   AgentIntakeStatus,
   AgentKeyEventType,
@@ -14,6 +15,11 @@ import {
   IssueReviewVisitSource,
   ReviewHandoffReason,
   ReviewHandoffState,
+  REVIEW_PREFLIGHT_MAX_FILES,
+  ReviewPreflightFailureReason,
+  type ReviewPreflightFile,
+  ReviewPreflightSource,
+  ReviewPreflightState,
   IssueStatus,
   type IssueActivityDetail,
   MAX_PLAN_STEP_TITLE_LENGTH,
@@ -2103,8 +2109,9 @@ export const dispatchTokens = pgTable(
 
 /**
  * What one Review attempt was dispatched against (#408): the exact target
- * object pair, the Review visit it belonged to, that visit's frozen
- * requirements revision and its discussion cutoff. Captured once in the same
+ * object pair, the Review visit it belonged to, the issue's latest
+ * requirements revision at acceptance (the visit row keeps its frozen entry
+ * snapshot) and its discussion cutoff. Captured once in the same
  * transaction that opens the attempt, then immutable: report rendering and
  * currency checks compare against this row instead of re-deriving it from a
  * branch that can move. Implementation handoff context (#405) is a separate
@@ -2177,7 +2184,21 @@ export const runnerCommands = pgTable(
     ),
     check(
       "runner_commands_dispatch_ids",
-      sql`(${t.kind} in ('dispatch', 'cancel', 'input_resolved') and ${t.dispatchId} is not null and ${t.dispatchAttemptId} is not null) or (${t.kind} in ('probe_model', 'probe_catalog') and ${t.dispatchId} is null and ${t.dispatchAttemptId} is null)`,
+      sql`(${t.kind} in ('dispatch', 'cancel', 'input_resolved') and ${t.dispatchId} is not null and ${t.dispatchAttemptId} is not null) or (${t.kind} in ('probe_model', 'probe_catalog', 'resolve_review_target') and ${t.dispatchId} is null and ${t.dispatchAttemptId} is null)`,
+    ),
+    check(
+      "runner_commands_resolve_review_target_payload",
+      sql`${t.kind} <> 'resolve_review_target' or (
+        jsonb_typeof(${t.payload}) = 'object'
+        and jsonb_typeof(${t.payload} -> 'preflightId') = 'string'
+        and char_length(${t.payload} ->> 'preflightId') between 1 and 200
+        and jsonb_typeof(${t.payload} -> 'issueId') = 'string'
+        and char_length(${t.payload} ->> 'issueId') between 1 and 200
+        and jsonb_typeof(${t.payload} -> 'base') = 'string'
+        and char_length(${t.payload} ->> 'base') between 1 and 200
+        and jsonb_typeof(${t.payload} -> 'head') = 'string'
+        and char_length(${t.payload} ->> 'head') between 1 and 200
+      )`,
     ),
     check("runner_commands_expires_after_created", sql`${t.expiresAt} > ${t.createdAt}`),
     index("runner_commands_runner_unacked")
@@ -2236,5 +2257,148 @@ export const issueReviewHandoffs = pgTable(
       sql`(${t.state} = 'captured' and ${t.baseCommit} is not null and ${t.headCommit} is not null and ${t.baseCommit} <> ${t.headCommit} and ${t.reason} is null) or (${t.state} = 'awaiting_commit' and ${t.baseCommit} is not null and ${t.headCommit} is null and ${t.reason} is null) or (${t.state} = 'manual' and ${t.baseCommit} is null and ${t.headCommit} is null and ${t.reason} is not null)`,
     ),
     index("issue_review_handoffs_runner_created").on(t.sourceRunnerId, t.createdAt),
+  ],
+);
+
+/**
+ * One owner-only review comparison preflight (#407). The human asks an
+ * eligible Runner to resolve two explicit local revisions; the Server stores
+ * only the resolved pair and a bounded change summary, never a checkout path.
+ * A Pending row is unique per issue and Runner so repeated clicks cannot flood
+ * the outbox; once Resolved or Failed the captured result is immutable.
+ */
+export const reviewPreflights = pgTable(
+  "review_preflights",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    reviewVisitId: text("review_visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    runnerId: text("runner_id")
+      .notNull()
+      .references(() => runners.id, { onDelete: "cascade" }),
+    requestedByHumanId: text("requested_by_human_id")
+      .notNull()
+      .references(() => humans.id),
+    source: text("source").$type<ReviewPreflightSource>().notNull(),
+    state: text("state").$type<ReviewPreflightState>().notNull().default("pending"),
+    baseInput: text("base_input").notNull(),
+    headInput: text("head_input").notNull(),
+    baseCommit: text("base_commit"),
+    headCommit: text("head_commit"),
+    fileCount: integer("file_count"),
+    additions: integer("additions"),
+    deletions: integer("deletions"),
+    files: jsonb("files").$type<ReviewPreflightFile[]>().notNull().default([]),
+    filesTruncated: boolean("files_truncated").notNull().default(false),
+    failureReason: text("failure_reason").$type<ReviewPreflightFailureReason>(),
+    failureSide: text("failure_side").$type<ReviewPreflightFailureSide>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => [
+    check(
+      "review_preflights_source",
+      sql`${t.source} in (${sql.raw(sqlLiteralList(ReviewPreflightSource))})`,
+    ),
+    check(
+      "review_preflights_state",
+      sql`${t.state} in (${sql.raw(sqlLiteralList(ReviewPreflightState))})`,
+    ),
+    check(
+      "review_preflights_failure_reason",
+      sql`${t.failureReason} is null or ${t.failureReason} in (${sql.raw(
+        sqlLiteralList(ReviewPreflightFailureReason),
+      )})`,
+    ),
+    check(
+      "review_preflights_failure_side",
+      sql`${t.failureSide} is null or (${t.state} = 'failed' and ${t.failureSide} in ('base', 'head'))`,
+    ),
+    check(
+      "review_preflights_inputs_bounded",
+      sql`char_length(${t.baseInput}) between 1 and 200 and char_length(${t.headInput}) between 1 and 200`,
+    ),
+    check(
+      "review_preflights_commits_format",
+      sql`(${t.baseCommit} is null or ${t.baseCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$') and (${t.headCommit} is null or ${t.headCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$')`,
+    ),
+    check(
+      "review_preflights_files_valid",
+      sql`jsonb_typeof(${t.files}) = 'array' and jsonb_array_length(${t.files}) <= ${sql.raw(String(REVIEW_PREFLIGHT_MAX_FILES))}`,
+    ),
+    check(
+      "review_preflights_shape",
+      sql`(${t.state} = 'pending' and ${t.baseCommit} is null and ${t.headCommit} is null and ${t.fileCount} is null and ${t.additions} is null and ${t.deletions} is null and ${t.failureReason} is null and ${t.failureSide} is null and ${t.filesTruncated} = false and jsonb_array_length(${t.files}) = 0 and ${t.resolvedAt} is null)
+        or (${t.state} = 'resolved' and ${t.baseCommit} is not null and ${t.headCommit} is not null and ${t.baseCommit} <> ${t.headCommit} and ${t.fileCount} is not null and ${t.fileCount} > 0 and ${t.additions} is not null and ${t.additions} >= 0 and ${t.deletions} is not null and ${t.deletions} >= 0 and ${t.failureReason} is null and ${t.failureSide} is null and ${t.resolvedAt} is not null and ${t.filesTruncated} = (${t.fileCount} > jsonb_array_length(${t.files})))
+        or (${t.state} = 'failed' and ${t.baseCommit} is null and ${t.headCommit} is null and ${t.fileCount} is null and ${t.additions} is null and ${t.deletions} is null and ${t.failureReason} is not null and ${t.resolvedAt} is not null and ${t.filesTruncated} = false and jsonb_array_length(${t.files}) = 0)`,
+    ),
+    uniqueIndex("one_pending_review_preflight_per_issue_runner")
+      .on(t.issueId, t.runnerId)
+      .where(sql`${t.state} = 'pending'`),
+    index("review_preflights_issue_created").on(t.issueId, t.createdAt),
+    index("review_preflights_visit_created").on(t.reviewVisitId, t.createdAt),
+    index("review_preflights_runner_created").on(t.runnerId, t.createdAt),
+  ],
+);
+
+/**
+ * A human's confirmation of one resolved preflight pair (#407). The row is
+ * immutable and bound to the exact issue, Runner, Review visit, requirements
+ * revision and commit pair; a trigger rejects a confirmation that does not
+ * match its resolved preflight. Ineligible callers never receive it.
+ */
+export const reviewPreflightConfirmations = pgTable(
+  "review_preflight_confirmations",
+  {
+    id: text("id").primaryKey(),
+    preflightId: text("preflight_id")
+      .notNull()
+      .references(() => reviewPreflights.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    reviewVisitId: text("review_visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    runnerId: text("runner_id")
+      .notNull()
+      .references(() => runners.id, { onDelete: "cascade" }),
+    confirmedByHumanId: text("confirmed_by_human_id")
+      .notNull()
+      .references(() => humans.id),
+    baseCommit: text("base_commit").notNull(),
+    headCommit: text("head_commit").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_preflight_confirmation_per_preflight").on(t.preflightId),
+    check(
+      "review_preflight_confirmations_commits_format",
+      sql`${t.baseCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' and ${t.headCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' and ${t.baseCommit} <> ${t.headCommit}`,
+    ),
+    index("review_preflight_confirmations_issue_created").on(t.issueId, t.createdAt),
+    index("review_preflight_confirmations_visit_created").on(t.reviewVisitId, t.createdAt),
   ],
 );

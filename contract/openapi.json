@@ -8332,6 +8332,610 @@
           "dispatches"
         ]
       },
+      "ReviewPreflightStateResponse": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "openVisit": {
+            "$ref": "#/components/schemas/ReviewPreflightOpenVisit"
+          },
+          "eligibility": {
+            "$ref": "#/components/schemas/ReviewPreflightEligibility"
+          },
+          "runners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewPreflightRunnerOption"
+            },
+            "maxItems": 64
+          },
+          "preflights": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewPreflight"
+            },
+            "maxItems": 20
+          }
+        },
+        "required": [
+          "issueId",
+          "openVisit",
+          "eligibility",
+          "runners",
+          "preflights"
+        ]
+      },
+      "ReviewPreflightOpenVisit": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "requirementsRevisionId": {
+            "type": "string"
+          },
+          "currentRequirementsRevisionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requirementsChanged": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "sequence",
+          "requirementsRevisionId",
+          "currentRequirementsRevisionId",
+          "requirementsChanged"
+        ]
+      },
+      "ReviewPreflightEligibility": {
+        "type": "object",
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewEligibilityReasonDetail"
+            },
+            "maxItems": 20
+          }
+        },
+        "required": [
+          "eligible",
+          "reasons"
+        ]
+      },
+      "ReviewEligibilityReasonDetail": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ReviewEligibilityReason"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "ReviewEligibilityReason": {
+        "type": "string",
+        "enum": [
+          "review_unavailable",
+          "not_contributor",
+          "issue_not_in_review",
+          "issue_needs_input",
+          "not_assignee",
+          "no_open_visit",
+          "active_work",
+          "uncertain_dispatch",
+          "runner_not_found",
+          "runner_not_owned",
+          "runner_unavailable",
+          "runner_wrong_project",
+          "agent_unavailable",
+          "review_support_missing",
+          "review_support_version_unsupported",
+          "review_target_resolution_unsupported"
+        ]
+      },
+      "ReviewPreflightRunnerOption": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "displayName": {
+            "$ref": "#/components/schemas/RunnerHostDisplayName"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "agentName": {
+            "type": "string"
+          },
+          "presence": {
+            "$ref": "#/components/schemas/RunnerPresence"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewEligibilityReasonDetail"
+            },
+            "maxItems": 20
+          }
+        },
+        "required": [
+          "id",
+          "displayName",
+          "agentId",
+          "agentName",
+          "presence",
+          "eligible",
+          "reasons"
+        ]
+      },
+      "ReviewPreflight": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "runnerId": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "runnerDisplayName": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RunnerHostDisplayName"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "reviewVisitId": {
+            "type": "string"
+          },
+          "requirementsRevisionId": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ReviewPreflightSource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewPreflightState"
+          },
+          "baseInput": {
+            "$ref": "#/components/schemas/ReviewRevisionInput"
+          },
+          "headInput": {
+            "$ref": "#/components/schemas/ReviewRevisionInput"
+          },
+          "baseCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "fileCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "additions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "deletions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewPreflightFile"
+            },
+            "maxItems": 200
+          },
+          "filesTruncated": {
+            "type": "boolean"
+          },
+          "failureReason": {
+            "$ref": "#/components/schemas/ReviewPreflightFailureReason"
+          },
+          "failureSide": {
+            "$ref": "#/components/schemas/ReviewPreflightFailureSide"
+          },
+          "failureMessage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 400
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "resolvedAt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "confirmation": {
+            "$ref": "#/components/schemas/ReviewTargetConfirmation"
+          }
+        },
+        "required": [
+          "id",
+          "issueId",
+          "runnerId",
+          "runnerDisplayName",
+          "reviewVisitId",
+          "requirementsRevisionId",
+          "source",
+          "state",
+          "baseInput",
+          "headInput",
+          "baseCommit",
+          "headCommit",
+          "fileCount",
+          "additions",
+          "deletions",
+          "files",
+          "filesTruncated",
+          "failureReason",
+          "failureSide",
+          "failureMessage",
+          "createdAt",
+          "resolvedAt",
+          "confirmation"
+        ]
+      },
+      "ReviewPreflightSource": {
+        "type": "string",
+        "enum": [
+          "handoff",
+          "manual"
+        ]
+      },
+      "ReviewPreflightState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "resolved",
+          "failed"
+        ]
+      },
+      "ReviewRevisionInput": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "ReviewPreflightFile": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "previousPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewPreflightFileStatus"
+          },
+          "additions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deletions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "binary": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "status",
+          "additions",
+          "deletions",
+          "binary"
+        ]
+      },
+      "ReviewPreflightFileStatus": {
+        "type": "string",
+        "enum": [
+          "added",
+          "modified",
+          "deleted",
+          "renamed",
+          "copied",
+          "type_changed"
+        ]
+      },
+      "ReviewPreflightFailureReason": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "git_unavailable",
+          "invalid_target",
+          "target_not_found",
+          "target_not_a_commit",
+          "base_not_ancestor",
+          "empty_change",
+          "command_expired",
+          null
+        ]
+      },
+      "ReviewPreflightFailureSide": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "base",
+          "head",
+          null
+        ]
+      },
+      "ReviewTargetConfirmation": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "preflightId": {
+            "type": "string"
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "runnerId": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "reviewVisitId": {
+            "type": "string"
+          },
+          "requirementsRevisionId": {
+            "type": "string"
+          },
+          "baseCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "confirmedByHumanId": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "preflightId",
+          "issueId",
+          "runnerId",
+          "reviewVisitId",
+          "requirementsRevisionId",
+          "baseCommit",
+          "headCommit",
+          "confirmedByHumanId",
+          "createdAt"
+        ]
+      },
+      "CreateReviewPreflightRequest": {
+        "type": "object",
+        "properties": {
+          "runnerId": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewPreflightTarget"
+          }
+        },
+        "required": [
+          "runnerId",
+          "target"
+        ]
+      },
+      "ReviewPreflightTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "handoff"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manual"
+                ]
+              },
+              "base": {
+                "$ref": "#/components/schemas/ReviewRevisionInput"
+              },
+              "head": {
+                "$ref": "#/components/schemas/ReviewRevisionInput"
+              }
+            },
+            "required": [
+              "kind",
+              "base",
+              "head"
+            ]
+          }
+        ]
+      },
+      "ConfirmReviewPreflightRequest": {
+        "type": "object",
+        "properties": {
+          "runnerId": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "reviewVisitId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "requirementsRevisionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "baseCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          }
+        },
+        "required": [
+          "runnerId",
+          "reviewVisitId",
+          "requirementsRevisionId",
+          "baseCommit",
+          "headCommit"
+        ]
+      },
+      "ReviewPreflightResultRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "resolved"
+                ]
+              },
+              "baseCommit": {
+                "$ref": "#/components/schemas/ReviewHandoffCommit"
+              },
+              "headCommit": {
+                "$ref": "#/components/schemas/ReviewHandoffCommit"
+              },
+              "fileCount": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "additions": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "deletions": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ReviewPreflightFile"
+                },
+                "maxItems": 200
+              }
+            },
+            "required": [
+              "state",
+              "baseCommit",
+              "headCommit",
+              "fileCount",
+              "additions",
+              "deletions",
+              "files"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "failed"
+                ]
+              },
+              "reason": {
+                "$ref": "#/components/schemas/ReviewPreflightFailureReason"
+              },
+              "side": {
+                "$ref": "#/components/schemas/ReviewPreflightFailureSide"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ]
+          }
+        ]
+      },
       "DispatchAcceptance": {
         "type": "object",
         "properties": {
@@ -8477,6 +9081,9 @@
           },
           {
             "$ref": "#/components/schemas/ProbeCatalogRunnerCommand"
+          },
+          {
+            "$ref": "#/components/schemas/ResolveReviewTargetRunnerCommand"
           }
         ],
         "discriminator": {
@@ -8486,7 +9093,8 @@
             "cancel": "#/components/schemas/CancelRunnerCommand",
             "input_resolved": "#/components/schemas/InputResolvedRunnerCommand",
             "probe_model": "#/components/schemas/ProbeModelRunnerCommand",
-            "probe_catalog": "#/components/schemas/ProbeCatalogRunnerCommand"
+            "probe_catalog": "#/components/schemas/ProbeCatalogRunnerCommand",
+            "resolve_review_target": "#/components/schemas/ResolveReviewTargetRunnerCommand"
           }
         }
       },
@@ -8852,6 +9460,81 @@
       "ProbeCatalogCommandPayload": {
         "type": "object",
         "properties": {}
+      },
+      "ResolveReviewTargetRunnerCommand": {
+        "type": "object",
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "runnerId": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "seq": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "dispatchId": {
+            "type": "null"
+          },
+          "dispatchAttemptId": {
+            "type": "null"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "resolve_review_target"
+            ]
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ResolveReviewTargetCommandPayload"
+          }
+        },
+        "required": [
+          "commandId",
+          "runnerId",
+          "seq",
+          "createdAt",
+          "expiresAt",
+          "dispatchId",
+          "dispatchAttemptId",
+          "kind",
+          "payload"
+        ]
+      },
+      "ResolveReviewTargetCommandPayload": {
+        "type": "object",
+        "properties": {
+          "preflightId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "issueId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "base": {
+            "$ref": "#/components/schemas/ReviewRevisionInput"
+          },
+          "head": {
+            "$ref": "#/components/schemas/ReviewRevisionInput"
+          }
+        },
+        "required": [
+          "preflightId",
+          "issueId",
+          "base",
+          "head"
+        ]
       },
       "AckCommandsResponse": {
         "type": "object",
@@ -22219,6 +22902,342 @@
           },
           "429": {
             "description": "Too many failed dispatch attempts; try again later",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/review-preflight": {
+      "get": {
+        "summary": "Read review comparison eligibility and preflights for an issue",
+        "description": "Requires project Read; hidden issues return 404. Lists the caller's project Runners with typed availability reasons and the current Review visit's preflights. A confirmation is included only while the signed-in human is currently eligible to confirm it, and no local checkout path is ever returned.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Eligibility, Runner options and recent preflights for this Review visit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPreflightStateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The review preflight request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue is accessible to you",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Preview an authorized review comparison on one of your Runners",
+        "description": "Owner-only on the selected Runner and gated on the review rollout flag. Accepts the captured handoff pair or two explicit local branch names/full commit IDs, stores a durable outbox command, and returns a pending preflight; the Runner resolves both revisions in its own checkout and reports the pair, changed file count and bounded summary.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateReviewPreflightRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The pending review comparison preflight",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPreflight"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The review preflight request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the Runner host owner may request or confirm a review comparison",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue is accessible to you",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The review rollout gate is closed, the issue or Runner is ineligible, or the confirmation is obsolete",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/review-preflight/{preflightId}/confirm": {
+      "post": {
+        "summary": "Confirm a resolved review comparison pair",
+        "description": "Binds the confirmation to the exact commit pair, Runner, Review visit and requirements revision. Refuses pending, failed, mismatched or obsolete confirmations, and returns the same confirmation when repeated. Requires the same human eligibility as preflight creation.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "preflightId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmReviewPreflightRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The human's confirmation of the resolved comparison",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewTargetConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The review preflight request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the Runner host owner may request or confirm a review comparison",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue is accessible to you",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The review rollout gate is closed, the issue or Runner is ineligible, or the confirmation is obsolete",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runners/{runnerId}/review-preflights/{preflightId}/result": {
+      "post": {
+        "summary": "Report one resolved or failed review comparison target",
+        "description": "Runner host credential only, for that Runner's own preflight. Settles a pending preflight once with the exact commit pair and bounded change summary, or a stable failure reason; repeating the same result is idempotent and a different result conflicts. Never accepts a local path.",
+        "parameters": [
+          {
+            "schema": {
+              "$ref": "#/components/schemas/RunnerId"
+            },
+            "required": true,
+            "name": "runnerId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "preflightId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewPreflightResultRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The settled review comparison preflight",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPreflight"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The review preflight result is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The Runner host credential is invalid or was revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such preflight exists for this Runner",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The preflight already settled with a different result, or review is disabled",
             "content": {
               "application/problem+json": {
                 "schema": {

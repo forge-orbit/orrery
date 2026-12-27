@@ -765,7 +765,8 @@ export class LiveRunnerWorld {
   /**
    * Private, integration-guarded acceptance of one pinned Review attempt for
    * an issue already in Review. The pinned context is the issue's open visit
-   * and its frozen requirements revision plus the exact target pair.
+   * and its latest requirements revision at acceptance plus the exact target
+   * pair.
    */
   async seedReviewAttempt(
     issueId: string,

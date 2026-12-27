@@ -9,6 +9,7 @@ import {
   HostCredentialResponse,
   IssueResolveResponse,
   ReconnectResponse,
+  ReviewPreflight,
   Runner,
   RunnerCommandsResponse,
   RunnerOfflineResponse,
@@ -23,6 +24,7 @@ import {
   type IssueResolveRequest,
   type ReconnectRequest,
   type RegisterRunnerRequest,
+  type ReviewPreflightResultRequest,
   type RunnerDispatchRequest,
 } from "@orrery/contract";
 
@@ -154,6 +156,23 @@ export class OrreryClient {
         method: "PUT",
         body: JSON.stringify(input),
       }),
+    );
+  }
+
+  /** Report a review target resolution result for one preflight (#407). */
+  async reportReviewPreflightResult(
+    runnerId: string,
+    preflightId: string,
+    input: ReviewPreflightResultRequest,
+  ) {
+    return ReviewPreflight.parse(
+      await this.request(
+        `/api/runners/${encodeURIComponent(runnerId)}/review-preflights/${encodeURIComponent(preflightId)}/result`,
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+      ),
     );
   }
 

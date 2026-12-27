@@ -3379,6 +3379,7 @@ def extract_code_facts() -> dict[str, Any]:
     # revocation cascades. Every transition guard is read from the live sources,
     # so deleting one flips the model to the unsafe transition relation.
     runners_src = read_text("apps/server/src/features/runners/service.ts")
+    runners_presence_src = read_text("apps/server/src/features/runners/presence.ts")
     runners_rest_src = read_text("apps/server/src/features/runners/rest.ts")
     deact_runner_src = read_text("apps/server/src/features/deactivation/service.ts")
     ws_runner_src = read_text("apps/server/src/features/workspaces/service.ts")
@@ -3439,7 +3440,10 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m42_db_time_presence = (
         "runnerPresenceSql" in runners_src
-        and "statement_timestamp()" in slice_between(runners_src, "export const runnerPresenceSql", "const runnerFields")
+        and 'from "./presence.ts"' in runners_src
+        and "export const runnerPresenceSql" in runners_presence_src
+        and "statement_timestamp()"
+        in slice_between(runners_presence_src, "export const runnerPresenceSql", "`;")
         and '"revoked_at"' in runners_schema_src
     )
     m42_heartbeat_revoked_401 = (

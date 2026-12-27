@@ -2,6 +2,7 @@ import {
   DeviceCodePreview,
   Dispatch,
   IssueDispatchesResponse,
+  ReviewPreflightStateResponse,
   StreamResponse,
   WorkspaceRunnersFleet,
 } from "@orrery/contract";
@@ -26,6 +27,27 @@ export function workspaceRunnersQuery(workspaceId: string, live = false) {
 
 export function issueDispatchesQueryKey(issueId: string) {
   return ["issues", issueId, "dispatches"] as const;
+}
+
+export function reviewPreflightStateQueryKey(issueId: string) {
+  return ["issues", issueId, "review-preflight"] as const;
+}
+
+/** #407: eligibility, Runner options and recent preflight previews for a Review visit. */
+export function reviewPreflightStateQuery(issueId: string) {
+  return queryOptions({
+    queryKey: reviewPreflightStateQueryKey(issueId),
+    queryFn: () =>
+      getJson(`/api/issues/${encodeURIComponent(issueId)}/review-preflight`, (value) =>
+        ReviewPreflightStateResponse.parse(value),
+      ),
+    refetchInterval: (query) =>
+      query.state.data?.preflights.some((preflight) => preflight.state === "pending") === true
+        ? 1_500
+        : false,
+    retry: (failureCount, error) =>
+      !(error instanceof ApiProblemError && error.status === 404) && failureCount < 2,
+  });
 }
 
 export function issueDispatchesQuery(issueId: string) {

@@ -14,6 +14,26 @@ export {
 } from "./service.ts";
 export { enqueueCommandForIssue } from "./outbox.ts";
 export type { IssueCommandInput } from "./outbox.ts";
+export {
+  assessReviewIssueEligibility,
+  assessReviewRunnerEligibility,
+  eligibilityDetail,
+  loadReviewIssueForHuman,
+  loadReviewRunner,
+  reviewEligibilityReasonDetail,
+  reviewRunnerFailureCode,
+  reviewPreflightFailureMessage,
+  validateReviewConfirmation,
+} from "./review-preflight.ts";
+export type {
+  ReviewConfirmationExpectation,
+  ReviewConfirmationFailureCode,
+  ReviewConfirmationValidation,
+  ReviewEligibilityAssessment,
+  ReviewEligibilityDeps,
+  ReviewIssueSnapshot,
+  ReviewRunnerSnapshot,
+} from "./review-preflight.ts";
 export type EnqueueIssueCommand = (tx: DbTransaction, input: IssueCommandInput) => Promise<void>;
 export type { RunnersErrorKind, RunnersService, RunnersDeps } from "./service.ts";
 

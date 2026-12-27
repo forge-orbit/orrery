@@ -21,13 +21,18 @@ export type ReviewTargetErrorReason =
   | "base_not_ancestor"
   | "empty_change";
 
+export type ReviewTargetSide = "base" | "head";
+
 export class ReviewTargetError extends Error {
   readonly reason: ReviewTargetErrorReason;
+  /** Which input failed when one side could not be resolved to a commit. */
+  readonly side: ReviewTargetSide | undefined;
 
-  constructor(reason: ReviewTargetErrorReason, message: string) {
+  constructor(reason: ReviewTargetErrorReason, message: string, side?: ReviewTargetSide) {
     super(message);
     this.name = "ReviewTargetError";
     this.reason = reason;
+    this.side = side;
   }
 }
 
@@ -277,6 +282,11 @@ export interface ReviewTargetInput {
   head: string;
   /** Defaults to `REVIEW_MAX_DIFF_BYTES`. */
   maxDiffBytes?: number;
+  /**
+   * A preflight (#407) only needs the exact pair and bounded file summary, so
+   * it skips generating the unified diff entirely.
+   */
+  includeDiff?: boolean;
 }
 
 function statusOf(letter: string): ReviewFileStatus {
@@ -358,8 +368,18 @@ export async function resolveReviewTarget(
   repoPath: string,
   input: ReviewTargetInput,
 ): Promise<ResolvedReviewTarget> {
-  const base = await resolveCommit(repoPath, input.base);
-  const head = await resolveCommit(repoPath, input.head);
+  const resolveSide = async (side: ReviewTargetSide, raw: string): Promise<string> => {
+    try {
+      return await resolveCommit(repoPath, raw);
+    } catch (error) {
+      if (error instanceof ReviewTargetError && error.side === undefined) {
+        throw new ReviewTargetError(error.reason, error.message, side);
+      }
+      throw error;
+    }
+  };
+  const base = await resolveSide("base", input.base);
+  const head = await resolveSide("head", input.head);
   const maxDiffBytes = input.maxDiffBytes ?? REVIEW_MAX_DIFF_BYTES;
 
   const ancestry = await runGit(repoPath, ["merge-base", "--is-ancestor", base, head]);
@@ -420,25 +440,29 @@ export async function resolveReviewTarget(
     });
   }
 
-  const patch = await runGit(
-    repoPath,
-    [
-      "diff-tree",
-      "-r",
-      "-p",
-      "--no-commit-id",
-      "--no-color",
-      "--no-ext-diff",
-      "--no-textconv",
-      "-M",
-      base,
-      head,
-    ],
-    Math.max(1, maxDiffBytes),
-  );
-  const diffBytes = Buffer.from(patch.stdout, "utf8");
-  const diffTruncated = patch.overflow || diffBytes.length > maxDiffBytes;
-  const diff = diffTruncated ? diffBytes.subarray(0, maxDiffBytes).toString("utf8") : patch.stdout;
+  let diff = "";
+  let diffTruncated = false;
+  if (input.includeDiff !== false) {
+    const patch = await runGit(
+      repoPath,
+      [
+        "diff-tree",
+        "-r",
+        "-p",
+        "--no-commit-id",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        base,
+        head,
+      ],
+      Math.max(1, maxDiffBytes),
+    );
+    const diffBytes = Buffer.from(patch.stdout, "utf8");
+    diffTruncated = patch.overflow || diffBytes.length > maxDiffBytes;
+    diff = diffTruncated ? diffBytes.subarray(0, maxDiffBytes).toString("utf8") : patch.stdout;
+  }
 
   return {
     base: { ref: input.base.trim(), commit: base },

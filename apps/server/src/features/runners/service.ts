@@ -18,11 +18,21 @@ import type {
   FleetRunner,
   FleetRunnerHost,
   HeartbeatRequest,
+  ConfirmReviewPreflightRequest,
+  CreateReviewPreflightRequest,
+  ReviewEligibilityReasonDetail,
+  ReviewPreflight,
+  ReviewPreflightOpenVisit,
+  ReviewPreflightResultRequest,
+  ReviewPreflightRunnerOption,
+  ReviewPreflightStateResponse,
+  ReviewTargetConfirmation,
 } from "@orrery/contract";
 import {
   EMPTY_HARNESS_CATALOG,
   HarnessCatalog,
   mergeHarnessCatalog,
+  REVIEW_PREFLIGHT_MAX_FILES,
   RUNNER_TARGETS_MAX_AGENTS,
   RUNNER_TARGETS_MAX_PROJECTS,
   RUNNER_TARGETS_MAX_WORKSPACES,
@@ -80,11 +90,15 @@ import {
   humans,
   issueDependencies,
   issueLabels,
+  issueRequirementsRevisions,
+  issueReviewHandoffs,
   issueReviewVisits,
   issues,
   projectLabels,
   projects,
   reviewAttemptContexts,
+  reviewPreflightConfirmations,
+  reviewPreflights,
   runnerCommands,
   runnerDeviceCodeAttempts,
   runnerDeviceCodes,
@@ -117,6 +131,17 @@ import {
   wantedLabels,
 } from "../work-sessions/index.ts";
 import { createCommandNotifier } from "./notifier.ts";
+import { runnerPresenceSql } from "./presence.ts";
+import {
+  assessReviewIssueEligibility,
+  assessReviewRunnerEligibility,
+  eligibilityDetail,
+  loadReviewIssueForHuman,
+  loadReviewRunner,
+  reviewPreflightFailureMessage,
+  reviewRunnerFailureCode,
+  type ReviewEligibilityAssessment,
+} from "./review-preflight.ts";
 import {
   canAcceptDispatch,
   canApproveDeviceCode,
@@ -152,8 +177,7 @@ const USER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const MAX_FAILED_USER_CODE_ATTEMPTS = 5;
 const MAX_FAILED_VERIFIER_ATTEMPTS = 5;
 
-/** A runner is offline once its last heartbeat is older than this in DB time. */
-export const RUNNER_ONLINE_WINDOW_SECONDS = 120;
+export { RUNNER_ONLINE_WINDOW_SECONDS, runnerPresenceSql } from "./presence.ts";
 
 /** On-demand probes are short-lived and rate limited per runner/harness/model (#242). */
 export const PROBE_COOLDOWN_SECONDS = 30;
@@ -203,7 +227,16 @@ export type RunnersErrorKind =
   | "stream_rate_limited"
   | "stream_rollup_failed"
   | "probe_rate_limited"
-  | "review_unavailable";
+  | "review_unavailable"
+  | "review_not_eligible"
+  | "review_capability_unsupported"
+  | "review_target_unavailable"
+  | "review_preflight_not_found"
+  | "review_preflight_pending"
+  | "review_preflight_failed"
+  | "review_preflight_conflict"
+  | "review_target_mismatch"
+  | "review_confirmation_obsolete";
 
 const messages: Record<RunnersErrorKind, string> = {
   not_signed_in: "Sign in to approve a Runner host.",
@@ -249,6 +282,18 @@ const messages: Record<RunnersErrorKind, string> = {
     "This catalog probe was requested too recently; retry after the indicated interval.",
   review_unavailable:
     "Review delegation is not enabled on this installation until every serving instance enforces it.",
+  review_not_eligible: "This issue is not eligible for a review comparison.",
+  review_capability_unsupported:
+    "The selected Runner does not support resolving a review comparison target.",
+  review_target_unavailable:
+    "No captured handoff comparison is available for this Review visit; choose two revisions manually.",
+  review_preflight_not_found: "No such review comparison preflight is accessible.",
+  review_preflight_pending: "The Runner is still resolving this review comparison.",
+  review_preflight_failed: "The Runner could not resolve this review comparison.",
+  review_preflight_conflict: "This review preflight already settled with a different result.",
+  review_target_mismatch: "The confirmation does not match the resolved commit pair or Runner.",
+  review_confirmation_obsolete:
+    "This confirmation is obsolete because the Review visit or issue requirements changed.",
 };
 
 export class RunnersError extends Error {
@@ -327,19 +372,6 @@ const hasAccess = (
   required: ProjectAccessLevel,
   atLeast: ProjectAccessAtLeast,
 ) => level !== null && level !== undefined && atLeast(level, required);
-
-/**
- * Presence is computed by Postgres, never stored as a mutable boolean. A host
- * revocation, runner revocation, or human deactivation forces `offline`; a stale
- * heartbeat in DB time also forces `offline`; live local sessions make it `busy`.
- */
-export const runnerPresenceSql = sql<RunnerPresence>`case
-  when ${runners.revokedAt} is not null
-    or ${runnerHosts.revokedAt} is not null
-    or ${humans.deactivatedAt} is not null then 'offline'
-  when ${runners.lastSeenAt} < statement_timestamp() - make_interval(secs => ${RUNNER_ONLINE_WINDOW_SECONDS}) then 'offline'
-  when ${runners.activeSlotCount} > 0 then 'busy'
-  else 'online' end`;
 
 const runnerFields = {
   id: runners.id,
@@ -664,6 +696,74 @@ async function endDispatchesWithoutLiveSession(
           ended.map((row) => row.id),
         ),
         isNull(dispatchTokens.revokedAt),
+      ),
+    );
+}
+
+/**
+ * Retire work whose lease lapsed in database time before assessing review
+ * eligibility. Review leases leave the issue in Review; only dispatches
+ * without a live session are ended, never an uncertain attempt.
+ */
+async function retireExpiredWorkForIssue(tx: DbTransaction, issueId: string): Promise<void> {
+  // End dispatches and revoke their tokens first: runner_dispatches and
+  // dispatch_tokens precede work_sessions in the canonical lock order.
+  await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId));
+  const expired = await lockRows(
+    tx,
+    tx
+      .select({ id: workSessions.id })
+      .from(workSessions)
+      .where(
+        and(
+          eq(workSessions.issueId, issueId),
+          eq(workSessions.status, WorkSessionStatus.enum.active),
+          lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+        ),
+      ),
+    workSessions,
+    { strength: "update" },
+  );
+  if (expired.length === 0) return;
+  await tx
+    .update(workSessions)
+    .set({
+      status: WorkSessionStatus.enum.expired,
+      endedAt: sql`statement_timestamp()`,
+      updatedAt: sql`statement_timestamp()`,
+    })
+    .where(
+      inArray(
+        workSessions.id,
+        expired.map((row) => row.id),
+      ),
+    );
+}
+
+/**
+ * A resolve command is hidden from the poll after its expiry. Settle any such
+ * pending preflight as failed in the same transaction so the partial
+ * one-pending-preflight index cannot permanently block a retry.
+ */
+async function expireStaleReviewPreflights(tx: DbTransaction, issueId: string): Promise<void> {
+  await tx
+    .update(reviewPreflights)
+    .set({
+      state: "failed",
+      failureReason: "command_expired",
+      failureSide: null,
+      resolvedAt: sql`statement_timestamp()`,
+    })
+    .where(
+      and(
+        eq(reviewPreflights.issueId, issueId),
+        eq(reviewPreflights.state, "pending"),
+        sql`exists (
+          select 1 from "runner_commands" rc
+          where rc."kind" = 'resolve_review_target'
+            and rc."payload" ->> 'preflightId' = ${reviewPreflights.id}
+            and rc."expires_at" <= statement_timestamp()
+        )`,
       ),
     );
 }
@@ -2219,11 +2319,79 @@ async function resolveIssueForHost(
   return matches[0]!;
 }
 
+type ReviewPreflightRow = typeof reviewPreflights.$inferSelect;
+type ReviewConfirmationRow = typeof reviewPreflightConfirmations.$inferSelect;
+
+function toReviewTargetConfirmation(row: ReviewConfirmationRow): ReviewTargetConfirmation {
+  return {
+    id: row.id,
+    preflightId: row.preflightId,
+    issueId: row.issueId,
+    runnerId: row.runnerId,
+    reviewVisitId: row.reviewVisitId,
+    requirementsRevisionId: row.requirementsRevisionId,
+    baseCommit: row.baseCommit,
+    headCommit: row.headCommit,
+    confirmedByHumanId: row.confirmedByHumanId,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function toReviewPreflight(
+  row: ReviewPreflightRow,
+  runnerDisplayName: string | null,
+  confirmation: ReviewConfirmationRow | undefined,
+  includeConfirmation: boolean,
+): ReviewPreflight {
+  return {
+    id: row.id,
+    issueId: row.issueId,
+    runnerId: row.runnerId,
+    runnerDisplayName,
+    reviewVisitId: row.reviewVisitId,
+    requirementsRevisionId: row.requirementsRevisionId,
+    source: row.source,
+    state: row.state,
+    baseInput: row.baseInput,
+    headInput: row.headInput,
+    baseCommit: row.baseCommit,
+    headCommit: row.headCommit,
+    fileCount: row.fileCount,
+    additions: row.additions,
+    deletions: row.deletions,
+    files: row.files,
+    filesTruncated: row.filesTruncated,
+    failureReason: row.failureReason,
+    failureSide: row.failureSide,
+    failureMessage: reviewPreflightFailureMessage(row.failureReason, row.failureSide),
+    createdAt: row.createdAt.toISOString(),
+    resolvedAt: row.resolvedAt?.toISOString() ?? null,
+    confirmation:
+      includeConfirmation && confirmation !== undefined
+        ? toReviewTargetConfirmation(confirmation)
+        : null,
+  };
+}
+
+function throwIssueEligibilityFailure(assessment: ReviewEligibilityAssessment): never {
+  throw new RunnersError("review_not_eligible", undefined, eligibilityDetail(assessment));
+}
+
+function throwRunnerEligibilityFailure(assessment: ReviewEligibilityAssessment): never {
+  const kind = reviewRunnerFailureCode(assessment.reasons);
+  const detail = assessment.reasons.map((reason) => reason.message).join(" ");
+  if (kind === "review_capability_unsupported" || kind === "review_not_eligible") {
+    throw new RunnersError(kind, undefined, detail);
+  }
+  throw new RunnersError(kind);
+}
+
 export function createRunnersService(deps: RunnersDeps) {
   const { db, publicUrl, projectAccessCeiling, projectAccessAtLeast, claimWorkSession } = deps;
   const stream = createStreamHelpers(deps);
   // ONE listener for the whole replica, lazily started on the first long-poll.
   const notifier = deps.sql === undefined ? undefined : createCommandNotifier(deps.sql);
+  const reviewGateEnabled = () => deps.integrationReviewAttempts === true;
 
   /** Live host/runner/workspace/project check shared by poll and ack. */
   const readRunnerAccessForCommands = async (
@@ -2792,13 +2960,23 @@ export function createRunnersService(deps: RunnersDeps) {
           throw new RunnersError("probe_rate_limited", PROBE_COOLDOWN_SECONDS);
         }
 
-        const command = await insertRunnerCommand(tx, {
-          runnerId,
-          kind,
-          payload,
-          seq: seqs.next(runnerId),
-          ttlSeconds: PROBE_COMMAND_TTL_SECONDS,
-        });
+        const seq = seqs.next(runnerId);
+        const command =
+          input.kind === "model"
+            ? await insertRunnerCommand(tx, {
+                runnerId,
+                kind: "probe_model",
+                payload: { harness: input.harness, model: input.model },
+                seq,
+                ttlSeconds: PROBE_COMMAND_TTL_SECONDS,
+              })
+            : await insertRunnerCommand(tx, {
+                runnerId,
+                kind: "probe_catalog",
+                payload: {},
+                seq,
+                ttlSeconds: PROBE_COMMAND_TTL_SECONDS,
+              });
         if (command === undefined) throw new RunnersError("runner_not_found");
         return {
           commandId: command.id,
@@ -3056,6 +3234,637 @@ export function createRunnersService(deps: RunnersDeps) {
           payload,
         });
         return toDispatch(row);
+      });
+    },
+
+    /**
+     * #407: read the review comparison state for an issue in Review. Only a
+     * human with project Read can see the issue; confirmations are hidden from
+     * every caller not currently eligible to confirm them, and no local path
+     * ever leaves the Runner.
+     */
+    async getReviewPreflightState(
+      account: SessionAccount | null,
+      issueId: string,
+    ): Promise<ReviewPreflightStateResponse> {
+      const human = requireAccount(account);
+      return db.transaction(async (tx) => {
+        const issue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (issue === null) throw new RunnersError("issue_not_found");
+        await expireStaleReviewPreflights(tx, issueId);
+        const gateEnabled = reviewGateEnabled();
+        const issueAssessment = await assessReviewIssueEligibility(tx, deps, human.humanId, issue, {
+          gateEnabled,
+        });
+
+        const runnerRows = await tx
+          .select({ id: runners.id })
+          .from(runners)
+          .innerJoin(runnerHosts, eq(runners.hostId, runnerHosts.id))
+          .innerJoin(humans, eq(runnerHosts.humanId, humans.id))
+          .where(
+            and(
+              eq(runners.workspaceId, issue.workspaceId),
+              eq(runners.projectId, issue.projectId),
+              eq(runnerHosts.humanId, human.humanId),
+            ),
+          )
+          .orderBy(asc(runners.createdAt))
+          .limit(64);
+        const runnerOptions: ReviewPreflightRunnerOption[] = [];
+        const runnerEligibility = new Map<string, boolean>();
+        for (const runnerRow of runnerRows) {
+          const runner = await loadReviewRunner(tx, runnerRow.id);
+          if (runner === undefined) continue;
+          const runnerAssessment = assessReviewRunnerEligibility(human.humanId, issue, runner);
+          const reasons = new Map<string, ReviewEligibilityReasonDetail>();
+          for (const reason of issueAssessment.reasons) reasons.set(reason.code, reason);
+          for (const reason of runnerAssessment.reasons) reasons.set(reason.code, reason);
+          const combined = [...reasons.values()];
+          runnerEligibility.set(runner.id, combined.length === 0);
+          runnerOptions.push({
+            id: runner.id,
+            displayName: runner.displayName,
+            agentId: runner.agentId,
+            agentName: runner.agentName ?? "Unavailable Agent",
+            presence: runner.presence,
+            eligible: combined.length === 0,
+            reasons: combined,
+          });
+        }
+
+        let openVisit: ReviewPreflightOpenVisit | null = null;
+        const preflights: ReviewPreflight[] = [];
+        if (issue.visit !== null) {
+          const requirementsChanged =
+            issue.currentRequirementsRevisionId === null ||
+            issue.visit.requirementsRevisionId !== issue.currentRequirementsRevisionId;
+          openVisit = {
+            id: issue.visit.id,
+            sequence: issue.visit.sequence,
+            requirementsRevisionId: issue.visit.requirementsRevisionId,
+            currentRequirementsRevisionId: issue.currentRequirementsRevisionId,
+            requirementsChanged,
+          };
+          const rows = await tx
+            .select({ preflight: reviewPreflights, runnerDisplayName: runners.displayName })
+            .from(reviewPreflights)
+            .innerJoin(runners, eq(reviewPreflights.runnerId, runners.id))
+            .where(
+              and(
+                eq(reviewPreflights.issueId, issueId),
+                eq(reviewPreflights.reviewVisitId, issue.visit.id),
+              ),
+            )
+            .orderBy(desc(reviewPreflights.createdAt), desc(reviewPreflights.id))
+            .limit(20);
+          const confirmations =
+            rows.length === 0
+              ? []
+              : await tx
+                  .select()
+                  .from(reviewPreflightConfirmations)
+                  .where(
+                    inArray(
+                      reviewPreflightConfirmations.preflightId,
+                      rows.map((row) => row.preflight.id),
+                    ),
+                  );
+          const byPreflight = new Map(
+            confirmations.map((confirmation) => [confirmation.preflightId, confirmation]),
+          );
+          for (const row of rows) {
+            const confirmationIsCurrent =
+              issueAssessment.eligible &&
+              row.preflight.requirementsRevisionId === issue.currentRequirementsRevisionId &&
+              runnerEligibility.get(row.preflight.runnerId) === true;
+            preflights.push(
+              toReviewPreflight(
+                row.preflight,
+                row.runnerDisplayName,
+                byPreflight.get(row.preflight.id),
+                confirmationIsCurrent,
+              ),
+            );
+          }
+        }
+
+        return {
+          issueId,
+          openVisit,
+          eligibility: {
+            eligible: issueAssessment.eligible,
+            reasons: issueAssessment.reasons,
+          },
+          runners: runnerOptions,
+          preflights,
+        };
+      });
+    },
+
+    /** #407: ask one eligible Runner to resolve a handoff or manual pair. */
+    async createReviewPreflight(
+      account: SessionAccount | null,
+      issueId: string,
+      input: CreateReviewPreflightRequest,
+    ): Promise<ReviewPreflight> {
+      const human = requireAccount(account);
+      return db.transaction(async (tx) => {
+        const visibleIssue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (visibleIssue === null) throw new RunnersError("issue_not_found");
+        const visibleRunner = await loadReviewRunner(tx, input.runnerId);
+        if (visibleRunner === undefined) throw new RunnersError("runner_not_found");
+        if (visibleRunner.hostHumanId !== human.humanId) {
+          throw new RunnersError("runner_forbidden");
+        }
+        if (!reviewGateEnabled()) throw new RunnersError("review_unavailable");
+        if (
+          visibleRunner.hostRevokedAt !== null ||
+          visibleRunner.revokedAt !== null ||
+          visibleRunner.deactivatedAt !== null
+        ) {
+          throw new RunnersError("runner_unavailable");
+        }
+        if (
+          visibleRunner.workspaceId !== visibleIssue.workspaceId ||
+          visibleRunner.projectId !== visibleIssue.projectId
+        ) {
+          throw new RunnersError("runner_not_for_issue");
+        }
+        if (visibleRunner.agentName === null || visibleRunner.agentDeletedAt !== null) {
+          throw new RunnersError("agent_not_found");
+        }
+        const hostCeiling = await projectAccessCeiling(
+          tx,
+          visibleIssue.workspaceId,
+          human.humanId,
+          [visibleIssue.projectId],
+        );
+        if (
+          !hasAccess(hostCeiling.get(visibleIssue.projectId), "contribute", projectAccessAtLeast)
+        ) {
+          throw new RunnersError("insufficient_dispatch_access");
+        }
+        if (visibleRunner.presence === "offline") {
+          throw new RunnersError("runner_unavailable");
+        }
+        const preflightSupport = assessReviewRunnerEligibility(
+          human.humanId,
+          visibleIssue,
+          visibleRunner,
+        );
+        if (
+          preflightSupport.reasons.some(
+            (reason) =>
+              reason.code === "review_support_missing" ||
+              reason.code === "review_support_version_unsupported" ||
+              reason.code === "review_target_resolution_unsupported",
+          )
+        ) {
+          throwRunnerEligibilityFailure(preflightSupport);
+        }
+
+        // Global lock order: humans/agents -> projects -> issues -> runners.
+        const [activeHuman] = await lockRows(
+          tx,
+          tx
+            .select({ id: humans.id })
+            .from(humans)
+            .where(and(eq(humans.id, human.humanId), isNull(humans.deactivatedAt))),
+          humans,
+          { strength: "key share" },
+        );
+        if (activeHuman === undefined) throw new RunnersError("not_signed_in");
+        const [agent] = await lockRows(
+          tx,
+          tx
+            .select({ id: agents.id })
+            .from(agents)
+            .where(
+              and(
+                eq(agents.id, visibleRunner.agentId),
+                eq(agents.humanId, visibleRunner.hostHumanId),
+                isNull(agents.deletedAt),
+              ),
+            )
+            .limit(1),
+          agents,
+          { strength: "key share" },
+        );
+        if (agent === undefined) throw new RunnersError("agent_not_found");
+        const [activeProject] = await lockRows(
+          tx,
+          tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.id, visibleIssue.projectId),
+                eq(projects.workspaceId, visibleIssue.workspaceId),
+                isNull(projects.deletedAt),
+              ),
+            )
+            .limit(1),
+          projects,
+          { strength: "no key update" },
+        );
+        if (activeProject === undefined) throw new RunnersError("issue_not_found");
+        const [lockedIssue] = await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(and(eq(issues.id, issueId), isNull(issues.deletedAt)))
+            .limit(1),
+          issues,
+          { strength: "update" },
+        );
+        if (lockedIssue === undefined) throw new RunnersError("issue_not_found");
+        await expireStaleReviewPreflights(tx, issueId);
+        const [lockedRunner] = await lockRows(
+          tx,
+          tx
+            .select({ id: runners.id })
+            .from(runners)
+            .where(and(eq(runners.id, input.runnerId), isNull(runners.revokedAt)))
+            .limit(1),
+          runners,
+          { strength: "update" },
+        );
+        if (lockedRunner === undefined) throw new RunnersError("runner_unavailable");
+
+        const issue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (issue === null) throw new RunnersError("issue_not_found");
+        const runner = await loadReviewRunner(tx, input.runnerId);
+        if (runner === undefined) throw new RunnersError("runner_unavailable");
+        await retireExpiredWorkForIssue(tx, issueId);
+        const issueAssessment = await assessReviewIssueEligibility(tx, deps, human.humanId, issue, {
+          gateEnabled: true,
+        });
+        if (!issueAssessment.eligible) throwIssueEligibilityFailure(issueAssessment);
+        const runnerAssessment = assessReviewRunnerEligibility(human.humanId, issue, runner);
+        if (!runnerAssessment.eligible) throwRunnerEligibilityFailure(runnerAssessment);
+        if (issue.visit === null) throw new RunnersError("review_not_eligible");
+        if (issue.currentRequirementsRevisionId === null) {
+          throw new RunnersError("review_not_eligible");
+        }
+
+        let source: "handoff" | "manual";
+        let baseInput: string;
+        let headInput: string;
+        if (input.target.kind === "handoff") {
+          const [handoff] = await tx
+            .select({
+              state: issueReviewHandoffs.state,
+              baseCommit: issueReviewHandoffs.baseCommit,
+              headCommit: issueReviewHandoffs.headCommit,
+            })
+            .from(issueReviewHandoffs)
+            .where(eq(issueReviewHandoffs.visitId, issue.visit.id))
+            .limit(1);
+          if (
+            handoff === undefined ||
+            handoff.state !== "captured" ||
+            handoff.baseCommit === null ||
+            handoff.headCommit === null
+          ) {
+            throw new RunnersError("review_target_unavailable");
+          }
+          source = "handoff";
+          baseInput = handoff.baseCommit;
+          headInput = handoff.headCommit;
+        } else {
+          source = "manual";
+          baseInput = input.target.base;
+          headInput = input.target.head;
+        }
+
+        const [pending] = await tx
+          .select({ id: reviewPreflights.id })
+          .from(reviewPreflights)
+          .where(
+            and(
+              eq(reviewPreflights.issueId, issueId),
+              eq(reviewPreflights.runnerId, input.runnerId),
+              eq(reviewPreflights.state, "pending"),
+            ),
+          )
+          .limit(1);
+        if (pending !== undefined) throw new RunnersError("review_preflight_conflict");
+
+        const preflightId = randomUUID();
+        const [created] = await tx
+          .insert(reviewPreflights)
+          .values({
+            id: preflightId,
+            workspaceId: issue.workspaceId,
+            projectId: issue.projectId,
+            issueId,
+            reviewVisitId: issue.visit.id,
+            requirementsRevisionId: issue.currentRequirementsRevisionId,
+            runnerId: input.runnerId,
+            requestedByHumanId: human.humanId,
+            source,
+            state: "pending",
+            baseInput,
+            headInput,
+          })
+          .returning();
+        if (created === undefined) throw new RunnersError("review_preflight_conflict");
+        await enqueueRunnerCommand(tx, {
+          runnerId: input.runnerId,
+          kind: "resolve_review_target",
+          payload: {
+            preflightId,
+            issueId,
+            base: baseInput,
+            head: headInput,
+          },
+        });
+        return toReviewPreflight(created, runner.displayName, undefined, false);
+      });
+    },
+
+    /**
+     * #407: bind a human's confirmation to one resolved preflight pair,
+     * Runner, Review visit and requirements revision. Only the eligible human
+     * owner can confirm; obsolete visits or changed requirements are refused.
+     */
+    async confirmReviewPreflight(
+      account: SessionAccount | null,
+      issueId: string,
+      preflightId: string,
+      input: ConfirmReviewPreflightRequest,
+    ): Promise<ReviewTargetConfirmation> {
+      const human = requireAccount(account);
+      return db.transaction(async (tx) => {
+        const visibleIssue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (visibleIssue === null) throw new RunnersError("issue_not_found");
+        const visibleRunner = await loadReviewRunner(tx, input.runnerId);
+        if (visibleRunner === undefined) throw new RunnersError("runner_not_found");
+        if (visibleRunner.hostHumanId !== human.humanId) {
+          throw new RunnersError("runner_forbidden");
+        }
+        if (!reviewGateEnabled()) throw new RunnersError("review_unavailable");
+
+        const [activeHuman] = await lockRows(
+          tx,
+          tx
+            .select({ id: humans.id })
+            .from(humans)
+            .where(and(eq(humans.id, human.humanId), isNull(humans.deactivatedAt))),
+          humans,
+          { strength: "key share" },
+        );
+        if (activeHuman === undefined) throw new RunnersError("not_signed_in");
+        const [agent] = await lockRows(
+          tx,
+          tx
+            .select({ id: agents.id })
+            .from(agents)
+            .where(
+              and(
+                eq(agents.id, visibleRunner.agentId),
+                eq(agents.humanId, visibleRunner.hostHumanId),
+                isNull(agents.deletedAt),
+              ),
+            )
+            .limit(1),
+          agents,
+          { strength: "key share" },
+        );
+        if (agent === undefined) throw new RunnersError("agent_not_found");
+        const [activeProject] = await lockRows(
+          tx,
+          tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.id, visibleIssue.projectId),
+                eq(projects.workspaceId, visibleIssue.workspaceId),
+                isNull(projects.deletedAt),
+              ),
+            )
+            .limit(1),
+          projects,
+          { strength: "no key update" },
+        );
+        if (activeProject === undefined) throw new RunnersError("issue_not_found");
+        const [lockedIssue] = await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(and(eq(issues.id, issueId), isNull(issues.deletedAt)))
+            .limit(1),
+          issues,
+          { strength: "update" },
+        );
+        if (lockedIssue === undefined) throw new RunnersError("issue_not_found");
+        await expireStaleReviewPreflights(tx, issueId);
+        const [lockedRunner] = await lockRows(
+          tx,
+          tx
+            .select({ id: runners.id })
+            .from(runners)
+            .where(and(eq(runners.id, input.runnerId), isNull(runners.revokedAt)))
+            .limit(1),
+          runners,
+          { strength: "key share" },
+        );
+        if (lockedRunner === undefined) throw new RunnersError("runner_unavailable");
+
+        const issue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (issue === null) throw new RunnersError("issue_not_found");
+        const runner = await loadReviewRunner(tx, input.runnerId);
+        if (runner === undefined) throw new RunnersError("runner_unavailable");
+        await retireExpiredWorkForIssue(tx, issueId);
+
+        if (
+          issue.status !== "review" ||
+          issue.visit === null ||
+          issue.visit.id !== input.reviewVisitId ||
+          issue.currentRequirementsRevisionId !== input.requirementsRevisionId
+        ) {
+          throw new RunnersError("review_confirmation_obsolete");
+        }
+        const [preflight] = await tx
+          .select()
+          .from(reviewPreflights)
+          .where(
+            and(
+              eq(reviewPreflights.id, preflightId),
+              eq(reviewPreflights.issueId, issueId),
+              eq(reviewPreflights.runnerId, input.runnerId),
+            ),
+          )
+          .limit(1);
+        if (preflight === undefined) throw new RunnersError("review_preflight_not_found");
+        if (
+          preflight.reviewVisitId !== input.reviewVisitId ||
+          preflight.requirementsRevisionId !== input.requirementsRevisionId
+        ) {
+          throw new RunnersError("review_confirmation_obsolete");
+        }
+        if (preflight.state === "pending") throw new RunnersError("review_preflight_pending");
+        if (preflight.state === "failed") {
+          throw new RunnersError(
+            "review_preflight_failed",
+            undefined,
+            preflight.failureReason === null
+              ? undefined
+              : (reviewPreflightFailureMessage(preflight.failureReason, preflight.failureSide) ??
+                  undefined),
+          );
+        }
+        if (
+          preflight.baseCommit !== input.baseCommit ||
+          preflight.headCommit !== input.headCommit
+        ) {
+          throw new RunnersError("review_target_mismatch");
+        }
+
+        const issueAssessment = await assessReviewIssueEligibility(tx, deps, human.humanId, issue, {
+          gateEnabled: true,
+        });
+        if (!issueAssessment.eligible) {
+          if (
+            issueAssessment.reasons.some(
+              (reason) => reason.code === "no_open_visit" || reason.code === "issue_not_in_review",
+            )
+          ) {
+            throw new RunnersError(
+              "review_confirmation_obsolete",
+              undefined,
+              eligibilityDetail(issueAssessment),
+            );
+          }
+          throwIssueEligibilityFailure(issueAssessment);
+        }
+        const runnerAssessment = assessReviewRunnerEligibility(human.humanId, issue, runner);
+        if (!runnerAssessment.eligible) throwRunnerEligibilityFailure(runnerAssessment);
+
+        const [existing] = await tx
+          .select()
+          .from(reviewPreflightConfirmations)
+          .where(eq(reviewPreflightConfirmations.preflightId, preflightId))
+          .limit(1);
+        if (existing !== undefined) return toReviewTargetConfirmation(existing);
+
+        const [created] = await tx
+          .insert(reviewPreflightConfirmations)
+          .values({
+            id: randomUUID(),
+            preflightId,
+            workspaceId: issue.workspaceId,
+            projectId: issue.projectId,
+            issueId,
+            reviewVisitId: issue.visit.id,
+            requirementsRevisionId: input.requirementsRevisionId,
+            runnerId: input.runnerId,
+            confirmedByHumanId: human.humanId,
+            baseCommit: input.baseCommit,
+            headCommit: input.headCommit,
+          })
+          .returning();
+        if (created === undefined) throw new RunnersError("review_preflight_not_found");
+        return toReviewTargetConfirmation(created);
+      });
+    },
+
+    /**
+     * #407: Runner host credential result report for one resolve command.
+     * Only the preflight's own Runner may settle it, once; repeating the same
+     * result is idempotent and a different result is refused.
+     */
+    async reportReviewPreflightResult(
+      credential: string | undefined,
+      runnerId: string,
+      preflightId: string,
+      input: ReviewPreflightResultRequest,
+    ): Promise<ReviewPreflight> {
+      return db.transaction(async (tx) => {
+        const auth = await authenticateHostRunnerForDeps(
+          deps,
+          tx,
+          credential,
+          runnerId,
+          false,
+          "read",
+        );
+        if (!reviewGateEnabled()) throw new RunnersError("review_unavailable");
+        const [preflight] = await tx
+          .select()
+          .from(reviewPreflights)
+          .where(and(eq(reviewPreflights.id, preflightId), eq(reviewPreflights.runnerId, runnerId)))
+          .limit(1);
+        if (preflight === undefined) throw new RunnersError("review_preflight_not_found");
+        const settledMatches = (row: ReviewPreflightRow): boolean => {
+          if (input.state === "failed") {
+            return (
+              row.state === "failed" &&
+              row.failureReason === input.reason &&
+              row.failureSide === (input.side ?? null)
+            );
+          }
+          return (
+            row.state === "resolved" &&
+            row.baseCommit === input.baseCommit &&
+            row.headCommit === input.headCommit &&
+            row.fileCount === input.fileCount &&
+            row.additions === input.additions &&
+            row.deletions === input.deletions
+          );
+        };
+        if (preflight.state !== "pending") {
+          if (settledMatches(preflight)) {
+            return toReviewPreflight(preflight, auth.runner.displayName, undefined, false);
+          }
+          throw new RunnersError("review_preflight_conflict");
+        }
+        let updated: ReviewPreflightRow | undefined;
+        if (input.state === "resolved") {
+          const files = input.files.slice(0, Math.min(REVIEW_PREFLIGHT_MAX_FILES, input.fileCount));
+          [updated] = await tx
+            .update(reviewPreflights)
+            .set({
+              state: "resolved",
+              baseCommit: input.baseCommit,
+              headCommit: input.headCommit,
+              fileCount: input.fileCount,
+              additions: input.additions,
+              deletions: input.deletions,
+              files,
+              filesTruncated: input.fileCount > files.length,
+              resolvedAt: sql`statement_timestamp()`,
+            })
+            .where(and(eq(reviewPreflights.id, preflightId), eq(reviewPreflights.state, "pending")))
+            .returning();
+        } else {
+          [updated] = await tx
+            .update(reviewPreflights)
+            .set({
+              state: "failed",
+              failureReason: input.reason,
+              failureSide: input.side ?? null,
+              resolvedAt: sql`statement_timestamp()`,
+            })
+            .where(and(eq(reviewPreflights.id, preflightId), eq(reviewPreflights.state, "pending")))
+            .returning();
+        }
+        if (updated === undefined) {
+          const [fresh] = await tx
+            .select()
+            .from(reviewPreflights)
+            .where(eq(reviewPreflights.id, preflightId))
+            .limit(1);
+          if (fresh !== undefined && settledMatches(fresh)) {
+            return toReviewPreflight(fresh, auth.runner.displayName, undefined, false);
+          }
+          throw new RunnersError("review_preflight_conflict");
+        }
+        return toReviewPreflight(updated, auth.runner.displayName, undefined, false);
       });
     },
 
@@ -4091,25 +4900,6 @@ export function createRunnersService(deps: RunnersDeps) {
         ) {
           throw new RunnersError("issue_not_found");
         }
-        // Retire a lease that lapsed in database time. A review lease lapsing
-        // leaves the issue in Review; only an in-progress issue reverts.
-        await tx
-          .update(workSessions)
-          .set({
-            status: WorkSessionStatus.enum.expired,
-            endedAt: sql`statement_timestamp()`,
-            updatedAt: sql`statement_timestamp()`,
-          })
-          .where(
-            and(
-              eq(workSessions.issueId, input.issueId),
-              eq(workSessions.status, WorkSessionStatus.enum.active),
-              lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
-            ),
-          );
-        // Retire dispatches whose attempt has no live session left; an
-        // uncertain dispatch stays for a human to resolve, never for a lease.
-        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, input.issueId));
         const [lockedRunner] = await lockRows(
           tx,
           tx
@@ -4121,6 +4911,9 @@ export function createRunnersService(deps: RunnersDeps) {
           { strength: "update" },
         );
         if (lockedRunner === undefined) throw new RunnersError("runner_revoked");
+        // Retire leases/dispatches in canonical runner_dispatches -> runs ->
+        // work_sessions lock order; a review lease lapsing leaves Review.
+        await retireExpiredWorkForIssue(tx, input.issueId);
 
         const [fresh] = await tx
           .select({
@@ -4157,7 +4950,6 @@ export function createRunnersService(deps: RunnersDeps) {
         const [visit] = await tx
           .select({
             id: issueReviewVisits.id,
-            requirementsRevisionId: issueReviewVisits.requirementsRevisionId,
             discussionBoundaryAt: issueReviewVisits.discussionBoundaryAt,
           })
           .from(issueReviewVisits)
@@ -4166,6 +4958,15 @@ export function createRunnersService(deps: RunnersDeps) {
           )
           .limit(1);
         if (visit === undefined) throw new RunnersError("issue_not_dispatchable");
+        const [currentRevision] = await tx
+          .select({ id: issueRequirementsRevisions.id })
+          .from(issueRequirementsRevisions)
+          .where(eq(issueRequirementsRevisions.issueId, input.issueId))
+          .orderBy(desc(issueRequirementsRevisions.revision))
+          .limit(1);
+        if (currentRevision === undefined) {
+          throw new RunnersError("issue_not_dispatchable");
+        }
 
         const dispatchId = randomUUID();
         const dispatchAttemptId = randomUUID();
@@ -4187,7 +4988,7 @@ export function createRunnersService(deps: RunnersDeps) {
           dispatchId,
           issueId: input.issueId,
           reviewVisitId: visit.id,
-          requirementsRevisionId: visit.requirementsRevisionId,
+          requirementsRevisionId: currentRevision.id,
           discussionCutoffAt: visit.discussionBoundaryAt,
           baseSha: input.baseSha,
           headSha: input.headSha,
@@ -4262,7 +5063,7 @@ export function createRunnersService(deps: RunnersDeps) {
           supervisorToken,
           context: {
             reviewVisitId: visit.id,
-            requirementsRevisionId: visit.requirementsRevisionId,
+            requirementsRevisionId: currentRevision.id,
             discussionCutoffAt: visit.discussionBoundaryAt.toISOString(),
             baseSha: input.baseSha,
             headSha: input.headSha,

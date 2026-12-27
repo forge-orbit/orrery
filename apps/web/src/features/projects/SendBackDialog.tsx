@@ -5,7 +5,7 @@ import type { Issue, IssueDetail } from "@orrery/contract";
 import { useQueryClient } from "@tanstack/react-query";
 import type { FormEvent } from "react";
 import { useState } from "react";
-import { ApiProblemError } from "../../lib/api.ts";
+import { problemMessage } from "../../lib/api.ts";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { OverlayDialog, OverlayDialogActions } from "../../lib/index.ts";
 import { sendBackIssue } from "./commands.ts";
@@ -29,13 +29,6 @@ export function sendBackDialogSubtitle(agentName?: string): string {
     return `Tell ${trimmed} what needs to change before this issue moves back to Todo.`;
   }
   return "Explain what needs to change before this issue moves back to Todo.";
-}
-
-function problemMessage(cause: unknown): string {
-  if (cause instanceof ApiProblemError) {
-    return cause.message;
-  }
-  return cause instanceof Error ? cause.message : "Could not send the issue back.";
 }
 
 export interface SendBackDialogProps {
@@ -100,7 +93,7 @@ export function SendBackDialog({ isOpen, onOpenChange, issue, agentName }: SendB
       onOpenChange(false);
       toast({ body: `Sent ${issue.identifier} back to Todo.` });
     } catch (cause) {
-      const msg = problemMessage(cause);
+      const msg = problemMessage(cause, "Could not send the issue back.");
       setError(msg);
       toast({ body: msg, type: "error" });
     } finally {

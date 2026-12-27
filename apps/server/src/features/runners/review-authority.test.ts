@@ -168,7 +168,8 @@ describe("private review acceptance path (#408)", () => {
     expect(session.purpose).toBe("review");
     expect(session.status).toBe("active");
 
-    // Pinned context matches the issue's open visit and its frozen revision.
+    // Pinned context matches the issue's open visit and its latest revision
+    // at acceptance (the visit row keeps its frozen entry snapshot).
     const [visit] = await world.database.db
       .select()
       .from(issueReviewVisits)
@@ -176,13 +177,15 @@ describe("private review acceptance path (#408)", () => {
     const [revision] = await world.database.db
       .select()
       .from(issueRequirementsRevisions)
-      .where(eq(issueRequirementsRevisions.id, visit!.requirementsRevisionId));
+      .where(eq(issueRequirementsRevisions.issueId, issueId))
+      .orderBy(desc(issueRequirementsRevisions.revision))
+      .limit(1);
     const [context] = await world.database.db
       .select()
       .from(reviewAttemptContexts)
       .where(eq(reviewAttemptContexts.dispatchId, attempt.dispatchId));
     expect(attempt.reviewVisitId).toBe(visit!.id);
-    expect(attempt.requirementsRevisionId).toBe(visit!.requirementsRevisionId);
+    expect(attempt.requirementsRevisionId).toBe(revision!.id);
     expect(attempt.discussionCutoffAt).toBe(visit!.discussionBoundaryAt.toISOString());
     expect(attempt.baseSha).toBe(baseSha);
     expect(attempt.headSha).toBe(headSha);
@@ -214,6 +217,103 @@ describe("private review acceptance path (#408)", () => {
     });
     expect(attempt.baseSha).toBe(baseSha256);
     expect(attempt.headSha).toBe(headSha256);
+  });
+
+  it("seeds a review attempt on edited requirements in the same open visit", async () => {
+    const issueId = await reviewIssue();
+    const [visit] = await world.database.db
+      .select()
+      .from(issueReviewVisits)
+      .where(and(eq(issueReviewVisits.issueId, issueId), isNull(issueReviewVisits.exitedAt)));
+    const edited = await world.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { title: `edited-${randomUUID()}` },
+    });
+    expect(edited.status).toBe(200);
+    const [afterEditVisit] = await world.database.db
+      .select()
+      .from(issueReviewVisits)
+      .where(eq(issueReviewVisits.id, visit!.id));
+    expect(afterEditVisit?.exitedAt).toBeNull();
+    expect(afterEditVisit?.requirementsRevisionId).toBe(visit!.requirementsRevisionId);
+    const [latest] = await world.database.db
+      .select()
+      .from(issueRequirementsRevisions)
+      .where(eq(issueRequirementsRevisions.issueId, issueId))
+      .orderBy(desc(issueRequirementsRevisions.revision))
+      .limit(1);
+    expect(latest?.id).not.toBe(visit!.requirementsRevisionId);
+
+    const attempt = await world.seedReviewAttempt(issueId, runnerId, { baseSha, headSha });
+    expect(attempt.reviewVisitId).toBe(visit!.id);
+    expect(attempt.requirementsRevisionId).toBe(latest!.id);
+    const [context] = await world.database.db
+      .select()
+      .from(reviewAttemptContexts)
+      .where(eq(reviewAttemptContexts.dispatchId, attempt.dispatchId));
+    expect(context).toMatchObject({
+      issueId,
+      reviewVisitId: visit!.id,
+      requirementsRevisionId: latest!.id,
+    });
+  });
+
+  it("rejects a stale visit-snapshot revision while accepting the latest revision at insert", async () => {
+    const issueId = await reviewIssue();
+    const [visit] = await world.database.db
+      .select()
+      .from(issueReviewVisits)
+      .where(and(eq(issueReviewVisits.issueId, issueId), isNull(issueReviewVisits.exitedAt)));
+    const edited = await world.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { title: `edited-${randomUUID()}` },
+    });
+    expect(edited.status).toBe(200);
+    const [latest] = await world.database.db
+      .select()
+      .from(issueRequirementsRevisions)
+      .where(eq(issueRequirementsRevisions.issueId, issueId))
+      .orderBy(desc(issueRequirementsRevisions.revision))
+      .limit(1);
+    expect(latest?.id).not.toBe(visit!.requirementsRevisionId);
+
+    const dispatchId = randomUUID();
+    await world.database.db.insert(runnerDispatches).values({
+      id: dispatchId,
+      runnerId,
+      workspaceId: world.workspaceId,
+      projectId: world.projectId,
+      issueId,
+      requestedByHumanId: world.adminHumanId,
+      agentId: world.agentId,
+      dispatchAttemptId: randomUUID(),
+      purpose: "review",
+      state: "pending",
+      createdAt: new Date(),
+    });
+    const contextValues = {
+      id: randomUUID(),
+      dispatchId,
+      issueId,
+      reviewVisitId: visit!.id,
+      discussionCutoffAt: visit!.discussionBoundaryAt,
+      baseSha,
+      headSha,
+      createdAt: new Date(),
+    };
+    await expect(
+      world.database.db.insert(reviewAttemptContexts).values({
+        ...contextValues,
+        requirementsRevisionId: visit!.requirementsRevisionId,
+      }),
+    ).rejects.toThrow(/Failed query: insert into "review_attempt_contexts"/);
+    const accepted = await world.database.db
+      .insert(reviewAttemptContexts)
+      .values({ ...contextValues, requirementsRevisionId: latest!.id })
+      .returning({ id: reviewAttemptContexts.id });
+    expect(accepted).toHaveLength(1);
   });
 
   it("denies implementation powers to the reviewer credential", async () => {

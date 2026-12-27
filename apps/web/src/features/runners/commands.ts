@@ -1,8 +1,15 @@
-import type { CatalogProbeRequest, CreateDispatchRequest } from "@orrery/contract";
+import type {
+  CatalogProbeRequest,
+  ConfirmReviewPreflightRequest,
+  CreateDispatchRequest,
+  CreateReviewPreflightRequest,
+} from "@orrery/contract";
 import {
   ApproveDeviceCodeResponse,
   CatalogProbeResponse,
   Dispatch,
+  ReviewPreflight,
+  ReviewTargetConfirmation,
   RevokeRunnerHostResponse,
 } from "@orrery/contract";
 import { post, postJson } from "../../lib/api.ts";
@@ -38,5 +45,25 @@ export function resolveUncertainDispatch(dispatchId: string, outcome: "released"
     `/api/runners/dispatches/${encodeURIComponent(dispatchId)}/resolve`,
     { outcome },
     (value) => Dispatch.parse(value),
+  );
+}
+
+/** #407: ask one eligible Runner to resolve the selected base/head pair. */
+export function createReviewPreflight(issueId: string, input: CreateReviewPreflightRequest) {
+  return postJson(`/api/issues/${encodeURIComponent(issueId)}/review-preflight`, input, (value) =>
+    ReviewPreflight.parse(value),
+  );
+}
+
+/** #407: bind a human's confirmation to one resolved preflight pair. */
+export function confirmReviewPreflight(
+  issueId: string,
+  preflightId: string,
+  input: ConfirmReviewPreflightRequest,
+) {
+  return postJson(
+    `/api/issues/${encodeURIComponent(issueId)}/review-preflight/${encodeURIComponent(preflightId)}/confirm`,
+    input,
+    (value) => ReviewTargetConfirmation.parse(value),
   );
 }

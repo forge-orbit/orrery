@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Timestamp, WorkspaceKind } from "./common.ts";
-import { ProjectAccessLevel } from "./projects.ts";
+import { ProjectAccessLevel, ReviewHandoffCommit } from "./projects.ts";
 import { Run } from "./runs.ts";
 import { DispatchState, LabelFilter, ReadyWorkFilter, WorkSession, WorkSessionPurpose } from "./sessions.ts";
 
@@ -613,6 +613,261 @@ export function reviewTargetResolutionEligibility(
   return { supported: true };
 }
 
+/**
+ * Review comparison preflight (#407). A human asks one eligible Runner to
+ * resolve an explicit local base/head pair; the Server stores the exact pair,
+ * file count and bounded change summary, and binds a later confirmation to the
+ * pair, Runner, Review visit and requirements revision. No local checkout path
+ * is ever part of this wire shape.
+ */
+export const REVIEW_PREFLIGHT_MAX_FILES = 200;
+
+export const ReviewRevisionInput = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .meta({ id: "ReviewRevisionInput" });
+export type ReviewRevisionInput = z.infer<typeof ReviewRevisionInput>;
+
+export const ReviewPreflightSource = z
+  .enum(["handoff", "manual"])
+  .meta({ id: "ReviewPreflightSource" });
+export type ReviewPreflightSource = z.infer<typeof ReviewPreflightSource>;
+
+export const ReviewPreflightState = z
+  .enum(["pending", "resolved", "failed"])
+  .meta({ id: "ReviewPreflightState" });
+export type ReviewPreflightState = z.infer<typeof ReviewPreflightState>;
+
+/** The stable refusal reasons the Runner's hardened Git resolver produces. */
+export const ReviewPreflightFailureReason = z
+  .enum([
+    "git_unavailable",
+    "invalid_target",
+    "target_not_found",
+    "target_not_a_commit",
+    "base_not_ancestor",
+    "empty_change",
+    "command_expired",
+  ])
+  .meta({ id: "ReviewPreflightFailureReason" });
+export type ReviewPreflightFailureReason = z.infer<typeof ReviewPreflightFailureReason>;
+
+/** Which side of the pair a hardened resolver refused, when that is known. */
+export const ReviewPreflightFailureSide = z
+  .enum(["base", "head"])
+  .meta({ id: "ReviewPreflightFailureSide" });
+export type ReviewPreflightFailureSide = z.infer<typeof ReviewPreflightFailureSide>;
+
+export const ReviewPreflightFileStatus = z
+  .enum(["added", "modified", "deleted", "renamed", "copied", "type_changed"])
+  .meta({ id: "ReviewPreflightFileStatus" });
+export type ReviewPreflightFileStatus = z.infer<typeof ReviewPreflightFileStatus>;
+
+export const ReviewPreflightFile = z
+  .object({
+    path: z.string().min(1).max(4096),
+    previousPath: z.string().min(1).max(4096).optional(),
+    status: ReviewPreflightFileStatus,
+    additions: z.int().nonnegative(),
+    deletions: z.int().nonnegative(),
+    binary: z.boolean(),
+  })
+  .meta({ id: "ReviewPreflightFile" });
+export type ReviewPreflightFile = z.infer<typeof ReviewPreflightFile>;
+
+/** Every reason a human or Runner cannot start a review comparison. */
+export const ReviewEligibilityReason = z
+  .enum([
+    "review_unavailable",
+    "not_contributor",
+    "issue_not_in_review",
+    "issue_needs_input",
+    "not_assignee",
+    "no_open_visit",
+    "active_work",
+    "uncertain_dispatch",
+    "runner_not_found",
+    "runner_not_owned",
+    "runner_unavailable",
+    "runner_wrong_project",
+    "agent_unavailable",
+    "review_support_missing",
+    "review_support_version_unsupported",
+    "review_target_resolution_unsupported",
+  ])
+  .meta({ id: "ReviewEligibilityReason" });
+export type ReviewEligibilityReason = z.infer<typeof ReviewEligibilityReason>;
+
+export const ReviewEligibilityReasonDetail = z
+  .object({
+    code: ReviewEligibilityReason,
+    message: z.string().trim().min(1).max(400),
+  })
+  .meta({ id: "ReviewEligibilityReasonDetail" });
+export type ReviewEligibilityReasonDetail = z.infer<typeof ReviewEligibilityReasonDetail>;
+
+export const ReviewPreflightEligibility = z
+  .object({
+    eligible: z.boolean(),
+    reasons: z.array(ReviewEligibilityReasonDetail).max(20),
+  })
+  .meta({ id: "ReviewPreflightEligibility" });
+export type ReviewPreflightEligibility = z.infer<typeof ReviewPreflightEligibility>;
+
+export const ReviewPreflightRunnerOption = z
+  .object({
+    id: RunnerId,
+    displayName: RunnerHostDisplayName,
+    agentId: z.string(),
+    agentName: z.string(),
+    presence: RunnerPresence,
+    eligible: z.boolean(),
+    reasons: z.array(ReviewEligibilityReasonDetail).max(20),
+  })
+  .meta({ id: "ReviewPreflightRunnerOption" });
+export type ReviewPreflightRunnerOption = z.infer<typeof ReviewPreflightRunnerOption>;
+
+export const ReviewPreflightTarget = z
+  .discriminatedUnion("kind", [
+    z.object({ kind: z.literal("handoff") }),
+    z.object({
+      kind: z.literal("manual"),
+      base: ReviewRevisionInput,
+      head: ReviewRevisionInput,
+    }),
+  ])
+  .meta({ id: "ReviewPreflightTarget" });
+export type ReviewPreflightTarget = z.infer<typeof ReviewPreflightTarget>;
+
+export const CreateReviewPreflightRequest = z
+  .object({
+    runnerId: RunnerId,
+    target: ReviewPreflightTarget,
+  })
+  .meta({ id: "CreateReviewPreflightRequest" });
+export type CreateReviewPreflightRequest = z.infer<typeof CreateReviewPreflightRequest>;
+
+export const ReviewTargetConfirmation = z
+  .object({
+    id: z.string(),
+    preflightId: z.string(),
+    issueId: z.string(),
+    runnerId: RunnerId,
+    reviewVisitId: z.string(),
+    requirementsRevisionId: z.string(),
+    baseCommit: ReviewHandoffCommit,
+    headCommit: ReviewHandoffCommit,
+    confirmedByHumanId: z.string(),
+    createdAt: Timestamp,
+  })
+  .meta({ id: "ReviewTargetConfirmation" });
+export type ReviewTargetConfirmation = z.infer<typeof ReviewTargetConfirmation>;
+
+export const ReviewPreflight = z
+  .object({
+    id: z.string(),
+    issueId: z.string(),
+    runnerId: RunnerId,
+    runnerDisplayName: RunnerHostDisplayName.nullable(),
+    reviewVisitId: z.string(),
+    requirementsRevisionId: z.string(),
+    source: ReviewPreflightSource,
+    state: ReviewPreflightState,
+    baseInput: ReviewRevisionInput,
+    headInput: ReviewRevisionInput,
+    baseCommit: ReviewHandoffCommit.nullable(),
+    headCommit: ReviewHandoffCommit.nullable(),
+    fileCount: z.int().nonnegative().nullable(),
+    additions: z.int().nonnegative().nullable(),
+    deletions: z.int().nonnegative().nullable(),
+    files: z.array(ReviewPreflightFile).max(REVIEW_PREFLIGHT_MAX_FILES),
+    filesTruncated: z.boolean(),
+    failureReason: ReviewPreflightFailureReason.nullable(),
+    /** Base or head input the Runner refused to resolve locally, when known. */
+    failureSide: ReviewPreflightFailureSide.nullable(),
+    /** Safe server-generated explanation; never a Runner error or a raw path. */
+    failureMessage: z.string().max(400).nullable(),
+    createdAt: Timestamp,
+    resolvedAt: Timestamp.nullable(),
+    /** Present only for a caller currently eligible to confirm it. */
+    confirmation: ReviewTargetConfirmation.nullable(),
+  })
+  .meta({ id: "ReviewPreflight" });
+export type ReviewPreflight = z.infer<typeof ReviewPreflight>;
+
+export const ReviewPreflightOpenVisit = z
+  .object({
+    id: z.string(),
+    sequence: z.int().positive(),
+    /** Frozen entry snapshot on the Review visit; not necessarily the latest revision. */
+    requirementsRevisionId: z.string(),
+    /** Latest requirements revision for the issue at read time. */
+    currentRequirementsRevisionId: z.string().nullable(),
+    requirementsChanged: z.boolean(),
+  })
+  .meta({ id: "ReviewPreflightOpenVisit" });
+export type ReviewPreflightOpenVisit = z.infer<typeof ReviewPreflightOpenVisit>;
+
+export const ReviewPreflightStateResponse = z
+  .object({
+    issueId: z.string(),
+    openVisit: ReviewPreflightOpenVisit.nullable(),
+    eligibility: ReviewPreflightEligibility,
+    runners: z.array(ReviewPreflightRunnerOption).max(64),
+    preflights: z.array(ReviewPreflight).max(20),
+  })
+  .meta({ id: "ReviewPreflightStateResponse" });
+export type ReviewPreflightStateResponse = z.infer<typeof ReviewPreflightStateResponse>;
+
+export const ConfirmReviewPreflightRequest = z
+  .object({
+    runnerId: RunnerId,
+    reviewVisitId: z.string().min(1).max(200),
+    requirementsRevisionId: z.string().min(1).max(200),
+    baseCommit: ReviewHandoffCommit,
+    headCommit: ReviewHandoffCommit,
+  })
+  .meta({ id: "ConfirmReviewPreflightRequest" });
+export type ConfirmReviewPreflightRequest = z.infer<typeof ConfirmReviewPreflightRequest>;
+
+export const ReviewPreflightResultRequest = z
+  .discriminatedUnion("state", [
+    z
+      .object({
+        state: z.literal("resolved"),
+        baseCommit: ReviewHandoffCommit,
+        headCommit: ReviewHandoffCommit,
+        fileCount: z.int().positive(),
+        additions: z.int().nonnegative(),
+        deletions: z.int().nonnegative(),
+        files: z.array(ReviewPreflightFile).max(REVIEW_PREFLIGHT_MAX_FILES),
+      })
+      .refine((value) => value.baseCommit !== value.headCommit, {
+        message: "A resolved comparison needs two different commits.",
+      }),
+    z.object({
+      state: z.literal("failed"),
+      reason: ReviewPreflightFailureReason,
+      /** The base or head input that could not be resolved locally. */
+      side: ReviewPreflightFailureSide.optional(),
+    }),
+  ])
+  .meta({ id: "ReviewPreflightResultRequest" });
+export type ReviewPreflightResultRequest = z.infer<typeof ReviewPreflightResultRequest>;
+
+/** Resolve one explicit local base/head pair inside the Runner checkout. */
+export const ResolveReviewTargetCommandPayload = z
+  .object({
+    preflightId: z.string().min(1).max(200),
+    issueId: z.string().min(1).max(200),
+    base: ReviewRevisionInput,
+    head: ReviewRevisionInput,
+  })
+  .meta({ id: "ResolveReviewTargetCommandPayload" });
+export type ResolveReviewTargetCommandPayload = z.infer<typeof ResolveReviewTargetCommandPayload>;
+
 /** Newly registered Runners start with an empty catalog until their first probe. */
 export const EMPTY_HARNESS_CATALOG: HarnessCatalog = {
   harnesses: [],
@@ -1138,7 +1393,14 @@ export type DispatchScope = z.infer<typeof DispatchScope>;
 
 /** Server-to-runner control commands carried by the transactional outbox. */
 export const RunnerCommandKind = z
-  .enum(["dispatch", "cancel", "input_resolved", "probe_model", "probe_catalog"])
+  .enum([
+    "dispatch",
+    "cancel",
+    "input_resolved",
+    "probe_model",
+    "probe_catalog",
+    "resolve_review_target",
+  ])
   .meta({ id: "RunnerCommandKind" });
 export type RunnerCommandKind = z.infer<typeof RunnerCommandKind>;
 
@@ -1204,6 +1466,7 @@ export const RunnerCommandPayload = z
     InputResolvedCommandPayload,
     ProbeModelCommandPayload,
     ProbeCatalogCommandPayload,
+    ResolveReviewTargetCommandPayload,
   ])
   .meta({ id: "RunnerCommandPayload" });
 export type RunnerCommandPayload = z.infer<typeof RunnerCommandPayload>;
@@ -1256,6 +1519,13 @@ export const ProbeCatalogRunnerCommand = z
     payload: ProbeCatalogCommandPayload,
   })
   .meta({ id: "ProbeCatalogRunnerCommand" });
+export const ResolveReviewTargetRunnerCommand = z
+  .object({
+    ...probeCommandBase,
+    kind: z.literal("resolve_review_target"),
+    payload: ResolveReviewTargetCommandPayload,
+  })
+  .meta({ id: "ResolveReviewTargetRunnerCommand" });
 
 /** One durable, ordered command from a Runner's outbox. */
 export const RunnerCommand = z
@@ -1265,6 +1535,7 @@ export const RunnerCommand = z
     InputResolvedRunnerCommand,
     ProbeModelRunnerCommand,
     ProbeCatalogRunnerCommand,
+    ResolveReviewTargetRunnerCommand,
   ])
   .meta({ id: "RunnerCommand" });
 export type RunnerCommand = z.infer<typeof RunnerCommand>;
