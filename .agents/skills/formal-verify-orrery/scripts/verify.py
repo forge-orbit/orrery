@@ -3756,10 +3756,11 @@ def extract_code_facts() -> dict[str, Any]:
         "async function endDispatchesWithoutLiveSession(",
         "/** The existing claim rules",
     )
+    preflight_src = read_text("apps/server/src/features/runners/review-preflight.ts")
     m45_due_fn = slice_between(
-        runners_src,
-        "function dispatchWithoutLiveSessionCondition(",
-        "async function endDispatchesWithoutLiveSession(",
+        preflight_src,
+        "export function dispatchWithoutLiveSessionCondition(",
+        "export async function assessReviewIssueEligibility(",
     )
     m45_rollup_sweep_fn = slice_between(runners_src, "async function rollUp(limit", "  return {")
     m45_migration = read_text("db/migrations/0053_early_tyrannus.sql")
@@ -5508,6 +5509,11 @@ def extract_code_facts() -> dict[str, Any]:
         "async function requireActivityReadAccess(",
     )
     m58_read_fn = m58_list_fn + m58_read_helper
+    m58_reason_fn = slice_between(
+        sess_src,
+        "export function reviewTerminationReasonForSession(",
+        "export async function settleReviewAttempt(",
+    )
     m58_stop_fn = slice_between(sess_src, "async stop(actor, issueId", "async logActivity(actor, input)")
     m58_release_fn = slice_between(
         sess_src,
@@ -5680,6 +5686,21 @@ def extract_code_facts() -> dict[str, Any]:
         and "settleReviewAttempt(tx," in runners_src
         and 'throw new RunnersError("review_completion_forbidden")' in runners_src
         and "releaseOwnedAgentWorkSessions" in sess_src
+        and "queuedCommandExpired" in m58_reason_fn
+        and 'if (options.queuedCommandExpired === true) return "expired";' in m58_reason_fn
+        and 'queuedCommandExpired: row.state === "pending"' in m45_settle_fn
+        and "if (issueRow === undefined || issueRow.purgedAt !== null) return false;" in m58_end_fn
+        and "isNull(issues.purgedAt)" in runners_src
+        and "settleReviewAttempt(tx, {" in m54_accept_fn
+        and 'reason: "failed",' in m54_accept_fn
+        and 'priorState: activeRedelivery ? "active" : "pending",' in m54_accept_fn
+        and "enqueueCancel: enqueueCancelForDispatch," in m54_accept_fn
+        and 'rejectReviewAcceptance(dispatch, "issue_not_dispatchable")' in m54_accept_fn
+        and "allowSupersededRequirements: true," in m54_accept_fn
+        and 'enqueueCancel: enqueueCancelForDispatch,' in m45_resolve_fn
+        and 'priorState: "uncertain",' in m45_resolve_fn
+        and 'reason: "uncertain_resolved",' in m45_resolve_fn
+        and "not(dispatchWithoutLiveSessionCondition())" in preflight_src
     )
     m58_read_api_visibility = (
         'path: "/api/issues/{issueId}/work-sessions/report"' in m58_rest

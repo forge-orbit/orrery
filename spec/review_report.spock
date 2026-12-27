@@ -82,6 +82,17 @@ impl State {
         }
     }
 
+    // A queued Review Dispatch exists on an issue already in Review.
+    action open_review(self) -> State {
+        require self.attempt == Queued;
+        require self.issue_status == Todo;
+        require !self.session_active;
+        Self {
+            ..self,
+            issue_status: Review,
+        }
+    }
+
     // Publish an approval report. Without atomic publication the session stays
     // active and no durable report or notification is recorded.
     action publish_approval(self) -> State {
@@ -220,6 +231,29 @@ impl State {
         }
     }
 
+    // A queued Dispatch whose outbox command expires is expired, not cancelled,
+    // and still sends its result notification.
+    action expire_queued(self) -> State {
+        require self.attempt == Queued;
+        require !self.session_active;
+        require self.issue_status == Review;
+        let notified = if NOTIFY_RESULTS {
+            Notification::NotifiedOnce
+        } else {
+            Notification::NoNotification
+        };
+        Self {
+            ..self,
+            attempt: Expired,
+            session_active: false,
+            report_exists: false,
+            recommendation: NoReport,
+            finding_present: false,
+            termination: ExpiredReason,
+            notification: notified,
+        }
+    }
+
     action mark_uncertain(self) -> State {
         require self.attempt == Running;
         require self.issue_status == Review;
@@ -245,6 +279,7 @@ impl State {
 
     action next(self) -> State {
         any {
+            self.open_review(),
             self.start_review(),
             self.publish_approval(),
             self.publish_changes(),
@@ -253,6 +288,7 @@ impl State {
             self.fail_attempt(),
             self.cancel_attempt(),
             self.expire_attempt(),
+            self.expire_queued(),
             self.mark_uncertain(),
             self.redeliver_result(),
         }

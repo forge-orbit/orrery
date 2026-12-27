@@ -25,6 +25,7 @@ import {
   workspaceMemberships,
 } from "../../db/schema.ts";
 import { tokenHash } from "../../platform/tokens.ts";
+import { settleReviewAttempt } from "../work-sessions/index.ts";
 import {
   field,
   headCommit,
@@ -926,6 +927,17 @@ describe("durable review reports (#410)", () => {
         (row) => row.kind === "review_result",
       ),
     ).toHaveLength(0);
+    const resolvedCancelCommands = await world.database.db
+      .select({ kind: runnerCommands.kind, payload: runnerCommands.payload })
+      .from(runnerCommands)
+      .where(
+        and(
+          eq(runnerCommands.dispatchId, unresolvedAttempt.dispatchId),
+          eq(runnerCommands.kind, "cancel"),
+        ),
+      );
+    expect(resolvedCancelCommands).toHaveLength(1);
+    expect(recordOf(resolvedCancelCommands[0]?.payload)?.reason).toBe("uncertain_resolved");
 
     // Queued: a pending review-purpose dispatch without an accepted session.
     const queuedIssue = await createIssueIn(world.projectId, "queued");
@@ -1284,6 +1296,28 @@ describe("durable review reports (#410)", () => {
     expiredTrace.step("expire_attempt", await observeReportTrace(expiredIssue));
     await conformReportTrace(expiredTrace);
 
+    const queuedExpiredIssue = await createIssueIn(world.projectId, "trace-queued-expired");
+    const queuedExpiredTrace = createTrace(await observeReportTrace(queuedExpiredIssue));
+    await moveToReviewIn(world.projectId, queuedExpiredIssue);
+    queuedExpiredTrace.step("open_review", await observeReportTrace(queuedExpiredIssue));
+    const queuedExpiredAttempt = await world.seedPendingReviewAttempt(
+      queuedExpiredIssue,
+      runnerId,
+      { baseSha, headSha },
+    );
+    await world.database.sql`
+      update runner_commands
+      set created_at = statement_timestamp() - interval '2 hours',
+          expires_at = statement_timestamp() - interval '1 minute'
+      where dispatch_id = ${queuedExpiredAttempt.dispatchId} and kind = 'dispatch'
+    `;
+    const queuedExpiredListed = await world.api(`/api/issues/${queuedExpiredIssue}/dispatches`, {
+      cookie: world.cookie,
+    });
+    expect(queuedExpiredListed.status).toBe(200);
+    queuedExpiredTrace.step("expire_queued", await observeReportTrace(queuedExpiredIssue));
+    await conformReportTrace(queuedExpiredTrace);
+
     const cancelledIssue = await createIssueIn(world.projectId, "trace-cancelled");
     const cancelledTrace = createTrace(await observeReportTrace(cancelledIssue));
     await moveToReviewIn(world.projectId, cancelledIssue);
@@ -1408,8 +1442,9 @@ describe("durable review reports (#410)", () => {
     ).toHaveLength(1);
     expect(await notificationsFor(world.adminHumanId, expiryIssue)).toHaveLength(1);
 
-    // A queued Dispatch whose command expired lazily retires with cancelled
-    // history and an acked dispatch command, then allows a fresh queued attempt.
+    // A queued Dispatch whose command expired lazily retires as expired with
+    // its notification history and an acked dispatch command, then allows a
+    // fresh queued attempt.
     const queuedIssue = await createIssueIn(world.projectId, "lazy-queued");
     await moveToReviewIn(world.projectId, queuedIssue);
     const pending = await world.seedPendingReviewAttempt(queuedIssue, runnerId, {
@@ -1437,11 +1472,15 @@ describe("durable review reports (#410)", () => {
       .from(reviewAttemptTerminations)
       .where(eq(reviewAttemptTerminations.dispatchId, pending.dispatchId));
     expect(pendingTerminations).toHaveLength(1);
-    expect(pendingTerminations[0]?.reason).toBe("cancelled");
+    expect(pendingTerminations[0]?.reason).toBe("expired");
     expect(pendingTerminations[0]?.workSessionId).toBeNull();
-    expect((await activitiesFor(queuedIssue)).map((row) => row.type)).toContain(
-      "issue_review_cancelled",
-    );
+    const pendingActivities = await activitiesFor(queuedIssue);
+    expect(pendingActivities.map((row) => row.type)).toContain("issue_review_expired");
+    expect(pendingActivities.map((row) => row.type)).not.toContain("issue_review_cancelled");
+    const pendingNotifications = await notificationsFor(world.adminHumanId, queuedIssue);
+    expect(pendingNotifications).toHaveLength(1);
+    expect(pendingNotifications[0]?.kind).toBe("review_result");
+    expect(pendingNotifications[0]?.summary).toContain("expired");
     const pendingCommands = await world.database.db
       .select({ kind: runnerCommands.kind, ackedAt: runnerCommands.ackedAt })
       .from(runnerCommands)
@@ -1449,6 +1488,48 @@ describe("durable review reports (#410)", () => {
     expect(
       pendingCommands.filter((row) => row.kind === "dispatch").every((row) => row.ackedAt !== null),
     ).toBe(true);
+
+    // Expiry notifies the requester and current assignee once per eligible
+    // recipient when they are different humans.
+    const shared = await createShared("queued-expiry");
+    const sharedRunnerId = await registerRunnerOn(shared.workspaceId, shared.projectId);
+    const assignee = await createHuman("queued-expiry-assignee");
+    await addSharedMember(shared.workspaceId, shared.projectId, assignee.id, "read");
+    const twoRecipientIssue = await createIssueIn(shared.projectId, "lazy-queued-recipients");
+    await moveToReviewIn(shared.projectId, twoRecipientIssue);
+    const twoRecipientPending = await world.seedPendingReviewAttempt(
+      twoRecipientIssue,
+      sharedRunnerId,
+      { baseSha, headSha },
+    );
+    await world.database.db
+      .update(issues)
+      .set({ assigneeHumanId: assignee.id })
+      .where(eq(issues.id, twoRecipientIssue));
+    await world.database.sql`
+      update runner_commands
+      set created_at = statement_timestamp() - interval '2 hours',
+          expires_at = statement_timestamp() - interval '1 minute'
+      where dispatch_id = ${twoRecipientPending.dispatchId} and kind = 'dispatch'
+    `;
+    const settledList = await world.api(`/api/issues/${twoRecipientIssue}/dispatches`, {
+      cookie: world.cookie,
+    });
+    expect(settledList.status).toBe(200);
+    expect(
+      await world.database.db
+        .select({ reason: reviewAttemptTerminations.reason })
+        .from(reviewAttemptTerminations)
+        .where(eq(reviewAttemptTerminations.dispatchId, twoRecipientPending.dispatchId)),
+    ).toEqual([{ reason: "expired" }]);
+    const requesterNotifications = (
+      await notificationsFor(world.adminHumanId, twoRecipientIssue)
+    ).filter((row) => row.kind === "review_result");
+    expect(requesterNotifications).toHaveLength(1);
+    const assigneeNotifications = (await notificationsFor(assignee.id, twoRecipientIssue)).filter(
+      (row) => row.kind === "review_result",
+    );
+    expect(assigneeNotifications).toHaveLength(1);
   });
 
   it("records expired and notifies when an uncertain attempt resolves after the sweep", async () => {
@@ -1631,6 +1712,152 @@ describe("durable review reports (#410)", () => {
         (row) => row.kind === "review_result",
       ),
     ).toHaveLength(1);
+  });
+
+  it("keeps a trashed uncertain attempt resolvable and unblocks project Trash after settlement", async () => {
+    const project = await world.api(`/api/workspaces/${world.workspaceId}/projects`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { name: "trash-uncertain-direct", key: `TU${randomUUID().slice(0, 5).toUpperCase()}` },
+    });
+    expect(project.status).toBe(201);
+    const projectId = str(field(project.body, "id"));
+    const projectRunnerId = await registerRunnerOn(world.workspaceId, projectId);
+    const issueId = await createIssueIn(projectId, "trash-uncertain-direct");
+    await moveToReviewIn(projectId, issueId);
+    const attempt = await seedAttempt(issueId, { runner: projectRunnerId });
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, attempt.dispatchId));
+    await world.database.sql`
+      update work_sessions set lease_expires_at = statement_timestamp() - interval '1 minute'
+      where id = ${attempt.sessionId}
+    `;
+
+    const trashed = await world.api(`/api/issues/${issueId}`, {
+      method: "DELETE",
+      cookie: world.cookie,
+    });
+    expect(trashed.status).toBe(204);
+    const [preserved] = await world.database.db
+      .select({
+        state: runnerDispatches.state,
+        needsHumanResolution: runnerDispatches.needsHumanResolution,
+      })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, attempt.dispatchId));
+    expect(preserved).toEqual({ state: "uncertain", needsHumanResolution: true });
+
+    // Purging the trashed issue is also blocked until the uncertain review is
+    // resolved by a human so review history cannot be recreated after purge.
+    const purgeBlocked = await world.api(`/api/issues/${issueId}/purge`, {
+      method: "POST",
+      cookie: world.cookie,
+    });
+    expect(purgeBlocked.status).toBe(409);
+    expect(field(purgeBlocked.body, "code")).toBe("issue_active_session_exists");
+
+    // An unresolved uncertain dispatch still blocks deleting the project.
+    const blocked = await world.api(`/api/projects/${projectId}`, {
+      method: "DELETE",
+      cookie: world.cookie,
+    });
+    expect(blocked.status).toBe(409);
+    expect(field(blocked.body, "code")).toBe("project_active_work_exists");
+
+    // Direct human resolution works even while the issue sits in Trash; it
+    // needs no restore first and records expired history/notification.
+    const resolved = await world.api(`/api/runners/dispatches/${attempt.dispatchId}/resolve`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { outcome: "released" },
+    });
+    expect(resolved.status).toBe(200);
+    const [settled] = await world.database.db
+      .select({
+        state: runnerDispatches.state,
+        needsHumanResolution: runnerDispatches.needsHumanResolution,
+      })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, attempt.dispatchId));
+    expect(settled).toEqual({ state: "ended", needsHumanResolution: false });
+    const terminations = await world.database.db
+      .select()
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, attempt.dispatchId));
+    expect(terminations.map((row) => row.reason)).toEqual(["expired"]);
+    expect((await activitiesFor(issueId)).map((row) => row.type)).toContain("issue_review_expired");
+    expect(
+      (await notificationsFor(world.adminHumanId, issueId)).filter(
+        (row) => row.kind === "review_result",
+      ),
+    ).toHaveLength(1);
+
+    const removed = await world.api(`/api/projects/${projectId}`, {
+      method: "DELETE",
+      cookie: world.cookie,
+    });
+    expect(removed.status).toBe(204);
+  });
+
+  it("refuses to resolve or settle an uncertain review on a purged issue", async () => {
+    const issueId = await createIssueIn(world.projectId, "purged-uncertain");
+    await moveToReviewIn(world.projectId, issueId);
+    const attempt = await seedAttempt(issueId);
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, attempt.dispatchId));
+    await world.database.sql`
+      update work_sessions set lease_expires_at = statement_timestamp() - interval '1 minute'
+      where id = ${attempt.sessionId}
+    `;
+    await world.database.sql`
+      update issues
+      set deleted_at = statement_timestamp(),
+          deleted_by_human_id = ${world.adminHumanId},
+          purged_at = statement_timestamp()
+      where id = ${issueId}
+    `;
+
+    const resolved = await world.api(`/api/runners/dispatches/${attempt.dispatchId}/resolve`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { outcome: "released" },
+    });
+    expect(resolved.status).toBe(404);
+    expect(field(resolved.body, "code")).toBe("dispatch_not_found");
+
+    const [dispatchRow] = await world.database.db
+      .select({ agentId: runnerDispatches.agentId })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, attempt.dispatchId));
+    const settled = await world.database.db.transaction(async (tx) =>
+      settleReviewAttempt(tx, {
+        dispatchId: attempt.dispatchId,
+        issueId,
+        workSessionId: attempt.sessionId,
+        agentId: dispatchRow!.agentId,
+        reason: "expired",
+        priorState: "uncertain",
+      }),
+    );
+    expect(settled).toBe(false);
+    expect(
+      await world.database.db
+        .select()
+        .from(reviewAttemptTerminations)
+        .where(eq(reviewAttemptTerminations.dispatchId, attempt.dispatchId)),
+    ).toHaveLength(0);
+    expect(
+      (await activitiesFor(issueId)).filter((row) =>
+        ["issue_review_expired", "issue_review_cancelled", "issue_review_failed"].includes(
+          row.type,
+        ),
+      ),
+    ).toEqual([]);
+    expect(await notificationsFor(world.adminHumanId, issueId)).toEqual([]);
   });
 
   it("serializes concurrent report, human action and revocation writes without deadlock", async () => {

@@ -153,6 +153,7 @@ import { runnerPresenceSql } from "./presence.ts";
 import {
   assessReviewIssueEligibility,
   assessReviewRunnerEligibility,
+  dispatchWithoutLiveSessionCondition,
   eligibilityDetail,
   loadReviewIssueForHuman,
   loadReviewRunner,
@@ -704,7 +705,10 @@ const readDispatch = async (tx: DbTransaction, dispatchId: string) => {
     .innerJoin(runners, eq(runnerDispatches.runnerId, runners.id))
     .innerJoin(runnerHosts, eq(runners.hostId, runnerHosts.id))
     .innerJoin(projects, eq(runnerDispatches.projectId, projects.id))
-    .where(and(eq(runnerDispatches.id, dispatchId), isNull(projects.deletedAt)))
+    .innerJoin(issues, eq(runnerDispatches.issueId, issues.id))
+    .where(
+      and(eq(runnerDispatches.id, dispatchId), isNull(projects.deletedAt), isNull(issues.purgedAt)),
+    )
     .limit(1);
   if (row === undefined) throw new RunnersError("dispatch_not_found");
   return row;
@@ -716,22 +720,6 @@ export interface EndDispatchesOptions {
 }
 
 const openDispatchStates = ["pending", "active", "uncertain"] as const;
-
-/** Shared predicate for a Dispatch that lazily settles without a live session. */
-function dispatchWithoutLiveSessionCondition(): SQL {
-  const condition = or(
-    and(
-      eq(runnerDispatches.state, "active"),
-      sql`not exists (select 1 from ${workSessions} ws where ws.id = ${runnerDispatches.workSessionId} and ws.status = 'active' and ws.lease_expires_at > statement_timestamp())`,
-    ),
-    and(
-      eq(runnerDispatches.state, "pending"),
-      sql`exists (select 1 from ${runnerCommands} rc where rc.dispatch_id = ${runnerDispatches.id} and rc.kind = 'dispatch' and rc.expires_at <= statement_timestamp())`,
-    ),
-  );
-  if (condition === undefined) throw new Error("dispatch due condition is empty");
-  return condition;
-}
 
 /**
  * A dispatch whose work session is no longer live is no longer "Running" in
@@ -825,6 +813,7 @@ async function endDispatchesWithoutLiveSession(
       row.sessionStatus === null
         ? null
         : { status: row.sessionStatus, live: row.sessionLive === true },
+      { queuedCommandExpired: row.state === "pending" },
     );
     await settleReviewAttempt(tx, {
       dispatchId: row.id,
@@ -2079,16 +2068,9 @@ function createStreamHelpers(deps: RunnersDeps) {
         throw new RunnersError("review_completion_forbidden");
       }
       if (isReview) {
-        // End the Dispatch and revoke its tokens before touching the session;
-        // the canonical lock order is dispatch -> tokens -> work session.
-        await tx
-          .update(runnerDispatches)
-          .set({
-            state: "ended",
-            endedAt: sql`statement_timestamp()`,
-            needsHumanResolution: false,
-          })
-          .where(eq(runnerDispatches.id, dispatchId));
+        // Revoke tokens before touching the session (dispatch -> tokens ->
+        // work session); the Dispatch itself stays uncertain until settlement
+        // so the helper can enqueue its active-runner cancel command.
         await lockRows(
           tx,
           tx
@@ -2175,9 +2157,23 @@ function createStreamHelpers(deps: RunnersDeps) {
           agentId: dispatch.agentId,
           reason: reviewExpiredSession ? "expired" : "cancelled",
           priorState: "uncertain",
+          cancel: {
+            runnerId: dispatch.runnerId,
+            dispatchAttemptId: dispatch.dispatchAttemptId,
+            reason: "uncertain_resolved",
+            enqueueCancel: enqueueCancelForDispatch,
+          },
           notify: deps.notifyActivity,
           onActivity: deps.onActivity,
         });
+        await tx
+          .update(runnerDispatches)
+          .set({
+            state: "ended",
+            endedAt: sql`statement_timestamp()`,
+            needsHumanResolution: false,
+          })
+          .where(eq(runnerDispatches.id, dispatchId));
       }
       if (!isReview) {
         await tx
@@ -3814,15 +3810,6 @@ export function createRunnersService(deps: RunnersDeps) {
           if (input.reviewConfirmationId === undefined) {
             throw new RunnersError("review_confirmation_required");
           }
-          reviewSelection = reviewSelectionForCapability(
-            joined.runner.harnessCatalog,
-            input.harness,
-            input.model,
-            input.mode ?? "inspect",
-            input.checkIds ?? [],
-            reviewVerificationGateEnabled(),
-            input.catalogRevision ?? null,
-          );
         }
         // Lock the project row first, then the issue row (global lock order:
         // projects -> issues) before checking uncertain dispatches so
@@ -3861,7 +3848,7 @@ export function createRunnersService(deps: RunnersDeps) {
         const [lockedRunner] = await lockRows(
           tx,
           tx
-            .select({ id: runners.id })
+            .select({ id: runners.id, harnessCatalog: runners.harnessCatalog })
             .from(runners)
             .where(and(eq(runners.id, runnerId), isNull(runners.revokedAt)))
             .limit(1),
@@ -3869,6 +3856,19 @@ export function createRunnersService(deps: RunnersDeps) {
           { strength: "update" },
         );
         if (lockedRunner === undefined) throw new RunnersError("runner_unavailable");
+        // Validate review catalog selection against the locked Runner snapshot,
+        // never the pre-lock read.
+        if (isReview) {
+          reviewSelection = reviewSelectionForCapability(
+            lockedRunner.harnessCatalog,
+            input.harness,
+            input.model,
+            input.mode ?? "inspect",
+            input.checkIds ?? [],
+            reviewVerificationGateEnabled(),
+            input.catalogRevision ?? null,
+          );
+        }
         // A disconnected write may have happened but not been acknowledged.
         // Never start a second attempt on this issue until a human resolves it.
         const [uncertain] = await tx
@@ -5490,11 +5490,65 @@ export function createRunnersService(deps: RunnersDeps) {
           if (dispatch.purpose !== WorkSessionPurpose.enum.implementation && !reviewGateEnabled()) {
             throw new RunnersError("review_unavailable");
           }
-          const rejectPendingReview = async (kind: RunnersErrorKind, detail?: string) => {
+          const rejectReviewAcceptance = async (
+            row: NonNullable<typeof dispatch>,
+            kind: RunnersErrorKind,
+            detail?: string,
+          ) => {
+            const activeRedelivery = row.state === "active";
+            // Settle while the Dispatch is still pending/active so the shared
+            // helper can retire queued work or enqueue its cancel command
+            // before the row ends.
+            await settleReviewAttempt(tx, {
+              dispatchId: row.id,
+              issueId: row.issueId,
+              workSessionId: row.workSessionId,
+              projectId: row.projectId,
+              agentId: row.agentId,
+              reason: "failed",
+              priorState: activeRedelivery ? "active" : "pending",
+              cancel: activeRedelivery
+                ? {
+                    runnerId,
+                    dispatchAttemptId: row.dispatchAttemptId,
+                    reason: "review_refused",
+                    enqueueCancel: enqueueCancelForDispatch,
+                  }
+                : {
+                    runnerId,
+                    dispatchAttemptId: row.dispatchAttemptId,
+                    reason: "review_refused",
+                  },
+              notify: deps.notifyActivity,
+              onActivity: deps.onActivity,
+            });
+            await tx
+              .update(dispatchTokens)
+              .set({ revokedAt: sql`statement_timestamp()` })
+              .where(and(eq(dispatchTokens.dispatchId, row.id), isNull(dispatchTokens.revokedAt)));
+            if (activeRedelivery && row.workSessionId !== null) {
+              await tx
+                .update(workSessions)
+                .set({
+                  status: WorkSessionStatus.enum.released,
+                  endedAt: sql`statement_timestamp()`,
+                  updatedAt: sql`statement_timestamp()`,
+                })
+                .where(
+                  and(
+                    eq(workSessions.id, row.workSessionId),
+                    eq(workSessions.status, WorkSessionStatus.enum.active),
+                  ),
+                );
+            }
             await tx
               .update(runnerDispatches)
-              .set({ state: "ended", endedAt: sql`statement_timestamp()` })
-              .where(eq(runnerDispatches.id, dispatchId));
+              .set({
+                state: "ended",
+                endedAt: sql`statement_timestamp()`,
+                needsHumanResolution: false,
+              })
+              .where(eq(runnerDispatches.id, row.id));
             return { error: new RunnersError(kind, undefined, detail) };
           };
           if (!canAcceptDispatch(dispatch.state)) {
@@ -5532,21 +5586,28 @@ export function createRunnersService(deps: RunnersDeps) {
                     .where(eq(reviewAttemptContexts.dispatchId, dispatchId))
                     .limit(1);
                   if (retryContext === undefined || retryContext.preflightConfirmationId === null) {
-                    throw new RunnersError(
+                    return await rejectReviewAcceptance(
+                      dispatch,
                       "review_confirmation_required",
-                      undefined,
                       "This review Dispatch has no confirmed comparison context.",
                     );
                   }
-                  assertReviewHarnessCapability(
-                    joined.runner.harnessCatalog,
-                    dispatch.harness ?? undefined,
-                    dispatch.model ?? undefined,
-                    retryContext.mode,
-                    retryContext.checkIds,
-                    reviewVerificationGateEnabled(),
-                    retryContext.catalogRevision,
-                  );
+                  try {
+                    assertReviewHarnessCapability(
+                      joined.runner.harnessCatalog,
+                      dispatch.harness ?? undefined,
+                      dispatch.model ?? undefined,
+                      retryContext.mode,
+                      retryContext.checkIds,
+                      reviewVerificationGateEnabled(),
+                      retryContext.catalogRevision,
+                    );
+                  } catch (error) {
+                    if (error instanceof RunnersError) {
+                      return await rejectReviewAcceptance(dispatch, error.kind, error.detail);
+                    }
+                    throw error;
+                  }
                   const retryValidation = await validateReviewConfirmation(tx, deps, {
                     confirmationId: retryContext.preflightConfirmationId,
                     humanId: host.humanId,
@@ -5561,9 +5622,14 @@ export function createRunnersService(deps: RunnersDeps) {
                     },
                     ignoreDispatchId: dispatchId,
                     ignoreWorkSessionId: existingSession.id,
+                    allowSupersededRequirements: true,
                   });
                   if (!retryValidation.valid) {
-                    throw new RunnersError(retryValidation.code, undefined, retryValidation.detail);
+                    return await rejectReviewAcceptance(
+                      dispatch,
+                      retryValidation.code,
+                      retryValidation.detail,
+                    );
                   }
                 }
                 const retryScope: AttemptTokenScope = {
@@ -5595,7 +5661,8 @@ export function createRunnersService(deps: RunnersDeps) {
                   const supervisorToken = await insertAttemptToken(tx, retryScope, "supervisor");
                   const context = await loadReviewInstructionContext(tx, dispatchId);
                   if (context === undefined) {
-                    return await rejectPendingReview(
+                    return await rejectReviewAcceptance(
+                      dispatch,
                       "review_confirmation_required",
                       "This review Dispatch has no confirmed comparison context.",
                     );
@@ -5651,7 +5718,8 @@ export function createRunnersService(deps: RunnersDeps) {
               .where(eq(reviewAttemptContexts.dispatchId, dispatchId))
               .limit(1);
             if (contextRow === undefined || contextRow.preflightConfirmationId === null) {
-              return await rejectPendingReview(
+              return await rejectReviewAcceptance(
+                dispatch,
                 "review_confirmation_required",
                 "This review Dispatch has no confirmed comparison context.",
               );
@@ -5670,7 +5738,7 @@ export function createRunnersService(deps: RunnersDeps) {
               chosenReviewHarness = requestedHarness;
             } catch (error) {
               if (error instanceof RunnersError) {
-                return await rejectPendingReview(error.kind, error.detail);
+                return await rejectReviewAcceptance(dispatch, error.kind, error.detail);
               }
               throw error;
             }
@@ -5689,7 +5757,7 @@ export function createRunnersService(deps: RunnersDeps) {
               ignoreDispatchId: dispatchId,
             });
             if (!validation.valid) {
-              return await rejectPendingReview(validation.code, validation.detail);
+              return await rejectReviewAcceptance(dispatch, validation.code, validation.detail);
             }
           }
 
@@ -5770,6 +5838,9 @@ export function createRunnersService(deps: RunnersDeps) {
               // leak a concurrency slot forever). Clean up the unused Run row.
               if (insertedRun !== undefined) {
                 await tx.delete(runs).where(eq(runs.id, insertedRun.id));
+              }
+              if (dispatch.purpose === WorkSessionPurpose.enum.review) {
+                return await rejectReviewAcceptance(dispatch, "issue_not_dispatchable");
               }
               await tx
                 .update(runnerDispatches)

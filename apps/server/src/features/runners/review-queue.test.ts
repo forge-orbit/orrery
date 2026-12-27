@@ -678,5 +678,30 @@ describe("Review queue evidence (#414)", () => {
       model: "safe",
       requireAllFields: true,
     });
+
+    // Queued -> expired: an expired pending dispatch is expired, not cancelled.
+    const queuedExpiredIssue = await reviewIssue("queue-trace-queued-expired");
+    const queuedExpiredTrace = createTrace(await observeQueueTrace(queuedExpiredIssue));
+    const queuedExpiredAttempt = await world.seedPendingReviewAttempt(
+      queuedExpiredIssue,
+      runnerId,
+      { baseSha, headSha },
+    );
+    queuedExpiredTrace.step("queue_latest", await observeQueueTrace(queuedExpiredIssue));
+    await world.database.sql`
+      update runner_commands
+      set created_at = statement_timestamp() - interval '2 hours',
+          expires_at = statement_timestamp() - interval '1 minute'
+      where dispatch_id = ${queuedExpiredAttempt.dispatchId} and kind = 'dispatch'
+    `;
+    const listed = await world.api(`/api/issues/${queuedExpiredIssue}/dispatches`, {
+      cookie: world.cookie,
+    });
+    expect(listed.status).toBe(200);
+    queuedExpiredTrace.step("expire_latest", await observeQueueTrace(queuedExpiredIssue));
+    await expect(queuedExpiredTrace).toConformTo("spec/review_queue.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
   });
 });

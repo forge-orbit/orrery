@@ -18187,6 +18187,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "A trashed issue still has an unresolved uncertain dispatch",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }

@@ -24,8 +24,12 @@ import {
 } from "@orrery/contract";
 import {
   dispatchTokens,
+  notifications,
+  projectActivity,
   reviewAttemptContexts,
+  reviewAttemptTerminations,
   reviewPreflightConfirmations,
+  runnerCommands,
   workSessions,
 } from "../../db/schema.ts";
 import {
@@ -214,6 +218,41 @@ async function acceptDispatch(
     method: "POST",
     token: credential,
   });
+}
+
+async function expectRefusedReviewSettled(
+  issueId: string,
+  dispatchId: string,
+  options: { active?: boolean } = {},
+): Promise<void> {
+  const terminations = await world.database.db
+    .select({ reason: reviewAttemptTerminations.reason })
+    .from(reviewAttemptTerminations)
+    .where(eq(reviewAttemptTerminations.dispatchId, dispatchId));
+  expect(terminations).toEqual([{ reason: "failed" }]);
+  const activities = await world.database.db
+    .select({ type: projectActivity.type })
+    .from(projectActivity)
+    .where(eq(projectActivity.issueId, issueId));
+  expect(activities.map((row) => row.type)).toContain("issue_review_failed");
+  const resultNotifications = (
+    await world.database.db
+      .select({ humanId: notifications.humanId, kind: notifications.kind })
+      .from(notifications)
+      .where(eq(notifications.issueId, issueId))
+  ).filter((row) => row.kind === "review_result");
+  expect(resultNotifications.map((row) => row.humanId)).toEqual([world.adminHumanId]);
+  const commands = await world.database.db
+    .select({ kind: runnerCommands.kind, ackedAt: runnerCommands.ackedAt })
+    .from(runnerCommands)
+    .where(eq(runnerCommands.dispatchId, dispatchId));
+  const dispatchCommands = commands.filter((row) => row.kind === "dispatch");
+  const cancelCommands = commands.filter((row) => row.kind === "cancel");
+  const outboxSettled =
+    options.active === true
+      ? cancelCommands.length === 1
+      : dispatchCommands.length > 0 && dispatchCommands.every((row) => row.ackedAt !== null);
+  expect(outboxSettled).toBe(true);
 }
 
 interface FakeHost {
@@ -690,6 +729,7 @@ describe("production review delegation (#411)", { timeout: 180_000 }, () => {
     const staleAccept = await acceptDispatch(fake.runnerId, staleId, fake.enrollment.credential);
     expect(staleAccept.status).toBe(409);
     expect(str(field(staleAccept.body, "code"))).toBe("review_confirmation_obsolete");
+    await expectRefusedReviewSettled(staleIssue, staleId);
 
     // Expiry: an accepted production attempt whose lease lapses keeps Review
     // and records an expired termination with no report.
@@ -848,11 +888,111 @@ describe("production review delegation (#411)", { timeout: 180_000 }, () => {
     expect(capabilityAccept.status).toBe(409);
     expect(str(field(capabilityAccept.body, "code"))).toBe("harness_unavailable");
     expect(await world.issueStatus(capabilityIssue)).toBe("review");
+    await expectRefusedReviewSettled(capabilityIssue, str(field(capabilityDispatch.body, "id")));
     const capabilitySessions = await world.database.db
       .select({ id: workSessions.id })
       .from(workSessions)
       .where(eq(workSessions.issueId, capabilityIssue));
     expect(capabilitySessions).toHaveLength(0);
+
+    // Active redelivery succeeds after an allowed requirements edit (frozen
+    // snapshot stays valid), and refuses/settles with zero live tokens if the
+    // Runner loses its review harness before redelivery.
+    const redeliveryHost = await startFakeHost("redelivery-host");
+    const redeliveryIssue = await newReviewIssue(`redelivery ${randomUUID()}`);
+    const redeliveryConfirmation = await settleFakePreflight(redeliveryHost, redeliveryIssue);
+    const redeliveryDispatch = await createReviewDispatch(redeliveryIssue, {
+      runnerId: redeliveryHost.runnerId,
+      purpose: "review",
+      reviewConfirmationId: redeliveryConfirmation.id,
+      harness: redeliveryHost.harnessId,
+      model: redeliveryHost.model,
+    });
+    expect(redeliveryDispatch.status).toBe(201);
+    const redeliveryDispatchId = str(field(redeliveryDispatch.body, "id"));
+    const firstAccept = await acceptDispatch(
+      redeliveryHost.runnerId,
+      redeliveryDispatchId,
+      redeliveryHost.enrollment.credential,
+    );
+    expect(firstAccept.status).toBe(200);
+    const edited = await world.api(`/api/issues/${redeliveryIssue}`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { title: `redelivery edited ${randomUUID()}` },
+    });
+    expect(edited.status).toBe(200);
+    const retryAfterEdit = await acceptDispatch(
+      redeliveryHost.runnerId,
+      redeliveryDispatchId,
+      redeliveryHost.enrollment.credential,
+    );
+    expect(retryAfterEdit.status).toBe(200);
+    expect(str(field(field(retryAfterEdit.body, "session"), "id"))).toBe(
+      str(field(field(firstAccept.body, "session"), "id")),
+    );
+
+    const dropCatalog = await world.api(`/api/runners/${redeliveryHost.runnerId}/catalog`, {
+      method: "PUT",
+      token: redeliveryHost.enrollment.credential,
+      body: reviewCatalog("replacement-harness", "replacement-model"),
+    });
+    expect(dropCatalog.status).toBe(200);
+    const retryAfterCatalogDrop = await acceptDispatch(
+      redeliveryHost.runnerId,
+      redeliveryDispatchId,
+      redeliveryHost.enrollment.credential,
+    );
+    expect(retryAfterCatalogDrop.status).toBe(409);
+    expect(str(field(retryAfterCatalogDrop.body, "code"))).toBe("harness_unavailable");
+    await expectRefusedReviewSettled(redeliveryIssue, redeliveryDispatchId, { active: true });
+    const liveTokensAfterRefusal = (
+      await world.database.db
+        .select({ revokedAt: dispatchTokens.revokedAt })
+        .from(dispatchTokens)
+        .where(eq(dispatchTokens.dispatchId, redeliveryDispatchId))
+    ).filter((row) => row.revokedAt === null);
+    expect(liveTokensAfterRefusal).toHaveLength(0);
+    const cancelCommandsAfterRefusal = (
+      await world.database.db
+        .select({ kind: runnerCommands.kind })
+        .from(runnerCommands)
+        .where(eq(runnerCommands.dispatchId, redeliveryDispatchId))
+    ).filter((row) => row.kind === "cancel");
+    expect(cancelCommandsAfterRefusal).toHaveLength(1);
+    const sessionsAfterRefusal = await world.database.db
+      .select({ status: workSessions.status })
+      .from(workSessions)
+      .where(eq(workSessions.issueId, redeliveryIssue));
+    expect(sessionsAfterRefusal.map((row) => row.status)).toEqual(["released"]);
+
+    // GET preflight eligibility ignores an expired pending dispatch just like POST.
+    const preflightHost = await startFakeHost("preflight-expiry-host");
+    const preflightExpiryIssue = await newReviewIssue(`preflight expiry ${randomUUID()}`);
+    const preflightExpiryConfirmation = await settleFakePreflight(
+      preflightHost,
+      preflightExpiryIssue,
+    );
+    const expiredPendingDispatch = await createReviewDispatch(preflightExpiryIssue, {
+      runnerId: preflightHost.runnerId,
+      purpose: "review",
+      reviewConfirmationId: preflightExpiryConfirmation.id,
+      harness: preflightHost.harnessId,
+      model: preflightHost.model,
+    });
+    expect(expiredPendingDispatch.status).toBe(201);
+    const expiredPendingId = str(field(expiredPendingDispatch.body, "id"));
+    await world.database.sql`
+      update runner_commands
+      set created_at = statement_timestamp() - interval '2 hours',
+          expires_at = statement_timestamp() - interval '1 minute'
+      where dispatch_id = ${expiredPendingId} and kind = 'dispatch'
+    `;
+    const preflightRead = await world.api(`/api/issues/${preflightExpiryIssue}/review-preflight`, {
+      cookie: world.cookie,
+    });
+    expect(preflightRead.status).toBe(200);
+    expect(field(field(preflightRead.body, "eligibility"), "eligible")).toBe(true);
 
     // Pending acceptance after host revocation is refused before any claim.
     const authHost = await startFakeHost("auth-loss-host");
