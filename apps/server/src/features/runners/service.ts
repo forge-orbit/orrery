@@ -47,12 +47,17 @@ import type {
   WorkspaceRunnersFleet,
 } from "@orrery/contract";
 import {
+  ReviewMode,
+  ReviewRunnerCheckReportRequest,
   RunnerCommand,
   SessionDiagnostic,
   StreamChunk,
   WorkSessionPurpose,
   WorkSessionStatus,
   type DispatchCredentialRole,
+  type ReviewCheckOutcome,
+  type ReviewReportStatus,
+  type ReviewRunnerCheckReport,
 } from "@orrery/contract";
 import {
   and,
@@ -85,6 +90,7 @@ import {
   projectLabels,
   projects,
   reviewAttemptContexts,
+  reviewCheckReports,
   runnerCommands,
   runnerDeviceCodeAttempts,
   runnerDeviceCodes,
@@ -112,6 +118,7 @@ import { issueBoardOrder } from "../projects/index.ts";
 import { toRun } from "../runs/index.ts";
 import {
   issueCarriesLabel,
+  loadReviewReportStatus,
   SessionsError,
   toSession,
   wantedLabels,
@@ -203,7 +210,9 @@ export type RunnersErrorKind =
   | "stream_rate_limited"
   | "stream_rollup_failed"
   | "probe_rate_limited"
-  | "review_unavailable";
+  | "review_unavailable"
+  | "review_evidence_not_allowed"
+  | "review_evidence_conflict";
 
 const messages: Record<RunnersErrorKind, string> = {
   not_signed_in: "Sign in to approve a Runner host.",
@@ -249,6 +258,10 @@ const messages: Record<RunnersErrorKind, string> = {
     "This catalog probe was requested too recently; retry after the indicated interval.",
   review_unavailable:
     "Review delegation is not enabled on this installation until every serving instance enforces it.",
+  review_evidence_not_allowed:
+    "Runner-observed checks can only be reported for a live verification attempt; inspection stays Tests not run.",
+  review_evidence_conflict:
+    "A different runner-observed check report is already recorded for this attempt.",
 };
 
 export class RunnersError extends Error {
@@ -1817,12 +1830,47 @@ function assertReviewAvailable(purpose: WorkSessionPurpose): void {
   }
 }
 
+function sameObservedChecks(
+  left: readonly ReviewCheckOutcome[],
+  right: readonly ReviewCheckOutcome[],
+): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((check, index) => {
+    const other = right[index];
+    if (other === undefined) return false;
+    return (
+      check.id === other.id &&
+      check.label === other.label &&
+      check.status === other.status &&
+      check.durationMs === other.durationMs &&
+      check.exitCode === other.exitCode &&
+      check.timedOut === other.timedOut &&
+      check.outputExceeded === other.outputExceeded &&
+      check.processLimitExceeded === other.processLimitExceeded &&
+      check.skipReason === other.skipReason &&
+      check.detail === other.detail
+    );
+  });
+}
+
+function toReviewCheckReport(row: typeof reviewCheckReports.$inferSelect): ReviewRunnerCheckReport {
+  return {
+    dispatchId: row.dispatchId,
+    issueId: row.issueId,
+    runnerId: row.runnerId,
+    reportedAt: row.reportedAt.toISOString(),
+    checks: row.checks,
+  };
+}
+
 export interface ReviewAttemptSeedInput {
   runnerId: string;
   issueId: string;
   /** Exact comparison commits the attempt is pinned to. */
   baseSha: string;
   headSha: string;
+  /** Advertised mode; omitted keeps inspection (the default). */
+  mode?: ReviewMode | undefined;
 }
 
 export interface ReviewAttemptSeed {
@@ -1838,6 +1886,7 @@ export interface ReviewAttemptSeed {
     discussionCutoffAt: string;
     baseSha: string;
     headSha: string;
+    mode: ReviewMode;
   };
 }
 
@@ -3962,6 +4011,7 @@ export function createRunnersService(deps: RunnersDeps) {
       if (!fullCommitSha.test(input.baseSha) || !fullCommitSha.test(input.headSha)) {
         throw new RunnersError("issue_not_dispatchable");
       }
+      const mode = ReviewMode.parse(input.mode ?? "inspect");
       return db.transaction(async (tx) => {
         const [joined] = await tx
           .select({
@@ -4191,6 +4241,7 @@ export function createRunnersService(deps: RunnersDeps) {
           discussionCutoffAt: visit.discussionBoundaryAt,
           baseSha: input.baseSha,
           headSha: input.headSha,
+          mode,
           createdAt: sql`statement_timestamp()`,
         });
 
@@ -4266,9 +4317,151 @@ export function createRunnersService(deps: RunnersDeps) {
             discussionCutoffAt: visit.discussionBoundaryAt.toISOString(),
             baseSha: input.baseSha,
             headSha: input.headSha,
+            mode,
           },
         };
       });
+    },
+
+    /**
+     * #410: the trusted Runner component reports observed checks over the host
+     * credential, distinct from the reviewer's report submission. Only a live
+     * verification attempt accepts outcomes; inspect stays Tests not run.
+     */
+    async reportReviewChecks(
+      credential: string | undefined,
+      runnerId: string,
+      dispatchId: string,
+      input: unknown,
+    ): Promise<ReviewRunnerCheckReport> {
+      const parsed = ReviewRunnerCheckReportRequest.parse(input);
+      return db.transaction(async (tx) => {
+        const { runner: authorizedRunner } = await authenticateHostRunnerForDeps(
+          deps,
+          tx,
+          credential,
+          runnerId,
+          false,
+        );
+        const [dispatch] = await tx
+          .select({
+            id: runnerDispatches.id,
+            runnerId: runnerDispatches.runnerId,
+            issueId: runnerDispatches.issueId,
+            workSessionId: runnerDispatches.workSessionId,
+            purpose: runnerDispatches.purpose,
+          })
+          .from(runnerDispatches)
+          .where(and(eq(runnerDispatches.id, dispatchId), eq(runnerDispatches.runnerId, runnerId)))
+          .limit(1);
+        if (dispatch === undefined) throw new RunnersError("dispatch_not_found");
+        if (dispatch.purpose !== WorkSessionPurpose.enum.review) {
+          throw new RunnersError("review_evidence_not_allowed");
+        }
+        if (dispatch.workSessionId === null) throw new RunnersError("dispatch_not_pending");
+        const [context] = await tx
+          .select({ mode: reviewAttemptContexts.mode })
+          .from(reviewAttemptContexts)
+          .where(eq(reviewAttemptContexts.dispatchId, dispatchId))
+          .limit(1);
+        if (context === undefined || context.mode !== "verify") {
+          throw new RunnersError("review_evidence_not_allowed");
+        }
+        const [session] = await tx
+          .select({
+            id: workSessions.id,
+            live: sql<boolean>`${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
+          })
+          .from(workSessions)
+          .where(eq(workSessions.id, dispatch.workSessionId))
+          .limit(1);
+        if (session === undefined || !session.live) throw new RunnersError("dispatch_not_pending");
+        const [existing] = await tx
+          .select()
+          .from(reviewCheckReports)
+          .where(eq(reviewCheckReports.dispatchId, dispatchId))
+          .limit(1);
+        if (existing !== undefined) {
+          if (sameObservedChecks(existing.checks, parsed.checks)) {
+            return toReviewCheckReport(existing);
+          }
+          throw new RunnersError("review_evidence_conflict");
+        }
+        const [inserted] = await tx
+          .insert(reviewCheckReports)
+          .values({
+            id: randomUUID(),
+            dispatchId,
+            issueId: dispatch.issueId,
+            workSessionId: session.id,
+            runnerId: authorizedRunner.id,
+            checks: parsed.checks,
+            reportedAt: sql`statement_timestamp()`,
+          })
+          .onConflictDoNothing()
+          .returning();
+        if (inserted === undefined) {
+          const [raced] = await tx
+            .select()
+            .from(reviewCheckReports)
+            .where(eq(reviewCheckReports.dispatchId, dispatchId))
+            .limit(1);
+          if (raced !== undefined && sameObservedChecks(raced.checks, parsed.checks)) {
+            return toReviewCheckReport(raced);
+          }
+          throw new RunnersError("review_evidence_conflict");
+        }
+        return toReviewCheckReport(inserted);
+      });
+    },
+
+    /**
+     * #410: authenticated Runner status for reconciling a lost report-publish
+     * reply after publication invalidates the reviewer credential. Host
+     * credential only; it returns the same live-visibility masking as reads.
+     */
+    async readReviewStatus(
+      credential: string | undefined,
+      runnerId: string,
+      dispatchId: string,
+    ): Promise<ReviewReportStatus> {
+      return db.transaction(
+        async (tx) => {
+          const { runner: authorizedRunner } = await authenticateHostRunnerForDeps(
+            deps,
+            tx,
+            credential,
+            runnerId,
+            false,
+          );
+          const [dispatch] = await tx
+            .select({
+              id: runnerDispatches.id,
+              runnerId: runnerDispatches.runnerId,
+              purpose: runnerDispatches.purpose,
+              issueDeletedAt: issues.deletedAt,
+              projectDeletedAt: projects.deletedAt,
+            })
+            .from(runnerDispatches)
+            .innerJoin(issues, eq(issues.id, runnerDispatches.issueId))
+            .innerJoin(projects, eq(projects.id, runnerDispatches.projectId))
+            .where(eq(runnerDispatches.id, dispatchId))
+            .limit(1);
+          if (
+            dispatch === undefined ||
+            dispatch.runnerId !== authorizedRunner.id ||
+            dispatch.purpose !== WorkSessionPurpose.enum.review ||
+            dispatch.issueDeletedAt !== null ||
+            dispatch.projectDeletedAt !== null
+          ) {
+            throw new RunnersError("dispatch_not_found");
+          }
+          const status = await loadReviewReportStatus(tx, dispatchId);
+          if (status === undefined) throw new RunnersError("dispatch_not_found");
+          return status;
+        },
+        { accessMode: "read only" },
+      );
     },
 
     async revokeRunnerHost(account: SessionAccount | null, hostId: string) {

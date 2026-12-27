@@ -13,10 +13,14 @@ import {
   RequestStopWorkSessionInput,
   ResumeWorkSessionInput,
   ResumeWorkSessionResult,
+  ReviewAttemptsResponse,
+  ReviewReport,
+  ReviewReportsResponse,
   SessionActivitiesResponse,
   SessionActivity,
   type SessionTelemetry,
   StopWorkSessionInput,
+  SubmitReviewReportBody,
   WorkSession,
   WorkSessionsResponse,
   IssueParams,
@@ -349,6 +353,69 @@ const readyWork = createRoute({
   },
 });
 
+const submitReport = createRoute({
+  method: "post",
+  path: "/api/issues/{issueId}/work-sessions/report",
+  summary: "Publish the durable report of a live Review attempt",
+  description:
+    "Reviewer credential only. Validates the recommendation, summary, limitations and findings, then atomically stores the immutable report (with the pinned target, requirements snapshot, reviewer surface, mode and any trusted runner-observed checks), completes the session, revokes the attempt credentials, records project activity and enqueues one deduplicated result notification to the requester and current assignee. A duplicate submission never replaces the report or repeats side effects; reconcile a lost reply through the authenticated runner review-status route. Raw logs, credentials and owner-only output are never stored or returned in a report.",
+  request: {
+    params: IssueParams,
+    body: { required: true, content: { "application/json": { schema: SubmitReviewReportBody } } },
+  },
+  responses: {
+    201: {
+      description: "The immutable review report",
+      content: { "application/json": { schema: ReviewReport } },
+    },
+    400: problem("The review report is invalid"),
+    401: problem("A reviewer credential is required, or it is invalid or revoked"),
+    403: problem("This credential has no review report authority"),
+    404: problem("No such issue is in scope for this attempt"),
+    409: problem(
+      "The review attempt is not live, the issue is not in Review, or a report already exists",
+    ),
+  },
+});
+
+const reviewReports = createRoute({
+  method: "get",
+  path: "/api/issues/{issueId}/review-reports",
+  summary: "List durable review reports for an issue",
+  description:
+    "Read access to the issue's project. Returns every immutable report newest first, including its pinned comparison, requirements snapshot, reviewer surface, mode, findings with stable report-local links, reviewer assessment and separately labelled runner-observed checks. Inspection reports show that tests were not run; missing checks are disclosed. Raw owner-only logs never appear. Trash hides reports with the issue; purge deletes them.",
+  request: { params: IssueParams },
+  responses: {
+    200: {
+      description: "The issue's review reports",
+      content: { "application/json": { schema: ReviewReportsResponse } },
+    },
+    400: problem("The issue id is invalid"),
+    401: problem("Not signed in, or the agent key is invalid or revoked"),
+    403: problem("Read access is required to read this issue"),
+    404: problem("No such issue is in scope for the caller"),
+  },
+});
+
+const reviewAttempts = createRoute({
+  method: "get",
+  path: "/api/issues/{issueId}/review-attempts",
+  summary: "List review attempts and their distinct states for an issue",
+  description:
+    "Read access to the issue's project. Distinguishes queued, running, failed, cancelled, expired and uncertain attempts from a reported attempt, which carries its recommendation (an inconclusive report is a reported attempt, never a failure). Trash hides attempts with the issue; purge deletes them.",
+  request: { params: IssueParams },
+  responses: {
+    200: {
+      description: "The issue's review attempts",
+      content: { "application/json": { schema: ReviewAttemptsResponse } },
+    },
+    400: problem("The issue id is invalid"),
+    401: problem("Not signed in, or the agent key is invalid or revoked"),
+    403: problem("Read access is required to read this issue"),
+    404: problem("No such issue is in scope for the caller"),
+  },
+});
+
 export const routes = [
   claim,
   renew,
@@ -361,6 +428,9 @@ export const routes = [
   all,
   logActivity,
   listActivities,
+  submitReport,
+  reviewReports,
+  reviewAttempts,
   activeSessions,
   readyWork,
 ];
@@ -383,6 +453,8 @@ const statusFor = {
   review_scope_forbidden: 403,
   handoff_requires_dispatch: 409,
   handoff_requires_review: 409,
+  review_report_exists: 409,
+  review_report_not_allowed: 409,
   issue_assigned_to_other_human: 409,
 } as const satisfies Record<SessionsErrorKind, number>;
 
@@ -437,6 +509,13 @@ const stopKinds = [
   "handoff_requires_review",
 ] as const;
 const renewKinds = [...writeKinds, "issue_blocked"] as const;
+const reportKinds = [
+  ...writeKinds,
+  "review_report_exists",
+  "review_report_not_allowed",
+  "issue_blocked",
+  "issue_needs_input",
+] as const;
 const stopRequestKinds = [
   "human_sign_in_required",
   "agents_cannot_request_stop",
@@ -681,6 +760,46 @@ export function createSessionsRest(
       return c.json(await service.listActivities(actor, issueId, sessionId), 200);
     } catch (error) {
       return failure(c, error, listActivitiesKinds);
+    }
+  });
+
+  app.openapi(submitReport, async (c) => {
+    try {
+      const issueId = c.req.valid("param").issueId;
+      const body = c.req.valid("json");
+      const actor = await agentActor(c);
+      if (actor !== null) {
+        fenceSessionBody(actor.identity, body, issueId);
+        assertDispatchToolAllowed(actor.identity, "submit_review_report", {
+          issueId,
+          ...(body.sessionId === undefined ? {} : { sessionId: body.sessionId }),
+        });
+      }
+      return c.json(await service.submitReviewReport(actor, issueId, body), 201);
+    } catch (error) {
+      return failure(c, error, reportKinds);
+    }
+  });
+
+  app.openapi(reviewReports, async (c) => {
+    try {
+      return c.json(
+        await service.listReviewReports(await workActor(c), c.req.valid("param").issueId),
+        200,
+      );
+    } catch (error) {
+      return failure(c, error, listKinds);
+    }
+  });
+
+  app.openapi(reviewAttempts, async (c) => {
+    try {
+      return c.json(
+        await service.listReviewAttempts(await workActor(c), c.req.valid("param").issueId),
+        200,
+      );
+    } catch (error) {
+      return failure(c, error, listKinds);
     }
   });
 

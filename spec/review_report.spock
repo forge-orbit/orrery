@@ -1,0 +1,393 @@
+// Durable review report publication and distinct termination (#401, #410;
+// docs/adr/0016-delegated-review-sessions.md). A live Review attempt publishes
+// at most one immutable report, which ends the session and leaves the issue in
+// Review; failure, cancellation, expiry and inconclusive reports stay distinct;
+// results are notified once; a duplicate publication never repeats effects.
+// Raw runner log privacy and snapshot immutability are storage rules guarded in
+// M58; this model checks the lifecycle invariants and sensitivity.
+
+const ATOMIC_PUBLICATION: Bool;
+const END_SESSION_ON_REPORT: Bool;
+const DEDUPE_PUBLICATION: Bool;
+const INCONCLUSIVE_IS_REPORTED: Bool;
+const REQUIRE_FINDING_FOR_CHANGES: Bool;
+const NOTIFY_RESULTS: Bool;
+const NOTIFY_ONCE: Bool;
+
+type Attempt =
+    | Queued
+    | Running
+    | Reported
+    | Failed
+    | Cancelled
+    | Expired
+    | Uncertain
+
+type IssueStatus =
+    | Todo
+    | Review
+    | Done
+
+type Recommendation =
+    | NoReport
+    | Approval
+    | Changes
+    | Inconclusive
+
+type Termination =
+    | NoTermination
+    | FailedReason
+    | CancelledReason
+    | ExpiredReason
+
+type Notification =
+    | NoNotification
+    | NotifiedOnce
+    | NotifiedTwice
+
+struct State {
+    attempt: Attempt,
+    issue_status: IssueStatus,
+    session_active: Bool,
+    report_exists: Bool,
+    recommendation: Recommendation,
+    finding_present: Bool,
+    termination: Termination,
+    notification: Notification,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            attempt: Queued,
+            issue_status: Todo,
+            session_active: false,
+            report_exists: false,
+            recommendation: NoReport,
+            finding_present: false,
+            termination: NoTermination,
+            notification: NoNotification,
+        }
+    }
+
+    action start_review(self) -> State {
+        require self.attempt == Queued;
+        require self.issue_status == Todo;
+        require !self.session_active;
+        Self {
+            ..self,
+            attempt: Running,
+            issue_status: Review,
+            session_active: true,
+        }
+    }
+
+    // Publish an approval report. Without atomic publication the session stays
+    // active and no durable report or notification is recorded.
+    action publish_approval(self) -> State {
+        require self.attempt == Running;
+        require self.session_active;
+        require self.issue_status == Review;
+        require !self.report_exists;
+        let stored = if ATOMIC_PUBLICATION { true } else { false };
+        let active = if END_SESSION_ON_REPORT { false } else { true };
+        Self {
+            ..self,
+            attempt: Reported,
+            session_active: active,
+            report_exists: stored,
+            recommendation: Approval,
+            finding_present: false,
+            termination: NoTermination,
+            notification: NotifiedOnce,
+        }
+    }
+
+    // Request changes publishes findings; the finding requirement is checked
+    // by the contract and mirrored here as an invariant.
+    action publish_changes(self) -> State {
+        require self.attempt == Running;
+        require self.session_active;
+        require self.issue_status == Review;
+        require !self.report_exists;
+        let has_finding = if REQUIRE_FINDING_FOR_CHANGES { true } else { false };
+        Self {
+            ..self,
+            attempt: Reported,
+            session_active: false,
+            report_exists: true,
+            recommendation: Changes,
+            finding_present: has_finding,
+            termination: NoTermination,
+            notification: NotifiedOnce,
+        }
+    }
+
+    // Inconclusive is a reported attempt, never a failure, when distinctness
+    // holds. Without it the model degrades to a failed termination.
+    action publish_inconclusive(self) -> State {
+        require self.attempt == Running;
+        require self.session_active;
+        require self.issue_status == Review;
+        require !self.report_exists;
+        let outcome = if INCONCLUSIVE_IS_REPORTED { Attempt::Reported } else { Attempt::Failed };
+        let term = if INCONCLUSIVE_IS_REPORTED {
+            Termination::NoTermination
+        } else {
+            Termination::FailedReason
+        };
+        let stored = if INCONCLUSIVE_IS_REPORTED { true } else { false };
+        Self {
+            ..self,
+            attempt: outcome,
+            session_active: false,
+            report_exists: stored,
+            recommendation: Inconclusive,
+            finding_present: false,
+            termination: term,
+            notification: NotifiedOnce,
+        }
+    }
+
+    action duplicate_publish(self) -> State {
+        require self.report_exists;
+        let notified = if DEDUPE_PUBLICATION {
+            self.notification
+        } else {
+            Notification::NotifiedTwice
+        };
+        Self {
+            ..self,
+            notification: notified,
+        }
+    }
+
+    action fail_attempt(self) -> State {
+        require self.attempt == Running;
+        require self.session_active;
+        require self.issue_status == Review;
+        let notified = if NOTIFY_RESULTS {
+            Notification::NotifiedOnce
+        } else {
+            Notification::NoNotification
+        };
+        Self {
+            ..self,
+            attempt: Failed,
+            session_active: false,
+            report_exists: false,
+            recommendation: NoReport,
+            finding_present: false,
+            termination: FailedReason,
+            notification: notified,
+        }
+    }
+
+    action cancel_attempt(self) -> State {
+        require self.attempt == Running;
+        require self.session_active;
+        require self.issue_status == Review;
+        Self {
+            ..self,
+            attempt: Cancelled,
+            session_active: false,
+            report_exists: false,
+            recommendation: NoReport,
+            finding_present: false,
+            termination: CancelledReason,
+            notification: NoNotification,
+        }
+    }
+
+    action expire_attempt(self) -> State {
+        require self.attempt == Running;
+        require self.session_active;
+        require self.issue_status == Review;
+        let notified = if NOTIFY_RESULTS {
+            Notification::NotifiedOnce
+        } else {
+            Notification::NoNotification
+        };
+        Self {
+            ..self,
+            attempt: Expired,
+            session_active: false,
+            report_exists: false,
+            recommendation: NoReport,
+            finding_present: false,
+            termination: ExpiredReason,
+            notification: notified,
+        }
+    }
+
+    action mark_uncertain(self) -> State {
+        require self.attempt == Running;
+        require self.issue_status == Review;
+        Self {
+            ..self,
+            attempt: Uncertain,
+            termination: NoTermination,
+        }
+    }
+
+    action redeliver_result(self) -> State {
+        require self.notification == NotifiedOnce;
+        let notified = if NOTIFY_ONCE {
+            Notification::NotifiedOnce
+        } else {
+            Notification::NotifiedTwice
+        };
+        Self {
+            ..self,
+            notification: notified,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.start_review(),
+            self.publish_approval(),
+            self.publish_changes(),
+            self.publish_inconclusive(),
+            self.duplicate_publish(),
+            self.fail_attempt(),
+            self.cancel_attempt(),
+            self.expire_attempt(),
+            self.mark_uncertain(),
+            self.redeliver_result(),
+        }
+    }
+
+    fn reported_requires_report(self) -> Bool {
+        (self.attempt == Reported) ==> self.report_exists
+    }
+
+    fn reported_session_ended(self) -> Bool {
+        (self.attempt == Reported) ==> !self.session_active
+    }
+
+    fn live_attempt_in_review(self) -> Bool {
+        self.session_active ==> self.issue_status == Review
+    }
+
+    fn terminal_stays_in_review(self) -> Bool {
+        (
+            self.attempt == Reported
+            || self.attempt == Failed
+            || self.attempt == Cancelled
+            || self.attempt == Expired
+            || self.attempt == Uncertain
+        )
+        ==> self.issue_status == Review
+    }
+
+    fn non_report_states_have_no_report(self) -> Bool {
+        (self.attempt == Failed || self.attempt == Cancelled || self.attempt == Expired)
+        ==> !self.report_exists
+    }
+
+    fn termination_reason_matches_state(self) -> Bool {
+        (self.attempt == Failed ==> self.termination == FailedReason)
+        && (self.attempt == Cancelled ==> self.termination == CancelledReason)
+        && (self.attempt == Expired ==> self.termination == ExpiredReason)
+        && (self.attempt == Reported ==> self.termination == NoTermination)
+        && (self.attempt == Uncertain ==> self.termination == NoTermination)
+    }
+
+    fn inconclusive_is_reported(self) -> Bool {
+        (self.recommendation == Inconclusive)
+        ==> (self.attempt == Reported && self.termination == NoTermination)
+    }
+
+    fn changes_require_finding(self) -> Bool {
+        (self.recommendation == Changes) ==> self.finding_present
+    }
+
+    fn terminal_results_notify(self) -> Bool {
+        (self.attempt == Reported || self.attempt == Failed || self.attempt == Expired)
+        ==> self.notification != NoNotification
+    }
+
+    fn notification_not_duplicated(self) -> Bool {
+        self.notification != NotifiedTwice
+    }
+}
+
+model safe {
+    const ATOMIC_PUBLICATION = true;
+    const END_SESSION_ON_REPORT = true;
+    const DEDUPE_PUBLICATION = true;
+    const INCONCLUSIVE_IS_REPORTED = true;
+    const REQUIRE_FINDING_FOR_CHANGES = true;
+    const NOTIFY_RESULTS = true;
+    const NOTIFY_ONCE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::reported_requires_report,
+        State::reported_session_ended,
+        State::live_attempt_in_review,
+        State::terminal_stays_in_review,
+        State::non_report_states_have_no_report,
+        State::termination_reason_matches_state,
+        State::inconclusive_is_reported,
+        State::changes_require_finding,
+        State::terminal_results_notify,
+        State::notification_not_duplicated,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+model review_enabled {
+    ..safe;
+}
+
+// Sensitivity: report row not stored with publication.
+model bug_report_not_stored {
+    ..safe;
+    const ATOMIC_PUBLICATION = false;
+    expect = invariant(State::reported_requires_report);
+}
+
+// Sensitivity: session remains live after publication.
+model bug_report_session_live {
+    ..safe;
+    const END_SESSION_ON_REPORT = false;
+    expect = invariant(State::reported_session_ended);
+}
+
+// Sensitivity: duplicate publication repeats effects.
+model bug_duplicate_publication {
+    ..safe;
+    const DEDUPE_PUBLICATION = false;
+    expect = invariant(State::notification_not_duplicated);
+}
+
+// Sensitivity: an inconclusive report degrades into a failure.
+model bug_inconclusive_as_failure {
+    ..safe;
+    const INCONCLUSIVE_IS_REPORTED = false;
+    expect = invariant(State::inconclusive_is_reported);
+}
+
+// Sensitivity: request changes accepted without an actionable finding.
+model bug_changes_without_finding {
+    ..safe;
+    const REQUIRE_FINDING_FOR_CHANGES = false;
+    expect = invariant(State::changes_require_finding);
+}
+
+// Sensitivity: failed/expired results produce no notification.
+model bug_silent_termination {
+    ..safe;
+    const NOTIFY_RESULTS = false;
+    expect = invariant(State::terminal_results_notify);
+}
+
+// Sensitivity: result redelivery duplicates the notification.
+model bug_duplicate_notification {
+    ..safe;
+    const NOTIFY_ONCE = false;
+    expect = invariant(State::notification_not_duplicated);
+}

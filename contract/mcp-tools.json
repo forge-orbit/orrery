@@ -5075,6 +5075,10 @@
             "issue_edited",
             "issue_commented",
             "issue_review_handoff",
+            "issue_review_report",
+            "issue_review_failed",
+            "issue_review_cancelled",
+            "issue_review_expired",
             "issue_closed",
             "issue_reopened",
             "issue_dependency_added",
@@ -8008,6 +8012,471 @@
             "done",
             "now",
             "next"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "submit_review_report",
+    "description": "Publish the one durable report of the live Review attempt this reviewer credential holds. Supply the recommendation (`recommend_approval`, `request_changes` with at least one finding, or `inconclusive` with at least one limitation), summary, limitations and findings with severity, evidence, suggested action and optional revision-relative path/line. Runner-observed checks come from the trusted Runner host channel and cannot be supplied here. The publication atomically ends the session, invalidates the credential and records one deduplicated notification; a duplicate submission is refused rather than replacing the report.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$ref": "#/$defs/SubmitReviewReportInput",
+      "$defs": {
+        "SubmitReviewReportInput": {
+          "type": "object",
+          "properties": {
+            "issueId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "recommendation": {
+              "$ref": "#/$defs/ReviewRecommendation"
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000
+            },
+            "limitations": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ReviewLimitation"
+              }
+            },
+            "findings": {
+              "maxItems": 50,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ReviewFindingInput"
+              }
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "required": [
+            "issueId",
+            "recommendation",
+            "summary",
+            "limitations",
+            "findings"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewRecommendation": {
+          "type": "string",
+          "enum": [
+            "recommend_approval",
+            "request_changes",
+            "inconclusive"
+          ]
+        },
+        "ReviewLimitation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "ReviewFindingInput": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ReviewFindingId"
+            },
+            "severity": {
+              "$ref": "#/$defs/ReviewFindingSeverity"
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "suggestedAction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "path": {
+              "$ref": "#/$defs/ReviewFindingPath"
+            },
+            "line": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "id",
+            "severity",
+            "evidence",
+            "suggestedAction"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewFindingId": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+        },
+        "ReviewFindingSeverity": {
+          "type": "string",
+          "enum": [
+            "blocker",
+            "major",
+            "minor",
+            "info"
+          ]
+        },
+        "ReviewFindingPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "report": {
+          "$ref": "#/$defs/ReviewReport"
+        }
+      },
+      "required": [
+        "report"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "ReviewReport": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "issueId": {
+              "type": "string"
+            },
+            "dispatchId": {
+              "type": "string"
+            },
+            "workSessionId": {
+              "type": "string"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/ReviewReportSnapshot"
+            },
+            "mode": {
+              "$ref": "#/$defs/ReviewMode"
+            },
+            "recommendation": {
+              "$ref": "#/$defs/ReviewRecommendation"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "limitations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "findings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ReviewFinding"
+              }
+            },
+            "reviewer": {
+              "$ref": "#/$defs/ReviewReportReviewer"
+            },
+            "observedChecks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ReviewCheckOutcome"
+              }
+            },
+            "runnerChecksReported": {
+              "type": "boolean"
+            },
+            "testsNotRun": {
+              "type": "boolean"
+            },
+            "missingContent": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "submittedAt": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          },
+          "required": [
+            "id",
+            "issueId",
+            "dispatchId",
+            "workSessionId",
+            "snapshot",
+            "mode",
+            "recommendation",
+            "summary",
+            "limitations",
+            "findings",
+            "reviewer",
+            "observedChecks",
+            "runnerChecksReported",
+            "testsNotRun",
+            "missingContent",
+            "submittedAt"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewReportSnapshot": {
+          "type": "object",
+          "properties": {
+            "baseSha": {
+              "$ref": "#/$defs/ReviewReportCommit"
+            },
+            "headSha": {
+              "$ref": "#/$defs/ReviewReportCommit"
+            },
+            "reviewVisitId": {
+              "type": "string"
+            },
+            "reviewVisitSequence": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "requirementsRevisionId": {
+              "type": "string"
+            },
+            "requirementsRevision": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "requirementsTitle": {
+              "type": "string"
+            },
+            "requirementsBody": {
+              "type": "string"
+            },
+            "discussionCutoffAt": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          },
+          "required": [
+            "baseSha",
+            "headSha",
+            "reviewVisitId",
+            "reviewVisitSequence",
+            "requirementsRevisionId",
+            "requirementsRevision",
+            "requirementsTitle",
+            "requirementsBody",
+            "discussionCutoffAt"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewReportCommit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "Timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "ReviewMode": {
+          "type": "string",
+          "enum": [
+            "inspect",
+            "verify"
+          ]
+        },
+        "ReviewRecommendation": {
+          "type": "string",
+          "enum": [
+            "recommend_approval",
+            "request_changes",
+            "inconclusive"
+          ]
+        },
+        "ReviewFinding": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ReviewFindingId"
+            },
+            "severity": {
+              "$ref": "#/$defs/ReviewFindingSeverity"
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "suggestedAction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "path": {
+              "$ref": "#/$defs/ReviewFindingPath"
+            },
+            "line": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "link": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "required": [
+            "id",
+            "severity",
+            "evidence",
+            "suggestedAction",
+            "link"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewFindingId": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+        },
+        "ReviewFindingSeverity": {
+          "type": "string",
+          "enum": [
+            "blocker",
+            "major",
+            "minor",
+            "info"
+          ]
+        },
+        "ReviewFindingPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "ReviewReportReviewer": {
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "harness": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "agentId",
+            "name",
+            "harness",
+            "model"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewCheckOutcome": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ReviewCheckId"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "status": {
+              "$ref": "#/$defs/ReviewCheckStatus"
+            },
+            "durationMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "exitCode": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timedOut": {
+              "type": "boolean"
+            },
+            "outputExceeded": {
+              "type": "boolean"
+            },
+            "processLimitExceeded": {
+              "type": "boolean"
+            },
+            "skipReason": {
+              "$ref": "#/$defs/ReviewCheckSkipReason"
+            },
+            "detail": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "status",
+            "durationMs",
+            "timedOut",
+            "outputExceeded",
+            "processLimitExceeded"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewCheckId": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "ReviewCheckStatus": {
+          "type": "string",
+          "enum": [
+            "passed",
+            "failed",
+            "skipped",
+            "unrun"
+          ]
+        },
+        "ReviewCheckSkipReason": {
+          "type": "string",
+          "enum": [
+            "network_unavailable",
+            "service_unavailable",
+            "tool_unavailable",
+            "cancelled",
+            "budget_exhausted"
           ]
         }
       }

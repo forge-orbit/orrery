@@ -93,6 +93,10 @@ export const ProjectActivityType = z
     
     
     "issue_review_handoff",
+    "issue_review_report",
+    "issue_review_failed",
+    "issue_review_cancelled",
+    "issue_review_expired",
     "issue_closed",
     "issue_reopened",
     "issue_dependency_added",

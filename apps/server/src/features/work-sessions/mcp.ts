@@ -4,6 +4,7 @@ import {
   ReadyWorkFilter,
   ReviewHandoffCapture,
   SessionActivityKind,
+  SubmitReviewReportBody,
   type AgentIdentity,
   type SessionTelemetry,
   type StopOutcome,
@@ -101,6 +102,19 @@ export function createSessionsMcp(service: SessionsService, authenticate: AgentA
       sessions: await service.listSessions(
         { kind: "agent", identity },
         str(args.issueId, "issueId"),
+      ),
+    }),
+    submit_review_report: async (identity, args) => ({
+      report: await service.submitReviewReport(
+        { kind: "agent", identity },
+        str(args.issueId, "issueId"),
+        SubmitReviewReportBody.parse({
+          recommendation: args.recommendation,
+          summary: args.summary,
+          limitations: args.limitations,
+          findings: args.findings,
+          ...(args.sessionId === undefined ? {} : { sessionId: args.sessionId }),
+        }),
       ),
     }),
     log_session_activity: async (identity, args) => ({
