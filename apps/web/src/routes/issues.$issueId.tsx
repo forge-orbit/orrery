@@ -1234,7 +1234,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           )
         }
         content={
-          <LayoutContent isScrollable>
+          <LayoutContent isScrollable padding={0}>
             <PageFrame width="wide" paddingBlock={5}>
               {isNarrow && pageHeader}
               {banners}
@@ -1252,7 +1252,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           !isNarrow && (
             <LayoutPanel
               width={340}
-              padding={4}
+              padding={5}
               hasDivider
               isScrollable
               role="complementary"
