@@ -115,7 +115,9 @@ implementation dispatches, and it is advertised only after the host proves the r
   catalog entry (`reviewSupport.inspection`: mode `tool_only`, backend `bubblewrap`, network
   `isolated`, plus `denialVerified`), and the Runner advertises target resolution separately
   (`reviewSupport.targetResolution`). Unknown, unsupported or unverified advertisements are
-  refused, never downgraded.
+  refused, never downgraded. Review support is proved fresh for each process and never read
+  from the catalog cache; registration carries only Harness discovery data until the host
+  proofs finish.
 - **Bounded target resolution.** Each side must be a full commit id or an exact local branch
   name. The Runner resolves both commits locally, requires the base to be an ancestor of the
   head and a nonempty tree difference, and reports the full ids, file count,

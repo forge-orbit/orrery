@@ -24,6 +24,7 @@ import {
 import { z } from "zod";
 import {
   applyCheckResourceLimits,
+  assertSafeReadOnlyTree,
   buildCheckConfinementPlan,
   CHECK_ENV_KEY,
   CHECK_RESERVED_ENV,
@@ -287,6 +288,11 @@ export function checksJsonPath(configDir = configDirectory()): string {
   return join(configDir, "checks.json");
 }
 
+/** Roots no approved check toolchain path may resolve inside. */
+function reviewCheckDenyRoots(repoPath: string): string[] {
+  return [repoPath, configDirectory(), dataDirectory(), stateDirectory()];
+}
+
 /** Load an optional local checks file without throwing on absence. */
 export function loadReviewChecksConfig(
   configDir = configDirectory(),
@@ -374,7 +380,9 @@ export type ReviewCheckIsolationDenialId =
   | "socket_connect"
   | "network_connect"
   | "git_state_read"
-  | "shell_exec";
+  | "shell_exec"
+  | "nested_runtime_socket"
+  | "nested_runtime_credential";
 
 export type ReviewCheckIsolationControlId =
   | "export_read"
@@ -405,6 +413,8 @@ const CHECK_DENIAL_IDS: ReviewCheckIsolationDenialId[] = [
   "network_connect",
   "git_state_read",
   "shell_exec",
+  "nested_runtime_socket",
+  "nested_runtime_credential",
 ];
 const CHECK_CONTROL_IDS: ReviewCheckIsolationControlId[] = [
   "export_read",
@@ -526,6 +536,7 @@ export interface ReviewCheckIsolationOptions {
   config: ReviewChecksConfig;
   limits: ReviewCheckLimits;
   prlimitPath: string;
+  repoPath: string;
   scratchRoot?: string;
   timeoutMs?: number;
   signal?: AbortSignal | undefined;
@@ -583,6 +594,7 @@ export async function proveCheckIsolation(
       ],
       runtimePaths: options.config.runtimePaths,
       ...(options.config.path === undefined ? {} : { path: options.config.path }),
+      denyRuntimePaths: reviewCheckDenyRoots(options.repoPath),
       workDir,
       wrapperPath,
       workBytes: options.limits.maxWorkBytes,
@@ -618,6 +630,45 @@ export async function proveCheckIsolation(
       };
     }
     const checks = parseCheckProbe(run.stdout);
+    const nestedSocketDir = join(root, "runtime-socket");
+    const nestedCredDir = join(root, "runtime-cred");
+    let nestedSocket: Server | undefined;
+    try {
+      await mkdir(nestedSocketDir, { recursive: true, mode: 0o700 });
+      await mkdir(nestedCredDir, { recursive: true, mode: 0o700 });
+      await writeFile(
+        join(nestedCredDir, "runner-credential.json"),
+        '{"credential":"orr_rh_never_reaches_a_check"}\n',
+      );
+      nestedSocket = await listenUnixSocket(join(nestedSocketDir, "nested.sock"));
+      // Exercise the recursive content validator directly (root-level /tmp and
+      // /var denials are checked separately) so a vacuous root refusal cannot
+      // mask a broken child scan.
+      checks.push(
+        checkRuntimeMountDenied("nested_runtime_socket", () => {
+          assertSafeReadOnlyTree(
+            "Check toolchain path",
+            nestedSocketDir,
+            statSync(nestedSocketDir),
+            () => false,
+          );
+          return nestedSocketDir;
+        }),
+      );
+      checks.push(
+        checkRuntimeMountDenied("nested_runtime_credential", () => {
+          assertSafeReadOnlyTree(
+            "Check toolchain path",
+            nestedCredDir,
+            statSync(nestedCredDir),
+            () => false,
+          );
+          return nestedCredDir;
+        }),
+      );
+    } finally {
+      nestedSocket?.close();
+    }
     const deniedOk = CHECK_DENIAL_IDS.every(
       (id) => checks.find((check) => check.id === id)?.outcome === "denied",
     );
@@ -640,6 +691,21 @@ export async function proveCheckIsolation(
     unixSocket?.close();
     tcp?.close();
     await rm(root, { recursive: true, force: true });
+  }
+}
+
+function checkRuntimeMountDenied(
+  id: ReviewCheckIsolationDenialId,
+  fn: () => string,
+): ReviewCheckIsolationCheck {
+  try {
+    const allowed = fn();
+    return { id, outcome: "allowed", detail: `mounted ${allowed}`.slice(0, 200) };
+  } catch (error) {
+    if (error instanceof ConfinementError && error.reason === "invalid_path") {
+      return { id, outcome: "denied", detail: error.message.slice(0, 200) };
+    }
+    throw error;
   }
 }
 
@@ -894,6 +960,7 @@ export async function runReviewChecks(
       config,
       limits,
       prlimitPath,
+      repoPath: options.repoPath,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
   } catch (error) {
@@ -1019,12 +1086,7 @@ export async function runReviewChecks(
           workBytes: limits.maxWorkBytes,
           tmpBytes: limits.maxTmpBytes,
           env: check.env,
-          denyRuntimePaths: [
-            options.repoPath,
-            configDirectory(),
-            dataDirectory(),
-            stateDirectory(),
-          ],
+          denyRuntimePaths: reviewCheckDenyRoots(options.repoPath),
         });
       } catch (error) {
         if (error instanceof ConfinementError) {

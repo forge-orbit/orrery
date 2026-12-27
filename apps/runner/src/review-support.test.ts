@@ -365,7 +365,10 @@ describe("verification capability (#416)", () => {
       prove: async () => verifiedProof(),
       checks,
       prlimitPath: "/usr/bin/prlimit",
-      proveChecks: async () => passedCheckProof(),
+      proveChecks: async (checkOptions) => {
+        expect(checkOptions.repoPath).toBe(repo);
+        return passedCheckProof();
+      },
     });
 
     expect(support.runner.verification).toMatchObject({
@@ -438,6 +441,57 @@ describe("verification capability (#416)", () => {
     });
     expect(unconfigured.runner.verification).toMatchObject({ supported: false });
     expect(unconfigured.harnesses.opencode?.verification?.reason).toContain("checks.json");
+  });
+
+  it("refuses verification when an approved runtime path lies inside the repository", async () => {
+    const withToolchain = { ...checks, runtimePaths: ["/usr/bin/env"] };
+    const support = await detectReviewSupport({
+      repoPath: "/usr/bin",
+      harnesses: [harness("opencode", process.execPath, { integration: "tool-only" })],
+      backend: fakeBackend,
+      prove: async () => verifiedProof(),
+      checks: withToolchain,
+      prlimitPath: "/usr/bin/prlimit",
+    });
+    expect(support.runner.verification).toMatchObject({
+      supported: false,
+      denialVerified: false,
+      reason: expect.stringContaining("inside Runner or repository state"),
+    });
+    expect(support.harnesses.opencode?.verification).toMatchObject({
+      supported: false,
+      denialVerified: false,
+      reason: expect.stringContaining("inside Runner or repository state"),
+    });
+  });
+
+  it("refuses verification when an approved runtime path lies inside Runner config or state", async () => {
+    const repo = makeRepo();
+    const saved = process.env.ORRERY_RUNNER_CONFIG_DIR;
+    process.env.ORRERY_RUNNER_CONFIG_DIR = "/usr/bin";
+    try {
+      const support = await detectReviewSupport({
+        repoPath: repo,
+        harnesses: [harness("opencode", process.execPath, { integration: "tool-only" })],
+        backend: fakeBackend,
+        prove: async () => verifiedProof(),
+        checks: { ...checks, runtimePaths: ["/usr/bin/env"] },
+        prlimitPath: "/usr/bin/prlimit",
+      });
+      expect(support.runner.verification).toMatchObject({
+        supported: false,
+        denialVerified: false,
+        reason: expect.stringContaining("inside Runner or repository state"),
+      });
+      expect(support.harnesses.opencode?.verification).toMatchObject({
+        supported: false,
+        denialVerified: false,
+        reason: expect.stringContaining("inside Runner or repository state"),
+      });
+    } finally {
+      if (saved === undefined) delete process.env.ORRERY_RUNNER_CONFIG_DIR;
+      else process.env.ORRERY_RUNNER_CONFIG_DIR = saved;
+    }
   });
 
   it("refuses an unknown check id and an older runner without a verification advertisement", () => {

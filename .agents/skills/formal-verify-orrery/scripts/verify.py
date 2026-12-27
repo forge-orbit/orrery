@@ -5008,6 +5008,10 @@ def extract_code_facts() -> dict[str, Any]:
     m54_mig_trigger = read_text("db/migrations/0077_preserve_purpose.sql")
     m54_review_acceptance_src = read_text("apps/runner/src/review-acceptance.ts")
     m54_review_export_src = read_text("apps/runner/src/review-export.ts")
+    m54_review_checks_src = read_text("apps/runner/src/review-checks.ts")
+    m54_confinement_src = read_text("apps/runner/src/confinement.ts")
+    m54_review_support_src = read_text("apps/runner/src/review-support.ts")
+    m54_catalog_src = read_text("apps/runner/src/catalog.ts")
     m54_start_src = read_text("apps/runner/src/start.ts")
     m54_refuse_fn = slice_between(
         runners_src, "async refuseDispatch(", "Runner-host acceptance."
@@ -5183,6 +5187,40 @@ def extract_code_facts() -> dict[str, Any]:
         'uniqueIndex("one_active_work_session_per_issue")' in m54_ws_schema
         and ".on(t.issueId)" in m54_ws_schema
         and "WorkSessionStatus.enum.active" in m54_ws_schema
+    )
+    m54_cached_review_support_guard = (
+        "function withoutReviewSupport(catalog: HarnessCatalog): HarnessCatalog"
+        in m54_catalog_src
+        and "withoutReviewSupport(parsed.data)" in m54_catalog_src
+        and "withoutReviewSupport(value)" in m54_catalog_src
+        and "withoutReviewSupport(options.initial)" in m54_catalog_src
+        and "delete copy.reviewSupport;" in m54_review_support_src
+        and "const priorCatalog = stripHarnessCatalogReviewSupport(existing.harnessCatalog);"
+        in runners_src
+        and "mergeHarnessCatalog(priorCatalog, input.harnessCatalog)" in runners_src
+    )
+    m54_check_proof_deny_roots_guard = (
+        "function reviewCheckDenyRoots(repoPath: string): string[]" in m54_review_checks_src
+        and "return [repoPath, configDirectory(), dataDirectory(), stateDirectory()];"
+        in m54_review_checks_src
+        and m54_review_checks_src.count("denyRuntimePaths: reviewCheckDenyRoots(options.repoPath),")
+        == 2
+        and "repoPath: options.repoPath," in m54_review_checks_src
+        and "repoPath: options.repoPath," in m54_review_acceptance_src
+        and "repoPath: options.repoPath," in m54_review_support_src
+    )
+    m54_recursive_ro_mount_guard = (
+        "export function assertSafeReadOnlyTree(" in m54_confinement_src
+        and "entryStats.isSocket()" in m54_confinement_src
+        and "entryStats.isFIFO()" in m54_confinement_src
+        and "entryStats.isBlockDevice() || entryStats.isCharacterDevice()" in m54_confinement_src
+        and "isSensitiveFileName(" in m54_confinement_src
+        and "assertSafeReadOnlyTree(label, real, stats, isForbiddenReadOnlyPath);" in m54_confinement_src
+        and "assertSafeReadOnlyTree(\n    label,\n    real,\n    stats," in m54_confinement_src
+        and '"nested_socket_mount"' in m54_confinement_src
+        and '"nested_credential_mount"' in m54_confinement_src
+        and '"nested_runtime_socket"' in m54_review_checks_src
+        and '"nested_runtime_credential"' in m54_review_checks_src
     )
 
     # M55 (#408): Review claim authority split. A review attempt holds one
@@ -6533,6 +6571,9 @@ def extract_code_facts() -> dict[str, Any]:
         "m54_accept_gate": m54_accept_gate,
         "m54_claim_guard": m54_claim_guard,
         "m54_active_claim": m54_active_claim,
+        "m54_cached_review_support_guard": m54_cached_review_support_guard,
+        "m54_check_proof_deny_roots_guard": m54_check_proof_deny_roots_guard,
+        "m54_recursive_ro_mount_guard": m54_recursive_ro_mount_guard,
     }
 
 
@@ -14303,6 +14344,13 @@ def check_m54(facts: dict[str, Any]) -> CheckResult:
         elif action == "active_claim":
             if not g["m54_active_claim"]:
                 bad.add("one_active_claim_index_missing")
+        elif action == "capability_proof_gate":
+            if not g["m54_cached_review_support_guard"]:
+                bad.add("cached_review_support_advertised_before_proof")
+            if not g["m54_check_proof_deny_roots_guard"]:
+                bad.add("check_isolation_proof_omits_runtime_path_deny_roots")
+            if not g["m54_recursive_ro_mount_guard"]:
+                bad.add("read_only_mount_skips_recursive_content_scan")
         return bad
 
     actions = (
@@ -14314,6 +14362,7 @@ def check_m54(facts: dict[str, Any]) -> CheckResult:
         "accept_gate",
         "claim_guard",
         "active_claim",
+        "capability_proof_gate",
     )
 
     def run(check_id: str) -> CheckResult:

@@ -107,6 +107,18 @@ local recheck to call before starting a verify session. It returns the resolved
 `review_verification_unsupported`, `review_verification_unverified`,
 `review_verification_mode_unsupported`, `review_check_not_allowed`, or the inspection refusals.
 
+`proveCheckIsolation` takes the checkout `repoPath` and denies any `runtimePaths` entry
+inside the repository or the Runner's config/data/state directories (and the existing
+sensitive host roots), so startup advertisement and pre-claim revalidation reject a
+configuration that execution would refuse after claim. Both `resolveReadOnlyPath` and
+`resolveCheckRuntimePath` also recursively scan declared directories and fail closed on
+sockets, FIFOs, device nodes, sensitive subdirectories/credential files, and symlinks
+pointing to forbidden or sensitive targets; the startup/pre-claim proofs explicitly verify
+nested socket and credential rejection. The check admission is fresh per
+process: the disk cache and a server-stored catalog never seed `reviewSupport`, `start`
+registers with Harness discovery data only, and the fresh inspection/verification
+advertisement is published only after the current host's denial proofs complete.
+
 ## #417 wiring (implemented)
 
 1. At dispatch preflight, the server reads `reviewSupport.verification` with

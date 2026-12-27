@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { bindingFingerprint } from "./checkout.ts";
+import { HarnessCatalog } from "@orrery/contract";
+import { catalogCachePath, harnessConfigKey } from "./catalog.ts";
+import { bindingFingerprint, runnerFingerprint } from "./checkout.ts";
 import { readReposFile, saveBinding } from "./repos.ts";
 import { start } from "./start.ts";
 
@@ -32,6 +34,57 @@ async function makeRepo(): Promise<string> {
   execFileSync("git", ["-C", repo, "add", "."]);
   execFileSync("git", ["-C", repo, "commit", "-qm", "init"]);
   return repo;
+}
+
+function staleSupportedCatalog(at: string): HarnessCatalog {
+  const support = {
+    version: 1 as const,
+    inspection: {
+      version: 1 as const,
+      supported: true,
+      mode: "tool_only" as const,
+      backend: "bubblewrap" as const,
+      network: "isolated" as const,
+      denialVerified: true,
+    },
+    verification: {
+      version: 1 as const,
+      supported: true,
+      mode: "isolated_checks" as const,
+      backend: "bubblewrap" as const,
+      network: "isolated" as const,
+      denialVerified: true,
+      checks: [{ id: "unit", label: "Unit tests" }],
+      catalogRevision: "a".repeat(64),
+    },
+  };
+  return HarnessCatalog.parse({
+    probedAt: at,
+    reviewSupport: {
+      version: 1,
+      targetResolution: { version: 1, supported: true },
+      verification: support.verification,
+    },
+    harnesses: [
+      {
+        id: "local-reviewer",
+        displayName: "Local reviewer",
+        defaultModel: "model-1",
+        models: [],
+        probedAt: at,
+        reviewSupport: support,
+      },
+    ],
+  });
+}
+
+async function seedCatalogCache(dir: string, repo: string, catalog: HarnessCatalog): Promise<void> {
+  const cacheDir = join(dir, "cache");
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(
+    catalogCachePath(runnerFingerprint(repo), cacheDir, harnessConfigKey()),
+    JSON.stringify(catalog),
+  );
 }
 
 const targetsPayload = {
@@ -97,8 +150,10 @@ interface Stub {
     projectId: string;
     agentId?: string;
     displayName: string;
+    harnessCatalog?: unknown;
   }>;
   autoClaimBodies: unknown[];
+  putCatalogBodies: unknown[];
   close(): Promise<void>;
 }
 
@@ -113,12 +168,14 @@ const registerBody = z.object({
   agentId: z.string().optional(),
   displayName: z.string().optional(),
   repoFingerprint: z.string().optional(),
+  harnessCatalog: z.unknown().optional(),
 });
 
 async function listen(options: { commandStatus?: number } = {}): Promise<Stub> {
   const requests: string[] = [];
   const registerBodies: Stub["registerBodies"] = [];
   const autoClaimBodies: unknown[] = [];
+  const putCatalogBodies: unknown[] = [];
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       requests.push(`${req.method} ${req.url}`);
@@ -140,6 +197,7 @@ async function listen(options: { commandStatus?: number } = {}): Promise<Stub> {
           projectId: parsed.projectId,
           ...(parsed.agentId === undefined ? {} : { agentId: parsed.agentId }),
           displayName: parsed.displayName ?? "",
+          ...(parsed.harnessCatalog === undefined ? {} : { harnessCatalog: parsed.harnessCatalog }),
         });
         send(
           res,
@@ -175,6 +233,7 @@ async function listen(options: { commandStatus?: number } = {}): Promise<Stub> {
         return;
       }
       if (req.method === "PUT" && req.url === "/api/runners/runner-1/catalog") {
+        putCatalogBodies.push(body);
         send(
           res,
           200,
@@ -198,6 +257,7 @@ async function listen(options: { commandStatus?: number } = {}): Promise<Stub> {
     requests,
     registerBodies,
     autoClaimBodies,
+    putCatalogBodies,
     close: () =>
       new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
@@ -485,6 +545,98 @@ describe("start() target resolution end to end (#267)", () => {
       ).rejects.toThrow(/non-interactive/);
       expect(stub.requests.some((item) => item.includes("/api/runners/targets"))).toBe(false);
       expect(stub.registerBodies).toHaveLength(0);
+    } finally {
+      restoreEnv();
+      await stub.close();
+    }
+  });
+
+  it("strips stale cached review support from registration before fresh host proofs", async () => {
+    const dir = await makeDir();
+    const repo = await makeRepo();
+    const stub = await listen();
+    isolateEnv(dir);
+    try {
+      await writeCredential(dir, stub.url);
+      const stale = staleSupportedCatalog(new Date().toISOString());
+      await seedCatalogCache(dir, repo, stale);
+      // Break the owner-approved check config so startup exits after register
+      // and before any fresh review support could be published.
+      await writeFile(join(dir, "checks.json"), "{not json");
+
+      await expect(
+        start({
+          server: stub.url,
+          workspaceId: "Acme",
+          projectId: "ONE",
+          repoPath: repo,
+          heartbeatMs: 50,
+          commandWaitMs: 50,
+          harnessDefinitions: [],
+          write: () => {},
+          isTTY: false,
+        }),
+      ).rejects.toThrow(/Invalid checks\.json/);
+
+      expect(stub.registerBodies).toHaveLength(1);
+      const sent = HarnessCatalog.parse(stub.registerBodies[0]?.harnessCatalog);
+      expect(sent.reviewSupport).toBeUndefined();
+      expect(sent.harnesses).toHaveLength(1);
+      expect(sent.harnesses[0]).toMatchObject({
+        id: "local-reviewer",
+        defaultModel: "model-1",
+      });
+      expect(sent.harnesses[0]?.reviewSupport).toBeUndefined();
+    } finally {
+      restoreEnv();
+      await stub.close();
+    }
+  });
+
+  it("publishes fresh unsupported verification instead of cached capability after restart when the check proof fails", async () => {
+    const dir = await makeDir();
+    const repo = await makeRepo();
+    const stub = await listen();
+    isolateEnv(dir);
+    try {
+      await writeCredential(dir, stub.url);
+      const stale = staleSupportedCatalog(new Date().toISOString());
+      await seedCatalogCache(dir, repo, stale);
+      await writeFile(
+        join(dir, "checks.json"),
+        JSON.stringify({
+          runtimePaths: ["/definitely/missing"],
+          checks: [{ id: "unit", label: "Unit tests", command: "/bin/true" }],
+        }),
+      );
+
+      await start({
+        server: stub.url,
+        workspaceId: "Acme",
+        projectId: "ONE",
+        repoPath: repo,
+        heartbeatMs: 50,
+        commandWaitMs: 50,
+        harnessDefinitions: [
+          {
+            id: "local-reviewer",
+            displayName: "Local reviewer",
+            command: "/usr/bin/false",
+            args: [],
+            review: { integration: "tool-only" },
+          },
+        ],
+        write: () => {},
+        isTTY: false,
+      });
+
+      const sent = HarnessCatalog.parse(stub.registerBodies[0]?.harnessCatalog);
+      expect(sent.reviewSupport).toBeUndefined();
+      expect(sent.harnesses[0]?.reviewSupport).toBeUndefined();
+      const published = HarnessCatalog.parse(stub.putCatalogBodies.at(-1));
+      expect(published.reviewSupport).toBeDefined();
+      expect(published.reviewSupport?.verification?.supported ?? false).toBe(false);
+      expect(published.harnesses[0]?.reviewSupport?.verification?.supported ?? false).toBe(false);
     } finally {
       restoreEnv();
       await stub.close();

@@ -282,6 +282,7 @@ export async function detectReviewSupport(
         config: checks,
         limits: checks.limits,
         prlimitPath,
+        repoPath: options.repoPath,
         timeoutMs: options.checksProofTimeoutMs ?? 30_000,
         ...(options.scratchRoot === undefined ? {} : { scratchRoot: options.scratchRoot }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -322,7 +323,12 @@ export function withReviewSupport(
     reviewSupport: support.runner,
     harnesses: catalog.harnesses.map((entry) => {
       const reviewSupport = support.harnesses[entry.id];
-      return reviewSupport === undefined ? entry : { ...entry, reviewSupport };
+      if (reviewSupport !== undefined) return { ...entry, reviewSupport };
+      // A fresh detection is authoritative: never let an old per-Harness
+      // advertisement survive for an entry this process did not qualify.
+      const copy = { ...entry };
+      delete copy.reviewSupport;
+      return copy;
     }),
   };
 }

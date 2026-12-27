@@ -34,6 +34,7 @@ import {
   EMPTY_HARNESS_CATALOG,
   HarnessCatalog,
   mergeHarnessCatalog,
+  stripHarnessCatalogReviewSupport,
   REVIEW_PREFLIGHT_MAX_FILES,
   reviewInspectionEligibility,
   reviewVerificationEligibility,
@@ -3532,6 +3533,15 @@ export function createRunnersService(deps: RunnersDeps) {
                 { strength: "update" },
               );
           if (existing !== undefined) {
+            // A re-register starts a new Runner process whose denial proofs have
+            // not run yet. Keep ordinary cached discovery data (harnesses,
+            // models, known efforts) when the catalog is omitted, empty or
+            // partial, but never carry forward reviewSupport from an older process.
+            const priorCatalog = stripHarnessCatalogReviewSupport(existing.harnessCatalog);
+            const nextCatalog =
+              input.harnessCatalog === undefined || input.harnessCatalog.harnesses.length === 0
+                ? priorCatalog
+                : validatedCatalog(mergeHarnessCatalog(priorCatalog, input.harnessCatalog));
             await tx
               .update(runners)
               .set({
@@ -3542,14 +3552,7 @@ export function createRunnersService(deps: RunnersDeps) {
                 activeSlotCount: 0,
                 lastSeenAt: sql`statement_timestamp()`,
                 disconnectedAt: null,
-                // A re-register before the startup probe finishes carries no (or
-                // an empty) catalog: never wipe stored harnesses or known efforts.
-                harnessCatalog:
-                  input.harnessCatalog === undefined || input.harnessCatalog.harnesses.length === 0
-                    ? existing.harnessCatalog
-                    : validatedCatalog(
-                        mergeHarnessCatalog(existing.harnessCatalog, input.harnessCatalog),
-                      ),
+                harnessCatalog: nextCatalog,
               })
               .where(eq(runners.id, existing.id));
             const row = await joinRunner(tx, existing.id);

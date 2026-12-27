@@ -353,6 +353,8 @@ paths and byte limits.
 - Before advertising, the Runner proves on this host that a confined process cannot execute a
   shell, `env` or Git, reach a TCP or unix socket, read a host file or credential, or write
   outside its private workspace — while still reading the pin and running its own runtime.
+  The proof runs again for every process: a cached or server-stored catalog never supplies a
+  previous `reviewSupport` advertisement, and a failed fresh proof withdraws the capability.
 - Only an explicitly declared Harness is eligible: set
   `"review": { "integration": "tool-only", "readOnlyPaths": [...] }` in `harnesses.json`.
   `readOnlyPaths` are the only extra host paths exposed (for example local model weights);
@@ -457,7 +459,9 @@ model and the server never supply a command, argument or environment.
   effective limits, an opaque `catalogRevision` (SHA-256 of the full declarations: command,
   args, env, required services, runtime paths and limits) and `denialVerified`. It is only
   `supported` after a real denial probe passes; an unconfigured or unverified Runner keeps
-  inspection available and refuses verification instead of downgrading it.
+  inspection available and refuses verification instead of downgrading it. A `runtimePaths`
+  entry inside the checkout or the Runner's config/data/state directories is refused by the
+  startup and pre-claim proofs, not only after a verify attempt is claimed.
 - The explicit `Verify with tests` UI mode is available only when the separate server gate
   `ORRERY_REVIEW_VERIFICATION=true` is open and the selected Harness advertises verified
   checks; the human must tick the exact approved checks and confirm the selection and its

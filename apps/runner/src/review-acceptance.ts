@@ -402,6 +402,7 @@ export async function verifyReviewDispatchBeforeClaim(
         config: checksConfig,
         limits: checksConfig.limits,
         prlimitPath,
+        repoPath: options.repoPath,
         timeoutMs: options.checksProofTimeoutMs ?? 30_000,
       });
     } catch (error) {

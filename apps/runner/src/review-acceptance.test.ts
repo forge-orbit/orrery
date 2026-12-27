@@ -392,6 +392,7 @@ describe("verifyReviewDispatchBeforeClaim", () => {
         },
         proveChecks: async (checkOptions) => {
           checkProofs += 1;
+          expect(checkOptions.repoPath).toBe(repo.repo);
           expect(checkOptions.limits.maxProcesses).toBe(64);
           return checkProof;
         },
@@ -484,6 +485,42 @@ describe("verifyReviewDispatchBeforeClaim", () => {
       }),
     );
     expect(removedCheck.reason).toBe("review_verification_unsupported");
+
+    const savedConfigDir = process.env.ORRERY_RUNNER_CONFIG_DIR;
+    process.env.ORRERY_RUNNER_CONFIG_DIR = "/usr/bin";
+    try {
+      const runtimeChecks = { ...checksConfig, runtimePaths: ["/usr/bin/env"] };
+      const runtimeRevision = reviewChecksCatalogRevision(runtimeChecks);
+      const runtimeSupport: HarnessReviewSupport = {
+        ...hiddenVerification,
+        verification: {
+          ...hiddenVerification.verification!,
+          catalogRevision: runtimeRevision,
+        },
+      };
+      const blockedRuntimePath = await refusalOf(() =>
+        verifyReviewDispatchBeforeClaim({
+          ...optionsFor(repo),
+          command: commandFor(repo.base, repo.head, {
+            review: {
+              baseSha: repo.base,
+              headSha: repo.head,
+              mode: "verify",
+              checkIds: ["unit"],
+              catalogRevision: runtimeRevision,
+            },
+          }),
+          reviewSupport: { "review-stub": runtimeSupport },
+          reviewChecks: runtimeChecks,
+          prlimitPath: "/usr/bin/prlimit",
+        }),
+      );
+      expect(blockedRuntimePath.reason).toBe("review_verification_unverified");
+      expect(blockedRuntimePath.message).toContain("inside Runner or repository state");
+    } finally {
+      if (savedConfigDir === undefined) delete process.env.ORRERY_RUNNER_CONFIG_DIR;
+      else process.env.ORRERY_RUNNER_CONFIG_DIR = savedConfigDir;
+    }
   });
 
   it("refuses a missing commit or missing required unchanged content", async () => {
