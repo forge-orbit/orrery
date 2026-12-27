@@ -1,6 +1,9 @@
 // Immutable Dispatch and Work session purpose, the review rollout gate, and
 // the status-neutral review lifecycle (#401, #403;
-// docs/adr/0016-delegated-review-sessions.md).
+// docs/adr/0016-delegated-review-sessions.md). Needs input, Trash and terminal
+// completion transitions stay in issue_lifecycle.spock and its M17/M18 guards;
+// keeping this purpose model small follows the repo's formal-verification
+// guidance for a new subsystem.
 
 const REVIEW_ENABLED: Bool;
 const RESPECT_REVIEW_GATE: Bool;
