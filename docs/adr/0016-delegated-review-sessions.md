@@ -12,6 +12,8 @@ A dispatch and its work session store the purpose in Postgres with a shared defa
 
 Reuse [runner dispatch](0010-local-agent-runner-and-live-streaming.md) for supervision, leases, cancellation and history. A parallel review service would duplicate these mechanisms and introduce a second way to reserve an issue. A prompt alone would leave the reviewer with implementation permissions. Enforce the purpose at both the server and the runner.
 
+Typed inspection and target-resolution support extend the harness catalog and dispatch options in [ADR-0011](0011-runner-harness-catalog-and-dispatch-options.md). Resolving explicit local revisions and binding a checkout fingerprint extend the target discovery and local bindings in [ADR-0012](0012-runner-cli-origin-pinning-target-discovery-and-local-bindings.md). No new transport, operator command or long-lived credential is introduced: humans use the authenticated app over HTTP, while enrolled runners reuse their existing host channel and session-scoped dispatch credentials.
+
 Keep the [ownership rules](0013-human-only-issue-assignees-and-owner-delegation.md). Review requires explicit human delegation and a fresh run. Sequential reviewers can use the same agent or different agents. Review never enters the ready-work queue.
 
 ## Evidence and authority
@@ -24,4 +26,4 @@ The existing ACP permission policy cannot confine a harness that runs its own to
 
 ## Adoption
 
-The [proposed workflow and release checks](../design/delegated-review.md) describe the changes required before adoption. This proposal leaves the accepted implementation workflow in force. On acceptance, amend ADR-0005 for review claims, ADR-0010 for restricted execution and ADR-0013 for cancellation on loss of review eligibility.
+The [proposed workflow and release checks](../design/delegated-review.md) describe the changes required before adoption. This proposal leaves the accepted implementation workflow in force. On acceptance, amend ADR-0005 for review claims, ADR-0010 for restricted execution, ADR-0011 for typed review capabilities, ADR-0012 for local revision resolution and ADR-0013 for cancellation on loss of review eligibility.

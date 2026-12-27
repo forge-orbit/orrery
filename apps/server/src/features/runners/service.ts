@@ -1962,7 +1962,6 @@ async function insertDispatchLocked(
   tx: DbTransaction,
   input: DispatchCreationInput,
 ): Promise<Dispatch> {
-  assertReviewAvailable(input.purpose);
   const [uncertain] = await tx
     .select({ id: runnerDispatches.id })
     .from(runnerDispatches)
@@ -2812,7 +2811,6 @@ export function createRunnersService(deps: RunnersDeps) {
     ): Promise<Dispatch> {
       const human = requireAccount(account);
       const purpose = input.purpose ?? WorkSessionPurpose.enum.implementation;
-      assertReviewAvailable(purpose);
       return db.transaction(async (tx) => {
         const [issue] = await tx
           .select({
@@ -2899,6 +2897,10 @@ export function createRunnersService(deps: RunnersDeps) {
         if (!hasAccess(ceiling.get(issue.projectId), "contribute", projectAccessAtLeast)) {
           throw new RunnersError("insufficient_dispatch_access");
         }
+        // Refuse review only after the caller has passed the same non-enumeration
+        // and ownership checks as implementation; the rollout gate must not
+        // turn a 404/403 into a feature-state oracle.
+        assertReviewAvailable(purpose);
         // Lock the project row first, then the issue row (global lock order:
         // projects -> issues) before checking uncertain dispatches so
         // markDisconnected and project Trash cannot race this check.
@@ -3256,7 +3258,6 @@ export function createRunnersService(deps: RunnersDeps) {
           true,
           "contribute",
         );
-        assertReviewAvailable(purpose);
         if (
           issue === undefined ||
           issue.deletedAt !== null ||
@@ -3266,6 +3267,9 @@ export function createRunnersService(deps: RunnersDeps) {
           throw new RunnersError("issue_not_found");
         }
         assertHarnessAvailable(runner.harnessCatalog, input.harness);
+        // Same order as the manual path: authenticate and resolve the target
+        // before revealing that review is closed.
+        assertReviewAvailable(purpose);
         await assertIssueStillDispatchable(tx, issueId, host.humanId, "all");
         return await insertDispatchLocked(tx, {
           runnerId,
