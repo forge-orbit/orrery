@@ -88,6 +88,14 @@ _Avoid_: Latest changes, working copy
 An agent's assessment of one review target against the issue's requirements. It records the recommendation, findings, checks and limitations of a single review session.
 _Avoid_: Approval, handoff
 
+**Visit to Review**:
+One continuous stay of an issue in Review, opened whenever the issue enters Review, including a manual move or a runner handoff, and closed when it leaves. A visit keeps the requirements revision and discussion boundary it began with.
+_Avoid_: Review session, attempt
+
+**Requirements revision**:
+An immutable snapshot of an issue's title and body, appended only when either changes. Labels, priority, assignment and comments do not create one; a visit and a report refer to the revision they assessed.
+_Avoid_: Version, edit
+
 **Assignee**:
 The single human accountable for an issue's delivery and review. Never an agent; execution is tracked separately through work sessions and claims.
 _Avoid_: Owner, worker, agent assignee
