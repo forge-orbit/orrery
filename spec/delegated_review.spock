@@ -1,0 +1,250 @@
+// Immutable Dispatch and Work session purpose, the review rollout gate, and
+// the status-neutral review lifecycle (#401, #403;
+// docs/adr/0016-delegated-review-sessions.md). Needs input and Trash transitions
+// stay in issue_lifecycle.spock and its M17/M18 guards; this model adds only the
+// purpose-bound handoff and completion edges. Keeping it small follows the
+// repo's formal-verification guidance for a new subsystem.
+
+const REVIEW_ENABLED: Bool;
+const RESPECT_REVIEW_GATE: Bool;
+const HONOR_SESSION_PURPOSE: Bool;
+const REVIEW_STATUS_NEUTRAL: Bool;
+const REVIEW_TERMINATION_NEUTRAL: Bool;
+
+type Purpose =
+    | Implementation
+    | Review
+
+type IssueStatus =
+    | Todo
+    | InProgress
+    | Review
+    | Done
+
+struct State {
+    issue_status: IssueStatus,
+    dispatch_purpose: Purpose,
+    session_purpose: Purpose,
+    session_active: Bool,
+    review_claimed: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            issue_status: Todo,
+            dispatch_purpose: Implementation,
+            session_purpose: Implementation,
+            session_active: false,
+            review_claimed: false,
+        }
+    }
+
+    action claim_implementation(self) -> State {
+        require self.issue_status == Todo;
+        require self.dispatch_purpose == Implementation;
+        require !self.session_active;
+        Self {
+            ..self,
+            issue_status: InProgress,
+            session_purpose: Implementation,
+            session_active: true,
+        }
+    }
+
+    action request_review(self) -> State {
+        require self.issue_status == Review;
+        require !self.session_active;
+        require REVIEW_ENABLED || !RESPECT_REVIEW_GATE;
+        Self {
+            ..self,
+            dispatch_purpose: Review,
+            review_claimed: true,
+        }
+    }
+
+    action claim_review(self) -> State {
+        require self.issue_status == Review;
+        require self.dispatch_purpose == Review;
+        require self.review_claimed;
+        require !self.session_active;
+        let purpose = if HONOR_SESSION_PURPOSE { Purpose::Review } else { Purpose::Implementation };
+        let status = if REVIEW_STATUS_NEUTRAL {
+            IssueStatus::Review
+        } else {
+            IssueStatus::InProgress
+        };
+        Self {
+            ..self,
+            issue_status: status,
+            session_purpose: purpose,
+            session_active: true,
+        }
+    }
+
+    action stop_implementation(self) -> State {
+        require self.session_active;
+        require self.session_purpose == Implementation;
+        Self {
+            ..self,
+            issue_status: Review,
+            session_active: false,
+        }
+    }
+
+    action complete_implementation(self) -> State {
+        require self.session_active;
+        require self.session_purpose == Implementation;
+        Self {
+            ..self,
+            issue_status: Done,
+            session_active: false,
+        }
+    }
+
+    action release_implementation(self) -> State {
+        require self.session_active;
+        require self.session_purpose == Implementation;
+        Self {
+            ..self,
+            issue_status: Todo,
+            session_active: false,
+        }
+    }
+
+    action expire_implementation(self) -> State {
+        require self.session_active;
+        require self.session_purpose == Implementation;
+        Self {
+            ..self,
+            issue_status: Todo,
+            session_active: false,
+        }
+    }
+
+    action stop_review(self) -> State {
+        require self.session_active;
+        require self.session_purpose == Review;
+        let status = if REVIEW_TERMINATION_NEUTRAL {
+            IssueStatus::Review
+        } else {
+            IssueStatus::InProgress
+        };
+        Self {
+            ..self,
+            issue_status: status,
+            session_active: false,
+        }
+    }
+
+    action release_review(self) -> State {
+        require self.session_active;
+        require self.session_purpose == Review;
+        Self {
+            ..self,
+            issue_status: Review,
+            session_active: false,
+        }
+    }
+
+    action expire_review(self) -> State {
+        require self.session_active;
+        require self.session_purpose == Review;
+        Self {
+            ..self,
+            issue_status: Review,
+            session_active: false,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.claim_implementation(),
+            self.request_review(),
+            self.claim_review(),
+            self.stop_implementation(),
+            self.complete_implementation(),
+            self.release_implementation(),
+            self.expire_implementation(),
+            self.stop_review(),
+            self.release_review(),
+            self.expire_review(),
+        }
+    }
+
+    fn session_matches_dispatch_purpose(self) -> Bool {
+        self.session_active ==> self.session_purpose == self.dispatch_purpose
+    }
+
+    fn implementation_live_in_progress(self) -> Bool {
+        (self.session_active && self.session_purpose == Implementation)
+        ==> self.issue_status == InProgress
+    }
+
+    fn review_live_in_review(self) -> Bool {
+        (self.session_active && self.session_purpose == Review) ==> self.issue_status == Review
+    }
+
+    fn review_requires_gate(self) -> Bool {
+        self.review_claimed ==> REVIEW_ENABLED
+    }
+
+    fn review_termination_stays_in_review(self) -> Bool {
+        (self.review_claimed && !self.session_active) ==> self.issue_status == Review
+    }
+}
+
+model safe {
+    const REVIEW_ENABLED = false;
+    const RESPECT_REVIEW_GATE = true;
+    const HONOR_SESSION_PURPOSE = true;
+    const REVIEW_STATUS_NEUTRAL = true;
+    const REVIEW_TERMINATION_NEUTRAL = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::session_matches_dispatch_purpose,
+        State::implementation_live_in_progress,
+        State::review_live_in_review,
+        State::review_requires_gate,
+        State::review_termination_stays_in_review,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+model review_enabled {
+    ..safe;
+    const REVIEW_ENABLED = true;
+}
+
+// Sensitivity: a review attempt created while the rollout gate is closed.
+model bug_review_without_gate {
+    ..safe;
+    const RESPECT_REVIEW_GATE = false;
+    expect = invariant(State::review_requires_gate);
+}
+
+// Sensitivity: a review Dispatch linked to an implementation session.
+model bug_mismatched_session_purpose {
+    ..safe;
+    const REVIEW_ENABLED = true;
+    const HONOR_SESSION_PURPOSE = false;
+    expect = invariant(State::session_matches_dispatch_purpose);
+}
+
+// Sensitivity: a live review claims the issue outside Review.
+model bug_review_claims_in_progress {
+    ..safe;
+    const REVIEW_ENABLED = true;
+    const REVIEW_STATUS_NEUTRAL = false;
+    expect = invariant(State::review_live_in_review);
+}
+
+// Sensitivity: ending a review moves its issue out of Review.
+model bug_review_stop_changes_status {
+    ..safe;
+    const REVIEW_ENABLED = true;
+    const REVIEW_TERMINATION_NEUTRAL = false;
+    expect = invariant(State::review_termination_stays_in_review);
+}

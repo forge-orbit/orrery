@@ -533,6 +533,20 @@
       "when": 1798295797268,
       "tag": "0075_futuristic_paper_doll",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1798360136086,
+      "tag": "0076_easy_dreaming_celestial",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1798360148703,
+      "tag": "0077_preserve_purpose",
+      "breakpoints": true
     }
   ]
 }

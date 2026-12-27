@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Timestamp, WorkspaceKind } from "./common.ts";
 import { ProjectAccessLevel } from "./projects.ts";
 import { Run } from "./runs.ts";
-import { DispatchState, LabelFilter, ReadyWorkFilter, WorkSession } from "./sessions.ts";
+import { DispatchState, LabelFilter, ReadyWorkFilter, WorkSession, WorkSessionPurpose } from "./sessions.ts";
 
 /** A stable, opaque identity for a runner-related resource. */
 export const RunnerId = z.string().min(1).max(200).meta({ id: "RunnerId" });
@@ -676,6 +676,11 @@ export const Dispatch = z
     agentId: z.string(),
     dispatchAttemptId: DispatchAttemptId,
     state: DispatchState,
+    /**
+     * Defaulted to implementation so older servers keep producing parseable
+     * Dispatches while the fleet upgrades. The server always sets it.
+     */
+    purpose: WorkSessionPurpose.default(WorkSessionPurpose.enum.implementation),
     prompt: NullableDispatchPrompt,
     /** The chosen Harness id, or null when the Runner's local default applies. */
     harness: NullableDispatchHarness,
@@ -701,6 +706,8 @@ export const CreateDispatchRequest = z
     runnerId: RunnerId,
     agentId: z.string().min(1).max(200).optional(),
     prompt: DispatchPrompt.optional(),
+    /** Omitted means implementation; review is refused until the rollout gate opens. */
+    purpose: WorkSessionPurpose.optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "CreateDispatchRequest" });
@@ -755,6 +762,8 @@ export const RunnerDispatchRequest = z
   .object({
     issueId: z.string().min(1).max(200),
     prompt: DispatchPrompt.optional(),
+    /** Omitted means implementation; review is refused until the rollout gate opens. */
+    purpose: WorkSessionPurpose.optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "RunnerDispatchRequest" });
@@ -886,6 +895,8 @@ export const DispatchCommandPayload = z
     projectId: z.string(),
     workspaceId: z.string(),
     agentId: z.string(),
+    /** Optional for older Runner commands; omitted means implementation. */
+    purpose: WorkSessionPurpose.optional(),
     prompt: DispatchPrompt.optional(),
   })
   .extend(DispatchOptions.shape)

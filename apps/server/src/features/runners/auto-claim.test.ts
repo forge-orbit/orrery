@@ -591,6 +591,10 @@ describe("Runner --auto-claim and one-shot work (#202)", { timeout: 180_000 }, (
       assigneeHumanId: world.humanId,
       status: "done",
     });
+    const reviewIssue = await makeIssue("review assigned issue", {
+      assigneeHumanId: world.humanId,
+      status: "review",
+    });
     const trashed = await makeIssue("trashed assigned issue", {
       assigneeHumanId: world.humanId,
       trashed: true,
@@ -659,7 +663,7 @@ describe("Runner --auto-claim and one-shot work (#202)", { timeout: 180_000 }, (
         return current === undefined ? undefined : current;
       }, 30_000);
       expect(field(session, "issueId")).toBe(assigned.id);
-      for (const issue of [unassigned, other, blocked, done, trashed]) {
+      for (const issue of [unassigned, other, blocked, done, trashed, reviewIssue]) {
         expect(await sessionsOf(issue.id)).toHaveLength(0);
         expect(await dispatchesOf(issue.id)).toHaveLength(0);
       }
@@ -667,6 +671,7 @@ describe("Runner --auto-claim and one-shot work (#202)", { timeout: 180_000 }, (
       expect(await dispatchesOf(uncertain.id)).toHaveLength(1);
       const dispatch = (await dispatchesOf(assigned.id))[0];
       expect(recordOf(dispatch)).toBeDefined();
+      expect(field(dispatch, "purpose")).toBe("implementation");
       const chunks = await streamOf(str(field(dispatch, "runnerId")), str(field(dispatch, "id")));
       expect(chunks.length).toBeGreaterThan(0);
       expect(chunks.some((chunk) => field(chunk, "kind") === "event")).toBe(true);
