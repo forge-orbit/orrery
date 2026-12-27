@@ -42,6 +42,15 @@ export const Route = createFileRoute("/settings/smtp")({
     ]);
   },
   component: SmtpSettingsPage,
+  errorComponent: () => (
+    <PageFrame width="detail">
+      <FeedbackBanner
+        status="error"
+        title="Could not load SMTP settings"
+        description="Check your connection and try reloading."
+      />
+    </PageFrame>
+  ),
 });
 
 const SECURITY_OPTIONS: { value: SmtpSecurity; label: string }[] = [

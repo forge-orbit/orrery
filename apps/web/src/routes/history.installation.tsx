@@ -13,6 +13,15 @@ export const Route = createFileRoute("/history/installation")({
     await context.queryClient.ensureQueryData(installationHistoryQuery);
   },
   component: InstallationHistoryPage,
+  errorComponent: () => (
+    <PageFrame width="detail">
+      <FeedbackBanner
+        status="error"
+        title="Could not load installation history"
+        description="Check your connection and try reloading."
+      />
+    </PageFrame>
+  ),
 });
 
 function InstallationHistoryPage() {

@@ -9,7 +9,6 @@ import { useState } from "react";
 import { confirmPasswordReset } from "../features/recovery/index.ts";
 import { TextField } from "../lib/fields.tsx";
 import { Link } from "../lib/Link.tsx";
-import { StatusPill } from "../lib/StatusPill.tsx";
 
 export const Route = createFileRoute("/reset-password")({
   staticData: {
@@ -69,9 +68,6 @@ function ResetPasswordPage() {
   return (
     <Stack as="main" gap={5}>
       <Stack gap={1.5}>
-        <Stack direction="horizontal" align="center" gap={1.5}>
-          <StatusPill status="active_agent" label="Password recovery" size="sm" hasIcon={false} />
-        </Stack>
         <Heading level={1} color="inherit">
           Choose a new password
         </Heading>

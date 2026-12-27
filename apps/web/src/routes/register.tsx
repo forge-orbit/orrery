@@ -16,7 +16,6 @@ import {
 } from "../features/invitations/index.ts";
 import { TextField } from "../lib/fields.tsx";
 import { Link } from "../lib/Link.tsx";
-import { StatusPill } from "../lib/StatusPill.tsx";
 
 export const Route = createFileRoute("/register")({
   staticData: {
@@ -125,9 +124,6 @@ function RegisterPage() {
     return (
       <Stack as="main" gap={5}>
         <Stack gap={1.5}>
-          <Stack direction="horizontal" align="center" gap={1.5}>
-            <StatusPill status="backlog" label="Invite-only" size="sm" hasIcon={false} />
-          </Stack>
           <Heading level={1} color="inherit">
             Accept your invitation
           </Heading>
@@ -152,9 +148,6 @@ function RegisterPage() {
   return (
     <Stack as="main" gap={5}>
       <Stack gap={1.5}>
-        <Stack direction="horizontal" align="center" gap={1.5}>
-          <StatusPill status="active_agent" label="Invite-only" size="sm" hasIcon={false} />
-        </Stack>
         <Heading level={1} color="inherit">
           Accept your invitation
         </Heading>

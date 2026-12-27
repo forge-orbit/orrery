@@ -35,9 +35,11 @@ import {
   ListChecks,
   LogOut,
   Mail,
+  Pause,
+  Play,
   Settings,
 } from "lucide-react";
-import { createElement, useState } from "react";
+import { createElement, useState, useSyncExternalStore } from "react";
 import wordmarkDark from "../../../../assets/orrery-wordmark-dark.png";
 import wordmarkLight from "../../../../assets/orrery-wordmark-light.png";
 import {
@@ -225,137 +227,178 @@ function RootLayout() {
   );
 }
 
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+function subscribeReducedMotion(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => {};
+  }
+  const media = window.matchMedia(REDUCED_MOTION_QUERY);
+  media.addEventListener("change", onStoreChange);
+  return () => {
+    media.removeEventListener("change", onStoreChange);
+  };
+}
+
+function getReducedMotionSnapshot(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia(REDUCED_MOTION_QUERY).matches;
+}
+
+function getReducedMotionServerSnapshot(): boolean {
+  return true;
 }
 
 function OrbitDiagram() {
-  const reducedMotion = prefersReducedMotion();
+  const reducedMotion = useSyncExternalStore(
+    subscribeReducedMotion,
+    getReducedMotionSnapshot,
+    getReducedMotionServerSnapshot,
+  );
+  const [paused, setPaused] = useState(false);
+  const animate = !reducedMotion && !paused;
   return (
-    <Stack data-orbit-diagram="" aria-hidden="true">
-      {createElement(
-        "svg",
-        { viewBox: "0 0 400 400", fill: "none" },
-        createElement(
-          "defs",
-          null,
-          createElement("path", {
-            id: "orrery-orbit-1",
-            d: "M 26 200 A 174 100 0 1 0 374 200 A 174 100 0 1 0 26 200",
+    <>
+      <Stack data-orbit-diagram="" aria-hidden="true">
+        {createElement(
+          "svg",
+          { viewBox: "0 0 400 400", fill: "none" },
+          createElement(
+            "defs",
+            null,
+            createElement("path", {
+              id: "orrery-orbit-1",
+              d: "M 26 200 A 174 100 0 1 0 374 200 A 174 100 0 1 0 26 200",
+            }),
+            createElement("path", {
+              id: "orrery-orbit-2",
+              d: "M 54 200 A 146 86 0 1 1 346 200 A 146 86 0 1 1 54 200",
+            }),
+            createElement("path", {
+              id: "orrery-orbit-3",
+              d: "M 86 200 A 114 58 0 1 0 314 200 A 114 58 0 1 0 86 200",
+            }),
+          ),
+          createElement("line", {
+            x1: 200,
+            y1: 0,
+            x2: 200,
+            y2: 400,
+            stroke: "color-mix(in srgb, var(--orrery-cream) 15%, transparent)",
+            strokeWidth: 1,
           }),
-          createElement("path", {
-            id: "orrery-orbit-2",
-            d: "M 54 200 A 146 86 0 1 1 346 200 A 146 86 0 1 1 54 200",
-          }),
-          createElement("path", {
-            id: "orrery-orbit-3",
-            d: "M 86 200 A 114 58 0 1 0 314 200 A 114 58 0 1 0 86 200",
-          }),
-        ),
-        createElement("line", {
-          x1: 200,
-          y1: 0,
-          x2: 200,
-          y2: 400,
-          stroke: "color-mix(in srgb, var(--orrery-cream) 15%, transparent)",
-          strokeWidth: 1,
-        }),
-        createElement("line", {
-          x1: 0,
-          y1: 200,
-          x2: 400,
-          y2: 200,
-          stroke: "color-mix(in srgb, var(--orrery-cream) 15%, transparent)",
-          strokeWidth: 1,
-        }),
-        createElement(
-          "g",
-          { transform: "rotate(-32 200 200)" },
-          createElement("use", {
-            href: "#orrery-orbit-1",
-            stroke: "color-mix(in srgb, var(--orrery-cream) 36%, transparent)",
+          createElement("line", {
+            x1: 0,
+            y1: 200,
+            x2: 400,
+            y2: 200,
+            stroke: "color-mix(in srgb, var(--orrery-cream) 15%, transparent)",
             strokeWidth: 1,
           }),
           createElement(
             "g",
-            { transform: reducedMotion ? "translate(374 200)" : undefined },
-            createElement("circle", {
-              r: 11,
-              fill: "color-mix(in srgb, var(--orrery-orange) 22%, transparent)",
+            { transform: "rotate(-32 200 200)" },
+            createElement("use", {
+              href: "#orrery-orbit-1",
+              stroke: "color-mix(in srgb, var(--orrery-cream) 36%, transparent)",
+              strokeWidth: 1,
             }),
-            createElement("circle", { r: 5, fill: "var(--orrery-orange)" }),
-            !reducedMotion &&
-              createElement(
-                "animateMotion",
-                { dur: "24s", repeatCount: "indefinite" },
-                createElement("mpath", { href: "#orrery-orbit-1" }),
-              ),
+            createElement(
+              "g",
+              { transform: !animate ? "translate(374 200)" : undefined },
+              createElement("circle", {
+                r: 11,
+                fill: "color-mix(in srgb, var(--orrery-orange) 22%, transparent)",
+              }),
+              createElement("circle", { r: 5, fill: "var(--orrery-orange)" }),
+              animate &&
+                createElement(
+                  "animateMotion",
+                  { dur: "24s", repeatCount: "indefinite" },
+                  createElement("mpath", { href: "#orrery-orbit-1" }),
+                ),
+            ),
           ),
-        ),
-        createElement(
-          "g",
-          { transform: "rotate(26 200 200)" },
-          createElement("use", {
-            href: "#orrery-orbit-2",
-            stroke: "color-mix(in srgb, var(--orrery-cream) 28%, transparent)",
-            strokeWidth: 1,
-          }),
           createElement(
             "g",
-            { transform: reducedMotion ? "translate(54 200)" : undefined },
-            createElement("circle", {
-              r: 7.5,
-              fill: "color-mix(in srgb, var(--orrery-cream) 12%, transparent)",
+            { transform: "rotate(26 200 200)" },
+            createElement("use", {
+              href: "#orrery-orbit-2",
+              stroke: "color-mix(in srgb, var(--orrery-cream) 28%, transparent)",
+              strokeWidth: 1,
             }),
-            createElement("circle", {
-              r: 3.2,
-              fill: "color-mix(in srgb, var(--orrery-cream) 82%, transparent)",
-            }),
-            !reducedMotion &&
-              createElement(
-                "animateMotion",
-                { dur: "34s", begin: "-11s", repeatCount: "indefinite" },
-                createElement("mpath", { href: "#orrery-orbit-2" }),
-              ),
+            createElement(
+              "g",
+              { transform: !animate ? "translate(54 200)" : undefined },
+              createElement("circle", {
+                r: 7.5,
+                fill: "color-mix(in srgb, var(--orrery-cream) 12%, transparent)",
+              }),
+              createElement("circle", {
+                r: 3.2,
+                fill: "color-mix(in srgb, var(--orrery-cream) 82%, transparent)",
+              }),
+              animate &&
+                createElement(
+                  "animateMotion",
+                  { dur: "34s", begin: "-11s", repeatCount: "indefinite" },
+                  createElement("mpath", { href: "#orrery-orbit-2" }),
+                ),
+            ),
           ),
-        ),
-        createElement(
-          "g",
-          { transform: "rotate(-68 200 200)" },
-          createElement("use", {
-            href: "#orrery-orbit-3",
-            stroke: "color-mix(in srgb, var(--orrery-cream) 22%, transparent)",
-            strokeWidth: 1,
-          }),
           createElement(
-            "circle",
-            {
-              r: 2.4,
-              cx: reducedMotion ? 314 : undefined,
-              cy: reducedMotion ? 200 : undefined,
-              fill: "color-mix(in srgb, var(--orrery-orange) 72%, var(--orrery-cream))",
-            },
-            !reducedMotion &&
-              createElement(
-                "animateMotion",
-                { dur: "17s", begin: "-5s", repeatCount: "indefinite" },
-                createElement("mpath", { href: "#orrery-orbit-3" }),
-              ),
+            "g",
+            { transform: "rotate(-68 200 200)" },
+            createElement("use", {
+              href: "#orrery-orbit-3",
+              stroke: "color-mix(in srgb, var(--orrery-cream) 22%, transparent)",
+              strokeWidth: 1,
+            }),
+            createElement(
+              "circle",
+              {
+                r: 2.4,
+                cx: !animate ? 314 : undefined,
+                cy: !animate ? 200 : undefined,
+                fill: "color-mix(in srgb, var(--orrery-orange) 72%, var(--orrery-cream))",
+              },
+              animate &&
+                createElement(
+                  "animateMotion",
+                  { dur: "17s", begin: "-5s", repeatCount: "indefinite" },
+                  createElement("mpath", { href: "#orrery-orbit-3" }),
+                ),
+            ),
           ),
-        ),
-        createElement("circle", {
-          cx: 200,
-          cy: 200,
-          r: 11,
-          fill: "color-mix(in srgb, var(--orrery-orange) 20%, transparent)",
-        }),
-        createElement("circle", { cx: 200, cy: 200, r: 5, fill: "var(--orrery-orange)" }),
+          createElement("circle", {
+            cx: 200,
+            cy: 200,
+            r: 11,
+            fill: "color-mix(in srgb, var(--orrery-orange) 20%, transparent)",
+          }),
+          createElement("circle", { cx: 200, cy: 200, r: 5, fill: "var(--orrery-orange)" }),
+        )}
+      </Stack>
+      {!reducedMotion && (
+        <DarkThemeScope>
+          <Stack data-orbit-motion-toggle="">
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              label={
+                paused ? "Play background orbit animation" : "Pause background orbit animation"
+              }
+              aria-pressed={paused}
+              icon={<Icon icon={paused ? Play : Pause} />}
+              onClick={() => setPaused((prev) => !prev)}
+            />
+          </Stack>
+        </DarkThemeScope>
       )}
-    </Stack>
+    </>
   );
 }
 
@@ -606,8 +649,8 @@ function SidebarLinks({
             <Stack direction="horizontal" align="center" justify="between" paddingInline={2}>
               <Text as="span" type="supporting" weight="semibold" color="secondary">
                 {workspaceSessions.length > 0
-                  ? `AGENTS · ${workspaceSessions.length} ACTIVE`
-                  : "AGENTS"}
+                  ? `Agents · ${workspaceSessions.length} active`
+                  : "Agents"}
               </Text>
               <Link
                 to="/workspaces/$workspaceId"
@@ -617,7 +660,7 @@ function SidebarLinks({
                 {...clickProp}
               >
                 <Text as="span" type="supporting" weight="medium" data-sidebar-hub-link="">
-                  Hub →
+                  Hub
                 </Text>
               </Link>
             </Stack>
@@ -686,7 +729,7 @@ function SidebarLinks({
           <Stack gap={0.5} data-sidebar-projects-section="">
             <Stack direction="horizontal" align="center" justify="between" paddingInline={2}>
               <Text as="span" type="supporting" weight="semibold" color="secondary">
-                PROJECTS
+                Projects
               </Text>
               <Link
                 to="/workspaces/$workspaceId"
@@ -703,7 +746,7 @@ function SidebarLinks({
                   color="secondary"
                   data-sidebar-projects-link=""
                 >
-                  All →
+                  All
                 </Text>
               </Link>
             </Stack>
@@ -756,7 +799,7 @@ function SidebarLinks({
         <Stack gap={0.5} data-sidebar-admin-section="">
           <Stack paddingInline={2}>
             <Text as="span" type="supporting" weight="semibold" color="secondary">
-              ADMIN
+              Admin
             </Text>
           </Stack>
           <SideNavSection title="Admin" isHeaderHidden>

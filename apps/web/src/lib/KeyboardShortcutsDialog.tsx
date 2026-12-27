@@ -52,7 +52,7 @@ export function KeyboardShortcutsDialog({ isOpen, onOpenChange }: KeyboardShortc
           <Stack key={group.heading} gap={2}>
             {groupIndex > 0 && <Divider />}
             <Text as="span" type="supporting" weight="semibold" color="secondary">
-              {group.heading.toUpperCase()}
+              {group.heading}
             </Text>
             <Stack gap={0} data-shortcuts-list="">
               {group.entries.map((entry) => (
