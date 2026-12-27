@@ -16,12 +16,15 @@ import { createTrace } from "vitest-spock";
 import {
   agentKeyEvents,
   browserSessions,
+  dispatchTokens,
   humans,
   issueComments,
   issues,
   projectAccessGrants,
   projects,
   questions as questionRows,
+  runnerCommands,
+  runnerDispatches,
   runnerHosts,
   runners,
   runs as runRows,
@@ -529,7 +532,11 @@ async function waitForMembershipDeleteLockWait() {
           select count(*)::int as count
           from pg_stat_activity
           where wait_event_type = 'Lock'
-            and query ilike '%delete from "workspace_memberships"%'
+            and (
+              query ilike '%from "agent_api_keys"%for update%'
+              or query ilike '%from "workspace_memberships"%for update%'
+              or query ilike '%delete from "workspace_memberships"%'
+            )
             and pid <> pg_backend_pid()
         `;
         return row?.count ?? 0;
@@ -1215,5 +1222,168 @@ describe("member removal and voluntary leave against real Postgres (#37)", () =>
       model: "two_agents",
       requireAllFields: true,
     });
+  });
+
+  it("removes a member with active reviews across two projects concurrently with report lock order", async () => {
+    const f = await fixtureSetup("Concurrent Multi-Project Removal");
+    const project2Res = await postJson(
+      `/api/workspaces/${f.workspaceId}/projects`,
+      { name: "Second Review Project", key: "SRP" },
+      f.adminCookie,
+    );
+    expect(project2Res.status).toBe(201);
+    const project2Id = idOf(await project2Res.json(), "project");
+    const [admin] = await database.db
+      .select({ id: humans.id })
+      .from(humans)
+      .where(eq(humans.email, EMAIL))
+      .limit(1);
+    if (admin === undefined) throw new Error("missing admin human");
+    await database.db.insert(projectAccessGrants).values({
+      id: randomUUID(),
+      projectId: project2Id,
+      humanId: f.memberHumanId,
+      level: "contribute",
+      grantedByHumanId: admin.id,
+    });
+    const issue2Res = await postJson(
+      `/api/projects/${project2Id}/issues`,
+      { title: "Second review issue" },
+      f.adminCookie,
+    );
+    expect(issue2Res.status).toBe(201);
+    const issue2Id = idOf(await issue2Res.json(), "issue");
+
+    const hostId = randomUUID();
+    await database.db.insert(runnerHosts).values({
+      id: hostId,
+      humanId: f.memberHumanId,
+      displayName: "Member host",
+      platform: "linux",
+      credentialHash: tokenHash(randomBytes(16).toString("base64url")),
+    });
+
+    const seeded: { projectId: string; issueId: string; runnerId: string; dispatchId: string }[] =
+      [];
+    for (const [projectId, issueId] of [
+      [f.projectId, f.issueId],
+      [project2Id, issue2Id],
+    ] as const) {
+      const runnerId = randomUUID();
+      const dispatchId = randomUUID();
+      const attemptId = randomUUID();
+      const runId = await newRun(f.identity);
+      const sessionId = randomUUID();
+      await database.db.insert(runners).values({
+        id: runnerId,
+        hostId,
+        workspaceId: f.workspaceId,
+        projectId,
+        agentId: f.agentId,
+        displayName: `Runner ${projectId.slice(0, 6)}`,
+        repoFingerprint: "b".repeat(64),
+      });
+      await database.db.insert(workSessions).values({
+        id: sessionId,
+        agentId: f.agentId,
+        runId,
+        workspaceId: f.workspaceId,
+        issueId,
+        purpose: "review",
+        status: "active",
+        leaseExpiresAt: sql`statement_timestamp() + interval '10 minutes'`,
+      });
+      await database.db.insert(runnerDispatches).values({
+        id: dispatchId,
+        runnerId,
+        workspaceId: f.workspaceId,
+        projectId,
+        issueId,
+        requestedByHumanId: f.memberHumanId,
+        agentId: f.agentId,
+        dispatchAttemptId: attemptId,
+        purpose: "review",
+        state: "active",
+        runId,
+        workSessionId: sessionId,
+        acceptedAt: sql`statement_timestamp()`,
+      });
+      await database.db.insert(dispatchTokens).values({
+        id: randomUUID(),
+        tokenHash: tokenHash(randomBytes(16).toString("base64url")),
+        runnerHostId: hostId,
+        runnerId,
+        dispatchId,
+        dispatchAttemptId: attemptId,
+        agentId: f.agentId,
+        workspaceId: f.workspaceId,
+        projectId,
+        issueId,
+        runId,
+        workSessionId: sessionId,
+        role: "reviewer",
+      });
+      await database.db.insert(runnerCommands).values({
+        id: randomUUID(),
+        runnerId,
+        dispatchId,
+        dispatchAttemptId: attemptId,
+        seq: 1,
+        kind: "dispatch",
+        payload: {
+          dispatchId,
+          dispatchAttemptId: attemptId,
+          issueId,
+          projectId,
+          workspaceId: f.workspaceId,
+          agentId: f.agentId,
+          purpose: "review",
+        },
+        expiresAt: new Date(Date.now() + 10 * 60_000),
+      });
+      seeded.push({ projectId, issueId, runnerId, dispatchId });
+    }
+
+    const removalPromise = deletePath(
+      `/api/workspaces/${f.workspaceId}/members/${f.memberHumanId}`,
+      f.adminCookie,
+    );
+    const concurrentReportLock = database.db.transaction(async (tx) => {
+      for (const item of seeded.toSorted((a, b) => a.issueId.localeCompare(b.issueId))) {
+        await tx
+          .select({ id: issues.id })
+          .from(issues)
+          .where(eq(issues.id, item.issueId))
+          .for("update");
+      }
+      for (const item of seeded.toSorted((a, b) => a.dispatchId.localeCompare(b.dispatchId))) {
+        await tx
+          .select({ id: runnerDispatches.id })
+          .from(runnerDispatches)
+          .where(eq(runnerDispatches.id, item.dispatchId))
+          .for("update");
+      }
+    });
+
+    const [removed] = await Promise.all([removalPromise, concurrentReportLock]);
+    expect(removed.status).toBe(204);
+
+    for (const item of seeded) {
+      const [runnerRow] = await database.db
+        .select({ revokedAt: runners.revokedAt })
+        .from(runners)
+        .where(eq(runners.id, item.runnerId));
+      expect(runnerRow?.revokedAt).not.toBeNull();
+      const activeTokens = await database.db
+        .select({ id: dispatchTokens.id })
+        .from(dispatchTokens)
+        .where(
+          and(
+            eq(dispatchTokens.dispatchId, item.dispatchId),
+            sql`${dispatchTokens.revokedAt} is null`,
+          ),
+        );
+      expect(activeTokens).toHaveLength(0);
+    }
   });
 });

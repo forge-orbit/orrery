@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import type {
   DispatchAcceptance,
   DispatchCommandPayload,
+  HarnessReviewSupport,
   InputResolvedCommandPayload,
+  ReviewHandoffCapture,
   SessionDiagnostic,
 } from "@orrery/contract";
 import { AcpStdioClient } from "./acp.ts";
@@ -11,6 +13,7 @@ import { adapterForHarness, type AdapterResolver } from "./adapter.ts";
 import { OrreryClient, RunnerRequestError } from "./client.ts";
 import type { SupervisionConfig } from "./config.ts";
 import { ephemeralMcpConfig } from "./config.ts";
+import type { ConfinementBackend } from "./confinement.ts";
 import {
   harnessLockKey,
   HarnessLocks,
@@ -19,13 +22,21 @@ import {
   type HarnessDefinition,
 } from "./harnesses.ts";
 import { McpAuthError, RunnerMcpClient } from "./mcp-client.ts";
+import type {
+  ReviewCheckRunOptions,
+  ReviewCheckRunResult,
+  ReviewChecksConfig,
+} from "./review-checks.ts";
+import { superviseReviewDispatch } from "./review-supervision.ts";
 import { createStreamSpool, spoolDirectory, type StreamSpool } from "./spool.ts";
 import type { Slot, SlotController, SlotPool } from "./slots.ts";
 import {
+  captureReviewHandoff,
   cleanupWorktree,
   createWorktree,
   inspectWorktree,
   type WorktreeHandle,
+  type WorktreeState,
 } from "./worktree.ts";
 
 export interface SupervisionOptions {
@@ -46,6 +57,18 @@ export interface SupervisionOptions {
   adapterFor?: AdapterResolver | undefined;
   /** The Harness's cached default model, read from the local catalog. */
   defaultModelFor?: ((harnessId: string) => string | null) | undefined;
+  /** The process's proven review support per Harness (#406), rechecked locally. */
+  reviewSupport?: Record<string, HarnessReviewSupport> | undefined;
+  /** Local registry snapshot used to resolve review Harnesses (#411). */
+  harnessDefinitions?: readonly HarnessDefinition[] | undefined;
+  /** Current owner-approved check catalog for verification (#417); defaults to checks.json. */
+  reviewChecks?: ReviewChecksConfig | undefined;
+  /** Test seam: replace the isolated check executor. */
+  checkExecutor?: ((options: ReviewCheckRunOptions) => Promise<ReviewCheckRunResult>) | undefined;
+  /** Backend already detected at startup, used by verification check runs. */
+  checkBackend?: ConfinementBackend | undefined;
+  /** Test seam: replace prlimit discovery for verification checks. */
+  prlimitPath?: string | undefined;
   /** Called as soon as the controller exists, before any local work starts. */
   onController?: ((controller: SlotController) => void) | undefined;
 }
@@ -78,6 +101,9 @@ const recordOf = (value: unknown): Record<string, unknown> | undefined =>
  * revocation, then report and either prune or preserve the worktree.
  */
 export async function superviseDispatch(options: SupervisionOptions): Promise<SlotController> {
+  if (options.acceptance.dispatch.purpose === "review") {
+    return await superviseReviewDispatch(options);
+  }
   const { acceptance, command, slot, pool, config, write } = options;
   const { dispatch, session, run } = acceptance;
   const token = acceptance.dispatchToken;
@@ -560,35 +586,77 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
         ? await acp.forceExit(config.cancelGraceMs)
         : await acp.cancelAndKill(config.cancelGraceMs);
     const normal = outcome.kind === "prompt" && !revoked && (exit.code === 0 || exit.code === null);
+    const earlyExit = outcome.kind === "exit";
     const reason =
       outcome.kind === "cancel"
         ? outcome.reason
         : outcome.kind === "error"
           ? "acp_crashed"
-          : "turn_finished";
+          : outcome.kind === "exit"
+            ? "acp_exited_before_prompt"
+            : revoked
+              ? "revoked"
+              : normal
+                ? "turn_finished"
+                : "acp_exit_nonzero";
     write(`ACP exited (code ${exit.code ?? "null"}, signal ${exit.signal ?? "none"}); ${reason}.`);
 
-    // Report branch and dirty state while the claim (and token) are still live.
-    const state = await inspectWorktree(worktree);
+    // Inspect the worktree while the claim (and token) are still live, before
+    // teardown can prune or delete anything (#405). Only a normal completed
+    // turn captures a Review handoff; early exits, crashes, cancellations, and
+    // non-zero exits release the claim (returning the issue to Todo) while
+    // preserving dirty, unpushed, paused, or uninspectable local work. A
+    // failed inspection on a normal completion preserves the worktree and
+    // still records manual revision selection instead of releasing the claim.
+    let state: WorktreeState | undefined;
+    let handoff: ReviewHandoffCapture = { state: "manual", reason: "capture_failed" };
+    let captureFailed = false;
+    try {
+      state = await inspectWorktree(worktree);
+      if (normal) {
+        handoff = await captureReviewHandoff(worktree, state);
+        captureFailed = handoff.state === "manual" && handoff.reason === "capture_failed";
+      }
+    } catch (error) {
+      captureFailed = true;
+      write(`Could not inspect worktree before teardown: ${String(error)}`);
+    }
+    const preserved = state === undefined || state.dirty || state.unpushed || pausedByDeadline;
     let pruned = false;
     try {
-      const summary =
-        state.dirty || state.unpushed || pausedByDeadline
-          ? `Worktree preserved: ${worktree.branch} (dirty=${state.dirty}, unpushed=${state.unpushed}, paused=${pausedByDeadline})`
-          : `Worktree clean and pushed: ${worktree.branch}`;
+      const worktreeSummary =
+        state === undefined
+          ? `Worktree preserved: ${worktree.branch} (inspection failed; state unknown, paused=${pausedByDeadline})`
+          : preserved
+            ? `Worktree preserved: ${worktree.branch} (dirty=${state.dirty}, unpushed=${state.unpushed}, paused=${pausedByDeadline})`
+            : `Worktree clean and pushed: ${worktree.branch}`;
+      const guidance =
+        earlyExit && captureFailed
+          ? `ACP exited before prompt resolved (code ${exit.code ?? "null"}, ${reason}) and worktree inspection failed (capture_failed). Worktree preserved locally; inspect and commit locally before manual revision selection on a later Review.`
+          : earlyExit
+            ? `ACP exited before prompt resolved (code ${exit.code ?? "null"}, ${reason}). ${preserved ? "Local work is preserved; commit locally if needed and use manual revision selection on a later Review." : "No uncommitted or unpushed work remains; use manual revision selection on a later Review if needed."}`
+            : captureFailed
+              ? `Handoff capture failed (capture_failed). ${preserved ? "Worktree preserved locally; inspect and commit locally before manual revision selection on a later Review." : "Use manual revision selection on a later Review."}`
+              : undefined;
+      const summary = guidance === undefined ? worktreeSummary : `${worktreeSummary}. ${guidance}`;
       await mcp.callTool("log_session_activity", {
         issueId,
         kind: "status",
         summary,
         sessionId,
         detail: {
+          exitReason: reason,
+          exitCode: exit.code,
+          signal: exit.signal,
+          earlyExit,
+          captureFailed,
           worktree: {
             branch: worktree.branch,
             directory: worktree.path.split("/").pop() ?? worktree.path,
-            dirty: state.dirty,
-            unpushed: state.unpushed,
-            ahead: state.ahead,
-            preserved: state.dirty || state.unpushed || pausedByDeadline,
+            dirty: state?.dirty ?? null,
+            unpushed: state?.unpushed ?? null,
+            ahead: state?.ahead ?? null,
+            preserved,
           },
         },
       });
@@ -605,7 +673,11 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
 
     // A require_human deadline released the claim and told us to stop: keep
     // even a clean worktree so re-dispatch can resume the same local context.
-    pruned = pausedByDeadline ? false : await cleanupWorktree(worktree, state, write);
+    // When inspection failed, preserve it too: never destroy unknown local work.
+    pruned =
+      pausedByDeadline || state === undefined
+        ? false
+        : await cleanupWorktree(worktree, state, write);
     if (pausedByDeadline) {
       write(`Preserved ${worktree.branch} after the question deadline paused the session.`);
     }
@@ -632,7 +704,12 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
       let stopOutcome: "review" | "released" = normal ? "review" : "released";
       if (status === "active") {
         try {
-          await mcp.callTool("stop_session", { issueId, outcome: stopOutcome, sessionId });
+          await mcp.callTool(
+            "stop_session",
+            stopOutcome === "review"
+              ? { issueId, outcome: stopOutcome, sessionId, handoff }
+              : { issueId, outcome: stopOutcome, sessionId },
+          );
           write(`Stopped work session as ${stopOutcome}.`);
         } catch (error) {
           write(`Could not stop work session (${stopOutcome}): ${String(error)}`);
@@ -656,9 +733,9 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
       controller.outcome = "revoked";
     }
 
-    if (state.dirty || state.unpushed || pausedByDeadline) {
+    if ((state?.dirty ?? true) || (state?.unpushed ?? false) || pausedByDeadline) {
       write(
-        `Preserved ${worktree.branch} (dirty=${state.dirty}, unpushed=${state.unpushed}, paused=${pausedByDeadline}, pruned=${pruned}).`,
+        `Preserved ${worktree.branch} (dirty=${state?.dirty ?? "unknown"}, unpushed=${state?.unpushed ?? "unknown"}, paused=${pausedByDeadline}, pruned=${pruned}).`,
       );
     }
   } catch (error) {

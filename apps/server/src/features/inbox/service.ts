@@ -3,6 +3,7 @@ import {
   FallbackPolicy,
   ProjectAccessLevel,
   QuestionStatus,
+  WorkSessionPurpose,
   type AgentIdentity,
   type InboxQuery,
   type Question,
@@ -552,7 +553,7 @@ export function createInboxService(deps: InboxDeps): InboxService {
 
         if (issue.status !== "in_progress") throw new InboxError("question_not_open");
         const [session] = await tx
-          .select({ id: workSessions.id })
+          .select({ id: workSessions.id, purpose: workSessions.purpose })
           .from(workSessions)
           .where(
             and(
@@ -566,6 +567,11 @@ export function createInboxService(deps: InboxDeps): InboxService {
           )
           .limit(1);
         if (session === undefined) throw new InboxError("session_required");
+        // #408: a review claim never opens a Needs input question. It holds the
+        // issue in Review, so asking is refused even if the status were raced.
+        if (session.purpose !== WorkSessionPurpose.enum.implementation) {
+          throw new InboxError("question_not_open");
+        }
         const [existing] = await tx
           .select({ id: questions.id })
           .from(questions)

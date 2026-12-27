@@ -335,6 +335,9 @@ const components: Components = {
         </Link>
       );
     }
+    if (href.startsWith("#")) {
+      return createElement("a", { href, title, ...props }, children);
+    }
     return createElement(
       "a",
       { href, title, target: "_blank", rel: "noopener noreferrer", ...props },

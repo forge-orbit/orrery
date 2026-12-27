@@ -26,6 +26,10 @@ import {
 import { AskForInputInput, InboxResponse, IssueQuestionParams, QuestionResponse } from "./questions.ts";
 import { RunReportInput, RunReportResponse } from "./runs.ts";
 import {
+  ReviewReport,
+  SubmitReviewReportInput,
+} from "./review-reports.ts";
+import {
   ClaimWorkSessionInput,
   GetWorkSessionInput,
   ListSessionActivitiesInput,
@@ -102,7 +106,7 @@ const createIssue = {
 const updateIssue = {
   name: "update_issue",
   description:
-    "Edit an issue's title or body, move it through the six-state workflow (`backlog`, `todo`, `in_progress`, `review`, `done`, `cancelled` — only done and cancelled set closedAt), change its priority or sortOrder (a float; the midpoint of two neighbours moves one card without rewriting them), or set/clear its assignee (`assigneeHumanId`, a human id, or null to clear). An assignee must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. Requires Contribute access and, for an agent, a live work session on the issue. The actor recorded is the agent, not its human owner.",
+    "Edit an issue's title or body, move it through the six-state workflow (`backlog`, `todo`, `in_progress`, `review`, `done`, `cancelled` — only done and cancelled set closedAt), change its priority or sortOrder (a float; the midpoint of two neighbours moves one card without rewriting them), or set/clear its assignee (`assigneeHumanId`, a human id, or null to clear). An assignee must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. Leaving Review or reassigning a Review issue to an ineligible human cancels any open review attempt; pass `expectedReview` to fence that action against a changed visit, target or attempt. Requires Contribute access and, for an agent, a live work session on the issue. The actor recorded is the agent, not its human owner.",
   input: UpdateIssueRequest.extend({ issueId: id("The issue id") }),
   output: z.object({ issue: Issue }),
 };
@@ -314,7 +318,7 @@ const reportProgress = {
 const stopSession = {
   name: "stop_session",
   description:
-    "Complete or release the live session this agent holds for an issue. Requires a live session. `outcome` defaults to `review`: the issue moves to the non-terminal review handoff with closedAt null. `outcome: done` closes the issue (closedAt set, unblocking dependents) and requires Contribute or Manage; `outcome: released` gives up the claim and returns an in_progress issue to todo. Pass sessionId to fence a delayed completion from an interrupted session: it is refused rather than completing a newer session. Optionally report final cumulative inputTokens, outputTokens and costUsdMicros; each provided value overwrites the session's total and an omitted one is preserved.",
+    "Complete or release the live session this agent holds for an issue. Requires a live session. `outcome` defaults to `review`: the issue moves to the non-terminal review handoff with closedAt null. `outcome: done` closes the issue (closedAt set, unblocking dependents) and requires Contribute or Manage; `outcome: released` gives up the claim and returns an in_progress issue to todo. Pass sessionId to fence a delayed completion from an interrupted session: it is refused rather than completing a newer session. Optionally report final cumulative inputTokens, outputTokens and costUsdMicros; each provided value overwrites the session's total and an omitted one is preserved. A dispatch-scoped runner may include the optional `handoff` comparison captured before teardown: captured commits, an awaiting-commit dirty worktree, or a manual-capture reason. It never commits or pushes.",
   input: StopWorkSessionInput,
   output: WorkSessionResponse,
 };
@@ -437,11 +441,20 @@ export const projectTools: readonly ToolContract[] = [
 
 export const runTools: readonly ToolContract[] = [runCheckin];
 
+const submitReviewReport = {
+  name: "submit_review_report",
+  description:
+    "Publish the one durable report of the live Review attempt this reviewer credential holds. Supply the recommendation (`recommend_approval`, `request_changes` with at least one finding, or `inconclusive` with at least one limitation), summary, limitations and findings with severity, evidence, suggested action and optional revision-relative path/line. Runner-observed checks come from the trusted Runner host channel and cannot be supplied here. The publication atomically ends the session, invalidates the credential and records one deduplicated notification; a duplicate submission is refused rather than replacing the report.",
+  input: SubmitReviewReportInput,
+  output: z.object({ report: ReviewReport }),
+};
+
 export const sessionTools: readonly ToolContract[] = [
   claimIssue,
   renewClaim,
   reportProgress,
   stopSession,
+  submitReviewReport,
   getWorkSession,
   resumeWorkSession,
   reacquireWorkSession,

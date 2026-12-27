@@ -1,6 +1,7 @@
 export { sendBackIssue } from "../projects/index.ts";
 export { acceptReviewQueueIssues } from "./commands.ts";
 export {
+  ReviewQueueBulkInterruptionWarning,
   ReviewQueueErrorState,
   ReviewQueueLoadingState,
   ReviewQueueView,
@@ -8,6 +9,7 @@ export {
   type ReviewQueueViewProps,
   type SendBackDialogProps,
 } from "./components.tsx";
+export { ReviewQueueEvidenceSummary } from "./evidence.tsx";
 export {
   ReviewQueueInspector,
   ReviewQueueInspectorContent,
@@ -35,6 +37,7 @@ export {
   getReviewGroupLabel,
   getReviewLinkKindLabel,
   getSelectableItemIds,
+  getSelectedInterruptedItems,
   pruneSelectedIds,
   resolveActiveIssueId,
   REVIEW_PREVIEW_MAX_COMMENTS,

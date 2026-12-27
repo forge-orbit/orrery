@@ -24,6 +24,10 @@ struct State {
     purged: Bool,
     closed_at: Bool,
     answered_in_trash: Bool,
+    // #404: a stay in Review owns one requirements capture. Editing the title
+    // or body makes that capture stale; it never moves the capture itself.
+    open_visit: Bool,
+    requirements_fresh: Bool,
 }
 
 fn is_terminal(s: IssueStatus) -> Bool {
@@ -41,6 +45,8 @@ impl State {
             purged: false,
             closed_at: false,
             answered_in_trash: false,
+            open_visit: false,
+            requirements_fresh: true,
         }
     }
 
@@ -120,10 +126,35 @@ impl State {
         require self.status == InProgress;
         require self.session == LiveSession;
         require !self.needs_input;
+        require !self.open_visit;
         Self {
             ..self,
             status: Review,
             session: NoSession,
+            open_visit: true,
+            requirements_fresh: true,
+        }
+    }
+
+    action manual_review(self) -> State {
+        require self.status == Backlog || self.status == Todo;
+        require !self.needs_input;
+        require !self.trashed && !self.purged;
+        require !self.open_visit;
+        Self {
+            ..self,
+            status: Review,
+            open_visit: true,
+            requirements_fresh: true,
+        }
+    }
+
+    action edit_requirements(self) -> State {
+        require !self.trashed && !self.purged;
+        let next_fresh = if self.open_visit { false } else { true };
+        Self {
+            ..self,
+            requirements_fresh: next_fresh,
         }
     }
 
@@ -145,6 +176,8 @@ impl State {
         Self {
             ..self,
             status: Todo,
+            open_visit: false,
+            requirements_fresh: true,
         }
     }
 
@@ -155,6 +188,8 @@ impl State {
             ..self,
             status: Done,
             closed_at: true,
+            open_visit: false,
+            requirements_fresh: true,
         }
     }
 
@@ -166,6 +201,8 @@ impl State {
             ..self,
             status: Cancelled,
             closed_at: true,
+            open_visit: false,
+            requirements_fresh: true,
         }
     }
 
@@ -215,6 +252,8 @@ impl State {
             ..self,
             purged: true,
             needs_input: next_needs_input,
+            open_visit: false,
+            requirements_fresh: true,
         }
     }
 
@@ -228,6 +267,8 @@ impl State {
             self.pause(),
             self.answer(),
             self.complete_review(),
+            self.manual_review(),
+            self.edit_requirements(),
             self.complete_done(),
             self.send_back(),
             self.accept_review(),
@@ -238,6 +279,14 @@ impl State {
             self.restore(),
             self.purge(),
         }
+    }
+
+    fn review_visit_matches_status(self) -> Bool {
+        self.open_visit == (self.status == Review && !self.purged)
+    }
+
+    fn no_visit_means_no_stale_capture(self) -> Bool {
+        !self.open_visit ==> self.requirements_fresh
     }
 
     fn is_purged(self) -> Bool {
@@ -292,6 +341,8 @@ model safe {
         State::purged_only_after_trash,
         State::purged_has_no_needs_input,
         State::never_answered_after_trash,
+        State::review_visit_matches_status,
+        State::no_visit_means_no_stale_capture,
     ];
     expect = ok;
 }

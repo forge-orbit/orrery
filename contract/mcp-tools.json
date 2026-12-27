@@ -1706,7 +1706,7 @@
   },
   {
     "name": "update_issue",
-    "description": "Edit an issue's title or body, move it through the six-state workflow (`backlog`, `todo`, `in_progress`, `review`, `done`, `cancelled` — only done and cancelled set closedAt), change its priority or sortOrder (a float; the midpoint of two neighbours moves one card without rewriting them), or set/clear its assignee (`assigneeHumanId`, a human id, or null to clear). An assignee must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. Requires Contribute access and, for an agent, a live work session on the issue. The actor recorded is the agent, not its human owner.",
+    "description": "Edit an issue's title or body, move it through the six-state workflow (`backlog`, `todo`, `in_progress`, `review`, `done`, `cancelled` — only done and cancelled set closedAt), change its priority or sortOrder (a float; the midpoint of two neighbours moves one card without rewriting them), or set/clear its assignee (`assigneeHumanId`, a human id, or null to clear). An assignee must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. Leaving Review or reassigning a Review issue to an ineligible human cancels any open review attempt; pass `expectedReview` to fence that action against a changed visit, target or attempt. Requires Contribute access and, for an agent, a live work session on the issue. The actor recorded is the agent, not its human owner.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1749,6 +1749,9 @@
               "type": "null"
             }
           ]
+        },
+        "expectedReview": {
+          "$ref": "#/$defs/ExpectedReview"
         },
         "issueId": {
           "type": "string",
@@ -1793,6 +1796,71 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200
+        },
+        "ExpectedReview": {
+          "type": "object",
+          "properties": {
+            "visitId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "attemptId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReviewTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "visitId",
+            "attemptId",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewTarget": {
+          "type": "object",
+          "properties": {
+            "baseSha": {
+              "$ref": "#/$defs/ReviewTargetCommit"
+            },
+            "headSha": {
+              "$ref": "#/$defs/ReviewTargetCommit"
+            }
+          },
+          "required": [
+            "baseSha",
+            "headSha"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewTargetCommit": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
         }
       }
     },
@@ -5075,6 +5143,10 @@
             "issue_edited",
             "issue_commented",
             "issue_review_handoff",
+            "issue_review_report",
+            "issue_review_failed",
+            "issue_review_cancelled",
+            "issue_review_expired",
             "issue_closed",
             "issue_reopened",
             "issue_dependency_added",
@@ -6873,6 +6945,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -6978,6 +7054,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -7001,6 +7078,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -7124,6 +7208,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -7229,6 +7317,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -7252,6 +7341,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -7417,6 +7513,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -7522,6 +7622,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -7545,6 +7646,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -7590,7 +7698,7 @@
   },
   {
     "name": "stop_session",
-    "description": "Complete or release the live session this agent holds for an issue. Requires a live session. `outcome` defaults to `review`: the issue moves to the non-terminal review handoff with closedAt null. `outcome: done` closes the issue (closedAt set, unblocking dependents) and requires Contribute or Manage; `outcome: released` gives up the claim and returns an in_progress issue to todo. Pass sessionId to fence a delayed completion from an interrupted session: it is refused rather than completing a newer session. Optionally report final cumulative inputTokens, outputTokens and costUsdMicros; each provided value overwrites the session's total and an omitted one is preserved.",
+    "description": "Complete or release the live session this agent holds for an issue. Requires a live session. `outcome` defaults to `review`: the issue moves to the non-terminal review handoff with closedAt null. `outcome: done` closes the issue (closedAt set, unblocking dependents) and requires Contribute or Manage; `outcome: released` gives up the claim and returns an in_progress issue to todo. Pass sessionId to fence a delayed completion from an interrupted session: it is refused rather than completing a newer session. Optionally report final cumulative inputTokens, outputTokens and costUsdMicros; each provided value overwrites the session's total and an omitted one is preserved. A dispatch-scoped runner may include the optional `handoff` comparison captured before teardown: captured commits, an awaiting-commit dirty worktree, or a manual-capture reason. It never commits or pushes.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$ref": "#/$defs/StopWorkSessionInput",
@@ -7633,6 +7741,9 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200
+            },
+            "handoff": {
+              "$ref": "#/$defs/ReviewHandoffCapture"
             }
           },
           "required": [
@@ -7653,6 +7764,103 @@
           "enum": [
             "review",
             "done"
+          ]
+        },
+        "ReviewHandoffCapture": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "const": "captured"
+                },
+                "baseCommit": {
+                  "$ref": "#/$defs/ReviewHandoffCommit"
+                },
+                "headCommit": {
+                  "$ref": "#/$defs/ReviewHandoffCommit"
+                },
+                "branchName": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "baseCommit",
+                "headCommit",
+                "branchName"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "const": "awaiting_commit"
+                },
+                "baseCommit": {
+                  "$ref": "#/$defs/ReviewHandoffCommit"
+                },
+                "branchName": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "state",
+                "baseCommit",
+                "branchName"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "const": "manual"
+                },
+                "reason": {
+                  "$ref": "#/$defs/ReviewHandoffReason"
+                }
+              },
+              "required": [
+                "state",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "ReviewHandoffCommit": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+        },
+        "ReviewHandoffReason": {
+          "type": "string",
+          "enum": [
+            "capture_failed",
+            "no_commit",
+            "session_ended"
           ]
         }
       }
@@ -7693,6 +7901,10 @@
             },
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
+            },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
             },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
@@ -7799,6 +8011,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -7822,6 +8035,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -7861,6 +8081,623 @@
             "now",
             "next"
           ]
+        }
+      }
+    }
+  },
+  {
+    "name": "submit_review_report",
+    "description": "Publish the one durable report of the live Review attempt this reviewer credential holds. Supply the recommendation (`recommend_approval`, `request_changes` with at least one finding, or `inconclusive` with at least one limitation), summary, limitations and findings with severity, evidence, suggested action and optional revision-relative path/line. Runner-observed checks come from the trusted Runner host channel and cannot be supplied here. The publication atomically ends the session, invalidates the credential and records one deduplicated notification; a duplicate submission is refused rather than replacing the report.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$ref": "#/$defs/SubmitReviewReportInput",
+      "$defs": {
+        "SubmitReviewReportInput": {
+          "type": "object",
+          "properties": {
+            "issueId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "recommendation": {
+              "$ref": "#/$defs/ReviewRecommendation"
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000
+            },
+            "limitations": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ReviewLimitation"
+              }
+            },
+            "findings": {
+              "maxItems": 50,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ReviewFindingInput"
+              }
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "required": [
+            "issueId",
+            "recommendation",
+            "summary",
+            "limitations",
+            "findings"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewRecommendation": {
+          "type": "string",
+          "enum": [
+            "recommend_approval",
+            "request_changes",
+            "inconclusive"
+          ]
+        },
+        "ReviewLimitation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "ReviewFindingInput": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ReviewFindingId"
+            },
+            "severity": {
+              "$ref": "#/$defs/ReviewFindingSeverity"
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "suggestedAction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "path": {
+              "$ref": "#/$defs/ReviewFindingPath"
+            },
+            "line": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "id",
+            "severity",
+            "evidence",
+            "suggestedAction"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewFindingId": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+        },
+        "ReviewFindingSeverity": {
+          "type": "string",
+          "enum": [
+            "blocker",
+            "major",
+            "minor",
+            "info"
+          ]
+        },
+        "ReviewFindingPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "report": {
+          "$ref": "#/$defs/ReviewReport"
+        }
+      },
+      "required": [
+        "report"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "ReviewReport": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "issueId": {
+              "type": "string"
+            },
+            "dispatchId": {
+              "type": "string"
+            },
+            "workSessionId": {
+              "type": "string"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/ReviewReportSnapshot"
+            },
+            "mode": {
+              "$ref": "#/$defs/ReviewMode"
+            },
+            "checkIds": {
+              "default": [],
+              "maxItems": 32,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ReviewCheckId"
+              }
+            },
+            "recommendation": {
+              "$ref": "#/$defs/ReviewRecommendation"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "limitations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "findings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ReviewFinding"
+              }
+            },
+            "reviewer": {
+              "$ref": "#/$defs/ReviewReportReviewer"
+            },
+            "observedChecks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ReviewCheckOutcome"
+              }
+            },
+            "observedCheckRun": {
+              "default": null,
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReviewCheckRunSummary"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "runnerChecksReported": {
+              "type": "boolean"
+            },
+            "testsNotRun": {
+              "type": "boolean"
+            },
+            "missingContent": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "submittedAt": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          },
+          "required": [
+            "id",
+            "issueId",
+            "dispatchId",
+            "workSessionId",
+            "snapshot",
+            "mode",
+            "checkIds",
+            "recommendation",
+            "summary",
+            "limitations",
+            "findings",
+            "reviewer",
+            "observedChecks",
+            "observedCheckRun",
+            "runnerChecksReported",
+            "testsNotRun",
+            "missingContent",
+            "submittedAt"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewReportSnapshot": {
+          "type": "object",
+          "properties": {
+            "baseSha": {
+              "$ref": "#/$defs/ReviewReportCommit"
+            },
+            "headSha": {
+              "$ref": "#/$defs/ReviewReportCommit"
+            },
+            "reviewVisitId": {
+              "type": "string"
+            },
+            "reviewVisitSequence": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "requirementsRevisionId": {
+              "type": "string"
+            },
+            "requirementsRevision": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "requirementsTitle": {
+              "type": "string"
+            },
+            "requirementsBody": {
+              "type": "string"
+            },
+            "discussionCutoffAt": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          },
+          "required": [
+            "baseSha",
+            "headSha",
+            "reviewVisitId",
+            "reviewVisitSequence",
+            "requirementsRevisionId",
+            "requirementsRevision",
+            "requirementsTitle",
+            "requirementsBody",
+            "discussionCutoffAt"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewReportCommit": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+        },
+        "Timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "ReviewMode": {
+          "type": "string",
+          "enum": [
+            "inspect",
+            "verify"
+          ]
+        },
+        "ReviewCheckId": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "ReviewRecommendation": {
+          "type": "string",
+          "enum": [
+            "recommend_approval",
+            "request_changes",
+            "inconclusive"
+          ]
+        },
+        "ReviewFinding": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ReviewFindingId"
+            },
+            "severity": {
+              "$ref": "#/$defs/ReviewFindingSeverity"
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "suggestedAction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "path": {
+              "$ref": "#/$defs/ReviewFindingPath"
+            },
+            "line": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "link": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "required": [
+            "id",
+            "severity",
+            "evidence",
+            "suggestedAction",
+            "link"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewFindingId": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+        },
+        "ReviewFindingSeverity": {
+          "type": "string",
+          "enum": [
+            "blocker",
+            "major",
+            "minor",
+            "info"
+          ]
+        },
+        "ReviewFindingPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "ReviewReportReviewer": {
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "harness": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "agentId",
+            "name",
+            "harness",
+            "model"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewCheckOutcome": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ReviewCheckId"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "status": {
+              "$ref": "#/$defs/ReviewCheckStatus"
+            },
+            "durationMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "exitCode": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timedOut": {
+              "type": "boolean"
+            },
+            "outputExceeded": {
+              "type": "boolean"
+            },
+            "processLimitExceeded": {
+              "type": "boolean"
+            },
+            "skipReason": {
+              "$ref": "#/$defs/ReviewCheckSkipReason"
+            },
+            "detail": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "status",
+            "durationMs",
+            "timedOut",
+            "outputExceeded",
+            "processLimitExceeded"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewCheckStatus": {
+          "type": "string",
+          "enum": [
+            "passed",
+            "failed",
+            "skipped",
+            "unrun"
+          ]
+        },
+        "ReviewCheckSkipReason": {
+          "type": "string",
+          "enum": [
+            "network_unavailable",
+            "service_unavailable",
+            "tool_unavailable",
+            "cancelled",
+            "budget_exhausted"
+          ]
+        },
+        "ReviewCheckRunSummary": {
+          "type": "object",
+          "properties": {
+            "backend": {
+              "$ref": "#/$defs/ReviewConfinementBackend"
+            },
+            "network": {
+              "$ref": "#/$defs/ReviewInspectionNetwork"
+            },
+            "limits": {
+              "$ref": "#/$defs/ReviewCheckLimits"
+            },
+            "exported": {
+              "$ref": "#/$defs/ReviewCheckExportSummary"
+            },
+            "catalogRevision": {
+              "$ref": "#/$defs/Sha256Hex"
+            }
+          },
+          "required": [
+            "backend",
+            "network",
+            "limits",
+            "exported"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewConfinementBackend": {
+          "type": "string",
+          "enum": [
+            "bubblewrap"
+          ]
+        },
+        "ReviewInspectionNetwork": {
+          "type": "string",
+          "enum": [
+            "isolated"
+          ]
+        },
+        "ReviewCheckLimits": {
+          "type": "object",
+          "properties": {
+            "timeoutMs": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 900000
+            },
+            "maxOutputBytes": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 16777216
+            },
+            "maxCpuSeconds": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 900
+            },
+            "maxAddressSpaceBytes": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 17179869184
+            },
+            "maxFileSizeBytes": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 1073741824
+            },
+            "maxOpenFiles": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 65536
+            },
+            "maxWorkBytes": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 8589934592
+            },
+            "maxTmpBytes": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 4294967296
+            },
+            "maxProcesses": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 1024
+            },
+            "maxRunMs": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 3600000
+            }
+          },
+          "required": [
+            "timeoutMs",
+            "maxOutputBytes",
+            "maxCpuSeconds",
+            "maxAddressSpaceBytes",
+            "maxFileSizeBytes",
+            "maxOpenFiles",
+            "maxWorkBytes",
+            "maxTmpBytes",
+            "maxProcesses",
+            "maxRunMs"
+          ],
+          "additionalProperties": false
+        },
+        "ReviewCheckExportSummary": {
+          "type": "object",
+          "properties": {
+            "files": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "files",
+            "bytes"
+          ],
+          "additionalProperties": false
+        },
+        "Sha256Hex": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     }
@@ -7925,6 +8762,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -8030,6 +8871,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -8053,6 +8895,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -8202,6 +9051,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -8307,6 +9160,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -8330,6 +9184,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -8439,6 +9300,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -8544,6 +9409,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -8567,6 +9433,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {
@@ -9058,6 +9931,10 @@
             "status": {
               "$ref": "#/$defs/WorkSessionStatus"
             },
+            "purpose": {
+              "default": "implementation",
+              "$ref": "#/$defs/WorkSessionPurpose"
+            },
             "leaseExpiresAt": {
               "$ref": "#/$defs/Timestamp"
             },
@@ -9163,6 +10040,7 @@
             "workspaceId",
             "issueId",
             "status",
+            "purpose",
             "leaseExpiresAt",
             "progress",
             "progressUpdatedAt",
@@ -9186,6 +10064,13 @@
             "completed",
             "released",
             "expired"
+          ]
+        },
+        "WorkSessionPurpose": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "review"
           ]
         },
         "Timestamp": {

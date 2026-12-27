@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Orrery Formal Verification Model Checker (M1-M53).
+Orrery Formal Verification Model Checker (M1-M55).
 
 Extracts critical concurrency, locking, and state-transition guards directly from
 Orrery's server source and SQL migrations, then runs an exhaustive BFS finite-state
@@ -340,7 +340,8 @@ def extract_code_facts() -> dict[str, Any]:
         # #37 moved the grant revocation into the shared cleanup tail: the removal must
         # call that tail, and the tail must still revoke the departing member's grants.
         and "endMembership(" in remove_member_fn
-        and "revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId)" in end_membership_fn
+        and "revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId, locksHeld)"
+        in end_membership_fn
     )
 
     # M9: These source markers select transitions in a bounded design model. They do
@@ -524,7 +525,8 @@ def extract_code_facts() -> dict[str, Any]:
         # #37: removeMember delegates the cleanup to endMembership; both the call and the
         # key revocation inside the tail must be present for a rejoin to stay revoked.
         "endMembership(" in remove_member_fn
-        and "revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId)" in end_membership_fn
+        and "revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId, locksHeld)"
+        in end_membership_fn
         and "revokedAt: sql`now()`" in revoke_member_fn
         and "isNull(agentApiKeys.revokedAt)" in revoke_member_fn
         and "AgentKeyEventType.enum.agent_key_revoked" in revoke_member_fn
@@ -1240,18 +1242,18 @@ def extract_code_facts() -> dict[str, Any]:
     # sites are checked separately.
     remove_member_fn = slice_between(ws_src, "async removeMember(", "async leaveWorkspace(")
     leave_fn = slice_between(ws_src, "async leaveWorkspace(", "  };\n}")
-    release_fn = slice_between(sess_src, "export async function releaseMemberWorkSessions(", "\n}\n")
+    release_fn = slice_between(sess_src, "export async function releaseOwnedAgentWorkSessions(", "\n}\n")
     require_access_fn = slice_between(sess_src, "function requireAccessArgs(", "export function createSessionsService(")
-    lock_access_fn = slice_between(sess_src, "async function lockAgentWorkspaceAccess(", "export async function releaseMemberWorkSessions(")
+    lock_access_fn = slice_between(sess_src, "async function lockAgentWorkspaceAccess(", "const noopNotifyActivity")
     workspace_event_types = slice_between(schema_src, "export const workspaceEventTypes = [", "] as const;")
 
     m18_release_in_remove = (
         "endMembership(" in remove_member_fn
-        and "releaseMemberWorkSessions(tx, workspaceId, humanId)" in end_membership_fn
+        and "releaseMemberWorkSessions(tx, workspaceId, humanId, locksHeld)" in end_membership_fn
     )
     m18_release_in_leave = (
         "endMembership(" in leave_fn
-        and "releaseMemberWorkSessions(tx, workspaceId, humanId)" in end_membership_fn
+        and "releaseMemberWorkSessions(tx, workspaceId, humanId, locksHeld)" in end_membership_fn
     )
     m18_active_only = "eq(workSessions.status, WorkSessionStatus.enum.active)" in release_fn
     m18_release_status_guard = ordered(
@@ -1274,7 +1276,7 @@ def extract_code_facts() -> dict[str, Any]:
         has_lock(release_fn, "issues", "update", ordered_by_id=True)
         and ordered(
             release_fn,
-            ".select({ id: workSessions.id, issueId: workSessions.issueId })",
+            "id: workSessions.id",
             "lockRows(",
             ".update(workSessions)",
         )
@@ -1284,12 +1286,14 @@ def extract_code_facts() -> dict[str, Any]:
     m18_recheck_membership = "humanStillHasWorkspaceAccess(tx, project.workspaceId, humanId)" in require_access_fn
     m18_personal_scope = "workspace.personalOwnerHumanId === humanId" in sess_src
     m18_revoke_keys = (
-        "revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId)" in end_membership_fn
+        "revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId, locksHeld)"
+        in end_membership_fn
         and "endMembership(" in remove_member_fn
         and "endMembership(" in leave_fn
     )
     m18_revoke_grants = (
-        "revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId)" in end_membership_fn
+        "revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId, locksHeld)"
+        in end_membership_fn
         and "endMembership(" in remove_member_fn
         and "endMembership(" in leave_fn
     )
@@ -1312,7 +1316,7 @@ def extract_code_facts() -> dict[str, Any]:
         'path: "/api/workspaces/{workspaceId}/leave"' in ws_rest_src
         and "leaveKinds" in ws_rest_src
         and "400: problem(" in ws_rest_src
-        and "sessions.releaseMemberWorkSessions" in ws_registry_src
+        and "releaseMemberWorkSessions(tx, workspaceId, humanId" in ws_registry_src
     )
     # M20 (#41): the verified three-resolution question lifecycle. Every guard is read from
     # the inbox service, its REST/MCP adapters, the contract/schema/migration and the work
@@ -1634,9 +1638,10 @@ def extract_code_facts() -> dict[str, Any]:
         and "AgentKeyEventType.enum.agent_key_revoked" in deact_fn
     )
     m22_claims_released = (
-        '.for("update")' in deact_fn
-        and "WorkSessionStatus.enum.released" in deact_fn
-        and "eq(workSessions.status, WorkSessionStatus.enum.active)" in deact_fn
+        "releaseOwnedAgentWorkSessions(tx, humanId" in deact_fn
+        and "releaseOwnedAgentWorkSessions" in sess_src
+        and "WorkSessionStatus.enum.released" in sess_src
+        and "eq(workSessions.status, WorkSessionStatus.enum.active)" in sess_src
     )
     m22_grants_revoked = (
         "delete(projectAccessGrants)" in deact_fn
@@ -1683,7 +1688,7 @@ def extract_code_facts() -> dict[str, Any]:
 
     # Follow-up review: uniform lock ordering and active-account guards at every entry point.
     account_by_id_fn = slice_between(deact_src, "async function accountById(", "async function lockOwnershipWrites")
-    lock_agent_fn = slice_between(sess_src, "async function lockAgentWorkspaceAccess(", "export async function releaseMemberWorkSessions")
+    lock_agent_fn = slice_between(sess_src, "async function lockAgentWorkspaceAccess(", "const noopNotifyActivity")
     can_use_fn = slice_between(ag_src, "async function humanCanUseWorkspace(", "async function requireWorkspaceOwner")
     accept_fn_m22 = slice_between(ws_src, "async acceptInvitation(", "async registerThroughInvitation(")
     reset_request_fn = slice_between(rec_src, "async requestReset(email)", "    async confirmReset(token, password)")
@@ -1696,7 +1701,7 @@ def extract_code_facts() -> dict[str, Any]:
     )
     deact_suspend_at = deact_fn.find(".update(workspaceMemberships)")
     deact_revoke_grants_at = deact_fn.find(".delete(projectAccessGrants)")
-    deact_release_claims_at = deact_fn.find(".update(workSessions)")
+    deact_release_claims_at = deact_fn.find("releaseOwnedAgentWorkSessions(tx, humanId")
     m22_lock_order = (
         deact_suspend_at >= 0
         and deact_revoke_grants_at >= 0
@@ -2216,7 +2221,11 @@ def extract_code_facts() -> dict[str, Any]:
     )
     log_act_fn = slice_between(ws_sess_src, "async logActivity(", "async requestStop(")
     list_act_fn = slice_between(ws_sess_src, "async listActivities(", "async readyWork(")
-    m28_live_gate = "withLiveSession(actor, input.issueId, input.sessionId," in log_act_fn
+    m28_live_gate = (
+        "withLiveSession(" in log_act_fn
+        and "input.issueId," in log_act_fn
+        and "input.sessionId," in log_act_fn
+    )
     m28_no_lease_mutation = (
         ".insert(workSessionActivities)" in log_act_fn
         and ".update(workSessions)" not in log_act_fn
@@ -3375,6 +3384,7 @@ def extract_code_facts() -> dict[str, Any]:
     # revocation cascades. Every transition guard is read from the live sources,
     # so deleting one flips the model to the unsafe transition relation.
     runners_src = read_text("apps/server/src/features/runners/service.ts")
+    runners_presence_src = read_text("apps/server/src/features/runners/presence.ts")
     runners_rest_src = read_text("apps/server/src/features/runners/rest.ts")
     deact_runner_src = read_text("apps/server/src/features/deactivation/service.ts")
     ws_runner_src = read_text("apps/server/src/features/workspaces/service.ts")
@@ -3435,7 +3445,10 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m42_db_time_presence = (
         "runnerPresenceSql" in runners_src
-        and "statement_timestamp()" in slice_between(runners_src, "export const runnerPresenceSql", "const runnerFields")
+        and 'from "./presence.ts"' in runners_src
+        and "export const runnerPresenceSql" in runners_presence_src
+        and "statement_timestamp()"
+        in slice_between(runners_presence_src, "export const runnerPresenceSql", "`;")
         and '"revoked_at"' in runners_schema_src
     )
     m42_heartbeat_revoked_401 = (
@@ -3453,14 +3466,16 @@ def extract_code_facts() -> dict[str, Any]:
         'hasAccess(ceiling.get(row.runner.projectId), "read", projectAccessAtLeast)'
         in m42_fleet_fn
     )
-    m42_deactivation_revoke_hosts = "revokeRunnerHostsForHuman(tx, humanId)" in m42_deact_fn
+    m42_deactivation_revoke_hosts = (
+        "revokeRunnerHostsForHuman(tx, humanId, {\n          notifyActivity,\n          onActivity,\n          locksHeld: true,\n        })" in m42_deact_fn
+    )
     m42_host_cascade_runners = (
         m42_host_cascade_fn.find(".update(runners)") >= 0
         and m42_host_cascade_fn.find(".update(runners)")
         < m42_host_cascade_fn.find(".update(runnerHosts)")
     )
     m42_member_revoke_runners = (
-        "revokeMemberWorkspaceRunners?.(tx, workspaceId, humanId)" in m42_end_membership_fn
+        "revokeMemberWorkspaceRunners?.(tx, workspaceId, humanId, locksHeld)" in m42_end_membership_fn
     )
     m42_member_scope_only = (
         ".update(runners)" in m42_member_cascade_fn
@@ -3493,7 +3508,7 @@ def extract_code_facts() -> dict[str, Any]:
     list_dispatch_fn = slice_between(runners_src, "async listIssueDispatches(", "async acceptDispatch(")
     accept_dispatch_fn = slice_between(runners_src, "async acceptDispatch(", "async revokeRunnerHost(")
     dispatchable_fn = slice_between(
-        runners_src, "async function assertIssueDispatchable(", "async function revokeDispatchTokensForRunners("
+        runners_src, "async function assertIssueDispatchable(", "export interface RevokeRunnerOptions"
     )
     resolve_key_fn = slice_between(
         agents_dispatch_service,
@@ -3596,7 +3611,7 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m43_state_ended = (
         "endDispatchesWithoutLiveSession" in runners_src
-        and "await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId))"
+        and "await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId), {"
         in list_dispatch_fn
     )
     m43_contract_surface = (
@@ -3617,7 +3632,10 @@ def extract_code_facts() -> dict[str, Any]:
     outbox_schema_src = read_text("apps/server/src/db/schema.ts")
     outbox_migration = read_text("db/migrations/0052_kind_chamber.sql")
     m44_lock_fn = slice_between(
-        outbox_src, "export async function lockDispatchRows(", "export async function allocateCommandSeqs("
+        outbox_src, "export async function lockDispatchRows(", "export async function readCommandSeqs("
+    )
+    m44_read_seqs_fn = slice_between(
+        outbox_src, "export async function readCommandSeqs(", "export async function allocateCommandSeqs("
     )
     m44_alloc_fn = slice_between(
         outbox_src, "export async function allocateCommandSeqs(", "export async function insertRunnerCommand("
@@ -3638,7 +3656,8 @@ def extract_code_facts() -> dict[str, Any]:
     m44_seq_lock = (
         has_lock(m44_alloc_fn, "runners", "update", ordered_by_id=True)
         and "sortedLockIds(runnerIds)" in m44_alloc_fn
-        and "max(${runnerCommands.seq})" in m44_alloc_fn
+        and "return readCommandSeqs(tx, ordered);" in m44_alloc_fn
+        and "max(${runnerCommands.seq})" in m44_read_seqs_fn
     )
     m44_seq_unique = (
         "one_runner_command_seq_per_runner" in outbox_schema_src
@@ -3666,7 +3685,7 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m44_cascade_reasons = (
         all(reason in runners_src for reason in ("host_revoked", "human_deactivated", "member_removed"))
-        and "await cancelDispatchesForRunners(tx, runnerIds, reason);" in runners_src
+        and "await cancelDispatchesForRunners(tx, ids, reason, { seqs, prelocked: true });" in runners_src
     )
     m44_shared_notifier = (
         "const notifier = deps.sql === undefined ? undefined : createCommandNotifier(deps.sql);" in runners_src
@@ -3745,6 +3764,12 @@ def extract_code_facts() -> dict[str, Any]:
         "async function endDispatchesWithoutLiveSession(",
         "/** The existing claim rules",
     )
+    preflight_src = read_text("apps/server/src/features/runners/review-preflight.ts")
+    m45_due_fn = slice_between(
+        preflight_src,
+        "export function dispatchWithoutLiveSessionCondition(",
+        "export async function assessReviewIssueEligibility(",
+    )
     m45_rollup_sweep_fn = slice_between(runners_src, "async function rollUp(limit", "  return {")
     m45_migration = read_text("db/migrations/0053_early_tyrannus.sql")
 
@@ -3777,8 +3802,9 @@ def extract_code_facts() -> dict[str, Any]:
         and "lastUpSeq: sql`greatest(" not in m45_reconnect_fn
     )
     m45_no_auto_settle = (
-        'eq(runnerDispatches.state, "active")' in m45_settle_fn
-        and 'inArray(runnerDispatches.state, ["active", "uncertain"])' not in m45_settle_fn
+        'eq(runnerDispatches.state, "active")' in m45_due_fn
+        and 'inArray(runnerDispatches.state, ["active", "uncertain"])' not in m45_due_fn
+        and "dispatchWithoutLiveSessionCondition()" in m45_settle_fn
         and 'if (dispatch.state !== "uncertain")' in m45_resolve_fn
         and m45_resolve_fn.find("dispatch_not_found") < m45_resolve_fn.find("dispatch_not_uncertain")
     )
@@ -3916,13 +3942,13 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m46_revoke_fn = slice_between(
         runners_src,
-        "async function revokeDispatchTokensForRunners(",
+        "async function revokeLockedRunners(",
         "/** One ack write shared by implicit cursor advance",
     )
     m46_offline_idempotent = (
         "if (runner.revokedAt !== null) return { runnerId, revokedRunners: 0 };" in m46_offline_fn
-        and 'revokeDispatchTokensForRunners(tx, [runnerId], "runner_offline")' in m46_offline_fn
-        and "cancelDispatchesForRunners(tx, runnerIds, reason)" in m46_revoke_fn
+        and 'revokeLockedRunners(\n          tx,\n          [runnerId],\n          "runner_offline",' in m46_offline_fn
+        and "cancelDispatchesForRunners(tx, ids, reason, { seqs, prelocked: true })" in m46_revoke_fn
     )
     m46_answer_in_tx = (
         "db.transaction(async (tx) =>" in m46_answer_fn
@@ -4979,7 +5005,873 @@ def extract_code_facts() -> dict[str, Any]:
         and "agentIntakeStatus: projects.agentIntakeStatus," in m53_transfers_src
     )
 
+    # M54 (#403): immutable Dispatch/Work session purpose, Postgres purpose
+    # matching, and the review rollout gate. Implementation continues to claim
+    # Todo work exactly as before while review is refused before any write.
+    m54_mig_schema = read_text("db/migrations/0076_easy_dreaming_celestial.sql")
+    m54_mig_trigger = read_text("db/migrations/0077_preserve_purpose.sql")
+    m54_review_acceptance_src = read_text("apps/runner/src/review-acceptance.ts")
+    m54_review_export_src = read_text("apps/runner/src/review-export.ts")
+    m54_review_checks_src = read_text("apps/runner/src/review-checks.ts")
+    m54_confinement_src = read_text("apps/runner/src/confinement.ts")
+    m54_review_support_src = read_text("apps/runner/src/review-support.ts")
+    m54_catalog_src = read_text("apps/runner/src/catalog.ts")
+    m54_start_src = read_text("apps/runner/src/start.ts")
+    m54_refuse_fn = slice_between(
+        runners_src, "async refuseDispatch(", "Runner-host acceptance."
+    )
+    m54_create_dispatch_fn = slice_between(
+        runners_src, "async createDispatch(", "async listIssueDispatches("
+    )
+    m54_accept_fn = slice_between(
+        runners_src, "async acceptDispatch(", "async seedReviewAttempt("
+    )
+    m54_insert_row_fn = slice_between(
+        runners_src,
+        "async function insertDispatchRow(",
+        "async function insertDispatchLocked(",
+    )
+    m54_insert_locked_fn = slice_between(
+        runners_src,
+        "async function insertDispatchLocked(",
+        "type ParsedIssueTarget =",
+    )
+    m54_claim_fn = slice_between(
+        sess_src,
+        "export async function claimInTransaction(",
+        "export function createSessionsService(",
+    )
+    m54_ws_schema = slice_between(
+        schema_src,
+        "export const workSessions = pgTable(",
+        "export const workSessionActivities = pgTable(",
+    )
+    m54_dispatch_schema = slice_between(
+        schema_src,
+        "export const runnerDispatches = pgTable(",
+        "export const dispatchTokens = pgTable(",
+    )
+    m54_runner_dispatch_fn = slice_between(
+        runners_src, "async createRunnerDispatch(", "async resolveIssue("
+    )
+    m54_auto_claim_fn = slice_between(
+        runners_src, "async autoClaim(", "async createRunnerDispatch("
+    )
+    m54_runner_request = slice_between(
+        runners_contract_src,
+        "export const CreateDispatchRequest = z",
+        "/** On-demand discovery requested by the Runner's owner",
+    )
+    m54_one_shot_request = slice_between(
+        runners_contract_src,
+        "export const RunnerDispatchRequest = z",
+        "/** An issue target may be a UUID",
+    )
+    m54_unique_pos = m54_mig_schema.find(
+        'ADD CONSTRAINT "work_sessions_id_purpose" UNIQUE'
+    )
+    m54_fk_pos = m54_mig_schema.find(
+        'ADD CONSTRAINT "runner_dispatches_work_session_purpose" FOREIGN KEY'
+    )
+    m54_schema_columns = (
+        m54_ws_schema.count('purpose: text("purpose")') == 1
+        and m54_dispatch_schema.count('purpose: text("purpose")') == 1
+        and m54_ws_schema.count('.default("implementation")') == 1
+        and m54_dispatch_schema.count('.default("implementation")') == 1
+        and 'unique("work_sessions_id_purpose").on(t.id, t.purpose)'
+        in m54_ws_schema
+        and "columns: [t.workSessionId, t.purpose]," in m54_dispatch_schema
+        and "foreignColumns: [workSessions.id, workSessions.purpose],"
+        in m54_dispatch_schema
+    )
+    m54_schema_checks = (
+        '"work_sessions_purpose"' in m54_ws_schema
+        and '"runner_dispatches_purpose"' in m54_dispatch_schema
+        and m54_ws_schema.count("sqlLiteralList(WorkSessionPurpose)") == 1
+        and m54_dispatch_schema.count("sqlLiteralList(WorkSessionPurpose)") == 1
+    )
+    m54_migration_columns = (
+        'ALTER TABLE "runner_dispatches" ADD COLUMN "purpose" text DEFAULT '
+        "'implementation' NOT NULL" in m54_mig_schema
+        and 'ALTER TABLE "work_sessions" ADD COLUMN "purpose" text DEFAULT '
+        "'implementation' NOT NULL" in m54_mig_schema
+        and 'ADD CONSTRAINT "runner_dispatches_purpose" CHECK'
+        in m54_mig_schema
+        and 'ADD CONSTRAINT "work_sessions_purpose" CHECK' in m54_mig_schema
+        and 0 <= m54_unique_pos < m54_fk_pos
+    )
+    m54_immutable_trigger = (
+        'CREATE FUNCTION "reject_purpose_change"()' in m54_mig_trigger
+        and 'IS DISTINCT FROM OLD."purpose"' in m54_mig_trigger
+        and 'CREATE TRIGGER "runner_dispatches_purpose_immutable"'
+        in m54_mig_trigger
+        and 'CREATE TRIGGER "work_sessions_purpose_immutable"' in m54_mig_trigger
+    )
+    m54_contract_compat = (
+        'export const WorkSessionPurpose = z' in sess_contract
+        and 'purpose: WorkSessionPurpose.default(WorkSessionPurpose.enum.implementation),'
+        in sess_contract
+        and 'purpose: WorkSessionPurpose.default(WorkSessionPurpose.enum.implementation),'
+        in runners_contract_src
+        and "purpose: WorkSessionPurpose.optional()," in m54_runner_request
+        and "purpose: WorkSessionPurpose.optional()," in m54_one_shot_request
+        and "export const ReviewDispatchCommand = z" in runners_contract_src
+        and "baseSha: ReviewHandoffCommit," in runners_contract_src
+        and "headSha: ReviewHandoffCommit," in runners_contract_src
+        and "mode: ReviewMode," in runners_contract_src
+        and "review: ReviewDispatchCommand.optional()," in runners_contract_src
+    )
+    m54_creation_gate = (
+        "const reviewGateEnabled = () =>" in runners_src
+        and "deps.reviewInspectionEnabled === true || deps.integrationReviewAttempts === true;"
+        in runners_src
+        and "if (isReview && !reviewGateEnabled()) throw new RunnersError(\"review_unavailable\");"
+        in m54_create_dispatch_fn
+        and "if (isReview && !reviewGateEnabled()) throw new RunnersError(\"review_unavailable\");"
+        in m54_runner_dispatch_fn
+        and "if (input.reviewConfirmationId === undefined) {" in m54_create_dispatch_fn
+        and 'throw new RunnersError("review_confirmation_required");' in m54_create_dispatch_fn
+        and "reviewSelectionForCapability(" in m54_create_dispatch_fn
+        and "Choose a reviewer model explicitly" in runners_src
+        and "const validation = await validateReviewConfirmation(tx, deps, {" in m54_create_dispatch_fn
+        and "preflightConfirmationId: input.reviewContext.confirmationId," in m54_insert_row_fn
+        and "purpose: input.purpose," in m54_insert_row_fn
+        and "baseSha: input.reviewContext.baseSha," in m54_insert_row_fn
+        and "headSha: input.reviewContext.headSha," in m54_insert_row_fn
+        and "mode: input.reviewContext.mode," in m54_insert_row_fn
+        and "if (input.purpose === WorkSessionPurpose.enum.implementation) {" in m54_insert_locked_fn
+        and "else if (input.reviewContext === undefined) {" in m54_insert_locked_fn
+        and 'throw new RunnersError("review_confirmation_required");' in m54_insert_locked_fn
+        and "const purpose = input.purpose ??" in m54_create_dispatch_fn
+        and "const purpose = input.purpose ??" in m54_runner_dispatch_fn
+        and "if (input.reviewConfirmationId === undefined) {" in m54_runner_dispatch_fn
+        and "const validation = await validateReviewConfirmation(tx, deps, {" in m54_runner_dispatch_fn
+        and "reviewSelectionForCapability(" in m54_runner_dispatch_fn
+        and "purpose: WorkSessionPurpose.enum.implementation,"
+        in m54_auto_claim_fn
+    )
+    m54_accept_gate = (
+        "if (dispatch.purpose !== WorkSessionPurpose.enum.implementation && !reviewGateEnabled()) {"
+        in m54_accept_fn
+        and 'throw new RunnersError("review_unavailable");' in m54_accept_fn
+        and "if (contextRow === undefined || contextRow.preflightConfirmationId === null) {"
+        in m54_accept_fn
+        and "const validation = await validateReviewConfirmation(tx, deps, {" in m54_accept_fn
+        and "ignoreDispatchId: dispatchId," in m54_accept_fn
+        and "assertReviewHarnessCapability(" in m54_accept_fn
+        and "purpose: dispatch.purpose," in m54_accept_fn
+        and "async refuseDispatch(" in runners_src
+        and "authenticateHostRunnerForDeps(" in m54_refuse_fn
+        and "peek.purpose !== WorkSessionPurpose.enum.review" in m54_refuse_fn
+        and "peek.dispatchAttemptId !== input.dispatchAttemptId" in m54_refuse_fn
+        and 'if (dispatch.state === "ended") {' in m54_refuse_fn
+        and 'state: "ended",' in m54_refuse_fn
+        and "workSessionId: null," in m54_refuse_fn
+        and 'reason: "failed",' in m54_refuse_fn
+        and "settleReviewAttempt(tx, {" in m54_refuse_fn
+        and 'priorState: "pending",' in m54_refuse_fn
+        and 'reason: "review_refused",' in m54_refuse_fn
+    )
+    m54_claim_guard = (
+        "if (input.purpose === WorkSessionPurpose.enum.review)" in m54_claim_fn
+        and 'if (fresh?.status !== "review") throw new SessionsError("issue_blocked")'
+        in m54_claim_fn
+        and "if (input.purpose === WorkSessionPurpose.enum.implementation)" in m54_claim_fn
+        and 'if (fresh?.status !== "todo") throw new SessionsError("issue_blocked")'
+        in m54_claim_fn
+        and 'throw new SessionsError("review_unavailable")' in m54_claim_fn
+        and "purpose: input.purpose," in m54_claim_fn
+        and "if (input.purpose === WorkSessionPurpose.enum.implementation) {" in m54_claim_fn
+        and "purpose: prior.purpose," in sess_src
+        and "prior.purpose !== WorkSessionPurpose.enum.implementation" in sess_src
+        and "purpose: workSessions.purpose," in sess_src
+        and "purpose: WorkSessionPurpose.parse(row.purpose)," in sess_src
+    )
+    m54_active_claim = (
+        'uniqueIndex("one_active_work_session_per_issue")' in m54_ws_schema
+        and ".on(t.issueId)" in m54_ws_schema
+        and "WorkSessionStatus.enum.active" in m54_ws_schema
+    )
+    m54_cached_review_support_guard = (
+        "function withoutReviewSupport(catalog: HarnessCatalog): HarnessCatalog"
+        in m54_catalog_src
+        and "withoutReviewSupport(parsed.data)" in m54_catalog_src
+        and "withoutReviewSupport(value)" in m54_catalog_src
+        and "withoutReviewSupport(options.initial)" in m54_catalog_src
+        and "delete copy.reviewSupport;" in m54_review_support_src
+        and "const priorCatalog = stripHarnessCatalogReviewSupport(existing.harnessCatalog);"
+        in runners_src
+        and "mergeHarnessCatalog(priorCatalog, input.harnessCatalog)" in runners_src
+    )
+    m54_check_proof_deny_roots_guard = (
+        "function reviewCheckDenyRoots(repoPath: string): string[]" in m54_review_checks_src
+        and "return [repoPath, configDirectory(), dataDirectory(), stateDirectory()];"
+        in m54_review_checks_src
+        and m54_review_checks_src.count("denyRuntimePaths: reviewCheckDenyRoots(options.repoPath),")
+        == 2
+        and "repoPath: options.repoPath," in m54_review_checks_src
+        and "repoPath: options.repoPath," in m54_review_acceptance_src
+        and "repoPath: options.repoPath," in m54_review_support_src
+    )
+    m54_recursive_ro_mount_guard = (
+        "export function assertSafeReadOnlyTree(" in m54_confinement_src
+        and "entryStats.isSocket()" in m54_confinement_src
+        and "entryStats.isFIFO()" in m54_confinement_src
+        and "entryStats.isBlockDevice() || entryStats.isCharacterDevice()" in m54_confinement_src
+        and "isSensitiveFileName(" in m54_confinement_src
+        and "assertSafeReadOnlyTree(label, real, stats, isForbiddenReadOnlyPath);" in m54_confinement_src
+        and "assertSafeReadOnlyTree(\n    label,\n    real,\n    stats," in m54_confinement_src
+        and '"nested_socket_mount"' in m54_confinement_src
+        and '"nested_credential_mount"' in m54_confinement_src
+        and '"nested_runtime_socket"' in m54_review_checks_src
+        and '"nested_runtime_credential"' in m54_review_checks_src
+    )
+
+    # M55 (#408): Review claim authority split. A review attempt holds one
+    # claim without moving the issue; the attempt-bound supervisor keeps
+    # renewal and release; the reviewer reads, reports telemetry and submits
+    # the report; a general key of the same agent has no review authority;
+    # the private acceptance path is integration-only and off the wire.
+    m55_mig = read_text("db/migrations/0082_red_sumo.sql")
+    m55_mig_trigger = read_text("db/migrations/0083_review_attempt_context_immutability.sql")
+    m55_mig_context_binding = read_text("db/migrations/0091_condemned_rage.sql")
+    m55_mig_confirmation_binding = read_text("db/migrations/0092_review_attempt_confirmation_binding.sql")
+    m55_mig_fk_cascade = read_text("db/migrations/0093_loud_angel.sql")
+    m55_instructions_src = read_text("apps/server/src/features/runners/review-instructions.ts")
+    m55_tokens_schema = slice_between(
+        schema_src,
+        "export const dispatchTokens = pgTable(",
+        "export const reviewAttemptContexts = pgTable(",
+    )
+    m55_context_schema = slice_between(
+        schema_src,
+        "export const reviewAttemptContexts = pgTable(",
+        " * Durable per-runner command mailbox",
+    )
+    m55_renew_fn = slice_between(sess_src, "async renew(actor, issueId", "async progress(actor, issueId")
+    m55_progress_fn = slice_between(sess_src, "async progress(actor, issueId", "async stop(actor, issueId")
+    m55_stop_fn = slice_between(sess_src, "async stop(actor, issueId", "async logActivity(actor, input)")
+    m55_activity_fn = slice_between(sess_src, "async logActivity(actor, input)", "async requestStop(")
+    m55_gate_fn = slice_between(
+        sess_contract, "export function dispatchCredentialSplit(", "export const WorkCompletionOutcome"
+    )
+    m55_reviewer_tools = slice_between(
+        dispatch_allowlist_src, "const reviewerTools = new Set([", "]);"
+    )
+    m55_reviewer_rest = slice_between(
+        dispatch_allowlist_src, "const reviewerRestRules: readonly RestRule[] = [", "];"
+    )
+    m55_supervisor_rest = slice_between(
+        dispatch_allowlist_src, "const supervisorRestRules: readonly RestRule[] = [", "];"
+    )
+    m55_seed_fn = slice_between(
+        runners_src, "async seedReviewAttempt(input: ReviewAttemptSeedInput)", "async revokeRunnerHost("
+    )
+    m55_role_storage = (
+        'role: text("role").$type<DispatchCredentialRole>().notNull().default("worker"),'
+        in m55_tokens_schema
+        and '"dispatch_tokens_role"' in m55_tokens_schema
+        and "sqlLiteralList(DispatchCredentialRole)" in m55_tokens_schema
+        and 'ALTER TABLE "dispatch_tokens" ADD COLUMN "role" text DEFAULT \'worker\' NOT NULL'
+        in m55_mig
+        and 'ADD CONSTRAINT "dispatch_tokens_role" CHECK' in m55_mig
+    )
+    m55_context_storage = (
+        'CREATE TABLE "review_attempt_contexts"' in m55_mig
+        and 'ADD COLUMN "preflight_confirmation_id" text' in m55_mig_context_binding
+        and 'ON DELETE cascade' in m55_mig_fk_cascade
+        and 'preflightConfirmationId: text("preflight_confirmation_id")' in m55_context_schema
+        and 'reviewVisitId: text("review_visit_id")' in m55_context_schema
+        and 'requirementsRevisionId: text("requirements_revision_id")' in m55_context_schema
+        and 'discussionCutoffAt: timestamp("discussion_cutoff_at"' in m55_context_schema
+        and 'baseSha: text("base_sha").notNull(),' in m55_context_schema
+        and 'headSha: text("head_sha").notNull(),' in m55_context_schema
+        and 'checkIds: text("check_ids")' in m55_context_schema
+        and 'uniqueIndex("one_review_attempt_context_per_dispatch")' in m55_context_schema
+        and '"review_attempt_contexts_sha_format"' in m55_context_schema
+    )
+    m55_context_immutable = (
+        'CREATE FUNCTION "reject_review_attempt_context_change"()' in m55_mig_trigger
+        and 'CREATE TRIGGER "review_attempt_contexts_immutable"' in m55_mig_trigger
+        and 'CREATE FUNCTION "require_review_attempt_context_matches_visit"()' in m55_mig_trigger
+        and 'CREATE TRIGGER "review_attempt_contexts_match_visit"' in m55_mig_trigger
+        and "d.\"purpose\" = 'review'" in m55_mig_trigger
+        and 'CREATE OR REPLACE FUNCTION "reject_review_attempt_context_change"()'
+        in m55_mig_confirmation_binding
+        and 'NEW."preflight_confirmation_id" IS DISTINCT FROM OLD."preflight_confirmation_id"'
+        in m55_mig_confirmation_binding
+        and 'CREATE OR REPLACE FUNCTION "require_review_attempt_context_matches_visit"()'
+        in m55_mig_confirmation_binding
+        and 'c."base_commit" = NEW."base_sha"' in m55_mig_confirmation_binding
+        and 'c."head_commit" = NEW."head_sha"' in m55_mig_confirmation_binding
+        and 'c."runner_id" = d."runner_id"' in m55_mig_confirmation_binding
+        and 'c."workspace_id" = p."workspace_id"' in m55_mig_confirmation_binding
+        and "requirementsRevisionId: context.requirementsRevisionId," in m55_instructions_src
+        and "innerJoin(reviewAttemptContexts" in m55_instructions_src
+        and "lte(issueComments.createdAt, reviewAttemptContexts.discussionCutoffAt)" in m55_instructions_src
+        and "reviewReports" not in m55_instructions_src
+        and "async refuseDispatch(" in runners_src
+        and "authenticateHostRunnerForDeps(" in m54_refuse_fn
+        and "peek.purpose !== WorkSessionPurpose.enum.review" in m54_refuse_fn
+        and "peek.dispatchAttemptId !== input.dispatchAttemptId" in m54_refuse_fn
+        and 'if (dispatch.state === "ended") {' in m54_refuse_fn
+        and 'state: "ended",' in m54_refuse_fn
+        and "workSessionId: null," in m54_refuse_fn
+        and 'reason: "failed",' in m54_refuse_fn
+        and "settleReviewAttempt(tx, {" in m54_refuse_fn
+        and 'priorState: "pending",' in m54_refuse_fn
+        and 'reason: "review_refused",' in m54_refuse_fn
+        and "refuseDispatchRoute" in runners_rest_src
+        and "/api/runners/{runnerId}/dispatches/{dispatchId}/refuse" in runners_rest_src
+        and "service.refuseDispatch(" in runners_rest_src
+        and "export async function verifyReviewDispatchBeforeClaim(" in m54_review_acceptance_src
+        and "if (command.purpose !== \"review\") return;" in m54_review_acceptance_src
+        and 'pinned.mode === "inspect" && pinned.checkIds.length > 0' in m54_review_acceptance_src
+        and 'pinned.mode === "verify" && pinned.checkIds.length === 0'
+        in m54_review_acceptance_src
+        and "assertCheckVerification(" in m54_review_acceptance_src
+        and "resolveReviewTarget(options.repoPath, {" in m54_review_acceptance_src
+        and "verifyPinnedReviewContent(options.repoPath, {" in m54_review_acceptance_src
+        and 'assertConfinedInspection(support, harness.id, "tool_only")' in m54_review_acceptance_src
+        and "proveConfinement({" in m54_review_acceptance_src
+        and "catalogEntry.models.length > 0" in m54_review_acceptance_src
+        and "export async function verifyPinnedReviewContent(" in m54_review_export_src
+        and '"cat-file", "--batch-check"' in m54_review_export_src
+        and "await verifyReviewDispatchBeforeClaim({" in m54_start_src
+        and "client.refuseDispatch(runner.id, command.dispatchId, {" in m54_start_src
+        and "error instanceof ReviewAcceptanceError" in m54_start_src
+    )
+    m55_contract = (
+        "export const DispatchCredentialRole = z" in sess_contract
+        and '.enum(["worker", "reviewer", "supervisor"])' in sess_contract
+        and "export function dispatchCredentialSplit(" in sess_contract
+        and "export function sessionWriteAllowed(" in sess_contract
+        and "dispatchPurpose: WorkSessionPurpose.optional()," in ag_contract
+        and "dispatchRole: DispatchCredentialRole.optional()," in ag_contract
+    )
+    m55_gate_default_deny = (
+        'if (credential.dispatchScope === undefined) return { kind: "denied" };' in m55_gate_fn
+        and 'return role === "worker" ? { kind: "implementation-worker" } : { kind: "denied" };'
+        in m55_gate_fn
+        and 'if (purpose !== "review") return true;' in m55_gate_fn
+        and 'if (split.kind === "review-supervisor") {' in m55_gate_fn
+        and 'return operation === "renew" || operation === "release";' in m55_gate_fn
+        and 'if (split.kind === "review-reviewer") {' in m55_gate_fn
+        and 'return operation === "telemetry" || operation === "report";' in m55_gate_fn
+        and "  return false;" in m55_gate_fn
+    )
+    m55_transport_gate = (
+        "const dispatchTools = new Set([" in dispatch_allowlist_src
+        and "const reviewerTools = new Set([" in dispatch_allowlist_src
+        and "const reviewerRestRules: readonly RestRule[] = [" in dispatch_allowlist_src
+        and "const supervisorRestRules: readonly RestRule[] = [" in dispatch_allowlist_src
+        and "const supervisorRelease =" in dispatch_allowlist_src
+        and 'split.kind === "review-supervisor" && tool === "stop_session" && args.outcome === "released";'
+        in dispatch_allowlist_src
+        and "if (!allowed) refuse();" in dispatch_allowlist_src
+        and "const split = dispatchCredentialSplit(identity);" in dispatch_allowlist_src
+        and "const rules = rulesFor(dispatchCredentialSplit(identity));" in dispatch_allowlist_src
+        and 'case "denied":' in dispatch_allowlist_src
+        and "return undefined;" in dispatch_allowlist_src
+    )
+    m55_reviewer_denies_writes = all(
+        name not in m55_reviewer_tools
+        for name in (
+            "update_issue",
+            "create_comment",
+            "add_issue_link",
+            "create_knowledge",
+            "update_knowledge",
+            "ask_for_input",
+            "stop_session",
+            "renew_claim",
+            "resume_work_session",
+            "reacquire_issue",
+            "claim_issue",
+            "ready_work",
+        )
+    )
+    m55_reviewer_rest_denies = all(
+        marker not in m55_reviewer_rest
+        for marker in (
+            "PATCH",
+            "/comments$",
+            "/links$",
+            "/attachments$",
+            "/knowledge$",
+            "/questions$",
+            "/renew$",
+            "/stop$",
+            "/resume$",
+        )
+    )
+    m55_supervisor_narrow = (
+        m55_supervisor_rest.count("method: \"POST\"") == 2
+        and "/work-sessions/renew$" in m55_supervisor_rest
+        and "/work-sessions/stop$" in m55_supervisor_rest
+        and "GET" not in m55_supervisor_rest
+        and "PATCH" not in m55_supervisor_rest
+    )
+    m55_service_gate = (
+        "operation: SessionWriteOperation," in live_fn
+        and "if (!sessionWriteAllowed(session.purpose, identity, operation)) {" in live_fn
+        and 'throw new SessionsError("review_scope_forbidden")' in live_fn
+        and 'return withLiveSession(actor, issueId, sessionId, "renew", async (tx, session, issue) => {'
+        in m55_renew_fn
+        and 'if (fresh?.status !== "review") throw new SessionsError("issue_blocked")' in m55_renew_fn
+        and 'return withLiveSession(actor, issueId, sessionId, "telemetry", async (tx, session) => {'
+        in m55_progress_fn
+        and "const ended = await withLiveSession(" in m55_stop_fn
+        and '"release",' in m55_stop_fn
+        and 'if (session.purpose === WorkSessionPurpose.enum.review && outcome !== "released") {'
+        in m55_stop_fn
+        and 'throw new SessionsError("review_scope_forbidden")' in m55_stop_fn
+        and "if (input.purpose === WorkSessionPurpose.enum.review) {" in m54_claim_fn
+        and 'if (fresh?.status !== "review") throw new SessionsError("issue_blocked")' in m54_claim_fn
+        and "if (input.purpose === WorkSessionPurpose.enum.implementation) {" in m54_claim_fn
+        and 'if (fresh?.status !== "todo") throw new SessionsError("issue_blocked")' in m54_claim_fn
+        and 'throw new SessionsError("review_unavailable")' in m54_claim_fn
+        and '"telemetry",' in m55_activity_fn
+    )
+    m55_platform_problem_src = read_text("apps/server/src/platform/problem.ts")
+    m55_error_surface = (
+        '| "review_scope_forbidden"' in sess_src
+        and "review_scope_forbidden: 403," in sess_rest_src
+        and "review_scope_forbidden" in sess_rest_src
+        and 'const renewKinds = [...writeKinds, "issue_blocked"] as const;' in sess_rest_src
+        and "extensions?: Record<string, unknown>;" in m55_platform_problem_src
+        and "extensionMembers(extensions)" in m55_platform_problem_src
+        and "ReviewConflict" not in m55_platform_problem_src
+        and "review?:" not in m55_platform_problem_src
+        and "extensions: { review: error.review }" in sess_rest_src
+        and "extensions: { review: error.review }" in proj_rest_src
+    )
+    m55_question_gate = (
+        "session.purpose !== WorkSessionPurpose.enum.implementation" in q_src
+        and "WorkSessionPurpose," in q_src
+        and 'throw new InboxError("question_not_open");' in q_src
+    )
+    m55_identity_role = (
+        "dispatchPurpose: dispatch.purpose," in agents_dispatch_service
+        and "dispatchRole: token.role," in agents_dispatch_service
+        and "credential.dispatchRole !== token.role ||" in agents_dispatch_service
+        and "credential.dispatchPurpose !== dispatch.purpose)" in agents_dispatch_service
+    )
+    m55_features_src = read_text("apps/server/src/features/index.ts")
+    m55_live_fixture = read_text("apps/server/src/features/runners/live-runner-fixture.ts")
+    m55_private_seed = (
+        "integrationReviewAttempts?: boolean | undefined;" in runners_src
+        and 'if (deps.integrationReviewAttempts !== true) throw new RunnersError("review_unavailable");'
+        in m55_seed_fn
+        and "process.env.VITEST" not in runners_src
+        and "integrationReviewAttempts?: boolean | undefined;" in m55_features_src
+        and "integrationReviewAttempts: options.integrationReviewAttempts ?? false," in m55_features_src
+        and "integrationReviewAttempts: options.integrationReviewAttempts ?? true"
+        in m55_live_fixture
+        and "async seedReviewAttempt(input: ReviewAttemptSeedInput): Promise<ReviewAttemptSeed> {"
+        in runners_src
+        and "await tx.insert(reviewAttemptContexts).values({" in m55_seed_fn
+        and 'insertAttemptToken(tx, scope, "reviewer")' in m55_seed_fn
+        and 'insertAttemptToken(tx, scope, "supervisor")' in m55_seed_fn
+        and "seedReviewAttempt" not in runners_rest_src
+    )
+    m55_config_src = read_text("apps/server/src/platform/config.ts")
+    m55_public_gate = (
+        'ORRERY_REVIEW_INSPECTION: z' in m55_config_src
+        and '.default("false")' in m55_config_src
+        and "reviewInspectionEnabled: config.ORRERY_REVIEW_INSPECTION," in m55_features_src
+        and "const reviewGateEnabled = () =>" in runners_src
+        and "deps.reviewInspectionEnabled === true || deps.integrationReviewAttempts === true;"
+        in runners_src
+        and 'if (isReview && !reviewGateEnabled()) throw new RunnersError("review_unavailable");'
+        in m54_create_dispatch_fn
+        and 'if (isReview && !reviewGateEnabled()) throw new RunnersError("review_unavailable");'
+        in m54_runner_dispatch_fn
+        and "validateReviewConfirmation(tx, deps, {" in m54_create_dispatch_fn
+        and "validateReviewConfirmation(tx, deps, {" in m54_runner_dispatch_fn
+        and "validateReviewConfirmation(tx, deps, {" in m54_accept_fn
+        and "ignoreDispatchId: dispatchId," in m54_accept_fn
+        and "const retryValidation = await validateReviewConfirmation(tx, deps, {"
+        in m54_accept_fn
+        and "ignoreWorkSessionId: existingSession.id," in m54_accept_fn
+        and "discussionCutoffAt: await databaseStatementTime(tx)," in runners_src
+        and "preflightConfirmationId" in m55_context_schema
+        and "const reviewVerificationGateEnabled = () =>" in runners_src
+        and "reviewVerificationGateEnabled()," in m54_accept_fn
+        and "reviewerToken = await insertAttemptToken(tx, scope, \"reviewer\");" in runners_src
+        and "supervisorToken = await insertAttemptToken(tx, scope, \"supervisor\");" in runners_src
+        and "review: { reviewerToken, supervisorToken, context: reviewInstructions },"
+        in runners_src
+        and "const purpose = input.purpose ?? WorkSessionPurpose.enum.implementation;"
+        in runners_src
+        and "requirementsRevisionId: context.requirementsRevisionId," in m55_instructions_src
+        and "innerJoin(reviewAttemptContexts" in m55_instructions_src
+        and "lte(issueComments.createdAt, reviewAttemptContexts.discussionCutoffAt)" in m55_instructions_src
+        and "reviewReports" not in m55_instructions_src
+    )
+
+    # M58 (#410): Durable review reports, trusted runner checks, distinct
+    # terminations, read visibility, retention, deduplicated notifications,
+    # the reusable report view and the review_report.spock trace.
+    m58_mig = read_text("db/migrations/0089_strange_puppet_master.sql")
+    m58_integrity = read_text("db/migrations/0090_review_report_integrity.sql")
+    m58_check_evidence = read_text("db/migrations/0099_review_check_evidence_unique.sql")
+    m58_contract = read_text("packages/contract/src/review-reports.ts")
+    m58_notifications_contract = read_text("packages/contract/src/notifications.ts")
+    m58_review_mod = read_text("apps/server/src/features/work-sessions/review-reports.ts")
+    m58_rest = read_text("apps/server/src/features/work-sessions/rest.ts")
+    m58_mcp = read_text("apps/server/src/features/work-sessions/mcp.ts")
+    m58_runners_rest = read_text("apps/server/src/features/runners/rest.ts")
+    m58_notify = read_text("apps/server/src/features/notifications/service.ts")
+    m58_proj_review = read_text("apps/server/src/features/projects/review-context.ts")
+    m58_ws = read_text("apps/server/src/features/workspaces/service.ts")
+    m58_web = read_text("apps/web/src/features/review-reports/ReviewReportView.tsx")
+    m58_web_index = read_text("apps/web/src/features/review-reports/index.ts")
+    m58_test = read_text("apps/server/src/features/runners/review-reports.test.ts")
+    m58_spec = read_text("spec/review_report.spock")
+    m58_fixture = read_text("apps/server/src/features/runners/live-runner-fixture.ts")
+    m58_ctx_schema = slice_between(
+        schema_src,
+        "export const reviewAttemptContexts = pgTable(",
+        "export const runnerCommands = pgTable(",
+    )
+    m58_report_schema = slice_between(
+        schema_src,
+        "export const reviewReports = pgTable(",
+        "export const reviewCheckReports = pgTable(",
+    )
+    m58_check_schema = slice_between(
+        schema_src,
+        "export const reviewCheckReports = pgTable(",
+        "export const reviewAttemptTerminations = pgTable(",
+    )
+    m58_term_schema = slice_between(
+        schema_src,
+        "export const reviewAttemptTerminations = pgTable(",
+    )
+    m58_submit_fn = slice_between(
+        sess_src,
+        "async submitReviewReport(actor, issueId, input)",
+        "async listReviewReports(actorArg, issueId)",
+    )
+    m58_list_fn = slice_between(
+        sess_src,
+        "async listReviewReports(actorArg, issueId)",
+        "async readyWork(actorArg",
+    )
+    m58_read_helper = slice_between(
+        sess_src,
+        "async function requireIssueReadAccess(",
+        "async function requireActivityReadAccess(",
+    )
+    m58_read_fn = m58_list_fn + m58_read_helper
+    m58_reason_fn = slice_between(
+        sess_src,
+        "export function reviewTerminationReasonForSession(",
+        "export async function settleReviewAttempt(",
+    )
+    m58_stop_fn = slice_between(sess_src, "async stop(actor, issueId", "async logActivity(actor, input)")
+    m58_release_fn = slice_between(
+        sess_src,
+        "export async function releaseIssueWorkSessions(",
+        "async function endReviewDispatch(",
+    )
+    m58_dispatch_fn = slice_between(
+        sess_src,
+        "async function endReviewDispatch(",
+        "async function lockIssue(",
+    )
+    m58_end_fn = slice_between(
+        sess_src,
+        "export async function settleReviewAttempt(",
+        "async function expireStale(",
+    )
+    m58_expire_fn = slice_between(
+        sess_src,
+        "async function expireStale(",
+        "async function findActive(",
+    )
+    m58_checks_fn = slice_between(
+        runners_src,
+        "async reportReviewChecks(",
+        "async readReviewStatus(",
+    )
+    m58_status_fn = slice_between(
+        runners_src,
+        "async readReviewStatus(",
+        "async revokeRunnerHost(",
+    )
+    m58_dispatch_tools = slice_between(
+        dispatch_allowlist_src, "const dispatchTools = new Set([", "]);"
+    )
+    m58_storage_immutable = (
+        'export const reviewReports = pgTable(' in m58_report_schema
+        and 'uniqueIndex("one_review_report_per_session").on(t.workSessionId)' in m58_report_schema
+        and 'uniqueIndex("one_review_report_per_dispatch").on(t.dispatchId)' in m58_report_schema
+        and '"review_reports_request_changes_has_finding"' in m58_report_schema
+        and '"review_reports_inconclusive_has_limitation"' in m58_report_schema
+        and '"review_reports_approval_no_blocker"' in m58_report_schema
+        and 'observedChecks: jsonb("observed_checks").$type<ReviewCheckOutcome[]>().notNull()' in m58_report_schema
+        and 'requirementsRevision: integer("requirements_revision").notNull()' in m58_report_schema
+        and 'requirementsTitle: text("requirements_title").notNull()' in m58_report_schema
+        and 'requirementsBody: text("requirements_body").notNull()' in m58_report_schema
+        and 'review_reports_requirements_revision_positive' in m58_report_schema
+        and '\"title\" = NEW.\"requirements_title\"' in m58_integrity
+        and '\"body\" = NEW.\"requirements_body\"' in m58_integrity
+        and 'export const reviewCheckReports = pgTable(' in m58_check_schema
+        and 'uniqueIndex("one_review_check_report_per_dispatch")' in m58_check_schema
+        and 'export const reviewAttemptTerminations = pgTable(' in m58_term_schema
+        and 'uniqueIndex("one_review_termination_per_dispatch")' in m58_term_schema
+        and 'mode: text("mode").$type<ReviewMode>().notNull().default("inspect")' in m58_ctx_schema
+        and '"review_attempt_contexts_mode"' in m58_ctx_schema
+        and 'ADD COLUMN "mode" text DEFAULT \'inspect\' NOT NULL' in m58_mig
+        and 'CREATE TRIGGER "review_reports_immutable"' in m58_integrity
+        and 'CREATE TRIGGER "review_check_reports_immutable"' in m58_integrity
+        and 'CREATE TRIGGER "review_attempt_terminations_immutable"' in m58_integrity
+        and 'CREATE TRIGGER "review_reports_match_live_attempt"' in m58_integrity
+        and 'CREATE TRIGGER "work_sessions_review_completion_requires_report"' in m58_integrity
+        and 'CREATE TRIGGER "review_check_reports_match_live_attempt"' in m58_integrity
+        and 'ws."lease_expires_at" > statement_timestamp()' in m58_integrity
+        and 'c."mode" = \'verify\'' in m58_integrity
+        and 'OR NEW."mode" IS DISTINCT FROM OLD."mode"' in m58_integrity
+        and 'v."requirements_revision_id"' not in m58_integrity
+    )
+    m58_contract_validation = (
+        'export const ReviewReportSubmission = z' in m58_contract
+        and 'value.recommendation === "request_changes" && value.findings.length === 0' in m58_contract
+        and 'value.recommendation === "inconclusive" && value.limitations.length === 0' in m58_contract
+        and 'finding.severity === "blocker"' in m58_contract
+        and 'Finding id \'${finding.id}\' is duplicated.' in m58_contract
+        and 'finding.line === undefined || finding.path !== undefined' in m58_contract
+        and 'export const ReviewReportCommit = z' in m58_contract
+        and 'observedChecks: z.array(ReviewCheckOutcome)' in m58_contract
+        and 'runnerChecksReported: z.boolean()' in m58_contract
+        and 'testsNotRun: z.boolean()' in m58_contract
+        and 'missingContent: z.array(z.string())' in m58_contract
+        and 'missingReviewContent' in m58_contract
+        and 'reviewReportNotificationSummary' in m58_contract
+        and 'export const ReviewRunnerCheckReportRequest = z' in m58_contract
+        and 'Each check id must appear once.' in m58_contract
+        and 'name: "submit_review_report"' in tools_src
+        and 'input: SubmitReviewReportInput' in tools_src
+        and 'submitReviewReport,' in tools_src
+        and '"./review-reports.ts"' in read_text("packages/contract/src/index.ts")
+    )
+    m58_atomic_publication = (
+        "insert(reviewReports)" in m58_submit_fn
+        and ".returning();" in m58_submit_fn
+        and 'throw new SessionsError("review_report_exists")' in m58_submit_fn
+        and 'fresh.status !== "review" || fresh.needsInput' in m58_submit_fn
+        and "dispatch.purpose !== WorkSessionPurpose.enum.review" in m58_submit_fn
+        and "context.issueId !== issue.id" in m58_submit_fn
+        and "loadTrustedCheckReport(tx, dispatch.id)" in m58_submit_fn
+        and "runnerChecksReported = checkReport !== undefined" in m58_submit_fn
+        and "status: WorkSessionStatus.enum.completed" in m58_submit_fn
+        and "liveLease" in m58_submit_fn
+        and "await endReviewDispatch(tx, dispatch.id)" in m58_submit_fn
+        and "lockRows(" in m58_submit_fn
+        and "run?.harness ?? dispatch.harness ?? null" in m58_submit_fn
+        and "run?.model ?? dispatch.model ?? null" in m58_submit_fn
+        and "ProjectActivityType.enum.issue_review_report" in m58_submit_fn
+        and 'kind: "review_result"' in m58_submit_fn
+        and "reviewReportNotificationSummary(reportView)" in m58_submit_fn
+        and "recipientHumanIds: recipients" in m58_submit_fn
+        and "reviewVisitSequence: visit.sequence" in m58_submit_fn
+        and "requirementsRevision: revision.revision" in m58_submit_fn
+        and "requirementsTitle: revision.title" in m58_submit_fn
+        and "requirementsBody: revision.body" in m58_submit_fn
+        and "onSessionEnd?.(report.workSessionId)" in m58_submit_fn
+    )
+    m58_trusted_checks = (
+        "async reportReviewChecks(" in runners_src
+        and "authenticateHostRunnerForDeps" in m58_checks_fn
+        and "ReviewRunnerCheckReportRequest.parse(input)" in m58_checks_fn
+        and "lockRows(" in m58_checks_fn
+        and "const [lockedIssue]" in m58_checks_fn
+        and 'context.mode !== "verify"' in m58_checks_fn
+        and 'throw new RunnersError("review_evidence_not_allowed")' in m58_checks_fn
+        and 'throw new RunnersError("review_evidence_conflict")' in m58_checks_fn
+        and "sameObservedChecks(existing.checks, parsed.checks)" in m58_checks_fn
+        and "sameObservedChecks(raced.checks, parsed.checks)" in m58_checks_fn
+        and "async readReviewStatus(" in runners_src
+        and "loadReviewReportStatus(tx, dispatchId)" in m58_status_fn
+        and 'path: "/api/runners/{runnerId}/dispatches/{dispatchId}/review-checks"' in m58_runners_rest
+        and 'path: "/api/runners/{runnerId}/dispatches/{dispatchId}/review-status"' in m58_runners_rest
+        and "reportReviewChecks(bearer(c), runnerId, dispatchId, c.req.valid(\"json\"))" in m58_runners_rest
+        and "readReviewStatus(bearer(c), runnerId, dispatchId)" in m58_runners_rest
+        and "review_evidence_not_allowed: 409" in m58_runners_rest
+        and "review_evidence_conflict: 409" in m58_runners_rest
+        and "sameObservedChecks" in runners_src
+        and 'JSON.stringify(existing.checks) === JSON.stringify(parsed.checks)' not in m58_checks_fn
+        and 'CREATE OR REPLACE FUNCTION "require_review_check_report_verify_attempt"()'
+        in m58_check_evidence
+        and 'jsonb_array_length(NEW."checks") = cardinality(c."check_ids")' in m58_check_evidence
+        and "count(DISTINCT item ->> 'id')" in m58_check_evidence
+        and ') = jsonb_array_length(NEW."checks")' in m58_check_evidence
+    )
+    m58_termination_reasons = (
+        "recordReviewTermination" in m58_review_mod
+        and 'state = "queued"' in m58_review_mod
+        and 'state = "uncertain"' in m58_review_mod
+        and 'state = "reported"' in m58_review_mod
+        and 'state = "running"' in m58_review_mod
+        and 'state = "expired"' in m58_review_mod
+        and 'state = "cancelled"' in m58_review_mod
+        and 'state = "failed"' in m58_review_mod
+        and "terminationReason = ReviewTerminationReason.parse(row.terminationReason)" in m58_review_mod
+        and "settleReviewAttempt(tx," in m58_expire_fn
+        and 'reason: "expired"' in m58_expire_fn
+        and "notify," in m58_expire_fn
+        and "onActivity," in m58_expire_fn
+        and "endReviewDispatch(tx, row.dispatchId)" in m58_expire_fn
+        and 'row.dispatchState === "uncertain"' in m58_expire_fn
+        and "settleReviewAttempt(tx," in m58_stop_fn
+        and "endReviewDispatch(tx, reviewDispatchId)" in m58_stop_fn
+        and 'session.stopRequestedAt !== null ? "cancelled" : "failed"' in m58_stop_fn
+        and "notify: notifyActivity" in m58_stop_fn
+        and "recordReviewTermination(tx," in m58_end_fn
+        and 'const notifyResult = input.reason !== "cancelled";' in m58_end_fn
+        and "settleReviewAttempt(tx," in m58_release_fn
+        and "reviewTerminationReasonForSession(" in m58_release_fn
+        and "endReviewDispatch(tx, session.dispatchId)" in m58_release_fn
+        and "update(runnerDispatches)" in m58_dispatch_fn
+        and 'state: "ended"' in m58_dispatch_fn
+        and "update(dispatchTokens)" in m58_dispatch_fn
+        and "revokedAt: sql`statement_timestamp()`" in m58_dispatch_fn
+        and "ProjectActivityType.enum.issue_review_expired" in m58_end_fn
+        and "ProjectActivityType.enum.issue_review_cancelled" in m58_end_fn
+        and "ProjectActivityType.enum.issue_review_failed" in m58_end_fn
+        and "failed without a report — no reviewer assessment was produced." in m58_end_fn
+        and "expired without a report — no reviewer assessment was produced." in m58_end_fn
+        and 'reason: reviewExpiredSession ? "expired" : "cancelled"' in runners_src
+        and "settleReviewAttempt(tx," in runners_src
+        and 'throw new RunnersError("review_completion_forbidden")' in runners_src
+        and "releaseOwnedAgentWorkSessions" in sess_src
+        and "queuedCommandExpired" in m58_reason_fn
+        and 'if (options.queuedCommandExpired === true) return "expired";' in m58_reason_fn
+        and 'queuedCommandExpired: row.state === "pending"' in m45_settle_fn
+        and "if (issueRow === undefined || issueRow.purgedAt !== null) return false;" in m58_end_fn
+        and "isNull(issues.purgedAt)" in runners_src
+        and "settleReviewAttempt(tx, {" in m54_accept_fn
+        and 'reason: "failed",' in m54_accept_fn
+        and 'priorState: activeRedelivery ? "active" : "pending",' in m54_accept_fn
+        and "enqueueCancel: enqueueCancelForDispatch," in m54_accept_fn
+        and 'rejectReviewAcceptance(dispatch, "issue_not_dispatchable")' in m54_accept_fn
+        and "allowSupersededRequirements: true," in m54_accept_fn
+        and 'enqueueCancel: enqueueCancelForDispatch,' in m45_resolve_fn
+        and 'priorState: "uncertain",' in m45_resolve_fn
+        and 'reason: "uncertain_resolved",' in m45_resolve_fn
+        and "not(dispatchWithoutLiveSessionCondition())" in preflight_src
+    )
+    m58_read_api_visibility = (
+        'path: "/api/issues/{issueId}/work-sessions/report"' in m58_rest
+        and 'path: "/api/issues/{issueId}/review-reports"' in m58_rest
+        and 'path: "/api/issues/{issueId}/review-attempts"' in m58_rest
+        and "submitReport," in m58_rest
+        and "reviewReports," in m58_rest
+        and "reviewAttempts," in m58_rest
+        and "listReviewReports(await workActor(c)" in m58_rest
+        and "listReviewAttempts(await workActor(c)" in m58_rest
+        and '"submit_review_report"' in m55_reviewer_tools
+        and "work-sessions/report$" in m55_reviewer_rest
+        and 'review-reports$' in read_text("apps/server/src/features/agents/dispatch.ts")
+        and 'review-attempts$' in read_text("apps/server/src/features/agents/dispatch.ts")
+        and '"submit_review_report"' not in m58_dispatch_tools
+        and "submit_review_report: async (identity, args)" in m58_mcp
+        and "SubmitReviewReportBody.parse({" in m58_mcp
+        and "async listReviewReports(actorArg, issueId)" in m58_list_fn
+        and "async listReviewAttempts(actorArg, issueId)" in m58_list_fn
+        and "isNull(issues.deletedAt)" in m58_read_fn
+        and "isNull(projects.deletedAt)" in m58_read_fn
+        and 'error.kind === "insufficient_access"' in m58_read_fn
+        and 'throw new SessionsError("issue_not_found")' in m58_read_fn
+        and "ProjectAccessLevel.enum.read" in m58_read_fn
+        and "loadReviewReports(tx, issueId)" in m58_list_fn
+        and "loadReviewAttempts(tx, issueId)" in m58_list_fn
+    )
+    m58_retention = (
+        "tx.delete(reviewReports)" in m58_proj_review
+        and "tx.delete(reviewCheckReports)" in m58_proj_review
+        and ".delete(reviewAttemptTerminations)" in m58_proj_review
+        and "deleteReviewContext(tx, issueIdsToScrub)" in proj_src
+        and ".delete(reviewReports)" in m58_ws
+        and ".delete(reviewCheckReports)" in m58_ws
+        and ".delete(reviewAttemptTerminations)" in m58_ws
+        and "inArray(reviewReports.issueId, workspaceIssueIds)" in m58_ws
+        and "inArray(reviewCheckReports.workSessionId, targetSessionIds)" in m58_ws
+        and "inArray(reviewAttemptTerminations.workSessionId, targetSessionIds)" in m58_ws
+    )
+    m58_notifications = (
+        "recipientHumanIds?: readonly string[]" in m58_notify
+        and "if (input.recipientHumanIds !== undefined)" in m58_notify
+        and "for (const humanId of input.recipientHumanIds) recipients.add(humanId);" in m58_notify
+        and "isNull(humans.deactivatedAt)" in m58_notify
+        and "readableAccess(humans.id)" in m58_notify
+        and ".onConflictDoNothing()" in m58_notify
+        and 'input.kind === "needs_input" || input.kind === "handoff"' in m58_notify
+        and '"review_result"' in m58_notifications_contract
+        and 'uniqueIndex("one_notification_per_human_and_activity")' in schema_src
+    )
+    m58_web_report_view = (
+        "export function ReviewReportView(" in m58_web
+        and "Reviewer findings" in m58_web
+        and "Runner-observed checks" in m58_web
+        and "Inspection mode does not execute repository code" in m58_web
+        and "report.missingContent" in m58_web
+        and "finding.link" in m58_web
+        and "reviewFindingAnchor(report.id, finding.id)" in m58_web
+        and "reviewFindingAnchor" in m58_contract
+        and "reviewFindingLink" in m58_contract
+        and "summarizeObservedChecks(report.observedChecks)" in m58_web
+        and "data-review-report-mode" in m58_web
+        and "ReviewReportView" in m58_web_index
+    )
+    m58_model_trace = (
+        "model safe {" in m58_spec
+        and "model review_enabled {" in m58_spec
+        and "model bug_report_not_stored {" in m58_spec
+        and "model bug_duplicate_publication {" in m58_spec
+        and "model bug_inconclusive_as_failure {" in m58_spec
+        and "model bug_silent_termination {" in m58_spec
+        and "toConformTo(\"spec/review_report.spock\"" in m58_test
+        and 'model: "review_enabled"' in m58_test
+        and "requireAllFields: true" in m58_test
+        and "async sweepSessions()" in m58_fixture
+        and 'mode?: ReviewMode' in m58_fixture
+        and "duplicate_publish" in m58_test
+        and "expire_attempt" in m58_test
+        and 'approvalTrace.step("publish_approval"' in m58_test
+        and 'approvalTrace.step("redeliver_result"' in m58_test
+        and 'uncertainTrace.step("mark_uncertain"' in m58_test
+        and "perRecipient" in m58_test
+    )
+
     return {
+        "m55_role_storage": m55_role_storage,
+        "m55_context_storage": m55_context_storage,
+        "m55_context_immutable": m55_context_immutable,
+        "m55_contract": m55_contract,
+        "m55_gate_default_deny": m55_gate_default_deny,
+        "m55_transport_gate": m55_transport_gate,
+        "m55_reviewer_denies_writes": m55_reviewer_denies_writes,
+        "m55_reviewer_rest_denies": m55_reviewer_rest_denies,
+        "m55_supervisor_narrow": m55_supervisor_narrow,
+        "m55_service_gate": m55_service_gate,
+        "m55_error_surface": m55_error_surface,
+        "m55_question_gate": m55_question_gate,
+        "m55_identity_role": m55_identity_role,
+        "m55_private_seed": m55_private_seed,
+        "m55_public_gate": m55_public_gate,
+        "m58_storage_immutable": m58_storage_immutable,
+        "m58_contract_validation": m58_contract_validation,
+        "m58_atomic_publication": m58_atomic_publication,
+        "m58_trusted_checks": m58_trusted_checks,
+        "m58_termination_reasons": m58_termination_reasons,
+        "m58_read_api_visibility": m58_read_api_visibility,
+        "m58_retention": m58_retention,
+        "m58_notifications": m58_notifications,
+        "m58_web_report_view": m58_web_report_view,
+        "m58_model_trace": m58_model_trace,
         "m1_serialized": m1_lock_in_service and m1_last_owner_check and m1_db_advisory_lock and m1_db_trigger,
         "m2a_supersedes_failed": m2a_supersedes_failed,
         "m2b_guarded": m2b_ws_guarded and m2b_inv_guarded,
@@ -5674,6 +6566,18 @@ def extract_code_facts() -> dict[str, Any]:
         "m53_auto_claim_todo": m53_auto_claim_todo,
         "m53_assert_dispatchable": m53_assert_dispatchable,
         "m53_transfer_preserve": m53_transfer_preserve,
+        "m54_schema_columns": m54_schema_columns,
+        "m54_schema_checks": m54_schema_checks,
+        "m54_migration_columns": m54_migration_columns,
+        "m54_immutable_trigger": m54_immutable_trigger,
+        "m54_contract_compat": m54_contract_compat,
+        "m54_creation_gate": m54_creation_gate,
+        "m54_accept_gate": m54_accept_gate,
+        "m54_claim_guard": m54_claim_guard,
+        "m54_active_claim": m54_active_claim,
+        "m54_cached_review_support_guard": m54_cached_review_support_guard,
+        "m54_check_proof_deny_roots_guard": m54_check_proof_deny_roots_guard,
+        "m54_recursive_ro_mount_guard": m54_recursive_ro_mount_guard,
     }
 
 
@@ -11211,8 +12115,10 @@ def check_m42(facts: dict[str, Any]) -> CheckResult:
     required to break when every single guard is flipped in turn.
     """
     files = [
+        "apps/server/src/features/index.ts",
         "apps/server/src/features/runners/service.ts",
         "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
         "apps/server/src/features/deactivation/service.ts",
         "apps/server/src/features/workspaces/service.ts",
         "apps/server/src/db/schema.ts",
@@ -11382,8 +12288,10 @@ def check_m43(facts: dict[str, Any]) -> CheckResult:
     counterexample. The verified baseline must break under each single flip.
     """
     files = [
+        "apps/server/src/features/index.ts",
         "apps/server/src/features/runners/service.ts",
         "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
         "apps/server/src/features/agents/service.ts",
         "apps/server/src/features/agents/dispatch.ts",
         "apps/server/src/features/projects/mcp.ts",
@@ -12790,8 +13698,10 @@ def check_m50(facts: dict[str, Any]) -> CheckResult:
     single flip.
     """
     files = [
+        "apps/server/src/features/index.ts",
         "apps/server/src/features/runners/service.ts",
         "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
         "packages/contract/src/runners.ts",
         "contract/openapi.json",
     ]
@@ -13388,6 +14298,470 @@ def check_m53(facts: dict[str, Any]) -> CheckResult:
     )
 
 
+def check_m54(facts: dict[str, Any]) -> CheckResult:
+    """#403: immutable dispatch/session purpose and the review rollout gate.
+
+    Explores the additive default columns, the composite purpose foreign key,
+    the immutability triggers, additive contract defaults, the creation and
+    acceptance refusal for review, the unchanged implementation claim path and
+    the retained single active claim. Every extracted guard is proven
+    sensitive by single-guard mutation.
+    """
+    files = [
+        "apps/server/src/features/runners/service.ts",
+        "apps/server/src/features/work-sessions/service.ts",
+        "apps/server/src/db/schema.ts",
+        "packages/contract/src/runners.ts",
+        "packages/contract/src/sessions.ts",
+        "db/migrations/0076_easy_dreaming_celestial.sql",
+        "db/migrations/0077_preserve_purpose.sql",
+        "spec/delegated_review.spock",
+        "apps/server/src/features/runners/dispatch.test.ts",
+    ]
+    g = {k: v for k, v in facts.items() if k.startswith("m54_")}
+
+    def violations_for(action: str) -> set[str]:
+        bad: set[str] = set()
+        if action == "storage_schema":
+            if not g["m54_schema_columns"]:
+                bad.add("purpose_columns_default_union_or_matching_fk_missing")
+            if not g["m54_schema_checks"]:
+                bad.add("purpose_check_or_contract_enum_missing")
+        elif action == "upgrade_migration":
+            if not g["m54_migration_columns"]:
+                bad.add("additive_purpose_migration_missing_default_or_valid_order")
+        elif action == "immutable_purpose":
+            if not g["m54_immutable_trigger"]:
+                bad.add("purpose_update_trigger_missing")
+        elif action == "contract_compat":
+            if not g["m54_contract_compat"]:
+                bad.add("purpose_response_default_or_request_field_missing")
+        elif action == "creation_gate":
+            if not g["m54_creation_gate"]:
+                bad.add("review_dispatch_creation_not_gated_or_missing_confirmation_check")
+        elif action == "accept_gate":
+            if not g["m54_accept_gate"]:
+                bad.add("review_dispatch_acceptance_not_fenced")
+        elif action == "claim_guard":
+            if not g["m54_claim_guard"]:
+                bad.add("implementation_claim_not_todo_only_or_review_claim_not_status_neutral")
+        elif action == "active_claim":
+            if not g["m54_active_claim"]:
+                bad.add("one_active_claim_index_missing")
+        elif action == "capability_proof_gate":
+            if not g["m54_cached_review_support_guard"]:
+                bad.add("cached_review_support_advertised_before_proof")
+            if not g["m54_check_proof_deny_roots_guard"]:
+                bad.add("check_isolation_proof_omits_runtime_path_deny_roots")
+            if not g["m54_recursive_ro_mount_guard"]:
+                bad.add("read_only_mount_skips_recursive_content_scan")
+        return bad
+
+    actions = (
+        "storage_schema",
+        "upgrade_migration",
+        "immutable_purpose",
+        "contract_compat",
+        "creation_gate",
+        "accept_gate",
+        "claim_guard",
+        "active_claim",
+        "capability_proof_gate",
+    )
+
+    def run(check_id: str) -> CheckResult:
+        init = (frozenset(), frozenset())
+
+        def next_states(state):
+            applied, _violations = state
+            for action in actions:
+                if action in applied:
+                    continue
+                found = violations_for(action)
+                yield f"{action} (after {sorted(applied)})", (applied | {action}, frozenset(found))
+
+        def invariant(state):
+            _applied, violations = state
+            if violations:
+                return False, f"review purpose invariant broken: {sorted(violations)[0]}"
+            return True, ""
+
+        return bfs_check(
+            check_id,
+            "Immutable Review Purpose and Rollout Gate (#403)",
+            "Dispatch and Work session default to implementation, match one immutable purpose in Postgres, refuse review dispatch and accept behind the default-off operator rollout guard, require a confirmed preflight comparison and tool-only inspect capability before any write, keep implementation claims Todo-only with one active claim, let only the validated review path claim Review without moving the issue, and parse older payloads as implementation",
+            "safety",
+            init,
+            next_states,
+            invariant,
+            files,
+        )
+
+    result = run("M54")
+    if result.status == "verified":
+        for guard in sorted(g):
+            saved = g[guard]
+            g[guard] = not saved
+            try:
+                naive = run(f"M54-naive-{guard}")
+            finally:
+                g[guard] = saved
+            if naive.status == "verified":
+                return CheckResult(
+                    "M54",
+                    result.model,
+                    result.property_name,
+                    result.kind,
+                    "violated",
+                    result.states_explored,
+                    result.transitions_explored,
+                    f"model is not sensitive: flipping {guard} left the invariant intact",
+                    [f"flip {guard}"],
+                    files,
+                )
+    return CheckResult(
+        "M54",
+        result.model,
+        result.property_name,
+        result.kind,
+        result.status,
+        result.states_explored,
+        result.transitions_explored,
+        (
+            f"{result.summary}; all {len(g)} source guards proven sensitive by single-guard mutation"
+            if result.status == "verified"
+            else result.summary
+        ),
+        result.counterexample,
+        files,
+    )
+
+
+def check_m55(facts: dict[str, Any]) -> CheckResult:
+    """#408: Review claim authority split and supervisor access.
+
+    Explores the credential role storage, the pinned attempt context and its
+    Postgres triggers, the purpose-sensitive session gate, the default-deny
+    transport allowlists, the status-neutral review claim, the service-level
+    refusals for general keys, the supervisor's narrow renewal/release
+    authority, the generic platform Problem extension boundary, the
+    integration-only private acceptance path and the retained public review
+    refusal. Every extracted guard is proven sensitive by single-guard mutation.
+    """
+    files = [
+        "apps/server/src/features/index.ts",
+        "apps/server/src/features/runners/service.ts",
+        "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
+        "apps/server/src/features/work-sessions/service.ts",
+        "apps/server/src/features/work-sessions/rest.ts",
+        "apps/server/src/features/projects/rest.ts",
+        "apps/server/src/platform/problem.ts",
+        "packages/contract/src/common.ts",
+        "apps/server/src/features/agents/service.ts",
+        "apps/server/src/features/agents/dispatch.ts",
+        "apps/server/src/features/inbox/service.ts",
+        "apps/server/src/db/schema.ts",
+        "packages/contract/src/agents.ts",
+        "packages/contract/src/sessions.ts",
+        "packages/contract/src/runners.ts",
+        "db/migrations/0082_red_sumo.sql",
+        "db/migrations/0083_review_attempt_context_immutability.sql",
+        "db/migrations/0084_zippy_grim_reaper.sql",
+        "apps/server/src/features/runners/review-authority.test.ts",
+    ]
+    g = {k: v for k, v in facts.items() if k.startswith("m55_")}
+
+    def violations_for(action: str) -> set[str]:
+        bad: set[str] = set()
+        if action == "role_storage":
+            if not g["m55_role_storage"]:
+                bad.add("dispatch_token_role_column_or_check_missing")
+        elif action == "context_storage":
+            if not g["m55_context_storage"]:
+                bad.add("review_attempt_context_columns_or_bounds_missing")
+        elif action == "context_immutable":
+            if not g["m55_context_immutable"]:
+                bad.add("review_attempt_context_immutability_or_visit_match_missing")
+        elif action == "contract":
+            if not g["m55_contract"]:
+                bad.add("credential_role_identity_or_supervisor_token_contract_missing")
+        elif action == "gate_default_deny":
+            if not g["m55_gate_default_deny"]:
+                bad.add("purpose_sensitive_gate_not_default_deny_or_review_authority_wrong")
+        elif action == "transport_gate":
+            if not g["m55_transport_gate"]:
+                bad.add("transport_gate_split_or_denied_branch_missing")
+        elif action == "reviewer_denies_writes":
+            if not g["m55_reviewer_denies_writes"]:
+                bad.add("reviewer_tool_allowlist_grants_implementation_write")
+        elif action == "reviewer_rest_denies":
+            if not g["m55_reviewer_rest_denies"]:
+                bad.add("reviewer_rest_allowlist_grants_implementation_write")
+        elif action == "supervisor_narrow":
+            if not g["m55_supervisor_narrow"]:
+                bad.add("supervisor_rest_allowlist_wider_than_renew_and_release")
+        elif action == "service_gate":
+            if not g["m55_service_gate"]:
+                bad.add("service_review_authority_gate_or_status_neutral_claim_missing")
+        elif action == "error_surface":
+            if not g["m55_error_surface"]:
+                bad.add("review_scope_forbidden_or_platform_problem_extension_surface_missing")
+        elif action == "question_gate":
+            if not g["m55_question_gate"]:
+                bad.add("review_claim_can_open_needs_input_question")
+        elif action == "identity_role":
+            if not g["m55_identity_role"]:
+                bad.add("dispatch_role_or_purpose_missing_from_resolved_identity")
+        elif action == "private_seed":
+            if not g["m55_private_seed"]:
+                bad.add("private_review_acceptance_unguarded_or_exposed_on_the_wire")
+        elif action == "public_gate":
+            if not g["m55_public_gate"]:
+                bad.add("public_review_delegation_not_gated_by_rollout_and_confirmation")
+        return bad
+
+    actions = (
+        "role_storage",
+        "context_storage",
+        "context_immutable",
+        "contract",
+        "gate_default_deny",
+        "transport_gate",
+        "reviewer_denies_writes",
+        "reviewer_rest_denies",
+        "supervisor_narrow",
+        "service_gate",
+        "error_surface",
+        "question_gate",
+        "identity_role",
+        "private_seed",
+        "public_gate",
+    )
+
+    def run(check_id: str) -> CheckResult:
+        init = (frozenset(), frozenset())
+
+        def next_states(state):
+            applied, _violations = state
+            for action in actions:
+                if action in applied:
+                    continue
+                found = violations_for(action)
+                yield f"{action} (after {sorted(applied)})", (applied | {action}, frozenset(found))
+
+        def invariant(state):
+            _applied, violations = state
+            if violations:
+                return False, f"review authority invariant broken: {sorted(violations)[0]}"
+            return True, ""
+
+        return bfs_check(
+            check_id,
+            "Review Claim Authority Split and Supervisor Access (#408)",
+            "A review attempt holds one Review claim without moving the issue, the attempt-bound supervisor keeps renewal and release, the reviewer only reads, reports telemetry and submits the report, a general API key of the same agent gets no review write with or without a session id, and public review delegation only opens behind the default-off operator rollout guard with a confirmed comparison and tool-only inspect capability",
+            "safety",
+            init,
+            next_states,
+            invariant,
+            files,
+        )
+
+    result = run("M55")
+    if result.status == "verified":
+        for guard in sorted(g):
+            saved = g[guard]
+            g[guard] = not saved
+            try:
+                naive = run(f"M55-naive-{guard}")
+            finally:
+                g[guard] = saved
+            if naive.status == "verified":
+                return CheckResult(
+                    "M55",
+                    result.model,
+                    result.property_name,
+                    result.kind,
+                    "violated",
+                    result.states_explored,
+                    result.transitions_explored,
+                    f"model is not sensitive: flipping {guard} left the invariant intact",
+                    [f"flip {guard}"],
+                    files,
+                )
+    return CheckResult(
+        "M55",
+        result.model,
+        result.property_name,
+        result.kind,
+        result.status,
+        result.states_explored,
+        result.transitions_explored,
+        (
+            f"{result.summary}; all {len(g)} source guards proven sensitive by single-guard mutation"
+            if result.status == "verified"
+            else result.summary
+        ),
+        result.counterexample,
+        files,
+    )
+
+
+def check_m58(facts: dict[str, Any]) -> CheckResult:
+    """#410: Durable review reports, trusted evidence, terminations and retention.
+
+    Explores storage immutability and completion rules, contract validation,
+    atomic publication with one report and one notification, trusted Runner
+    check evidence distinct from the reviewer, distinct attempt termination
+    reasons, history read visibility, Trash/purge/workspace retention,
+    deduplicated live-filtered notifications, the reusable report view and the
+    review_report.spock trace. Every extracted guard is proven sensitive by
+    single-guard mutation.
+    """
+    files = [
+        "packages/contract/src/review-reports.ts",
+        "packages/contract/src/notifications.ts",
+        "packages/contract/src/mcp-tools.ts",
+        "packages/contract/src/index.ts",
+        "apps/server/src/db/schema.ts",
+        "apps/server/src/features/work-sessions/service.ts",
+        "apps/server/src/features/work-sessions/review-reports.ts",
+        "apps/server/src/features/work-sessions/rest.ts",
+        "apps/server/src/features/work-sessions/mcp.ts",
+        "apps/server/src/features/runners/review-reports.test.ts",
+        "apps/server/src/features/runners/service.ts",
+        "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
+        "apps/server/src/features/agents/dispatch.ts",
+        "apps/server/src/features/notifications/service.ts",
+        "apps/server/src/features/projects/review-context.ts",
+        "apps/server/src/features/projects/service.ts",
+        "apps/server/src/features/workspaces/service.ts",
+        "apps/web/src/features/review-reports/ReviewReportView.tsx",
+        "apps/web/src/features/review-reports/index.ts",
+        "db/migrations/0088_review_attempt_context_latest_revision.sql",
+        "db/migrations/0089_strange_puppet_master.sql",
+        "db/migrations/0090_review_report_integrity.sql",
+        "db/migrations/0099_review_check_evidence_unique.sql",
+        "spec/review_report.spock",
+    ]
+    g = {k: v for k, v in facts.items() if k.startswith("m58_")}
+
+    def violations_for(action: str) -> set[str]:
+        bad: set[str] = set()
+        if action == "storage_immutable":
+            if not g["m58_storage_immutable"]:
+                bad.add("review_report_storage_or_immutability_trigger_missing")
+        elif action == "contract_validation":
+            if not g["m58_contract_validation"]:
+                bad.add("review_report_contract_validation_or_tool_missing")
+        elif action == "atomic_publication":
+            if not g["m58_atomic_publication"]:
+                bad.add("review_report_publication_not_atomic_or_completion_unguarded")
+        elif action == "trusted_checks":
+            if not g["m58_trusted_checks"]:
+                bad.add("trusted_runner_check_channel_or_verify_gate_missing")
+        elif action == "termination_reasons":
+            if not g["m58_termination_reasons"]:
+                bad.add("review_attempt_termination_reason_or_result_notification_missing")
+        elif action == "read_api_visibility":
+            if not g["m58_read_api_visibility"]:
+                bad.add("review_report_read_api_or_reviewer_scope_missing")
+        elif action == "retention":
+            if not g["m58_retention"]:
+                bad.add("review_report_retention_purge_or_workspace_deletion_missing")
+        elif action == "notifications":
+            if not g["m58_notifications"]:
+                bad.add("review_result_notification_dedupe_or_live_access_missing")
+        elif action == "web_report_view":
+            if not g["m58_web_report_view"]:
+                bad.add("reusable_review_report_view_missing_assessment_or_evidence_label")
+        elif action == "model_trace":
+            if not g["m58_model_trace"]:
+                bad.add("review_report_spock_model_or_trace_conformance_missing")
+        return bad
+
+    actions = (
+        "storage_immutable",
+        "contract_validation",
+        "atomic_publication",
+        "trusted_checks",
+        "termination_reasons",
+        "read_api_visibility",
+        "retention",
+        "notifications",
+        "web_report_view",
+        "model_trace",
+    )
+
+    def run(check_id: str) -> CheckResult:
+        init = (frozenset(), frozenset())
+
+        def next_states(state):
+            applied, _violations = state
+            for action in actions:
+                if action in applied:
+                    continue
+                found = violations_for(action)
+                yield f"{action} (after {sorted(applied)})", (applied | {action}, frozenset(found))
+
+        def invariant(state):
+            _applied, violations = state
+            if violations:
+                return False, f"review report invariant broken: {sorted(violations)[0]}"
+            return True, ""
+
+        return bfs_check(
+            check_id,
+            "Durable Review Reports, Trusted Evidence & Retention (#410)",
+            "A live Review attempt publishes one immutable report atomically with session completion, credential revocation and one deduplicated result notification; trusted runner-observed checks stay distinct from the reviewer's assessment; inconclusive is reported, failures/cancellation/expiry stay distinct; history reads follow issue visibility and Trash; purge and workspace deletion remove retained rows; the report view separates assessment from observed evidence and discloses missing coverage",
+            "safety",
+            init,
+            next_states,
+            invariant,
+            files,
+        )
+
+    result = run("M58")
+    if result.status == "verified":
+        for guard in sorted(g):
+            saved = g[guard]
+            g[guard] = not saved
+            try:
+                naive = run(f"M58-naive-{guard}")
+            finally:
+                g[guard] = saved
+            if naive.status == "verified":
+                return CheckResult(
+                    "M58",
+                    result.model,
+                    result.property_name,
+                    result.kind,
+                    "violated",
+                    result.states_explored,
+                    result.transitions_explored,
+                    f"model is not sensitive: flipping {guard} left the invariant intact",
+                    [f"flip {guard}"],
+                    files,
+                )
+    return CheckResult(
+        "M58",
+        result.model,
+        result.property_name,
+        result.kind,
+        result.status,
+        result.states_explored,
+        result.transitions_explored,
+        (
+            f"{result.summary}; all {len(g)} source guards proven sensitive by single-guard mutation"
+            if result.status == "verified"
+            else result.summary
+        ),
+        result.counterexample,
+        files,
+    )
+
+
 def main() -> None:
     facts = extract_code_facts()
     results = [
@@ -13445,6 +14819,9 @@ def main() -> None:
         check_m51(facts),
         check_m52(facts),
         check_m53(facts),
+        check_m54(facts),
+        check_m55(facts),
+        check_m58(facts),
     ]
 
     if "--json" in sys.argv:

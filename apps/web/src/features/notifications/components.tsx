@@ -25,6 +25,7 @@ const kindMeta: Record<
   needs_input: { label: "Needs input", color: "orange", dot: "warning" },
   session_expired: { label: "Session expired", color: "red", dot: "error" },
   issue_mentioned: { label: "Mention", color: "blue", dot: "accent" },
+  review_result: { label: "Review result", color: "blue", dot: "accent" },
 };
 
 function isSameLocalDay(iso: string, now: Date): boolean {
@@ -101,6 +102,7 @@ export function NotificationRow({
           ref={linkRef}
           to="/issues/$issueId"
           params={{ issueId: notification.issue.id }}
+          {...(notification.kind === "review_result" ? { hash: "review-history" } : {})}
           color={unread ? "primary" : "secondary"}
           onClick={() => {
             if (unread) void onRead(notification.id);

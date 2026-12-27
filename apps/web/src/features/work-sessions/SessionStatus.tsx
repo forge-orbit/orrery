@@ -6,7 +6,7 @@ import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
-import type { ActiveWorkSession, WorkSession } from "@orrery/contract";
+import type { ActiveWorkSession, ExpectedReview, WorkSession } from "@orrery/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Square } from "lucide-react";
 import type { ReactNode } from "react";
@@ -15,8 +15,14 @@ import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { TextField } from "../../lib/fields.tsx";
 import { AgentAvatar } from "../../lib/harness.tsx";
 import { StatusPill, type StatusPillKind } from "../../lib/StatusPill.tsx";
+import { ApiProblemError } from "../../lib/api.ts";
+import { invalidateIssueReviewQueries } from "../../lib/review-query-keys.ts";
 import { formatDateTime, formatFullDateTime, relativeTime } from "../../lib/time.ts";
-import { projectActivityQuery } from "../projects/index.ts";
+import {
+  invalidateReviewQueueForProject,
+  issueQuery,
+  projectActivityQuery,
+} from "../projects/index.ts";
 import { workspaceRunsQuery } from "../runs/index.ts";
 import { requestStop } from "./commands.ts";
 import { activeSessionsQuery, sessionQuery, sessionsQuery } from "./queries.ts";
@@ -46,6 +52,7 @@ export function SessionStatus({
   issueView,
   studioLink,
   renderAgentBadge,
+  expectedReview,
 }: {
   issueId: string;
   projectId: string;
@@ -55,6 +62,8 @@ export function SessionStatus({
   issueView?: { effort: string | null };
   studioLink?: ReactNode;
   renderAgentBadge?: (agent: { name: string; harness?: string | null | undefined }) => ReactNode;
+  /** Fences stopping a review session against a changed review attempt (#409). */
+  expectedReview?: ExpectedReview | undefined;
 }) {
   const { data: queriedSession } = useQuery({
     ...sessionQuery(issueId),
@@ -157,6 +166,7 @@ export function SessionStatus({
                 issueId={issueId}
                 projectId={projectId}
                 workspaceId={session.workspaceId}
+                expectedReview={expectedReview}
               />
             )}
           </Stack>
@@ -170,10 +180,12 @@ function StopAgentForm({
   issueId,
   projectId,
   workspaceId,
+  expectedReview,
 }: {
   issueId: string;
   projectId: string;
   workspaceId: string;
+  expectedReview?: ExpectedReview | undefined;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -186,7 +198,7 @@ function StopAgentForm({
     setSubmitting(true);
     setError(undefined);
     try {
-      const updated = await requestStop(issueId, reason);
+      const updated = await requestStop(issueId, reason, expectedReview);
       // Cancel the in-flight polls first so a slower response cannot replace
       // the stop flag with the snapshot that was fetched before it was set.
       await Promise.all([
@@ -206,9 +218,28 @@ function StopAgentForm({
         queryClient.invalidateQueries({ queryKey: activeSessionsQuery(workspaceId).queryKey }),
         queryClient.invalidateQueries({ queryKey: ["workspaces", workspaceId, "work-sessions"] }),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(projectId).queryKey }),
+        queryClient.invalidateQueries({ queryKey: issueQuery(issueId).queryKey }),
+        invalidateIssueReviewQueries(queryClient, issueId),
+        invalidateReviewQueueForProject(queryClient, projectId),
       ]);
-      toast({ body: "Stop requested for active agent session." });
+      toast({
+        body:
+          updated.status === "released"
+            ? "Review stopped."
+            : "Stop requested for active agent session.",
+      });
     } catch (cause) {
+      if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: sessionQuery(issueId).queryKey }),
+          invalidateIssueReviewQueries(queryClient, issueId),
+          queryClient.invalidateQueries({ queryKey: issueQuery(issueId).queryKey }),
+          queryClient.invalidateQueries({
+            queryKey: activeSessionsQuery(workspaceId).queryKey,
+          }),
+          invalidateReviewQueueForProject(queryClient, projectId),
+        ]);
+      }
       const msg = cause instanceof Error ? cause.message : "Could not request a stop.";
       setError(msg);
       toast({ body: msg, type: "error" });
@@ -221,7 +252,7 @@ function StopAgentForm({
     <>
       <Button
         type="button"
-        label="Stop agent"
+        label={expectedReview?.attemptId ? "Stop review" : "Stop agent"}
         icon={<Icon icon={Square} />}
         variant="secondary"
         size="sm"
@@ -240,10 +271,10 @@ function StopAgentForm({
         }}
         purpose="form"
         width={420}
-        title="Stop active agent session?"
+        title={expectedReview?.attemptId ? "Cancel this review?" : "Stop active agent session?"}
         footer={
           <OverlayDialogActions
-            confirmLabel="Stop agent"
+            confirmLabel={expectedReview?.attemptId ? "Cancel review" : "Stop agent"}
             confirmVariant="destructive"
             isConfirmLoading={submitting}
             onConfirm={() => void onConfirmStop()}
@@ -252,7 +283,9 @@ function StopAgentForm({
       >
         <Stack gap={3}>
           <Text type="body">
-            The agent will be asked to wrap up and release its claim on this issue.
+            {expectedReview?.attemptId
+              ? "The review stops immediately without a report. The issue stays in Review."
+              : "The agent will be asked to wrap up and release its claim on this issue."}
           </Text>
           <TextField
             label="Reason (optional)"

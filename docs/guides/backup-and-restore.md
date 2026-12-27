@@ -89,6 +89,8 @@ Use this around any image upgrade (`ORRERY_VERSION`) as well as a restore:
 - [ ] Pin the new tag, then `docker compose pull orrery` and `docker compose up -d orrery`.
       Migrations are applied from `db/migrations/` at startup; the data volume is preserved.
 - [ ] Verify `/healthz` and `/readyz`, sign in, and spot-check a project and issue.
+      For upgrades across the delegated-review release, follow the
+      [delegated review rollout and recovery runbook](./delegated-review-rollout.md).
 - [ ] If the upgrade fails, roll back in this order so the new image never runs against the
       restored database:
       1. `docker compose stop orrery` and keep it stopped until the downgrade is in place.

@@ -1,14 +1,32 @@
+import type { ReviewPreflightFailureSide } from "@orrery/contract";
 import {
   AgentIntakeStatus,
   AgentKeyEventType,
   AgentKeyValidity,
   AttachmentHolderType,
+  DispatchCredentialRole,
   DispatchState,
   FallbackPolicy,
   InvitationDelivery,
   InvitationStatus,
   IssueLinkKind,
   IssuePriority,
+  IssueReviewVisitExitReason,
+  IssueReviewVisitSource,
+  ReviewHandoffReason,
+  ReviewHandoffState,
+  REVIEW_PREFLIGHT_MAX_FILES,
+  ReviewPreflightFailureReason,
+  type ReviewPreflightFile,
+  ReviewPreflightSource,
+  ReviewPreflightState,
+  ReviewMode,
+  type ReviewCheckId,
+  type ReviewCheckOutcome,
+  type ReviewCheckRunSummary,
+  type ReviewFindingInput,
+  type ReviewRecommendation,
+  type ReviewTerminationReason,
   IssueStatus,
   type IssueActivityDetail,
   MAX_PLAN_STEP_TITLE_LENGTH,
@@ -27,6 +45,7 @@ import {
   SessionActivityKind,
   TransferAuthorizationStatus,
   WorkSessionStatus,
+  WorkSessionPurpose,
   WorkspaceKind,
   SmtpSecurity,
   StoredObjectStatus,
@@ -41,6 +60,7 @@ import {
   customType,
   date,
   doublePrecision,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -48,6 +68,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 
@@ -1056,6 +1077,94 @@ export const issueComments = pgTable(
   ],
 );
 
+/**
+ * Requirements history for an issue (#404). A row is appended whenever the
+ * title or body changes; labels, priority, assignment and discussion never
+ * create one. The pair with the issue is immutable so a review visit can keep
+ * pointing at the text it was dispatched with.
+ */
+export const issueRequirementsRevisions = pgTable(
+  "issue_requirements_revisions",
+  {
+    id: text("id").primaryKey(),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    revision: integer("revision").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    /**
+     * Null for the additive backfill, and for an actor row deleted later; the
+     * captured text stays even when its author does not.
+     */
+    createdByHumanId: text("created_by_human_id").references(() => humans.id, {
+      onDelete: "set null",
+    }),
+    createdByAgentId: text("created_by_agent_id").references(() => agents.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_requirements_revision_per_issue_and_number").on(t.issueId, t.revision),
+    check("issue_requirements_revisions_number_positive", sql`${t.revision} > 0`),
+    check(
+      "issue_requirements_revisions_not_both_authors",
+      sql`not (${t.createdByHumanId} is not null and ${t.createdByAgentId} is not null)`,
+    ),
+  ],
+);
+
+/**
+ * One continuous stay in Review (#404). Every entry into Review, including a
+ * human move, opens a visit that freezes the requirements revision and the
+ * discussion boundary. Trash hides a visit with its issue; purge deletes it.
+ */
+export const issueReviewVisits = pgTable(
+  "issue_review_visits",
+  {
+    id: text("id").primaryKey(),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    sequence: integer("sequence").notNull(),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    source: text("source").$type<IssueReviewVisitSource>().notNull(),
+    enteredAt: timestamp("entered_at", { withTimezone: true }).notNull().defaultNow(),
+    discussionBoundaryAt: timestamp("discussion_boundary_at", { withTimezone: true }).notNull(),
+    exitedAt: timestamp("exited_at", { withTimezone: true }),
+    exitReason: text("exit_reason").$type<IssueReviewVisitExitReason>(),
+  },
+  (t) => [
+    uniqueIndex("one_review_visit_number_per_issue").on(t.issueId, t.sequence),
+    uniqueIndex("one_open_review_visit_per_issue")
+      .on(t.issueId)
+      .where(sql`${t.exitedAt} is null`),
+    check("issue_review_visits_sequence_positive", sql`${t.sequence} > 0`),
+    check(
+      "issue_review_visits_source",
+      sql`${t.source} in (${sql.raw(sqlLiteralList(IssueReviewVisitSource))})`,
+    ),
+    check(
+      "issue_review_visits_exit_reason",
+      sql`${t.exitReason} is null or ${t.exitReason} in (${sql.raw(
+        sqlLiteralList(IssueReviewVisitExitReason),
+      )})`,
+    ),
+    check(
+      "issue_review_visits_exit_pair",
+      sql`(${t.exitedAt} is null) = (${t.exitReason} is null)`,
+    ),
+    check(
+      "issue_review_visits_exit_after_entry",
+      sql`${t.exitedAt} is null or ${t.exitedAt} >= ${t.enteredAt}`,
+    ),
+    index("issue_review_visits_issue_entered").on(t.issueId, t.enteredAt),
+  ],
+);
+
 export const issueLinks = pgTable(
   "issue_links",
   {
@@ -1103,6 +1212,7 @@ export const workSessions = pgTable(
       .$type<WorkSessionStatus>()
       .notNull()
       .default(WorkSessionStatus.enum.active),
+    purpose: text("purpose").$type<WorkSessionPurpose>().notNull().default("implementation"),
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }).notNull(),
     progress: text("progress").notNull().default(""),
     progressUpdatedAt: timestamp("progress_updated_at", { withTimezone: true }),
@@ -1130,6 +1240,10 @@ export const workSessions = pgTable(
     check(
       "work_sessions_status",
       sql`${t.status} in (${sql.raw(sqlLiteralList(WorkSessionStatus))})`,
+    ),
+    check(
+      "work_sessions_purpose",
+      sql`${t.purpose} in (${sql.raw(sqlLiteralList(WorkSessionPurpose))})`,
     ),
 
     check(
@@ -1186,6 +1300,8 @@ export const workSessions = pgTable(
     uniqueIndex("one_active_work_session_per_issue")
       .on(t.issueId)
       .where(sql`${t.status} = ${sql.raw(`'${WorkSessionStatus.enum.active}'`)}`),
+    /** Composite target for the Dispatch purpose match enforced by Postgres. */
+    unique("work_sessions_id_purpose").on(t.id, t.purpose),
     index("work_sessions_agent_created").on(t.agentId, t.createdAt),
     index("work_sessions_run_created").on(t.runId, t.createdAt),
     index("work_sessions_issue_created").on(t.issueId, t.createdAt),
@@ -1870,6 +1986,8 @@ export const runnerDispatches = pgTable(
     model: text("model"),
     /** Chosen reasoning effort; null means no effort override. */
     effort: text("effort"),
+    /** Immutable intent shared with the linked Work session (defaults for legacy rows). */
+    purpose: text("purpose").$type<WorkSessionPurpose>().notNull().default("implementation"),
     state: text("state").$type<DispatchState>().notNull().default("pending"),
     runId: text("run_id").references(() => runs.id),
     workSessionId: text("work_session_id").references(() => workSessions.id),
@@ -1891,6 +2009,10 @@ export const runnerDispatches = pgTable(
     check(
       "runner_dispatches_state",
       sql`${t.state} in (${sql.raw(sqlLiteralList(DispatchState))})`,
+    ),
+    check(
+      "runner_dispatches_purpose",
+      sql`${t.purpose} in (${sql.raw(sqlLiteralList(WorkSessionPurpose))})`,
     ),
     check(
       "runner_dispatches_sequence_nonnegative",
@@ -1915,6 +2037,15 @@ export const runnerDispatches = pgTable(
             or ((${t.acceptedAt} is null) and (${t.runId} is null) and (${t.workSessionId} is null))))`,
     ),
     uniqueIndex("runner_dispatches_one_attempt").on(t.dispatchAttemptId),
+    /**
+     * Postgres enforces that a Dispatch can only link a Work session with the
+     * same immutable purpose, closing the gap between racy service code paths.
+     */
+    foreignKey({
+      name: "runner_dispatches_work_session_purpose",
+      columns: [t.workSessionId, t.purpose],
+      foreignColumns: [workSessions.id, workSessions.purpose],
+    }),
     index("runner_dispatches_runner_created").on(t.runnerId, t.createdAt),
     index("runner_dispatches_issue_created").on(t.issueId, t.createdAt),
     index("runner_dispatches_pending_runner")
@@ -1960,16 +2091,107 @@ export const dispatchTokens = pgTable(
     workSessionId: text("work_session_id")
       .notNull()
       .references(() => workSessions.id, { onDelete: "cascade" }),
+    /**
+     * Which half of the attempt's authority this secret carries (#408). Rows
+     * written before that slice are implementation worker tokens, and the
+     * column default keeps an older insert on the same behavior.
+     */
+    role: text("role").$type<DispatchCredentialRole>().notNull().default("worker"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
   },
   (t) => [
     check("dispatch_tokens_token_hash_format", sql`${t.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check(
+      "dispatch_tokens_role",
+      sql`${t.role} in (${sql.raw(sqlLiteralList(DispatchCredentialRole))})`,
+    ),
     index("dispatch_tokens_hash_created").on(t.tokenHash),
     index("dispatch_tokens_dispatch_created").on(t.dispatchId, t.createdAt),
     index("dispatch_tokens_session_active")
       .on(t.workSessionId)
       .where(sql`${t.revokedAt} is null`),
+  ],
+);
+
+/**
+ * What one Review attempt was dispatched against (#408): the exact target
+ * object pair, the Review visit it belonged to, the issue's latest
+ * requirements revision at acceptance (the visit row keeps its frozen entry
+ * snapshot) and its discussion cutoff. Captured once in the same
+ * transaction that opens the attempt, then immutable: report rendering and
+ * currency checks compare against this row instead of re-deriving it from a
+ * branch that can move. Implementation handoff context (#405) is a separate
+ * capture and is referenced, never rebuilt here.
+ */
+export const reviewAttemptContexts = pgTable(
+  "review_attempt_contexts",
+  {
+    id: text("id").primaryKey(),
+    dispatchId: text("dispatch_id")
+      .notNull()
+      .references(() => runnerDispatches.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    reviewVisitId: text("review_visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    /** The confirmed preflight pair that authorized this production attempt (#411). */
+    preflightConfirmationId: text("preflight_confirmation_id").references(
+      () => reviewPreflightConfirmations.id,
+      { onDelete: "cascade" },
+    ),
+    discussionCutoffAt: timestamp("discussion_cutoff_at", { withTimezone: true }).notNull(),
+    /** Exact Git object ids of the comparison, rounded to full commits. */
+    baseSha: text("base_sha").notNull(),
+    headSha: text("head_sha").notNull(),
+    /** The advertised mode the attempt was accepted with (#410). */
+    mode: text("mode").$type<ReviewMode>().notNull().default("inspect"),
+    /** Exact selected owner-approved check ids for a verify attempt (#417). */
+    checkIds: text("check_ids")
+      .array()
+      .$type<ReviewCheckId[]>()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** Opaque owner-approved catalog revision confirmed for verify (#417). */
+    catalogRevision: text("catalog_revision").$type<string>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_attempt_context_per_dispatch").on(t.dispatchId),
+    check(
+      "review_attempt_contexts_sha_format",
+      sql`${t.baseSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' and ${t.headSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'`,
+    ),
+    check(
+      "review_attempt_contexts_mode",
+      sql`${t.mode} in (${sql.raw(sqlLiteralList(ReviewMode))})`,
+    ),
+    check(
+      "review_attempt_contexts_check_ids",
+      sql`cardinality(${t.checkIds}) <= 32
+        and array_position(${t.checkIds}, null) is null
+        and (
+          (${t.mode} = 'inspect' and cardinality(${t.checkIds}) = 0)
+          or (
+            ${t.mode} = 'verify'
+            and cardinality(${t.checkIds}) between 1 and 32
+            and array_to_string(${t.checkIds}, ',') ~ '^[a-z0-9][a-z0-9_-]{0,63}(,[a-z0-9][a-z0-9_-]{0,63})*$'
+          )
+        )`,
+    ),
+    check(
+      "review_attempt_contexts_catalog_revision",
+      sql`(
+        (${t.mode} = 'inspect' and ${t.catalogRevision} is null)
+        or (${t.mode} = 'verify' and ${t.catalogRevision} ~ '^[0-9a-f]{64}$')
+      )`,
+    ),
+    index("review_attempt_contexts_issue_created").on(t.issueId, t.createdAt),
   ],
 );
 
@@ -2008,12 +2230,413 @@ export const runnerCommands = pgTable(
     ),
     check(
       "runner_commands_dispatch_ids",
-      sql`(${t.kind} in ('dispatch', 'cancel', 'input_resolved') and ${t.dispatchId} is not null and ${t.dispatchAttemptId} is not null) or (${t.kind} in ('probe_model', 'probe_catalog') and ${t.dispatchId} is null and ${t.dispatchAttemptId} is null)`,
+      sql`(${t.kind} in ('dispatch', 'cancel', 'input_resolved') and ${t.dispatchId} is not null and ${t.dispatchAttemptId} is not null) or (${t.kind} in ('probe_model', 'probe_catalog', 'resolve_review_target') and ${t.dispatchId} is null and ${t.dispatchAttemptId} is null)`,
+    ),
+    check(
+      "runner_commands_resolve_review_target_payload",
+      sql`${t.kind} <> 'resolve_review_target' or (
+        jsonb_typeof(${t.payload}) = 'object'
+        and jsonb_typeof(${t.payload} -> 'preflightId') = 'string'
+        and char_length(${t.payload} ->> 'preflightId') between 1 and 200
+        and jsonb_typeof(${t.payload} -> 'issueId') = 'string'
+        and char_length(${t.payload} ->> 'issueId') between 1 and 200
+        and jsonb_typeof(${t.payload} -> 'base') = 'string'
+        and char_length(${t.payload} ->> 'base') between 1 and 200
+        and jsonb_typeof(${t.payload} -> 'head') = 'string'
+        and char_length(${t.payload} ->> 'head') between 1 and 200
+      )`,
     ),
     check("runner_commands_expires_after_created", sql`${t.expiresAt} > ${t.createdAt}`),
     index("runner_commands_runner_unacked")
       .on(t.runnerId, t.seq)
       .where(sql`${t.ackedAt} is null`),
     index("runner_commands_attempt_kind").on(t.dispatchAttemptId, t.kind),
+  ],
+);
+
+/**
+ * The comparison captured for one Review visit at implementation handoff
+ * (#405). The runner reports it before teardown; the row is append-only and
+ * links the visit to its source Dispatch and Runner. A dirty worktree stays
+ * `awaiting_commit` and a failed or early capture is `manual`.
+ */
+export const issueReviewHandoffs = pgTable(
+  "issue_review_handoffs",
+  {
+    id: text("id").primaryKey(),
+    visitId: text("visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    sourceDispatchId: text("source_dispatch_id").references(() => runnerDispatches.id, {
+      onDelete: "set null",
+    }),
+    sourceRunnerId: text("source_runner_id").references(() => runners.id, {
+      onDelete: "set null",
+    }),
+    sourceRunnerName: text("source_runner_name"),
+    sourceRunnerOwnerHumanId: text("source_runner_owner_human_id").references(() => humans.id, {
+      onDelete: "set null",
+    }),
+    state: text("state").$type<ReviewHandoffState>().notNull(),
+    reason: text("reason").$type<ReviewHandoffReason>(),
+    baseCommit: text("base_commit"),
+    headCommit: text("head_commit"),
+    branchName: text("branch_name"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_handoff_per_visit").on(t.visitId),
+    check(
+      "issue_review_handoffs_state",
+      sql`${t.state} in (${sql.raw(sqlLiteralList(ReviewHandoffState))})`,
+    ),
+    check(
+      "issue_review_handoffs_reason",
+      sql`${t.reason} is null or ${t.reason} in (${sql.raw(sqlLiteralList(ReviewHandoffReason))})`,
+    ),
+    check(
+      "issue_review_handoffs_commits_format",
+      sql`(${t.baseCommit} is null or ${t.baseCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$') and (${t.headCommit} is null or ${t.headCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$')`,
+    ),
+    check(
+      "issue_review_handoffs_shape",
+      sql`(${t.state} = 'captured' and ${t.baseCommit} is not null and ${t.headCommit} is not null and ${t.baseCommit} <> ${t.headCommit} and ${t.reason} is null) or (${t.state} = 'awaiting_commit' and ${t.baseCommit} is not null and ${t.headCommit} is null and ${t.reason} is null) or (${t.state} = 'manual' and ${t.baseCommit} is null and ${t.headCommit} is null and ${t.reason} is not null)`,
+    ),
+    index("issue_review_handoffs_runner_created").on(t.sourceRunnerId, t.createdAt),
+  ],
+);
+
+/**
+ * One owner-only review comparison preflight (#407). The human asks an
+ * eligible Runner to resolve two explicit local revisions; the Server stores
+ * only the resolved pair and a bounded change summary, never a checkout path.
+ * A Pending row is unique per issue and Runner so repeated clicks cannot flood
+ * the outbox; once Resolved or Failed the captured result is immutable.
+ */
+export const reviewPreflights = pgTable(
+  "review_preflights",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    reviewVisitId: text("review_visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    runnerId: text("runner_id")
+      .notNull()
+      .references(() => runners.id, { onDelete: "cascade" }),
+    requestedByHumanId: text("requested_by_human_id")
+      .notNull()
+      .references(() => humans.id),
+    source: text("source").$type<ReviewPreflightSource>().notNull(),
+    state: text("state").$type<ReviewPreflightState>().notNull().default("pending"),
+    baseInput: text("base_input").notNull(),
+    headInput: text("head_input").notNull(),
+    baseCommit: text("base_commit"),
+    headCommit: text("head_commit"),
+    fileCount: integer("file_count"),
+    additions: integer("additions"),
+    deletions: integer("deletions"),
+    files: jsonb("files").$type<ReviewPreflightFile[]>().notNull().default([]),
+    filesTruncated: boolean("files_truncated").notNull().default(false),
+    failureReason: text("failure_reason").$type<ReviewPreflightFailureReason>(),
+    failureSide: text("failure_side").$type<ReviewPreflightFailureSide>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => [
+    check(
+      "review_preflights_source",
+      sql`${t.source} in (${sql.raw(sqlLiteralList(ReviewPreflightSource))})`,
+    ),
+    check(
+      "review_preflights_state",
+      sql`${t.state} in (${sql.raw(sqlLiteralList(ReviewPreflightState))})`,
+    ),
+    check(
+      "review_preflights_failure_reason",
+      sql`${t.failureReason} is null or ${t.failureReason} in (${sql.raw(
+        sqlLiteralList(ReviewPreflightFailureReason),
+      )})`,
+    ),
+    check(
+      "review_preflights_failure_side",
+      sql`${t.failureSide} is null or (${t.state} = 'failed' and ${t.failureSide} in ('base', 'head'))`,
+    ),
+    check(
+      "review_preflights_inputs_bounded",
+      sql`char_length(${t.baseInput}) between 1 and 200 and char_length(${t.headInput}) between 1 and 200`,
+    ),
+    check(
+      "review_preflights_commits_format",
+      sql`(${t.baseCommit} is null or ${t.baseCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$') and (${t.headCommit} is null or ${t.headCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$')`,
+    ),
+    check(
+      "review_preflights_files_valid",
+      sql`jsonb_typeof(${t.files}) = 'array' and jsonb_array_length(${t.files}) <= ${sql.raw(String(REVIEW_PREFLIGHT_MAX_FILES))}`,
+    ),
+    check(
+      "review_preflights_shape",
+      sql`(${t.state} = 'pending' and ${t.baseCommit} is null and ${t.headCommit} is null and ${t.fileCount} is null and ${t.additions} is null and ${t.deletions} is null and ${t.failureReason} is null and ${t.failureSide} is null and ${t.filesTruncated} = false and jsonb_array_length(${t.files}) = 0 and ${t.resolvedAt} is null)
+        or (${t.state} = 'resolved' and ${t.baseCommit} is not null and ${t.headCommit} is not null and ${t.baseCommit} <> ${t.headCommit} and ${t.fileCount} is not null and ${t.fileCount} > 0 and ${t.additions} is not null and ${t.additions} >= 0 and ${t.deletions} is not null and ${t.deletions} >= 0 and ${t.failureReason} is null and ${t.failureSide} is null and ${t.resolvedAt} is not null and ${t.filesTruncated} = (${t.fileCount} > jsonb_array_length(${t.files})))
+        or (${t.state} = 'failed' and ${t.baseCommit} is null and ${t.headCommit} is null and ${t.fileCount} is null and ${t.additions} is null and ${t.deletions} is null and ${t.failureReason} is not null and ${t.resolvedAt} is not null and ${t.filesTruncated} = false and jsonb_array_length(${t.files}) = 0)`,
+    ),
+    uniqueIndex("one_pending_review_preflight_per_issue_runner")
+      .on(t.issueId, t.runnerId)
+      .where(sql`${t.state} = 'pending'`),
+    index("review_preflights_issue_created").on(t.issueId, t.createdAt),
+    index("review_preflights_visit_created").on(t.reviewVisitId, t.createdAt),
+    index("review_preflights_runner_created").on(t.runnerId, t.createdAt),
+  ],
+);
+
+/**
+ * A human's confirmation of one resolved preflight pair (#407). The row is
+ * immutable and bound to the exact issue, Runner, Review visit, requirements
+ * revision and commit pair; a trigger rejects a confirmation that does not
+ * match its resolved preflight. Ineligible callers never receive it.
+ */
+export const reviewPreflightConfirmations = pgTable(
+  "review_preflight_confirmations",
+  {
+    id: text("id").primaryKey(),
+    preflightId: text("preflight_id")
+      .notNull()
+      .references(() => reviewPreflights.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    reviewVisitId: text("review_visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    runnerId: text("runner_id")
+      .notNull()
+      .references(() => runners.id, { onDelete: "cascade" }),
+    confirmedByHumanId: text("confirmed_by_human_id")
+      .notNull()
+      .references(() => humans.id),
+    baseCommit: text("base_commit").notNull(),
+    headCommit: text("head_commit").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_preflight_confirmation_per_preflight").on(t.preflightId),
+    check(
+      "review_preflight_confirmations_commits_format",
+      sql`${t.baseCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' and ${t.headCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' and ${t.baseCommit} <> ${t.headCommit}`,
+    ),
+    index("review_preflight_confirmations_issue_created").on(t.issueId, t.createdAt),
+    index("review_preflight_confirmations_visit_created").on(t.reviewVisitId, t.createdAt),
+  ],
+);
+
+/**
+ * One immutable report per Review attempt (#410). The reviewer supplies the
+ * assessment and the trusted Runner host reports observed checks separately;
+ * publication freezes the observed checks into the report row together with
+ * the pinned target, requirements revision, visit, reviewer surface and mode.
+ * Trash hides reports with the issue; purge and workspace deletion cascade.
+ */
+export const reviewReports = pgTable(
+  "review_reports",
+  {
+    id: text("id").primaryKey(),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    dispatchId: text("dispatch_id")
+      .notNull()
+      .references(() => runnerDispatches.id, { onDelete: "cascade" }),
+    workSessionId: text("work_session_id")
+      .notNull()
+      .references(() => workSessions.id, { onDelete: "cascade" }),
+    reviewVisitId: text("review_visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    requirementsRevision: integer("requirements_revision").notNull(),
+    requirementsTitle: text("requirements_title").notNull(),
+    requirementsBody: text("requirements_body").notNull(),
+    discussionCutoffAt: timestamp("discussion_cutoff_at", { withTimezone: true }).notNull(),
+    baseSha: text("base_sha").notNull(),
+    headSha: text("head_sha").notNull(),
+    mode: text("mode").$type<ReviewMode>().notNull(),
+    /** Exact selected owner-approved check ids confirmed for this attempt (#417). */
+    checkIds: text("check_ids")
+      .array()
+      .$type<ReviewCheckId[]>()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    recommendation: text("recommendation").$type<ReviewRecommendation>().notNull(),
+    summary: text("summary").notNull(),
+    limitations: jsonb("limitations").$type<string[]>().notNull(),
+    findings: jsonb("findings").$type<ReviewFindingInput[]>().notNull(),
+    observedChecks: jsonb("observed_checks").$type<ReviewCheckOutcome[]>().notNull(),
+    /** Trusted check-run isolation/limits metadata frozen at publication (#417). */
+    observedCheckRun: jsonb("observed_check_run").$type<ReviewCheckRunSummary | null>(),
+    runnerChecksReported: boolean("runner_checks_reported").notNull().default(false),
+    reviewerAgentId: text("reviewer_agent_id").notNull(),
+    reviewerAgentName: text("reviewer_agent_name").notNull(),
+    reviewerHarness: text("reviewer_harness"),
+    reviewerModel: text("reviewer_model"),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_report_per_session").on(t.workSessionId),
+    uniqueIndex("one_review_report_per_dispatch").on(t.dispatchId),
+    check(
+      "review_reports_sha_format",
+      sql`${t.baseSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' and ${t.headSha} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'`,
+    ),
+    check("review_reports_mode", sql`${t.mode} in (${sql.raw(sqlLiteralList(ReviewMode))})`),
+    check(
+      "review_reports_check_ids",
+      sql`cardinality(${t.checkIds}) <= 32
+        and array_position(${t.checkIds}, null) is null
+        and (
+          (${t.mode} = 'inspect' and cardinality(${t.checkIds}) = 0)
+          or (
+            ${t.mode} = 'verify'
+            and cardinality(${t.checkIds}) between 1 and 32
+            and array_to_string(${t.checkIds}, ',') ~ '^[a-z0-9][a-z0-9_-]{0,63}(,[a-z0-9][a-z0-9_-]{0,63})*$'
+          )
+        )`,
+    ),
+    check(
+      "review_reports_observed_check_run_shape",
+      sql`${t.observedCheckRun} is null or jsonb_typeof(${t.observedCheckRun}) = 'object'`,
+    ),
+    check(
+      "review_reports_recommendation",
+      sql`${t.recommendation} in (${sql.raw(
+        sqlLiteralList({
+          options: ["recommend_approval", "request_changes", "inconclusive"] as const,
+        }),
+      )})`,
+    ),
+    check(
+      "review_reports_summary_length",
+      sql`char_length(${t.summary}) between 1 and ${sql.raw("8000")}`,
+    ),
+    check("review_reports_requirements_revision_positive", sql`${t.requirementsRevision} > 0`),
+    check(
+      "review_reports_limitations_shape",
+      sql`jsonb_typeof(${t.limitations}) = 'array' and jsonb_array_length(${t.limitations}) <= 20`,
+    ),
+    check(
+      "review_reports_findings_shape",
+      sql`jsonb_typeof(${t.findings}) = 'array' and jsonb_array_length(${t.findings}) <= 50`,
+    ),
+    check(
+      "review_reports_observed_checks_shape",
+      sql`jsonb_typeof(${t.observedChecks}) = 'array' and jsonb_array_length(${t.observedChecks}) <= 32`,
+    ),
+    check(
+      "review_reports_request_changes_has_finding",
+      sql`${t.recommendation} <> 'request_changes' or jsonb_array_length(${t.findings}) > 0`,
+    ),
+    check(
+      "review_reports_inconclusive_has_limitation",
+      sql`${t.recommendation} <> 'inconclusive' or jsonb_array_length(${t.limitations}) > 0`,
+    ),
+    check(
+      "review_reports_approval_no_blocker",
+      sql`${t.recommendation} <> 'recommend_approval' or not jsonb_path_exists(${t.findings}, '$[*] ? (@.severity == "blocker")')`,
+    ),
+    index("review_reports_issue_submitted").on(t.issueId, t.submittedAt),
+  ],
+);
+
+/**
+ * Trusted Runner component's observed check report (#410), written through the
+ * host credential and distinct from the reviewer's report submission. One
+ * immutable row per Review attempt; publication copies it into the report.
+ */
+export const reviewCheckReports = pgTable(
+  "review_check_reports",
+  {
+    id: text("id").primaryKey(),
+    dispatchId: text("dispatch_id")
+      .notNull()
+      .references(() => runnerDispatches.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    workSessionId: text("work_session_id")
+      .notNull()
+      .references(() => workSessions.id, { onDelete: "cascade" }),
+    runnerId: text("runner_id")
+      .notNull()
+      .references(() => runners.id, { onDelete: "cascade" }),
+    checks: jsonb("checks").$type<ReviewCheckOutcome[]>().notNull(),
+    run: jsonb("run").$type<ReviewCheckRunSummary | null>(),
+    reportedAt: timestamp("reported_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_check_report_per_dispatch").on(t.dispatchId),
+    check(
+      "review_check_reports_checks_shape",
+      sql`jsonb_typeof(${t.checks}) = 'array' and jsonb_array_length(${t.checks}) <= 32`,
+    ),
+    check(
+      "review_check_reports_run_shape",
+      sql`${t.run} is null or jsonb_typeof(${t.run}) = 'object'`,
+    ),
+    index("review_check_reports_issue_reported").on(t.issueId, t.reportedAt),
+  ],
+);
+
+/**
+ * Why a Review attempt ended without a report (#410). Unique per dispatch so
+ * concurrent expiry or release paths record one result and one notification.
+ */
+export const reviewAttemptTerminations = pgTable(
+  "review_attempt_terminations",
+  {
+    id: text("id").primaryKey(),
+    dispatchId: text("dispatch_id")
+      .notNull()
+      .references(() => runnerDispatches.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    workSessionId: text("work_session_id").references(() => workSessions.id, {
+      onDelete: "cascade",
+    }),
+    reason: text("reason").$type<ReviewTerminationReason>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_termination_per_dispatch").on(t.dispatchId),
+    check(
+      "review_attempt_terminations_reason",
+      sql`${t.reason} in (${sql.raw(
+        sqlLiteralList({
+          options: ["failed", "cancelled", "expired"] as const,
+        }),
+      )})`,
+    ),
+    index("review_attempt_terminations_issue_created").on(t.issueId, t.createdAt),
   ],
 );

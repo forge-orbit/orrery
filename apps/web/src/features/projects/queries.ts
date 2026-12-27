@@ -1,6 +1,7 @@
 import {
   IssueCommentsResponse,
   IssueDetail,
+  IssueReviewContext,
   IssuesResponse,
   MentionCandidatesResponse,
   KnowledgeEntriesResponse,
@@ -20,6 +21,7 @@ import {
 } from "@orrery/contract";
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { getJson } from "../../lib/api.ts";
+import { issueReviewContextQueryKey } from "../../lib/review-query-keys.ts";
 
 export const projectsQuery = (workspaceId: string) =>
   queryOptions({
@@ -166,6 +168,19 @@ export const issueQuery = (issueId: string) =>
     queryKey: ["issues", issueId],
     queryFn: () =>
       getJson(`/api/issues/${encodeURIComponent(issueId)}`, (value) => IssueDetail.parse(value)),
+  });
+
+export const issueReviewContextQuery = (issueId: string) =>
+  queryOptions({
+    queryKey: issueReviewContextQueryKey(issueId),
+    queryFn: () =>
+      getJson(`/api/issues/${encodeURIComponent(issueId)}/review-context`, (value) =>
+        IssueReviewContext.parse(value),
+      ),
+    // #415: an async Runner attempt can start or end after the initial load;
+    // callers enable this only while the issue is in Review, so keep the
+    // interruption/visit warning fresh.
+    refetchInterval: 4_000,
   });
 
 export const issueBlockedByQuery = (issueId: string) =>

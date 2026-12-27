@@ -7,13 +7,41 @@ import { createRunnersService, type RunnersDeps, type RunnersService } from "./s
 export { routes as runnersRoutes };
 export {
   RunnersError,
+  lockHumanRevocationRows,
   revokeProjectRunners,
   revokeRunnerHostsForHuman,
   revokeWorkspaceRunnersForMember,
   RUNNER_ONLINE_WINDOW_SECONDS,
 } from "./service.ts";
-export { enqueueCommandForIssue } from "./outbox.ts";
+export {
+  buildReviewConflict,
+  cancelReviewAttempts,
+  cancelReviewAttemptsForProjectHuman,
+  cancelReviewAttemptsForProjectsHuman,
+  readReviewInterruptions,
+} from "./review-interruption.ts";
+export { enqueueCancelForDispatch, enqueueCommandForIssue } from "./outbox.ts";
 export type { IssueCommandInput } from "./outbox.ts";
+export {
+  assessReviewIssueEligibility,
+  assessReviewRunnerEligibility,
+  eligibilityDetail,
+  loadReviewIssueForHuman,
+  loadReviewRunner,
+  reviewEligibilityReasonDetail,
+  reviewRunnerFailureCode,
+  reviewPreflightFailureMessage,
+  validateReviewConfirmation,
+} from "./review-preflight.ts";
+export type {
+  ReviewConfirmationExpectation,
+  ReviewConfirmationFailureCode,
+  ReviewConfirmationValidation,
+  ReviewEligibilityAssessment,
+  ReviewEligibilityDeps,
+  ReviewIssueSnapshot,
+  ReviewRunnerSnapshot,
+} from "./review-preflight.ts";
 export type EnqueueIssueCommand = (tx: DbTransaction, input: IssueCommandInput) => Promise<void>;
 export type { RunnersErrorKind, RunnersService, RunnersDeps } from "./service.ts";
 

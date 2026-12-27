@@ -9,8 +9,16 @@ import {
   CatalogProbeRequest,
   CatalogProbeResponse,
   CommandsQuery,
+  ConfirmReviewPreflightRequest,
   CreateDeviceCodeRequest,
   CreateDispatchRequest,
+  CreateReviewPreflightRequest,
+  ReviewPreflight,
+  ReviewPreflightParams,
+  ReviewPreflightResultRequest,
+  ReviewPreflightStateResponse,
+  ReviewTargetConfirmation,
+  RunnerReviewPreflightParams,
   DeviceCodePreview,
   DeviceCodeResponse,
   Dispatch,
@@ -26,8 +34,12 @@ import {
   HostCredentialResponse,
   ReconnectRequest,
   ReconnectResponse,
+  RefuseDispatchRequest,
   RegisterRunnerRequest,
   ResolveUncertainRequest,
+  ReviewReportStatus,
+  ReviewRunnerCheckReport,
+  ReviewRunnerCheckReportRequest,
   RevokeRunnerHostResponse,
   Runner,
   RunnerCommandsResponse,
@@ -264,7 +276,7 @@ const createDispatch = createRoute({
   path: "/api/issues/{issueId}/dispatches",
   summary: "Delegate an issue to one of your online Runners",
   description:
-    "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed.",
+    "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed. The optional purpose defaults to implementation; review requires a confirmed comparison (`reviewConfirmationId`), an explicit review-capable Harness and the open rollout gate, and is refused with `409 review_unavailable` while the gate is closed.",
   request: {
     params: IssueParams,
     body: { content: { "application/json": { schema: CreateDispatchRequest } }, required: true },
@@ -275,6 +287,105 @@ const createDispatch = createRoute({
       content: { "application/json": { schema: Dispatch } },
     },
     ...dispatchErrors,
+  },
+});
+
+const reviewPreflightReadErrors = {
+  400: problem("The review preflight request is invalid"),
+  401: problem("Not signed in"),
+  404: problem("No such issue is accessible to you"),
+};
+
+const reviewPreflightWriteErrors = {
+  ...reviewPreflightReadErrors,
+  403: problem("Only the Runner host owner may request or confirm a review comparison"),
+  409: problem(
+    "The review rollout gate is closed, the issue or Runner is ineligible, or the confirmation is obsolete",
+  ),
+};
+
+const getReviewPreflightState = createRoute({
+  method: "get",
+  path: "/api/issues/{issueId}/review-preflight",
+  summary: "Read review comparison eligibility and preflights for an issue",
+  description:
+    "Requires project Read; hidden issues return 404. Lists the caller's project Runners with typed availability reasons and the current Review visit's preflights. A confirmation is included only while the signed-in human is currently eligible to confirm it, and no local checkout path is ever returned.",
+  request: { params: IssueParams },
+  responses: {
+    200: {
+      description: "Eligibility, Runner options and recent preflights for this Review visit",
+      content: { "application/json": { schema: ReviewPreflightStateResponse } },
+    },
+    ...reviewPreflightReadErrors,
+  },
+});
+
+const createReviewPreflight = createRoute({
+  method: "post",
+  path: "/api/issues/{issueId}/review-preflight",
+  summary: "Preview an authorized review comparison on one of your Runners",
+  description:
+    "Owner-only on the selected Runner and gated on the review rollout flag. Accepts the captured handoff pair or two explicit local branch names/full commit IDs, stores a durable outbox command, and returns a pending preflight; the Runner resolves both revisions in its own checkout and reports the pair, changed file count and bounded summary.",
+  request: {
+    params: IssueParams,
+    body: {
+      content: { "application/json": { schema: CreateReviewPreflightRequest } },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: "The pending review comparison preflight",
+      content: { "application/json": { schema: ReviewPreflight } },
+    },
+    ...reviewPreflightWriteErrors,
+  },
+});
+
+const confirmReviewPreflight = createRoute({
+  method: "post",
+  path: "/api/issues/{issueId}/review-preflight/{preflightId}/confirm",
+  summary: "Confirm a resolved review comparison pair",
+  description:
+    "Binds the confirmation to the exact commit pair, Runner, Review visit and requirements revision. Refuses pending, failed, mismatched or obsolete confirmations, and returns the same confirmation when repeated. Requires the same human eligibility as preflight creation.",
+  request: {
+    params: ReviewPreflightParams,
+    body: {
+      content: { "application/json": { schema: ConfirmReviewPreflightRequest } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: "The human's confirmation of the resolved comparison",
+      content: { "application/json": { schema: ReviewTargetConfirmation } },
+    },
+    ...reviewPreflightWriteErrors,
+  },
+});
+
+const reportReviewPreflightResult = createRoute({
+  method: "post",
+  path: "/api/runners/{runnerId}/review-preflights/{preflightId}/result",
+  summary: "Report one resolved or failed review comparison target",
+  description:
+    "Runner host credential only, for that Runner's own preflight. Settles a pending preflight once with the exact commit pair and bounded change summary, or a stable failure reason; repeating the same result is idempotent and a different result conflicts. Never accepts a local path.",
+  request: {
+    params: RunnerReviewPreflightParams,
+    body: {
+      content: { "application/json": { schema: ReviewPreflightResultRequest } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: "The settled review comparison preflight",
+      content: { "application/json": { schema: ReviewPreflight } },
+    },
+    400: problem("The review preflight result is invalid"),
+    401: problem("The Runner host credential is invalid or was revoked"),
+    404: problem("No such preflight exists for this Runner"),
+    409: problem("The preflight already settled with a different result, or review is disabled"),
   },
 });
 
@@ -319,7 +430,7 @@ const acceptDispatch = createRoute({
   path: "/api/runners/{runnerId}/dispatches/{dispatchId}/accept",
   summary: "Accept a Dispatch from a Runner host",
   description:
-    "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction.",
+    "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction. A review-purpose attempt returns split reviewer and supervisor credentials plus its frozen prompt context after revalidating the rollout gate, confirmation and Harness capability; it is refused with `409 review_unavailable` while review is disabled.",
   request: { params: DispatchAcceptParams },
   responses: {
     200: {
@@ -327,6 +438,33 @@ const acceptDispatch = createRoute({
       content: { "application/json": { schema: DispatchAcceptance } },
     },
     ...dispatchErrors,
+  },
+});
+
+const refuseDispatchErrors = {
+  400: problem("The refusal request is invalid"),
+  401: problem("The Runner host credential is invalid or was revoked"),
+  403: problem("The Runner host cannot contribute to this project"),
+  404: problem("No such pending Review Dispatch is accessible"),
+  409: problem("The Dispatch is no longer pending or the attempt does not match"),
+};
+
+const refuseDispatchRoute = createRoute({
+  method: "post",
+  path: "/api/runners/{runnerId}/dispatches/{dispatchId}/refuse",
+  summary: "Refuse a queued Review Dispatch before claim",
+  description:
+    "Runner host credential only. After local pre-claim revalidation of the pinned object pair/content, Harness, model, capability and confinement proof refuses a Review Dispatch, this settles the pending Dispatch as a failed attempt with history and no Run or Work session. Replays are idempotent; an already accepted or ended-by-other-cause Dispatch is never rewritten.",
+  request: {
+    params: DispatchAcceptParams,
+    body: { content: { "application/json": { schema: RefuseDispatchRequest } }, required: true },
+  },
+  responses: {
+    200: {
+      description: "The settled Dispatch",
+      content: { "application/json": { schema: Dispatch } },
+    },
+    ...refuseDispatchErrors,
   },
 });
 
@@ -415,6 +553,52 @@ const readStream = createRoute({
   },
 });
 
+const reviewEvidenceErrors = {
+  400: problem("The observed check report is invalid"),
+  401: problem("The Runner host credential is invalid or was revoked"),
+  403: problem("The Runner host cannot report checks to this project"),
+  404: problem("No such Runner or review Dispatch is accessible"),
+  409: problem("The review attempt is not a live verification attempt or evidence conflicts"),
+};
+
+const readReviewStatusRoute = createRoute({
+  method: "get",
+  path: "/api/runners/{runnerId}/dispatches/{dispatchId}/review-status",
+  summary: "Reconcile the outcome of a Review attempt after a lost report reply",
+  description:
+    "Runner host credential only. Reports the attempt's queued, running, failed, cancelled, expired, uncertain or reported state, its distinct termination reason and the immutable report when published. Used to recover from a lost publication reply after the reviewer credential is revoked; issue Trash masks the attempt and report.",
+  request: { params: DispatchAcceptParams },
+  responses: {
+    200: {
+      description: "The review attempt status and report if published",
+      content: { "application/json": { schema: ReviewReportStatus } },
+    },
+    ...reviewEvidenceErrors,
+  },
+});
+
+const reportReviewChecksRoute = createRoute({
+  method: "post",
+  path: "/api/runners/{runnerId}/dispatches/{dispatchId}/review-checks",
+  summary: "Report trusted Runner-observed checks for a verification attempt",
+  description:
+    "Runner host credential only and distinct from the reviewer credential: the server records bounded check outcomes (id, label, status, duration, timeout/limit flags and optional short skip reason/detail), never raw logs. Accepted only for a live verification-mode review attempt. Replaying identical outcomes is idempotent; different outcomes conflict and never replace the first report. Inspection-mode attempts stay Tests not run.",
+  request: {
+    params: DispatchAcceptParams,
+    body: {
+      content: { "application/json": { schema: ReviewRunnerCheckReportRequest } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: "The recorded runner-observed checks",
+      content: { "application/json": { schema: ReviewRunnerCheckReport } },
+    },
+    ...reviewEvidenceErrors,
+  },
+});
+
 const autoClaimErrors = {
   400: problem("The auto-claim request is invalid"),
   401: problem("The Runner host credential is invalid or was revoked"),
@@ -484,7 +668,7 @@ const createRunnerDispatch = createRoute({
   path: "/api/runners/{runnerId}/dispatches",
   summary: "Create a Dispatch for an explicitly resolved issue",
   description:
-    "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path.",
+    "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path. The optional purpose defaults to implementation; review requires a confirmed comparison, explicit review Harness and the open rollout gate, and is refused with `409 review_unavailable` while the gate is closed.",
   request: {
     params: RunnerParams,
     body: { content: { "application/json": { schema: RunnerDispatchRequest } }, required: true },
@@ -633,6 +817,27 @@ const statusFor = {
   stream_rollup_failed: 409,
   probe_rate_limited: 429,
   targets_too_large: 409,
+  review_unavailable: 409,
+  review_not_eligible: 409,
+  review_capability_unsupported: 409,
+  review_verification_unavailable: 409,
+  review_verification_unsupported: 409,
+  review_verification_unverified: 409,
+  review_verification_mode_unsupported: 409,
+  review_check_required: 409,
+  review_check_not_allowed: 409,
+  review_catalog_changed: 409,
+  review_target_unavailable: 409,
+  review_preflight_not_found: 404,
+  review_preflight_pending: 409,
+  review_preflight_failed: 409,
+  review_preflight_conflict: 409,
+  review_target_mismatch: 409,
+  review_confirmation_obsolete: 409,
+  review_confirmation_required: 409,
+  review_evidence_not_allowed: 409,
+  review_evidence_conflict: 409,
+  review_completion_forbidden: 409,
 } as const satisfies Record<RunnersErrorKind, Status>;
 
 function runnersProblem<S extends Status>(c: Context, status: S, error: RunnersError) {
@@ -659,11 +864,38 @@ function readDispatchFailure(c: Context, error: unknown) {
   return runnersProblem(c, status, error);
 }
 
+function reviewPreflightFailure<S extends Status>(
+  c: Context,
+  error: unknown,
+  isAllowed: (status: Status) => status is S,
+) {
+  if (!(error instanceof RunnersError)) throw error;
+  const status = statusFor[error.kind];
+  if (!isAllowed(status)) throw error;
+  return runnersProblem(c, status, error);
+}
+
+const isReviewPreflightReadStatus = (status: Status): status is 400 | 401 | 404 =>
+  status === 400 || status === 401 || status === 404;
+const isReviewPreflightWriteStatus = (status: Status): status is 400 | 401 | 403 | 404 | 409 =>
+  status === 400 || status === 401 || status === 403 || status === 404 || status === 409;
+const isReviewPreflightResultStatus = (status: Status): status is 400 | 401 | 404 | 409 =>
+  status === 400 || status === 401 || status === 404 || status === 409;
+
 /** `listTargets` only emits credential and bound-cap failures. */
 function targetsFailure(c: Context, error: unknown) {
   if (!(error instanceof RunnersError)) throw error;
   const status = statusFor[error.kind];
   if (status !== 401 && status !== 409) throw error;
+  return runnersProblem(c, status, error);
+}
+
+function reviewEvidenceFailure(c: Context, error: unknown) {
+  if (!(error instanceof RunnersError)) throw error;
+  const status = statusFor[error.kind];
+  if (status !== 400 && status !== 401 && status !== 403 && status !== 404 && status !== 409) {
+    throw error;
+  }
   return runnersProblem(c, status, error);
 }
 
@@ -694,12 +926,19 @@ export const routes = [
   revokeRunnerHost,
   createDispatch,
   listIssueDispatches,
+  getReviewPreflightState,
+  createReviewPreflight,
+  confirmReviewPreflight,
+  reportReviewPreflightResult,
   readDispatchRoute,
   acceptDispatch,
+  refuseDispatchRoute,
   pollCommands,
   ackCommands,
   ingestStream,
   readStream,
+  readReviewStatusRoute,
+  reportReviewChecksRoute,
   autoClaim,
   createRunnerDispatch,
   resolveIssue,
@@ -829,6 +1068,61 @@ export function createRunnersRest(service: RunnersService, sessionReader: Sessio
     }
   });
 
+  app.openapi(getReviewPreflightState, async (c) => {
+    try {
+      const { issueId } = c.req.valid("param");
+      return c.json(await service.getReviewPreflightState(await sessionReader(c), issueId), 200);
+    } catch (error) {
+      return reviewPreflightFailure(c, error, isReviewPreflightReadStatus);
+    }
+  });
+
+  app.openapi(createReviewPreflight, async (c) => {
+    try {
+      const { issueId } = c.req.valid("param");
+      return c.json(
+        await service.createReviewPreflight(await sessionReader(c), issueId, c.req.valid("json")),
+        201,
+      );
+    } catch (error) {
+      return reviewPreflightFailure(c, error, isReviewPreflightWriteStatus);
+    }
+  });
+
+  app.openapi(confirmReviewPreflight, async (c) => {
+    try {
+      const { issueId, preflightId } = c.req.valid("param");
+      return c.json(
+        await service.confirmReviewPreflight(
+          await sessionReader(c),
+          issueId,
+          preflightId,
+          c.req.valid("json"),
+        ),
+        200,
+      );
+    } catch (error) {
+      return reviewPreflightFailure(c, error, isReviewPreflightWriteStatus);
+    }
+  });
+
+  app.openapi(reportReviewPreflightResult, async (c) => {
+    try {
+      const { runnerId, preflightId } = c.req.valid("param");
+      return c.json(
+        await service.reportReviewPreflightResult(
+          bearer(c),
+          runnerId,
+          preflightId,
+          c.req.valid("json"),
+        ),
+        200,
+      );
+    } catch (error) {
+      return reviewPreflightFailure(c, error, isReviewPreflightResultStatus);
+    }
+  });
+
   app.openapi(readDispatchRoute, async (c) => {
     try {
       const { dispatchId } = c.req.valid("param");
@@ -844,6 +1138,18 @@ export function createRunnersRest(service: RunnersService, sessionReader: Sessio
       return c.json(await service.acceptDispatch(bearer(c), runnerId, dispatchId), 200);
     } catch (error) {
       return failure(c, error);
+    }
+  });
+
+  app.openapi(refuseDispatchRoute, async (c) => {
+    try {
+      const { runnerId, dispatchId } = c.req.valid("param");
+      return c.json(
+        await service.refuseDispatch(bearer(c), runnerId, dispatchId, c.req.valid("json")),
+        200,
+      );
+    } catch (error) {
+      return reviewEvidenceFailure(c, error);
     }
   });
 
@@ -965,6 +1271,27 @@ export function createRunnersRest(service: RunnersService, sessionReader: Sessio
       );
     } catch (error) {
       return failure(c, error);
+    }
+  });
+
+  app.openapi(readReviewStatusRoute, async (c) => {
+    try {
+      const { runnerId, dispatchId } = c.req.valid("param");
+      return c.json(await service.readReviewStatus(bearer(c), runnerId, dispatchId), 200);
+    } catch (error) {
+      return reviewEvidenceFailure(c, error);
+    }
+  });
+
+  app.openapi(reportReviewChecksRoute, async (c) => {
+    try {
+      const { runnerId, dispatchId } = c.req.valid("param");
+      return c.json(
+        await service.reportReviewChecks(bearer(c), runnerId, dispatchId, c.req.valid("json")),
+        200,
+      );
+    } catch (error) {
+      return reviewEvidenceFailure(c, error);
     }
   });
 

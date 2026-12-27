@@ -29,11 +29,21 @@ import {
   type NotifyActivity,
 } from "./notifications/index.ts";
 import { createOwnershipFeature, ownershipRoutes } from "./ownership/index.ts";
-import { createProjectsFeature, projectAccessAtLeast, projectsRoutes } from "./projects/index.ts";
+import {
+  createProjectsFeature,
+  projectAccessAtLeast,
+  projectsRoutes,
+  type ReadReviewQueueEvidence,
+} from "./projects/index.ts";
 import { createRecoveryFeature, recoveryRoutes } from "./recovery/index.ts";
 import {
+  cancelReviewAttempts,
+  cancelReviewAttemptsForProjectHuman,
+  cancelReviewAttemptsForProjectsHuman,
   createRunnersFeature,
   enqueueCommandForIssue,
+  readReviewInterruptions,
+  enqueueCancelForDispatch,
   revokeWorkspaceRunnersForMember,
   runnersRoutes,
   type EnqueueIssueCommand,
@@ -47,16 +57,28 @@ import { createWebhooksFeature, webhooksRoutes } from "./webhooks/index.ts";
 import {
   claimInTransaction,
   createSessionsFeature,
+  loadReviewQueueEvidence,
   releaseIssueWorkSessions,
+  releaseMemberWorkSessions,
   sessionsRoutes,
 } from "./work-sessions/index.ts";
 import { createWorkspacesFeature, workspacesRoutes } from "./workspaces/index.ts";
+
+export interface CreateFeaturesOptions {
+  /**
+   * #408: enables the private, integration-only Review acceptance path. The
+   * production server and every public entry point never set it, so review
+   * delegation stays closed until the rollout gate opens.
+   */
+  integrationReviewAttempts?: boolean | undefined;
+}
 
 export function createFeatures(
   database: Database,
   config: Config,
   log: Logger,
   storage: ObjectStore = createObjectStore(config),
+  options: CreateFeaturesOptions = {},
 ): Feature[] {
   const accounts = createAccountsFeature({
     db: database.db,
@@ -154,6 +176,16 @@ export function createFeatures(
       return wiredAttachmentSeams.purgeForTrash(tx, holders, projectIds);
     },
   };
+  // #414: queue evidence is derived by work-sessions from the #413 status
+  // rules, but projects is built first, so it resolves the reader lazily like
+  // the review interruption seam above.
+  let wiredReviewQueueEvidence: ReadReviewQueueEvidence | undefined;
+  const readReviewQueueEvidence: ReadReviewQueueEvidence = (tx, issueIds) => {
+    if (wiredReviewQueueEvidence === undefined) {
+      throw new Error("review queue evidence is not wired");
+    }
+    return wiredReviewQueueEvidence(tx, issueIds);
+  };
   const projects = createProjectsFeature({
     db: database.db,
     sessionReader: accounts.sessionReader,
@@ -161,6 +193,13 @@ export function createFeatures(
     sessionGate: workSessionGate,
     issueSessionGate,
     releaseIssueWorkSessions,
+    readReviewInterruptions,
+    readReviewQueueEvidence,
+    cancelReviewAttempts,
+    cancelReviewAttemptsForProjectHuman,
+    cancelReviewAttemptsForProjectsHuman,
+    cancelReviewDispatch: (commandTx, input, cancelOptions) =>
+      enqueueCancelForDispatch(commandTx, input, cancelOptions),
 
     evaluateQuestionDeadline: evaluateDeadline,
     onActivity: webhooks.enqueueForActivity,
@@ -251,10 +290,13 @@ export function createFeatures(
     onActivity: webhooks.enqueueForActivity,
     onRunnerCommand: enqueueRunnerCommandForIssue,
     onSessionEnd: rollUpEndedSession,
+    readReviewInterruptions,
+    cancelReviewAttempts,
     log,
   });
   sessionGate = (tx, agentId, workspaceId, issueId) =>
     sessions.agentHoldsSession(tx, agentId, workspaceId, issueId);
+  wiredReviewQueueEvidence = loadReviewQueueEvidence;
 
   trashSessionGate = (tx, issueId) => sessions.issueHasLiveSession(tx, issueId);
 
@@ -285,6 +327,11 @@ export function createFeatures(
     projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
       projects.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
     projectAccessAtLeast,
+    integrationReviewAttempts: options.integrationReviewAttempts ?? false,
+    reviewInspectionEnabled: config.ORRERY_REVIEW_INSPECTION,
+    reviewVerificationEnabled: config.ORRERY_REVIEW_VERIFICATION,
+    notifyActivity: notifications.notifyActivity,
+    onActivity: webhooks.enqueueForActivity,
     claimWorkSession: (tx, identity, input) =>
       claimInTransaction(tx, identity, input, {
         projectAccessCeiling: (t, wid, hid, pids) =>
@@ -301,12 +348,22 @@ export function createFeatures(
   };
 
   return [
-    createSystemFeature({ ping: database.ping, checkStorage: () => storage.checkHealth() }),
+    createSystemFeature({
+      ping: database.ping,
+      checkStorage: () => storage.checkHealth(),
+      reviewInspectionEnabled: config.ORRERY_REVIEW_INSPECTION,
+      reviewVerificationEnabled: config.ORRERY_REVIEW_VERIFICATION,
+    }),
     accounts,
     avatars,
     attachments,
 
-    createDeactivationFeature({ db: database.db, sessionReader: accounts.sessionReader }),
+    createDeactivationFeature({
+      db: database.db,
+      sessionReader: accounts.sessionReader,
+      notifyActivity: notifications.notifyActivity,
+      onActivity: webhooks.enqueueForActivity,
+    }),
 
     createOwnershipFeature({
       db: database.db,
@@ -347,14 +404,31 @@ export function createFeatures(
       createInvitedHuman: accounts.createInvitedHuman,
       markEmailVerified: accounts.markEmailVerified,
       deliver: settings.deliver,
-      revokeMemberProjectAccess: (tx, workspaceId, humanId, actorHumanId) =>
-        projects.revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId),
-      revokeMemberWorkspaceKeys: (tx, workspaceId, humanId, actorHumanId) =>
-        revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId),
-      releaseMemberWorkSessions: (tx, workspaceId, humanId) =>
-        sessions.releaseMemberWorkSessions(tx, workspaceId, humanId),
-      revokeMemberWorkspaceRunners: (tx, workspaceId, humanId) =>
-        revokeWorkspaceRunnersForMember(tx, workspaceId, humanId),
+      revokeMemberProjectAccess: (tx, workspaceId, humanId, actorHumanId, revocationOptions) =>
+        projects.revokeMemberProjectAccess(
+          tx,
+          workspaceId,
+          humanId,
+          actorHumanId,
+          revocationOptions,
+        ),
+      revokeMemberWorkspaceKeys: (tx, workspaceId, humanId, actorHumanId, revocationOptions) =>
+        revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId, revocationOptions),
+      releaseMemberWorkSessions: (tx, workspaceId, humanId, revocationOptions) =>
+        releaseMemberWorkSessions(tx, workspaceId, humanId, {
+          ...revocationOptions,
+          notifyActivity: notifications.notifyActivity,
+          onActivity: webhooks.enqueueForActivity,
+          onCancelReviewDispatch: (commandTx, input, cancelOptions) =>
+            enqueueCancelForDispatch(commandTx, input, cancelOptions),
+          cancelReason: "member_removed",
+        }),
+      revokeMemberWorkspaceRunners: (tx, workspaceId, humanId, revocationOptions) =>
+        revokeWorkspaceRunnersForMember(tx, workspaceId, humanId, {
+          ...revocationOptions,
+          notifyActivity: notifications.notifyActivity,
+          onActivity: webhooks.enqueueForActivity,
+        }),
       applyInvitationGrants: (tx, workspaceId, humanId, grantedByHumanId, offered) =>
         projects.applyInvitationGrants(tx, workspaceId, humanId, grantedByHumanId, offered),
       log,
@@ -392,6 +466,8 @@ export function createFeatures(
     createTransfersFeature({
       db: database.db,
       sessionReader: accounts.sessionReader,
+      notifyActivity: notifications.notifyActivity,
+      onActivity: webhooks.enqueueForActivity,
     }),
     runners,
   ];

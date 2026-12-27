@@ -14,6 +14,12 @@ export class ApiProblemError extends Error {
   }
 }
 
+/** A Problem's safe human message, with a feature-specific fallback for non-HTTP failures. */
+export function problemMessage(cause: unknown, fallback: string): string {
+  if (cause instanceof ApiProblemError) return cause.message;
+  return cause instanceof Error ? cause.message : fallback;
+}
+
 async function failure(res: Response): Promise<never> {
   const problem = Problem.safeParse(await res.json().catch(() => null));
   if (!problem.success) throw new Error(`Request failed (${res.status}).`);

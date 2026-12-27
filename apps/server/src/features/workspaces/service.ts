@@ -4,6 +4,7 @@ import {
   InvitationDelivery,
   InvitationStatus,
   ProjectAccessLevel,
+  WorkSessionPurpose,
   WorkspaceKind,
   UpdateWorkspaceMemberRequest,
   workspaceCapabilities,
@@ -21,6 +22,7 @@ import {
 } from "@orrery/contract";
 import {
   and,
+  asc,
   desc,
   eq,
   gt,
@@ -40,7 +42,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DbTransaction } from "../../platform/db.ts";
 import { errorNameAndCode, uniqueConstraintName } from "../../platform/errors.ts";
 import type { Logger } from "../../platform/log.ts";
-import { lockRows } from "../../platform/locks.ts";
+import { lockRows, sortedLockIds } from "../../platform/locks.ts";
 import { tokenHash } from "../../platform/tokens.ts";
 import { toSessionResponse, type SessionAccount } from "../accounts/index.ts";
 import { canResendInvitation, supersedeTargetForPending } from "../invitations/index.ts";
@@ -50,7 +52,9 @@ import {
   agentApiKeyRequests,
   agentApiKeys,
   agentKeyEvents,
+  agents,
   attachments,
+  dispatchTokens,
   humans,
   invitations,
   issueComments,
@@ -65,7 +69,12 @@ import {
   projectTransferAuthorizations,
   projects,
   questions,
+  reviewAttemptTerminations,
+  reviewCheckReports,
+  reviewReports,
+  runnerCommands,
   runnerDispatches,
+  runnerHosts,
   runners,
   runs,
   storedObjects,
@@ -144,6 +153,365 @@ export class WorkspacesError extends Error {
     super(messages[kind]);
     this.name = "WorkspacesError";
     this.kind = kind;
+  }
+}
+
+export type MemberRevocationOptions = { locksHeld?: boolean | undefined };
+
+const openReviewStates = ["pending", "active", "uncertain"] as const;
+
+/**
+ * Remove a member only after locking every row their cascade can touch, once,
+ * in canonical table order: agent keys -> membership -> project grants ->
+ * issues -> runners -> runner hosts -> dispatches -> commands -> tokens -> work
+ * sessions. The child helpers then mutate under these locks (`locksHeld`).
+ */
+async function lockMemberRemovalRows(
+  tx: DbTransaction,
+  workspaceId: string,
+  humanId: string,
+): Promise<void> {
+  const ownedAgents = tx.select({ id: agents.id }).from(agents).where(eq(agents.humanId, humanId));
+
+  const keys = await tx
+    .select({ id: agentApiKeys.id })
+    .from(agentApiKeys)
+    .where(
+      and(
+        eq(agentApiKeys.workspaceId, workspaceId),
+        isNull(agentApiKeys.revokedAt),
+        inArray(agentApiKeys.agentId, ownedAgents),
+      ),
+    );
+  const keyIds = sortedLockIds(keys.map((row) => row.id));
+  if (keyIds.length > 0) {
+    await lockRows(
+      tx,
+      tx.select({ id: agentApiKeys.id }).from(agentApiKeys).where(inArray(agentApiKeys.id, keyIds)),
+      agentApiKeys,
+      { strength: "update" },
+    );
+  }
+
+  const memberships = await tx
+    .select({ id: workspaceMemberships.id })
+    .from(workspaceMemberships)
+    .where(
+      and(
+        eq(workspaceMemberships.workspaceId, workspaceId),
+        eq(workspaceMemberships.humanId, humanId),
+      ),
+    );
+  const membershipIds = sortedLockIds(memberships.map((row) => row.id));
+  if (membershipIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: workspaceMemberships.id })
+        .from(workspaceMemberships)
+        .where(inArray(workspaceMemberships.id, membershipIds)),
+      workspaceMemberships,
+      { strength: "update" },
+    );
+  }
+
+  const grants = await tx
+    .select({ id: projectAccessGrants.id, projectId: projectAccessGrants.projectId })
+    .from(projectAccessGrants)
+    .innerJoin(projects, eq(projects.id, projectAccessGrants.projectId))
+    .where(and(eq(projects.workspaceId, workspaceId), eq(projectAccessGrants.humanId, humanId)))
+    .orderBy(asc(projectAccessGrants.id));
+  const grantIds = sortedLockIds(grants.map((row) => row.id));
+  if (grantIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: projectAccessGrants.id })
+        .from(projectAccessGrants)
+        .where(inArray(projectAccessGrants.id, grantIds)),
+      projectAccessGrants,
+      { strength: "update" },
+    );
+  }
+  const grantedProjectIds = sortedLockIds(grants.map((row) => row.projectId));
+
+  const projectReview =
+    grantedProjectIds.length === 0
+      ? []
+      : await tx
+          .select({
+            id: runnerDispatches.id,
+            issueId: runnerDispatches.issueId,
+            runnerId: runnerDispatches.runnerId,
+            workSessionId: runnerDispatches.workSessionId,
+          })
+          .from(runnerDispatches)
+          .where(
+            and(
+              inArray(runnerDispatches.projectId, grantedProjectIds),
+              eq(runnerDispatches.requestedByHumanId, humanId),
+              eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+              inArray(runnerDispatches.state, [...openReviewStates]),
+              isNull(runnerDispatches.endedAt),
+            ),
+          );
+
+  const claims = await tx
+    .select({ id: workSessions.id, issueId: workSessions.issueId })
+    .from(workSessions)
+    .where(
+      and(
+        eq(workSessions.status, "active"),
+        eq(workSessions.workspaceId, workspaceId),
+        inArray(workSessions.agentId, ownedAgents),
+      ),
+    );
+
+  const memberHostDispatches = await tx
+    .select({
+      id: runnerDispatches.id,
+      issueId: runnerDispatches.issueId,
+      runnerId: runnerDispatches.runnerId,
+      workSessionId: runnerDispatches.workSessionId,
+      purpose: runnerDispatches.purpose,
+      state: runnerDispatches.state,
+    })
+    .from(runnerDispatches)
+    .innerJoin(runners, eq(runners.id, runnerDispatches.runnerId))
+    .innerJoin(runnerHosts, eq(runnerHosts.id, runners.hostId))
+    .where(
+      and(
+        eq(runnerHosts.humanId, humanId),
+        eq(runners.workspaceId, workspaceId),
+        or(
+          inArray(runnerDispatches.state, [...openReviewStates]),
+          eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+          sql`exists (select 1 from ${dispatchTokens} dt where dt.dispatch_id = ${runnerDispatches.id} and dt.revoked_at is null)`,
+        ),
+      ),
+    );
+
+  const memberHostTokenRows =
+    memberHostDispatches.length === 0
+      ? []
+      : await tx
+          .select({ id: dispatchTokens.id, issueId: dispatchTokens.issueId })
+          .from(dispatchTokens)
+          .innerJoin(runners, eq(runners.id, dispatchTokens.runnerId))
+          .innerJoin(runnerHosts, eq(runnerHosts.id, runners.hostId))
+          .where(
+            and(
+              eq(runnerHosts.humanId, humanId),
+              eq(runners.workspaceId, workspaceId),
+              isNull(dispatchTokens.revokedAt),
+            ),
+          );
+
+  const activeRunnerRows = await tx
+    .select({ id: runners.id })
+    .from(runners)
+    .innerJoin(runnerHosts, eq(runners.hostId, runnerHosts.id))
+    .where(
+      and(
+        eq(runners.workspaceId, workspaceId),
+        eq(runnerHosts.humanId, humanId),
+        isNull(runners.revokedAt),
+        isNull(runnerHosts.revokedAt),
+      ),
+    );
+  const activeRunnerIds = sortedLockIds(activeRunnerRows.map((row) => row.id));
+
+  const reviewClaims = claims.map((claim) => ({ ...claim, state: "active" }));
+  const reviewSources =
+    reviewClaims.length === 0
+      ? []
+      : await tx
+          .select({
+            id: runnerDispatches.id,
+            issueId: runnerDispatches.issueId,
+            runnerId: runnerDispatches.runnerId,
+            workSessionId: runnerDispatches.workSessionId,
+            state: runnerDispatches.state,
+          })
+          .from(runnerDispatches)
+          .innerJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
+          .where(
+            and(
+              inArray(
+                runnerDispatches.workSessionId,
+                reviewClaims.map((claim) => claim.id),
+              ),
+              eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+            ),
+          );
+
+  const runnerRevocationDispatches =
+    activeRunnerIds.length === 0
+      ? []
+      : await tx
+          .select({
+            id: runnerDispatches.id,
+            issueId: runnerDispatches.issueId,
+            runnerId: runnerDispatches.runnerId,
+            workSessionId: runnerDispatches.workSessionId,
+          })
+          .from(runnerDispatches)
+          .where(
+            and(
+              inArray(runnerDispatches.runnerId, activeRunnerIds),
+              or(
+                inArray(runnerDispatches.state, [...openReviewStates]),
+                eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+                sql`exists (select 1 from ${dispatchTokens} dt where dt.dispatch_id = ${runnerDispatches.id} and dt.revoked_at is null)`,
+              ),
+            ),
+          );
+
+  const issueIds = sortedLockIds([
+    ...projectReview.map((row) => row.issueId),
+    ...claims.map((row) => row.issueId),
+    ...memberHostDispatches.map((row) => row.issueId),
+    ...memberHostTokenRows.map((row) => row.issueId),
+    ...reviewSources.map((row) => row.issueId),
+    ...runnerRevocationDispatches.map((row) => row.issueId),
+  ]);
+  if (issueIds.length > 0) {
+    await lockRows(
+      tx,
+      tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
+      issues,
+      { strength: "update" },
+    );
+  }
+
+  const runnerIds = sortedLockIds([
+    ...projectReview.map((row) => row.runnerId),
+    ...reviewSources.map((row) => row.runnerId),
+    ...memberHostDispatches.map((row) => row.runnerId),
+    ...activeRunnerIds,
+    ...runnerRevocationDispatches.map((row) => row.runnerId),
+  ]);
+  if (runnerIds.length > 0) {
+    await lockRows(
+      tx,
+      tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, runnerIds)),
+      runners,
+      { strength: "update" },
+    );
+  }
+
+  const hostIds = sortedLockIds([
+    ...new Set(
+      activeRunnerIds.length === 0
+        ? []
+        : (
+            await tx
+              .select({ hostId: runners.hostId })
+              .from(runners)
+              .where(inArray(runners.id, activeRunnerIds))
+          ).map((row) => row.hostId),
+    ),
+  ]);
+  if (hostIds.length > 0) {
+    await lockRows(
+      tx,
+      tx.select({ id: runnerHosts.id }).from(runnerHosts).where(inArray(runnerHosts.id, hostIds)),
+      runnerHosts,
+      { strength: "update" },
+    );
+  }
+
+  const dispatchIds = sortedLockIds([
+    ...projectReview.map((row) => row.id),
+    ...reviewSources.map((row) => row.id),
+    ...memberHostDispatches.map((row) => row.id),
+    ...runnerRevocationDispatches.map((row) => row.id),
+  ]);
+  if (dispatchIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: runnerDispatches.id })
+        .from(runnerDispatches)
+        .where(inArray(runnerDispatches.id, dispatchIds)),
+      runnerDispatches,
+      { strength: "update" },
+    );
+  }
+
+  const commands =
+    dispatchIds.length === 0
+      ? []
+      : await tx
+          .select({ id: runnerCommands.id })
+          .from(runnerCommands)
+          .where(inArray(runnerCommands.dispatchId, dispatchIds));
+  const commandIds = sortedLockIds(commands.map((row) => row.id));
+  if (commandIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: runnerCommands.id })
+        .from(runnerCommands)
+        .where(inArray(runnerCommands.id, commandIds)),
+      runnerCommands,
+      { strength: "update" },
+    );
+  }
+
+  const tokenRows =
+    (dispatchIds.length === 0 && activeRunnerIds.length === 0 && memberHostTokenRows.length === 0
+      ? []
+      : await tx
+          .select({ id: dispatchTokens.id })
+          .from(dispatchTokens)
+          .where(
+            or(
+              ...(dispatchIds.length > 0 ? [inArray(dispatchTokens.dispatchId, dispatchIds)] : []),
+              ...(activeRunnerIds.length > 0
+                ? [inArray(dispatchTokens.runnerId, activeRunnerIds)]
+                : []),
+              ...(memberHostTokenRows.length > 0
+                ? [
+                    inArray(
+                      dispatchTokens.id,
+                      memberHostTokenRows.map((row) => row.id),
+                    ),
+                  ]
+                : []),
+            ),
+          )) ?? [];
+  const tokenIds = sortedLockIds(tokenRows.map((row) => row.id));
+  if (tokenIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: dispatchTokens.id })
+        .from(dispatchTokens)
+        .where(inArray(dispatchTokens.id, tokenIds)),
+      dispatchTokens,
+      { strength: "update" },
+    );
+  }
+
+  const sessionIds = sortedLockIds([
+    ...claims.map((row) => row.id),
+    ...projectReview.flatMap((row) => (row.workSessionId === null ? [] : [row.workSessionId])),
+    ...reviewSources.flatMap((row) => (row.workSessionId === null ? [] : [row.workSessionId])),
+    ...runnerRevocationDispatches.flatMap((row) =>
+      row.workSessionId === null ? [] : [row.workSessionId],
+    ),
+  ]);
+  if (sessionIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: workSessions.id })
+        .from(workSessions)
+        .where(inArray(workSessions.id, sessionIds)),
+      workSessions,
+      { strength: "update" },
+    );
   }
 }
 
@@ -835,6 +1203,7 @@ export interface WorkspacesDeps {
     workspaceId: string,
     humanId: string,
     actorHumanId: string,
+    options?: MemberRevocationOptions,
   ) => Promise<void>;
 
   revokeMemberWorkspaceKeys: (
@@ -842,12 +1211,14 @@ export interface WorkspacesDeps {
     workspaceId: string,
     humanId: string,
     actorHumanId: string,
+    options?: MemberRevocationOptions,
   ) => Promise<void>;
 
   releaseMemberWorkSessions: (
     tx: DbTransaction,
     workspaceId: string,
     humanId: string,
+    options?: MemberRevocationOptions,
   ) => Promise<void>;
 
   /** Revoke only the member's workspace-bound runners; never their host. */
@@ -855,6 +1226,7 @@ export interface WorkspacesDeps {
     tx: DbTransaction,
     workspaceId: string,
     humanId: string,
+    options?: MemberRevocationOptions,
   ) => Promise<number>;
 
   applyInvitationGrants: (
@@ -1119,6 +1491,10 @@ export function createWorkspacesService({
     actorHumanId: string,
     event: WorkspaceEventType,
   ) {
+    // Lock the complete sorted union of rows every child action will touch
+    // (keys -> membership -> grants -> issues -> runners -> dispatches ->
+    // commands -> tokens -> sessions) before deleting or updating anything.
+    await lockMemberRemovalRows(tx, workspaceId, humanId);
     await tx
       .delete(workspaceMemberships)
       .where(
@@ -1128,10 +1504,11 @@ export function createWorkspacesService({
         ),
       );
 
-    await revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId);
-    await revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId);
-    await releaseMemberWorkSessions(tx, workspaceId, humanId);
-    await revokeMemberWorkspaceRunners?.(tx, workspaceId, humanId);
+    const locksHeld = { locksHeld: true };
+    await revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId, locksHeld);
+    await revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId, locksHeld);
+    await releaseMemberWorkSessions(tx, workspaceId, humanId, locksHeld);
+    await revokeMemberWorkspaceRunners?.(tx, workspaceId, humanId, locksHeld);
     await recordEvent(tx, event, workspaceId, actorHumanId, humanId);
   }
 
@@ -2628,8 +3005,46 @@ export function createWorkspacesService({
           }
         }
 
-        // 4. Work session activities, work sessions (cascades stream chunks), and runs
-        // (cascades run_model_changes and run_children).
+        // 4. Review report retention rows, work session activities, work sessions
+        // (cascades stream chunks), and runs (cascades run_model_changes and run_children).
+        if (workspaceIssueIds.length > 0 || targetSessionIds.length > 0) {
+          await tx
+            .delete(reviewReports)
+            .where(
+              or(
+                ...(workspaceIssueIds.length > 0
+                  ? [inArray(reviewReports.issueId, workspaceIssueIds)]
+                  : []),
+                ...(targetSessionIds.length > 0
+                  ? [inArray(reviewReports.workSessionId, targetSessionIds)]
+                  : []),
+              ),
+            );
+          await tx
+            .delete(reviewCheckReports)
+            .where(
+              or(
+                ...(workspaceIssueIds.length > 0
+                  ? [inArray(reviewCheckReports.issueId, workspaceIssueIds)]
+                  : []),
+                ...(targetSessionIds.length > 0
+                  ? [inArray(reviewCheckReports.workSessionId, targetSessionIds)]
+                  : []),
+              ),
+            );
+          await tx
+            .delete(reviewAttemptTerminations)
+            .where(
+              or(
+                ...(workspaceIssueIds.length > 0
+                  ? [inArray(reviewAttemptTerminations.issueId, workspaceIssueIds)]
+                  : []),
+                ...(targetSessionIds.length > 0
+                  ? [inArray(reviewAttemptTerminations.workSessionId, targetSessionIds)]
+                  : []),
+              ),
+            );
+        }
         if (targetSessionIds.length > 0 || workspaceRunIds.length > 0) {
           const activityClauses = [];
           if (targetSessionIds.length > 0) {

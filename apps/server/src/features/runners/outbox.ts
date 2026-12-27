@@ -5,6 +5,7 @@ import type {
   InputResolvedCommandPayload,
   ProbeCatalogCommandPayload,
   ProbeModelCommandPayload,
+  ResolveReviewTargetCommandPayload,
 } from "@orrery/contract";
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { runnerCommands, runnerDispatches, runners } from "../../db/schema.ts";
@@ -51,8 +52,18 @@ export type EnqueueRunnerCommandInput = EnqueueCommon &
       }
     | {
         dispatch?: undefined;
-        kind: "probe_model" | "probe_catalog";
-        payload: ProbeModelCommandPayload | ProbeCatalogCommandPayload;
+        kind: "probe_model";
+        payload: ProbeModelCommandPayload;
+      }
+    | {
+        dispatch?: undefined;
+        kind: "probe_catalog";
+        payload: ProbeCatalogCommandPayload;
+      }
+    | {
+        dispatch?: undefined;
+        kind: "resolve_review_target";
+        payload: ResolveReviewTargetCommandPayload;
       }
   );
 
@@ -78,11 +89,10 @@ export async function lockDispatchRows(tx: DbTransaction, dispatchIds: readonly 
 }
 
 /**
- * Lock every target runner row once, ascending by id (the global lock order),
- * then derive each runner's next command sequence under that lock. Concurrent
- * writers for the same runner therefore cannot collide on (runner_id, seq).
+ * Derive each runner's next command sequence when the caller already holds
+ * `FOR UPDATE` locks on every target runner row in canonical lock order.
  */
-export async function allocateCommandSeqs(
+export async function readCommandSeqs(
   tx: DbTransaction,
   runnerIds: readonly string[],
 ): Promise<SeqAllocator> {
@@ -90,12 +100,6 @@ export async function allocateCommandSeqs(
   const next = new Map<string, number>(ordered.map((id) => [id, 1]));
   if (ordered.length === 0) return { next: (runnerId) => next.get(runnerId) ?? 1 };
 
-  await lockRows(
-    tx,
-    tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, ordered)),
-    runners,
-    { strength: "update" },
-  );
   const rows = await tx
     .select({
       runnerId: runnerCommands.runnerId,
@@ -112,6 +116,27 @@ export async function allocateCommandSeqs(
       return value;
     },
   };
+}
+
+/**
+ * Lock every target runner row once, ascending by id (the global lock order),
+ * then derive each runner's next command sequence under that lock. Concurrent
+ * writers for the same runner therefore cannot collide on (runner_id, seq).
+ */
+export async function allocateCommandSeqs(
+  tx: DbTransaction,
+  runnerIds: readonly string[],
+): Promise<SeqAllocator> {
+  const ordered = sortedLockIds(runnerIds);
+  if (ordered.length === 0) return readCommandSeqs(tx, ordered);
+
+  await lockRows(
+    tx,
+    tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, ordered)),
+    runners,
+    { strength: "update" },
+  );
+  return readCommandSeqs(tx, ordered);
 }
 
 /** Insert one command, advance the dispatch's down cursor, and ring the doorbell. */
@@ -158,21 +183,26 @@ export async function enqueueRunnerCommand(tx: DbTransaction, input: EnqueueRunn
 const activeStates = ["pending", "active", "uncertain"] as const;
 
 /**
- * Enqueue a cancel for every active or pending dispatch on the given runners,
- * and settle those dispatches, inside the caller's transaction.
+ * Settle every open dispatch on the given runners, inside the caller's
+ * transaction. Active and uncertain attempts enqueue a cancel neighbour; a
+ * pending attempt was never handed to the runner, so its queued dispatch
+ * command is retired without inventing a cancel for it.
  */
 export async function cancelDispatchesForRunners(
   tx: DbTransaction,
   runnerIds: readonly string[],
   reason: string,
+  options: { seqs?: SeqAllocator | undefined; prelocked?: boolean | undefined } = {},
 ): Promise<number> {
   if (runnerIds.length === 0) return 0;
-  const dispatches = await tx
+  const initialDispatches = await tx
     .select({
       id: runnerDispatches.id,
       runnerId: runnerDispatches.runnerId,
       dispatchAttemptId: runnerDispatches.dispatchAttemptId,
       issueId: runnerDispatches.issueId,
+      state: runnerDispatches.state,
+      purpose: runnerDispatches.purpose,
     })
     .from(runnerDispatches)
     .where(
@@ -182,25 +212,40 @@ export async function cancelDispatchesForRunners(
       ),
     )
     .orderBy(asc(runnerDispatches.id));
+  // #410: an uncertain review Dispatch still awaits explicit human resolution;
+  // host/member revocation revokes credentials and ends the session but never
+  // auto-settles the uncertain attempt itself.
+  const dispatches = initialDispatches.filter(
+    (row) => !(row.purpose === "review" && row.state === "uncertain"),
+  );
   if (dispatches.length === 0) return 0;
 
-  // runners (ascending) are locked by allocateCommandSeqs; now lock every
-  // affected dispatch row in one ascending pass before any command is written.
-  const seqs = await allocateCommandSeqs(
-    tx,
-    dispatches.map((row) => row.runnerId),
-  );
-  await lockDispatchRows(
-    tx,
-    dispatches.map((row) => row.id),
-  );
+  // runners (ascending) are already locked by the revocation plan, or are
+  // locked here by allocateCommandSeqs; lock every affected dispatch row in
+  // one ascending pass before any command is written.
+  const seqs =
+    options.seqs ??
+    (await allocateCommandSeqs(
+      tx,
+      dispatches.map((row) => row.runnerId),
+    ));
+  if (options.prelocked !== true) {
+    await lockDispatchRows(
+      tx,
+      dispatches.map((row) => row.id),
+    );
+  }
   // The unlocked select above may be stale by the time the locks land: a
   // concurrent settlement (human resolution, lazy end) can have ended a
   // dispatch in between. Re-read under the locks we now hold and only cancel
   // dispatches that are still open — `ended` is absorbing and must never be
   // re-ended or receive a fresh cancel command.
   const stillOpen = await tx
-    .select({ id: runnerDispatches.id, state: runnerDispatches.state })
+    .select({
+      id: runnerDispatches.id,
+      state: runnerDispatches.state,
+      purpose: runnerDispatches.purpose,
+    })
     .from(runnerDispatches)
     .where(
       inArray(
@@ -208,14 +253,34 @@ export async function cancelDispatchesForRunners(
         dispatches.map((row) => row.id),
       ),
     );
-  const openIds = new Set(
+  const openStateById = new Map(
     stillOpen
-      .filter((row) => (activeStates as readonly string[]).includes(row.state))
-      .map((row) => row.id),
+      .filter(
+        (row) =>
+          (activeStates as readonly string[]).includes(row.state) &&
+          !(row.purpose === "review" && row.state === "uncertain"),
+      )
+      .map((row) => [row.id, row.state]),
   );
-  const openDispatches = dispatches.filter((row) => openIds.has(row.id));
+  const openDispatches = dispatches.filter((row) => openStateById.has(row.id));
   if (openDispatches.length === 0) return 0;
   for (const row of openDispatches) {
+    // #409/#410: the Review settlement helper owns the cancel policy for review
+    // attempts (queued retirement or one deduplicated cancel command).
+    if (row.purpose === "review") continue;
+    if (openStateById.get(row.id) === "pending") {
+      await tx
+        .update(runnerCommands)
+        .set({ ackedAt: sql`statement_timestamp()` })
+        .where(
+          and(
+            eq(runnerCommands.dispatchId, row.id),
+            eq(runnerCommands.kind, "dispatch"),
+            isNull(runnerCommands.ackedAt),
+          ),
+        );
+      continue;
+    }
     const payload: CancelCommandPayload = {
       dispatchId: row.id,
       dispatchAttemptId: row.dispatchAttemptId,
@@ -244,6 +309,66 @@ export async function cancelDispatchesForRunners(
       ),
     );
   return openDispatches.length;
+}
+
+/**
+ * #409/#410: queue one cancel command for an active/uncertain review Dispatch
+ * before a transaction-wide release ends it. Skips pending/ended Dispatch rows
+ * and reuses an existing unacknowledged cancel so retries stay idempotent.
+ */
+export async function enqueueCancelForDispatch(
+  tx: DbTransaction,
+  input: {
+    runnerId: string;
+    dispatchId: string;
+    dispatchAttemptId: string;
+    issueId: string;
+    reason: string;
+  },
+  options: { seqs?: SeqAllocator | undefined; dispatchLocked?: boolean | undefined } = {},
+): Promise<void> {
+  const seqs = options.seqs ?? (await allocateCommandSeqs(tx, [input.runnerId]));
+  if (options.dispatchLocked !== true) {
+    await lockDispatchRows(tx, [input.dispatchId]);
+  }
+  const [fresh] = await tx
+    .select({
+      id: runnerDispatches.id,
+      state: runnerDispatches.state,
+      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
+      issueId: runnerDispatches.issueId,
+    })
+    .from(runnerDispatches)
+    .where(eq(runnerDispatches.id, input.dispatchId))
+    .limit(1);
+  if (fresh === undefined || fresh.state === "pending" || fresh.state === "ended") return;
+  const [pendingCancel] = await tx
+    .select({ id: runnerCommands.id })
+    .from(runnerCommands)
+    .where(
+      and(
+        eq(runnerCommands.dispatchAttemptId, fresh.dispatchAttemptId),
+        eq(runnerCommands.kind, "cancel"),
+        isNull(runnerCommands.ackedAt),
+        gt(runnerCommands.expiresAt, sql`statement_timestamp()`),
+      ),
+    )
+    .limit(1);
+  if (pendingCancel !== undefined) return;
+  const payload: CancelCommandPayload = {
+    dispatchId: fresh.id,
+    dispatchAttemptId: fresh.dispatchAttemptId,
+    issueId: fresh.issueId,
+    reason: input.reason,
+  };
+  await insertRunnerCommand(tx, {
+    runnerId: input.runnerId,
+    dispatch: { id: fresh.id, dispatchAttemptId: fresh.dispatchAttemptId },
+    seq: seqs.next(input.runnerId),
+    kind: "cancel",
+    payload,
+    dispatchLocked: true,
+  });
 }
 
 /**

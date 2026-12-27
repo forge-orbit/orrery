@@ -17,6 +17,7 @@ import {
   IssueDependency,
   IssueDetail,
   IssueLink,
+  IssueReviewContext,
   IssuesResponse,
   MentionCandidatesResponse,
   KnowledgeEntriesResponse,
@@ -76,7 +77,7 @@ const listReviewQueue = createRoute({
   path: "/api/workspaces/{workspaceId}/review-queue",
   summary: "The workspace Review queue",
   description:
-    "Human-only. Lists every non-trashed issue in `review` across non-trashed projects the caller can read, grouped into `waitingOnYou` (assigned to the caller) and `everyoneElse`, oldest first by `updatedAt`, with group counts and `totalCount`. Ungranted and trashed projects and issues are omitted, and each item includes its display fields and the nullable handing-off actor from the latest `issue_review_handoff` activity.",
+    "Human-only. Lists every non-trashed issue in `review` across non-trashed projects the caller can read, grouped into `waitingOnYou` (assigned to the caller) and `everyoneElse`, oldest first by `updatedAt`, with group counts and `totalCount`. Ungranted and trashed projects and issues are omitted, and each item includes its display fields, the nullable handing-off actor from the latest `issue_review_handoff` activity, the latest review attempt (queued, running, failed, cancelled, expired, uncertain or reported) separate from the compact current report recommendations derived with the issue review-status freshness rules, and whether current reviewers disagree. Full report bodies and findings are never included.",
   request: { params: WorkspaceParams },
   responses: {
     200: {
@@ -97,7 +98,7 @@ const acceptReviewQueue = createRoute({
   path: "/api/workspaces/{workspaceId}/review-queue/accept",
   summary: "Accept review issues in bulk",
   description:
-    "Human Contribute or Manage only. Deduplicates the requested issue ids, locks them in canonical ascending id order, verifies every issue belongs to this workspace, is non-trashed with a non-trashed parent project, is in `review`, and has no unanswered `needsInput`, then transitions all of them to `done` with `closedAt` set and records project activity and webhooks. Any failure aborts the whole transaction so zero issues change; ungranted or foreign-workspace ids answer as missing.",
+    "Human Contribute or Manage only. Deduplicates the requested issue ids, locks them in canonical ascending id order, verifies every issue belongs to this workspace, is non-trashed with a non-trashed parent project, is in `review`, and has no unanswered `needsInput`, then transitions all of them to `done` with `closedAt` set and records project activity and webhooks. Any failure aborts the whole transaction so zero issues change; ungranted or foreign-workspace ids answer as missing. Open review attempts are cancelled atomically and returned as `cancelledReviews`: queued work is retired, active runners receive a cancel command, tokens are revoked and sessions ended, while each issue still ends in `done`. Pass `expectedReviews` with one entry per selected issue to fence the selection under lock; a stale visit, target, attempt or selection answers `409 review_conflict` with the current state before anything changes.",
   request: {
     params: WorkspaceParams,
     body: {
@@ -116,7 +117,9 @@ const acceptReviewQueue = createRoute({
     ),
     403: problem("Agents cannot accept review issues, or the caller lacks Contribute access"),
     404: problem("No issue with one of these ids is accessible to the caller"),
-    409: problem("An issue is not in review or has an unanswered question"),
+    409: problem(
+      "An issue is not in review, has an unanswered question, or the review selection changed (review_conflict)",
+    ),
   },
 });
 
@@ -125,7 +128,7 @@ const sendBackIssue = createRoute({
   path: "/api/issues/{issueId}/send-back",
   summary: "Send a review issue back for changes",
   description:
-    "Human Contribute or Manage only. Atomically inserts the required trimmed feedback comment, transitions the issue from `review` to `todo`, clears `closedAt`, records project activity and webhooks, notifies `@handle` mentions via `issue_mentioned`, and notifies the human assignee when set and distinct from the actor. Read-only members, non-review issues, trashed issues, and issues in trashed projects are rejected without partial writes.",
+    "Human Contribute or Manage only. Atomically inserts the required trimmed feedback comment, transitions the issue from `review` to `todo`, clears `closedAt`, cancels any open review attempt (ending its session, revoking tokens, settling the dispatch and enqueueing cancellation for a live runner), records project activity and webhooks, notifies `@handle` mentions via `issue_mentioned`, and notifies the human assignee when set and distinct from the actor. Pass `expectedReview` to fence the action under lock; a mismatch answers `409 review_conflict`. Read-only members, non-review issues, trashed issues, and issues in trashed projects are rejected without partial writes.",
   request: {
     params: IssueParams,
     body: {
@@ -144,7 +147,7 @@ const sendBackIssue = createRoute({
     ),
     403: problem("Agents cannot send issues back, or the caller lacks Contribute access"),
     404: problem("No issue with this id is accessible to the caller"),
-    409: problem("The issue is not in review"),
+    409: problem("The issue is not in review, or the review changed (review_conflict)"),
   },
 });
 
@@ -556,12 +559,33 @@ const getIssue = createRoute({
   path: "/api/issues/{issueId}",
   summary: "One issue the caller can access",
   description:
-    "The issue's title, Markdown body, status, authorship, and structured links (each with its kind). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+    "The issue's title, Markdown body, status, authorship, and structured links (each with its kind). A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access. Review visits and requirements history are read from `/api/issues/{issueId}/review-context`.",
   request: { params: IssueParams },
   responses: {
     200: {
       description: "The issue with its links",
       content: { "application/json": { schema: IssueDetail } },
+    },
+    400: problem("The issue id is invalid"),
+    401: problem(
+      "Not signed in, or the agent key is invalid, revoked, expired, or unusable in its workspace",
+    ),
+    403: problem("The credential is not permitted for this operation"),
+    404: problem("No issue with this id is accessible to the caller"),
+  },
+});
+
+const getIssueReviewContext = createRoute({
+  method: "get",
+  path: "/api/issues/{issueId}/review-context",
+  summary: "The issue's Review visits and requirements revisions",
+  description:
+    "Read access. Returns the current requirements revision plus the newest 50 visits to Review, newest first, with `visitCount` reporting the full history. Each visit freezes the requirements revision and the discussion boundary it began with: `commentsBeforeBoundary` counts comments included in its context and `newerComments` counts those that arrived later, while `requirementsChanged` is true when the title or body changed after the visit started. Each visit also carries its nullable `handoff` comparison (captured base/head, awaiting human commit, or manual selection with its reason) linked to the source dispatch and runner. `interruption` is the current open review attempt warning (queued, running or uncertain), or null when none is open. Trash hides this context with the issue; purge deletes it.",
+  request: { params: IssueParams },
+  responses: {
+    200: {
+      description: "The issue's requirements history and visits to Review",
+      content: { "application/json": { schema: IssueReviewContext } },
     },
     400: problem("The issue id is invalid"),
     401: problem(
@@ -670,6 +694,7 @@ const emptyProjectTrash = createRoute({
     401: problem("Not signed in as a human"),
     403: problem("Only a Project manager can empty project Trash"),
     404: problem("No project with this id is accessible to the caller"),
+    409: problem("A trashed issue still has an unresolved uncertain dispatch"),
   },
 });
 
@@ -678,7 +703,7 @@ const updateIssue = createRoute({
   path: "/api/issues/{issueId}",
   summary: "Edit, close, or reopen an issue",
   description:
-    "Contribute or Manage. Every field is optional. A title, body, assignee or priority change records an edit; a status change records a close or a reopen; `parentIssueId` sets or clears a one-level parent in the same project. Set `assigneeHumanId` to a human id or null to clear it; the identity must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. A request that changes nothing returns the issue unchanged and records no event. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
+    "Contribute or Manage. Every field is optional. A title, body, assignee or priority change records an edit; a status change records a close or a reopen; `parentIssueId` sets or clears a one-level parent in the same project. Set `assigneeHumanId` to a human id or null to clear it; the identity must be an active human with access to the project's workspace. Reassigning an in-progress issue never stops its active work session. Leaving Review or reassigning a Review issue to an ineligible human cancels any open review attempt atomically (session ended, tokens revoked, dispatch settled, cancellation queued for an active runner). Pass `expectedReview` to fence the write under lock; a mismatch answers `409 review_conflict` with the current state. A request that changes nothing returns the issue unchanged and records no event. A workspace-scoped agent API key sent as `Authorization: Bearer <key>` is accepted on this project-work route and acts as the agent the key identifies, with the key's effective project access.",
   request: {
     params: IssueParams,
     body: { required: true, content: { "application/json": { schema: UpdateIssueRequest } } },
@@ -697,7 +722,7 @@ const updateIssue = createRoute({
       "No issue with this id is accessible to the caller, or the assignee is unknown or inactive in the workspace",
     ),
     409: problem(
-      "The parent already has a parent or has subtasks of its own, the agent holds no live work session for this issue, or an unanswered question blocks moving the issue to review or closing it",
+      "The parent already has a parent or has subtasks of its own, the agent holds no live work session for this issue, an unanswered question blocks moving the issue to review or closing it, or the review changed (review_conflict)",
     ),
   },
 });
@@ -1307,6 +1332,7 @@ export const routes = [
   listMentionCandidates,
   createIssue,
   getIssue,
+  getIssueReviewContext,
   deleteIssue,
   restoreIssue,
   purgeIssue,
@@ -1378,6 +1404,7 @@ const statusFor = {
   workspace_owner_required: 403,
   project_active_work_exists: 409,
   project_purged: 410,
+  review_conflict: 409,
 } as const satisfies Record<ProjectsErrorKind, number>;
 
 function isKind<K extends readonly ProjectsErrorKind[]>(
@@ -1400,6 +1427,7 @@ const acceptReviewKinds = [
   "insufficient_project_access",
   "issue_not_in_review",
   "issue_needs_input",
+  "review_conflict",
 ] as const;
 const sendBackKinds = [
   "not_signed_in",
@@ -1407,6 +1435,7 @@ const sendBackKinds = [
   "issue_not_found",
   "insufficient_project_access",
   "issue_not_in_review",
+  "review_conflict",
 ] as const;
 const workspaceCreateKinds = [
   ...workspaceListKinds,
@@ -1451,6 +1480,7 @@ const issueWriteKinds = [
   "self_parent",
   "cross_project_parent",
   "subtask_depth_exceeded",
+  "review_conflict",
 ] as const;
 
 const issueDeleteKinds = [
@@ -1464,11 +1494,13 @@ const issueRestoreKinds = [
   "insufficient_project_access",
   "issue_purged",
 ] as const;
+const issuePurgeKinds = [...issueRestoreKinds, "issue_active_session_exists"] as const;
 const trashListKinds = [
   "not_signed_in",
   "project_not_found",
   "insufficient_project_access",
 ] as const;
+const emptyTrashKinds = [...trashListKinds, "issue_active_session_exists"] as const;
 
 const issueCreateKinds = [
   ...projectWriteKinds,
@@ -1541,6 +1573,9 @@ function failure<K extends readonly ProjectsErrorKind[]>(c: Context, error: unkn
       status: statusFor[error.kind],
       code: error.kind,
       title: error.message,
+      ...(error.detail === undefined ? {} : { detail: error.detail }),
+      ...(error.errors === undefined ? {} : { errors: error.errors }),
+      ...(error.review === undefined ? {} : { extensions: { review: error.review } }),
     });
   }
   throw error;
@@ -1828,6 +1863,15 @@ export function createProjectsRest(
     }
   });
 
+  app.openapi(getIssueReviewContext, async (c) => {
+    try {
+      const { issueId } = c.req.valid("param");
+      return c.json(await service.getIssueReviewContext(await workActor(c), issueId), 200);
+    } catch (error) {
+      return failure(c, error, issueReadKinds);
+    }
+  });
+
   app.openapi(deleteIssue, async (c) => {
     try {
       const { issueId } = c.req.valid("param");
@@ -1852,7 +1896,7 @@ export function createProjectsRest(
       const { issueId } = c.req.valid("param");
       return c.json(await service.purgeIssue(await workActor(c), issueId), 200);
     } catch (error) {
-      return failure(c, error, issueRestoreKinds);
+      return failure(c, error, issuePurgeKinds);
     }
   });
 
@@ -1873,7 +1917,7 @@ export function createProjectsRest(
         200,
       );
     } catch (error) {
-      return failure(c, error, trashListKinds);
+      return failure(c, error, emptyTrashKinds);
     }
   });
 

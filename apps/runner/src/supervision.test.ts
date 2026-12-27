@@ -1,8 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { accessSync, constants, existsSync } from "node:fs";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HarnessCatalog } from "@orrery/contract";
@@ -263,6 +272,40 @@ async function until(
   if (!(await predicate())) throw new Error("condition was not met before the timeout");
 }
 
+/** Resolve an executable on the current PATH without spawning it. */
+function resolveExecutable(name: string): string {
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (dir === "") continue;
+    const candidate = join(dir, name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  throw new Error(`Cannot find '${name}' on PATH.`);
+}
+
+/**
+ * Run with a PATH containing only `git`, so harness detection cannot see
+ * presets a developer installed system-wide (for example /usr/bin/opencode)
+ * while repository setup and checkout validation keep working. The original
+ * PATH is restored and the temporary directory removed on every exit.
+ */
+async function withoutInstalledHarnesses<T>(run: () => Promise<T>): Promise<T> {
+  const savedPath = process.env.PATH ?? "";
+  const binDir = await mkdtemp(join(tmpdir(), "orrery-empty-harnesses-"));
+  try {
+    await symlink(resolveExecutable("git"), join(binDir, "git"));
+    process.env.PATH = binDir;
+    return await run();
+  } finally {
+    process.env.PATH = savedPath;
+    await rm(binDir, { recursive: true, force: true });
+  }
+}
+
 async function events(fixture: Fixture): Promise<MarkerEvent[]> {
   try {
     return (
@@ -422,6 +465,42 @@ describe("orrery-runner local ACP supervision", { timeout: 30_000 }, () => {
     const session = await settledSession(fixture);
     expect(session.status).toBe("released");
     expect(session.stopOutcome).toBe("released");
+  });
+
+  it("releases an early code-0 exit with dirty work, preserves the worktree, and logs distinct guidance", async () => {
+    const fixture = await makeFixture({ mode: "early-exit-dirty" });
+    fixture.control.enqueueDispatch("TEST-EARLY-EXIT-DIRTY", "attempt-early-exit-dirty");
+    const session = await settledSession(fixture);
+    expect(session.status).toBe("released");
+    expect(session.stopOutcome).toBe("released");
+    expect(fixture.control.recordedStopCalls()).toEqual(["released"]);
+
+    const exitLine = fixture.lines.find((line) => line.includes("ACP exited (code 0"));
+    expect(exitLine).toContain("acp_exited_before_prompt");
+    expect(exitLine).not.toContain("turn_finished");
+
+    const activity = activities(fixture).find((item) =>
+      item.summary.includes("Worktree preserved"),
+    );
+    expect(activity).toBeDefined();
+    expect(activity?.summary).toContain("ACP exited before prompt resolved");
+    expect(activity?.summary).toContain("acp_exited_before_prompt");
+    expect(activity?.summary).toContain("manual revision selection on a later Review");
+    expect(activity?.summary).not.toContain("turn_finished");
+    expect(activity?.summary).not.toContain("capture_failed");
+    expect(activity?.detail).toMatchObject({
+      exitReason: "acp_exited_before_prompt",
+      exitCode: 0,
+      earlyExit: true,
+      captureFailed: false,
+      worktree: { dirty: true, preserved: true },
+    });
+
+    const branch = str(recordOf(activity?.detail?.worktree)?.branch);
+    const worktreeList = spawnSync("git", ["-C", fixture.repo, "worktree", "list", "--porcelain"], {
+      encoding: "utf8",
+    }).stdout;
+    expect(worktreeList).toContain(branch);
   });
 
   it("preserves and reports dirty and unpushed worktrees", async () => {
@@ -930,11 +1009,7 @@ describe("omitted-harness default resolution (#266)", { timeout: 30_000 }, () =>
   });
 
   it("warns at startup and reports harness_unavailable when opencode is missing but another Harness exists", async () => {
-    const savedPath = process.env.PATH ?? "";
-    // Simulate a machine without any preset binary regardless of the
-    // developer's PATH: only system dirs remain, so bundled shims are hidden.
-    process.env.PATH = "/usr/bin:/bin";
-    try {
+    await withoutInstalledHarnesses(async () => {
       const fixture = await makeFixture({
         mode: "normal",
         userHarnesses: [{ id: "team-harness", displayName: "Team" }],
@@ -952,15 +1027,11 @@ describe("omitted-harness default resolution (#266)", { timeout: 30_000 }, () =>
         .find((chunk) => chunk.kind === "diagnostic")?.diagnostic;
       expect(diagnostic).toMatchObject({ kind: "harness_unavailable", harness: "opencode" });
       expect((await events(fixture)).some((item) => item.event === "session/new")).toBe(false);
-    } finally {
-      process.env.PATH = savedPath;
-    }
+    });
   });
 
   it("fails fast on start --auto-claim when the default opencode Harness is missing", async () => {
-    const savedPath = process.env.PATH ?? "";
-    process.env.PATH = "/usr/bin:/bin";
-    try {
+    await withoutInstalledHarnesses(async () => {
       const fixture = await makeFixture({
         mode: "normal",
         userHarnesses: [],
@@ -968,24 +1039,18 @@ describe("omitted-harness default resolution (#266)", { timeout: 30_000 }, () =>
         allowStartRejection: true,
       });
       await expect(fixture.done).rejects.toThrow(/opencode.*not installed/);
-    } finally {
-      process.env.PATH = savedPath;
-    }
+    });
   });
 
   it("fails fast on start when zero Harnesses are installed", async () => {
-    const savedPath = process.env.PATH ?? "";
-    process.env.PATH = "/usr/bin:/bin";
-    try {
+    await withoutInstalledHarnesses(async () => {
       const fixture = await makeFixture({
         mode: "normal",
         userHarnesses: [],
         allowStartRejection: true,
       });
       await expect(fixture.done).rejects.toThrow(/No Harnesses are installed/);
-    } finally {
-      process.env.PATH = savedPath;
-    }
+    });
   });
 
   it("fails fast on start with a malformed harnesses.json even when --harness is omitted", async () => {

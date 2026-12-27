@@ -28,6 +28,14 @@ import {
 import { acquireCheckoutLock } from "./lock.ts";
 import { resolveCredentialedOrigin } from "./origin.ts";
 import { findBinding, readReposFile, saveBinding } from "./repos.ts";
+import { loadReviewChecksConfig, reclaimAbandonedReviewChecks } from "./review-checks.ts";
+import { ReviewAcceptanceError, verifyReviewDispatchBeforeClaim } from "./review-acceptance.ts";
+import { resolveReviewPreflight } from "./review-preflight.ts";
+import {
+  detectReviewSupport,
+  withReviewSupport,
+  type ReviewSupportDetection,
+} from "./review-support.ts";
 import { mapRegistrationError, resolveTargets, type ChooseFn } from "./resolution.ts";
 import { SlotPool, type SlotController } from "./slots.ts";
 import { sweepOrphanedSpools } from "./spool.ts";
@@ -243,6 +251,17 @@ export async function start(options: StartOptions): Promise<void> {
     }
     write(`Runner ${runner.id} registered (${runner.presence}).`);
 
+    // A crashed check executor leaves an environment behind; reclaim it before
+    // this Runner can be asked to run another (#416).
+    try {
+      const reclaimed = await reclaimAbandonedReviewChecks();
+      if (reclaimed > 0) {
+        write(`Reclaimed ${reclaimed} abandoned review check environment(s).`);
+      }
+    } catch (error) {
+      write(`Could not reclaim abandoned review check environments: ${String(error)}`);
+    }
+
     const publisher = new CatalogPublisher({
       client,
       runnerId: runner.id,
@@ -256,6 +275,34 @@ export async function start(options: StartOptions): Promise<void> {
     const localDefinitions = (): HarnessDefinition[] =>
       options.harnessDefinitions ??
       detectHarnesses(supervision.acpOverridden ? { acpOverride: supervision.acp } : {});
+
+    /**
+     * Typed review support (#406, #416). The denial proofs run here, once per
+     * process, before the capability is advertised: a Runner must never claim
+     * bounded inspection or isolated checks it has not demonstrated on this
+     * host. A malformed `checks.json` fails startup instead of advertising an
+     * incomplete allowlist.
+     */
+    const reviewSupport: ReviewSupportDetection = await detectReviewSupport({
+      repoPath,
+      harnesses: localDefinitions(),
+      checks: loadReviewChecksConfig(),
+      signal: controller.signal,
+    });
+
+    /** Publish the catalog with the typed capability attached, in one place. */
+    const publishCatalog = async (catalog: HarnessCatalog): Promise<void> => {
+      await publisher.publish(withReviewSupport(catalog, reviewSupport));
+    };
+
+    // Advertise the capability immediately, even when no Harness probe has
+    // completed yet (or every probe fails): a fresh runner must not look
+    // incapable merely because discovery is still in flight.
+    try {
+      await publishCatalog(publisher.current);
+    } catch (error) {
+      if (!controller.signal.aborted) write(`Could not publish review support: ${String(error)}`);
+    }
 
     /** One bounded discovery pass, shared by startup and manual `probe_catalog`. */
     const probeCatalogOnce = async (): Promise<void> => {
@@ -275,7 +322,7 @@ export async function start(options: StartOptions): Promise<void> {
               adapterFor(definition),
             ),
           publish: async (catalog) => {
-            await publisher.publish(catalog);
+            await publishCatalog(catalog);
             options.onCatalog?.(publisher.current);
           },
           previous: publisher.current,
@@ -368,6 +415,8 @@ export async function start(options: StartOptions): Promise<void> {
       // A replayed probe command must never run a second ACP session while the
       // first one is still switching the Harness's CLI default (#242).
       const activeProbes = new Set<string>();
+      // A preflight resolution is cheap but must report before it is acked.
+      const activeReviewPreflights = new Set<string>();
       while (!controller.signal.aborted) {
         let batch: Awaited<ReturnType<OrreryClient["pollCommands"]>>;
         try {
@@ -396,6 +445,55 @@ export async function start(options: StartOptions): Promise<void> {
           if (command.seq <= afterSeq || replayed.has(command.seq)) continue;
           if (Date.parse(command.expiresAt) <= Date.now()) {
             replayed.add(command.seq);
+            continue;
+          }
+          if (command.kind === "resolve_review_target") {
+            // Never needs a work slot and never acks before reporting: a
+            // crash during resolution leaves the command in the outbox so a
+            // restarted Runner can settle the preflight from durable state.
+            const preflightId = command.payload.preflightId;
+            if (activeReviewPreflights.has(preflightId)) {
+              blockedSeq = Math.min(blockedSeq ?? command.seq, command.seq);
+              continue;
+            }
+            activeReviewPreflights.add(preflightId);
+            const commandExpiresAt = Date.parse(command.expiresAt);
+            const task = (async () => {
+              const result = await resolveReviewPreflight(
+                options.repoPath ?? process.cwd(),
+                command.payload,
+              );
+              for (;;) {
+                if (controller.signal.aborted) return;
+                if (Date.now() >= commandExpiresAt) return;
+                try {
+                  await client.reportReviewPreflightResult(runner.id, preflightId, result);
+                  write(
+                    `Review preflight ${preflightId}: ${result.state}${result.state === "failed" ? ` (${result.reason})` : ""}.`,
+                  );
+                  replayed.add(command.seq);
+                  return;
+                } catch (error) {
+                  if (controller.signal.aborted) return;
+                  if (error instanceof RunnerRequestError && error.status === 401) {
+                    revoke(
+                      "Review preflight result rejected (401). Stopping local operation immediately.",
+                    );
+                    return;
+                  }
+                  // Keep the command unacknowledged until a report is accepted:
+                  // a permanent 4xx (for example a temporarily closed gate) or a
+                  // transient failure must not consume the durable outbox entry.
+                  write(`Review preflight result report failed; retrying: ${String(error)}`);
+                  await delay(1000, controller.signal, "Runner stopped.").catch(() => {});
+                }
+              }
+            })();
+            pending.add(task);
+            void task.finally(() => {
+              activeReviewPreflights.delete(preflightId);
+              pending.delete(task);
+            });
             continue;
           }
           if (command.kind === "probe_model" || command.kind === "probe_catalog") {
@@ -465,6 +563,19 @@ export async function start(options: StartOptions): Promise<void> {
               continue;
             }
             try {
+              if (command.payload.purpose === "review") {
+                await verifyReviewDispatchBeforeClaim({
+                  repoPath: options.repoPath ?? process.cwd(),
+                  command: command.payload,
+                  config: supervision,
+                  definitions: localDefinitions(),
+                  reviewSupport: reviewSupport.harnesses,
+                  catalog: publisher.current,
+                  ...(reviewSupport.backend === undefined
+                    ? {}
+                    : { backend: reviewSupport.backend }),
+                });
+              }
               const acceptance = await client.acceptDispatch(runner.id, command.dispatchId);
               const running = superviseDispatch({
                 server,
@@ -482,6 +593,11 @@ export async function start(options: StartOptions): Promise<void> {
                 // Read live from the publisher: a probe that finishes after
                 // registration updates the cached default model used here.
                 defaultModelFor: (harnessId) => verifiedDefaultModel(publisher.current, harnessId),
+                reviewSupport: reviewSupport.harnesses,
+                harnessDefinitions: localDefinitions(),
+                ...(reviewSupport.backend === undefined
+                  ? {}
+                  : { checkBackend: reviewSupport.backend }),
                 onController: options.onController,
               });
               pending.add(running);
@@ -489,6 +605,45 @@ export async function start(options: StartOptions): Promise<void> {
               replayed.add(command.seq);
             } catch (error) {
               pool.release(slot);
+              if (error instanceof ReviewAcceptanceError) {
+                write(
+                  `Refused review dispatch ${command.dispatchId} before claim (${error.reason}): ${error.message}`,
+                );
+                try {
+                  await client.refuseDispatch(runner.id, command.dispatchId, {
+                    dispatchAttemptId: command.dispatchAttemptId,
+                    reason: error.reason,
+                  });
+                  replayed.add(command.seq);
+                } catch (refusalError) {
+                  if (refusalError instanceof RunnerRequestError && refusalError.status === 401) {
+                    revoke(
+                      "Dispatch refusal rejected (401). Stopping local operation immediately.",
+                    );
+                    return;
+                  }
+                  if (
+                    refusalError instanceof RunnerRequestError &&
+                    refusalError.status >= 400 &&
+                    refusalError.status < 500
+                  ) {
+                    // The Dispatch is no longer pending (or was already
+                    // settled); never retry the review work itself.
+                    write(
+                      `Refused review dispatch ${command.dispatchId} was already settled: ${String(refusalError)}`,
+                    );
+                    replayed.add(command.seq);
+                  } else {
+                    // Keep the outbox command unacknowledged until the durable
+                    // failure settlement commits; never accept the review.
+                    write(
+                      `Could not settle refused review dispatch ${command.dispatchId}; retrying: ${String(refusalError)}`,
+                    );
+                    blockedSeq = Math.min(blockedSeq ?? command.seq, command.seq);
+                  }
+                }
+                continue;
+              }
               if (error instanceof RunnerRequestError && error.status === 401) {
                 revoke("Dispatch acceptance rejected (401). Stopping local operation immediately.");
                 return;

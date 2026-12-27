@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AttachmentMetadata } from "./attachments.ts";
 import { AvatarUrl } from "./auth.ts";
 import { Email, Handle, Timestamp, WorkspaceKind } from "./common.ts";
+import { ExpectedReview, ReviewInterruption } from "./review.ts";
 
 
 
@@ -93,6 +94,10 @@ export const ProjectActivityType = z
     
     
     "issue_review_handoff",
+    "issue_review_report",
+    "issue_review_failed",
+    "issue_review_cancelled",
+    "issue_review_expired",
     "issue_closed",
     "issue_reopened",
     "issue_dependency_added",
@@ -532,6 +537,8 @@ export const UpdateIssueRequest = z
     assigneeHumanId: AssigneeHumanId.nullable().optional(),
     
     parentIssueId: z.string().trim().min(1).max(200).nullable().optional(),
+    /** Expected Review visit, target and attempt; mismatch is 409 `review_conflict`. */
+    expectedReview: ExpectedReview.optional(),
   })
   .meta({ id: "UpdateIssueRequest" });
 export type UpdateIssueRequest = z.infer<typeof UpdateIssueRequest>;
@@ -591,54 +598,9 @@ export const CreateIssueCommentRequest = z
   .meta({ id: "CreateIssueCommentRequest" });
 export type CreateIssueCommentRequest = z.infer<typeof CreateIssueCommentRequest>;
 
-export const REVIEW_QUEUE_ACCEPT_MAX = 200;
+/** Maximum length of the editable Send back feedback body (#310/#412). */
+export const MAX_SEND_BACK_BODY_LENGTH = 20_000;
 
-export const ReviewQueueItem = z
-  .object({
-    id: z.string(),
-    identifier: z.string(),
-    title: z.string(),
-    projectId: z.string(),
-    projectKey: z.string(),
-    projectName: z.string(),
-    priority: IssuePriority,
-    labels: z.array(ProjectLabel),
-    assignee: IssueAssignee,
-    needsInput: z.boolean(),
-    updatedAt: Timestamp,
-    actor: Actor.nullable(),
-  })
-  .meta({ id: "ReviewQueueItem" });
-export type ReviewQueueItem = z.infer<typeof ReviewQueueItem>;
-
-export const ReviewQueueResponse = z
-  .object({
-    waitingOnYou: z.array(ReviewQueueItem),
-    everyoneElse: z.array(ReviewQueueItem),
-    waitingOnYouCount: z.int().nonnegative(),
-    everyoneElseCount: z.int().nonnegative(),
-    totalCount: z.int().nonnegative(),
-  })
-  .meta({ id: "ReviewQueueResponse" });
-export type ReviewQueueResponse = z.infer<typeof ReviewQueueResponse>;
-
-export const AcceptReviewQueueRequest = z
-  .object({
-    issueIds: z
-      .array(z.string().trim().min(1).max(200))
-      .min(1, "Choose at least one issue.")
-      .max(REVIEW_QUEUE_ACCEPT_MAX),
-  })
-  .meta({ id: "AcceptReviewQueueRequest" });
-export type AcceptReviewQueueRequest = z.infer<typeof AcceptReviewQueueRequest>;
-
-export const AcceptReviewQueueResponse = z
-  .object({
-    acceptedIds: z.array(z.string()),
-    acceptedCount: z.int().nonnegative(),
-  })
-  .meta({ id: "AcceptReviewQueueResponse" });
-export type AcceptReviewQueueResponse = z.infer<typeof AcceptReviewQueueResponse>;
 
 export const SendBackIssueRequest = z
   .object({
@@ -646,12 +608,162 @@ export const SendBackIssueRequest = z
       .string()
       .trim()
       .min(1, "Write a comment explaining what should change.")
-      .max(20_000),
+      .max(MAX_SEND_BACK_BODY_LENGTH),
+    expectedReview: ExpectedReview.optional(),
   })
   .meta({ id: "SendBackIssueRequest" });
 export type SendBackIssueRequest = z.infer<typeof SendBackIssueRequest>;
 
+/**
+ * An immutable snapshot of an issue's title and body. Editing either field
+ * appends a revision; labels, priority, assignment and comments never do.
+ */
+export const IssueRequirementsRevision = z
+  .object({
+    id: z.string(),
+    issueId: z.string(),
+    revision: z.int().positive(),
+    title: z.string(),
+    body: z.string(),
+    createdAt: Timestamp,
+    /** Null for the migration backfill or when the author account was deleted. */
+    createdBy: Actor.nullable(),
+  })
+  .meta({ id: "IssueRequirementsRevision" });
+export type IssueRequirementsRevision = z.infer<typeof IssueRequirementsRevision>;
 
+/** How an issue entered Review: a runner handoff, a human move, or the backfill. */
+export const IssueReviewVisitSource = z
+  .enum(["handoff", "manual", "backfill"])
+  .meta({ id: "IssueReviewVisitSource" });
+export type IssueReviewVisitSource = z.infer<typeof IssueReviewVisitSource>;
+
+/** Why a visit ended. Trash hides retained context; purge deletes it. */
+export const IssueReviewVisitExitReason = z
+  .enum(["accepted", "sent_back", "moved"])
+  .meta({ id: "IssueReviewVisitExitReason" });
+export type IssueReviewVisitExitReason = z.infer<typeof IssueReviewVisitExitReason>;
+
+/**
+ * How the handoff comparison for a visit was captured (#405). `captured` is a
+ * clean worktree with a final commit, `awaiting_commit` is a preserved dirty
+ * worktree, and `manual` means a human must select revisions themselves.
+ */
+export const ReviewHandoffState = z
+  .enum(["captured", "awaiting_commit", "manual"])
+  .meta({ id: "ReviewHandoffState" });
+export type ReviewHandoffState = z.infer<typeof ReviewHandoffState>;
+
+/** Why a handoff has no usable comparison. `session_ended` is an early stop. */
+export const ReviewHandoffReason = z
+  .enum(["capture_failed", "no_commit", "session_ended"])
+  .meta({ id: "ReviewHandoffReason" });
+export type ReviewHandoffReason = z.infer<typeof ReviewHandoffReason>;
+
+/** A full Git object ID: SHA-1 (40) or SHA-256 (64) lowercase hex. */
+export const ReviewHandoffCommit = z
+  .string()
+  .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+  .meta({ id: "ReviewHandoffCommit" });
+export type ReviewHandoffCommit = z.infer<typeof ReviewHandoffCommit>;
+
+/**
+ * What an implementation runner reports before its worktree is torn down.
+ * The runner never commits or pushes; a dirty worktree reports only its base
+ * and stays awaiting a human commit.
+ */
+export const ReviewHandoffCapture = z
+  .discriminatedUnion("state", [
+    z.object({
+      state: z.literal("captured"),
+      baseCommit: ReviewHandoffCommit,
+      headCommit: ReviewHandoffCommit,
+      branchName: z.string().min(1).max(255).nullable(),
+    }),
+    z.object({
+      state: z.literal("awaiting_commit"),
+      baseCommit: ReviewHandoffCommit,
+      branchName: z.string().min(1).max(255).nullable(),
+    }),
+    z.object({
+      state: z.literal("manual"),
+      reason: ReviewHandoffReason,
+    }),
+  ])
+  .meta({ id: "ReviewHandoffCapture" });
+export type ReviewHandoffCapture = z.infer<typeof ReviewHandoffCapture>;
+
+/**
+ * The stored handoff comparison linked to one Review visit and its source
+ * Dispatch. `sourceRunnerOwner` receives the dirty-handoff instruction; the
+ * server and reviewer gain no Git write permission.
+ */
+export const IssueReviewHandoff = z
+  .object({
+    id: z.string(),
+    state: ReviewHandoffState,
+    reason: ReviewHandoffReason.nullable(),
+    baseCommit: ReviewHandoffCommit.nullable(),
+    headCommit: ReviewHandoffCommit.nullable(),
+    branchName: z.string().nullable(),
+    sourceDispatchId: z.string().nullable(),
+    sourceRunnerId: z.string().nullable(),
+    sourceRunnerName: z.string().nullable(),
+    sourceRunnerOwner: Actor.nullable(),
+    /** The implementation attempt's surface when its source Dispatch is known (#411). */
+    sourceAgentId: z.string().nullable().optional(),
+    sourceAgentName: z.string().nullable().optional(),
+    sourceHarness: z.string().nullable().optional(),
+    sourceModel: z.string().nullable().optional(),
+    capturedAt: Timestamp,
+  })
+  .meta({ id: "IssueReviewHandoff" });
+export type IssueReviewHandoff = z.infer<typeof IssueReviewHandoff>;
+
+/**
+ * One continuous stay in Review. Every entry, including a human move, opens a
+ * new visit that freezes the requirements revision and the discussion boundary
+ * it was dispatched with.
+ */
+export const IssueReviewVisit = z
+  .object({
+    id: z.string(),
+    issueId: z.string(),
+    sequence: z.int().positive(),
+    source: IssueReviewVisitSource,
+    enteredAt: Timestamp,
+    exitedAt: Timestamp.nullable(),
+    exitReason: IssueReviewVisitExitReason.nullable(),
+    requirements: IssueRequirementsRevision,
+    /** Comments at or before this instant belong to the visit's discussion. */
+    discussionBoundary: Timestamp,
+    commentsBeforeBoundary: z.int().nonnegative(),
+    newerComments: z.int().nonnegative(),
+    /** Newest comment included before the visit's discussion boundary. */
+    latestCommentAt: Timestamp.nullable(),
+    /** True when the issue's title or body changed after this visit began. */
+    requirementsChanged: z.boolean(),
+    /** The captured handoff comparison for this visit, when one exists. */
+    handoff: IssueReviewHandoff.nullable(),
+  })
+  .meta({ id: "IssueReviewVisit" });
+export type IssueReviewVisit = z.infer<typeof IssueReviewVisit>;
+
+/** Newest visits returned by the Review context; older history stays stored. */
+export const REVIEW_VISIT_HISTORY_LIMIT = 50;
+
+/** The issue's current requirements and its recent visits to Review, newest first. */
+export const IssueReviewContext = z
+  .object({
+    issueId: z.string(),
+    currentRequirements: IssueRequirementsRevision,
+    visitCount: z.int().nonnegative(),
+    visits: z.array(IssueReviewVisit),
+    /** The current open review attempt warning, or null when none is open (#409). */
+    interruption: ReviewInterruption.nullable(),
+  })
+  .meta({ id: "IssueReviewContext" });
+export type IssueReviewContext = z.infer<typeof IssueReviewContext>;
 
 
 export const KnowledgeTag = z

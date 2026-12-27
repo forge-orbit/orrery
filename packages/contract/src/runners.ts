@@ -1,8 +1,14 @@
 import { z } from "zod";
 import { Timestamp, WorkspaceKind } from "./common.ts";
-import { ProjectAccessLevel } from "./projects.ts";
+import {
+  ProjectAccessLevel,
+  ReviewHandoffCommit,
+  ReviewHandoffReason,
+  ReviewHandoffState,
+} from "./projects.ts";
+import { ReviewMode } from "./review.ts";
 import { Run } from "./runs.ts";
-import { DispatchState, LabelFilter, ReadyWorkFilter, WorkSession } from "./sessions.ts";
+import { DispatchState, LabelFilter, ReadyWorkFilter, WorkSession, WorkSessionPurpose } from "./sessions.ts";
 
 /** A stable, opaque identity for a runner-related resource. */
 export const RunnerId = z.string().min(1).max(200).meta({ id: "RunnerId" });
@@ -112,6 +118,242 @@ export type HarnessModel = z.infer<typeof HarnessModel>;
 export const HarnessSource = z.enum(["preset", "override", "user"]).meta({ id: "HarnessSource" });
 export type HarnessSource = z.infer<typeof HarnessSource>;
 
+/**
+ * Version of the typed review-capability advertisement (#401, #406). The
+ * capabilities travel with the live Harness catalog, but each half is
+ * versioned on its own so a consumer refuses a shape it does not understand
+ * instead of guessing at it.
+ */
+export const REVIEW_SUPPORT_VERSION = 1;
+
+/**
+ * How a Runner lets a reviewer model read the pinned trees. `tool_only` means
+ * the sandbox exposes no shell, interpreter command, repository code or
+ * network: the only way to read the pin is the Runner's trusted stdio MCP tool
+ * surface. A newer Runner advertising another mode is refused by the
+ * eligibility check rather than silently downgraded.
+ */
+export const ReviewInspectionMode = z.enum(["tool_only"]).meta({ id: "ReviewInspectionMode" });
+export type ReviewInspectionMode = z.infer<typeof ReviewInspectionMode>;
+
+/** Network policy enforced for a review inspection. Only isolation ships. */
+export const ReviewInspectionNetwork = z
+  .enum(["isolated"])
+  .meta({ id: "ReviewInspectionNetwork" });
+export type ReviewInspectionNetwork = z.infer<typeof ReviewInspectionNetwork>;
+
+/** The OS confinement backend that actually enforced an inspection. */
+export const ReviewConfinementBackend = z
+  .enum(["bubblewrap"])
+  .meta({ id: "ReviewConfinementBackend" });
+export type ReviewConfinementBackend = z.infer<typeof ReviewConfinementBackend>;
+
+/**
+ * How a Runner runs owner-approved checks for a review (#416). The only mode
+ * is a separate, disposable sandbox that executes a fixed local set; no mode
+ * ever accepts a command from the model or the server.
+ */
+export const ReviewVerificationMode = z
+  .enum(["isolated_checks"])
+  .meta({ id: "ReviewVerificationMode" });
+export type ReviewVerificationMode = z.infer<typeof ReviewVerificationMode>;
+
+/** Stable ID of one locally approved check; the model cannot invent another. */
+export const ReviewCheckId = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, "Use lowercase letters, digits and _ or -")
+  .meta({ id: "ReviewCheckId" });
+export type ReviewCheckId = z.infer<typeof ReviewCheckId>;
+
+/** One locally approved check, advertised so a requester knows what can run. */
+export const ReviewCheckDeclaration = z
+  .object({
+    id: ReviewCheckId,
+    label: z.string().trim().min(1).max(200),
+  })
+  .meta({ id: "ReviewCheckDeclaration" });
+export type ReviewCheckDeclaration = z.infer<typeof ReviewCheckDeclaration>;
+
+/** What happened to one check. `unrun` is not a skip: the run never reached it. */
+export const ReviewCheckStatus = z
+  .enum(["passed", "failed", "skipped", "unrun"])
+  .meta({ id: "ReviewCheckStatus" });
+export type ReviewCheckStatus = z.infer<typeof ReviewCheckStatus>;
+
+/** Why a check did not run; the report shows this, never a silent omission. */
+export const ReviewCheckSkipReason = z
+  .enum([
+    "network_unavailable",
+    "service_unavailable",
+    "tool_unavailable",
+    "cancelled",
+    "budget_exhausted",
+  ])
+  .meta({ id: "ReviewCheckSkipReason" });
+export type ReviewCheckSkipReason = z.infer<typeof ReviewCheckSkipReason>;
+
+/**
+ * Runner-observed outcome of one check. `detail` is bounded and must explain a
+ * failure or skip without carrying raw logs, credentials or owner-only output.
+ */
+export const ReviewCheckOutcome = z
+  .object({
+    id: ReviewCheckId,
+    label: z.string().trim().min(1).max(200),
+    status: ReviewCheckStatus,
+    durationMs: z.int().nonnegative(),
+    exitCode: z.int().nullable().optional(),
+    timedOut: z.boolean(),
+    outputExceeded: z.boolean(),
+    /** True when the sandbox process tree exceeded `ReviewCheckLimits.maxProcesses`. */
+    processLimitExceeded: z.boolean(),
+    skipReason: ReviewCheckSkipReason.optional(),
+    detail: z.string().trim().max(500).optional(),
+  })
+  .meta({ id: "ReviewCheckOutcome" });
+export type ReviewCheckOutcome = z.infer<typeof ReviewCheckOutcome>;
+
+/** Effective budgets a Runner enforces around every check environment. */
+export const ReviewCheckLimits = z
+  .object({
+    timeoutMs: z.int().positive().max(900_000),
+    maxOutputBytes: z.int().positive().max(16 * 1024 * 1024),
+    maxCpuSeconds: z.int().positive().max(900),
+    maxAddressSpaceBytes: z.int().positive().max(16 * 1024 * 1024 * 1024),
+    maxFileSizeBytes: z.int().positive().max(1024 * 1024 * 1024),
+    maxOpenFiles: z.int().positive().max(65536),
+    /** Sized tmpfs for the writable copy of the pinned export. */
+    maxWorkBytes: z.int().positive().max(8 * 1024 * 1024 * 1024),
+    /** Sized tmpfs for `/tmp` (and the sandbox home). */
+    maxTmpBytes: z.int().positive().max(4 * 1024 * 1024 * 1024),
+    /** Descendant task cap enforced by the Runner's process monitor. */
+    maxProcesses: z.int().positive().max(1024),
+    maxRunMs: z.int().positive().max(3_600_000),
+  })
+  .meta({ id: "ReviewCheckLimits" });
+export type ReviewCheckLimits = z.infer<typeof ReviewCheckLimits>;
+
+/** Bound metadata for one isolated check execution (#416/#417). */
+export const ReviewCheckRunSummary = z
+  .object({
+    backend: ReviewConfinementBackend,
+    network: ReviewInspectionNetwork,
+    limits: ReviewCheckLimits,
+    exported: z
+      .object({
+        files: z.int().nonnegative(),
+        bytes: z.int().nonnegative(),
+      })
+      .meta({ id: "ReviewCheckExportSummary" }),
+    /** Opaque owner-approved catalog revision executed, when reported (#417). */
+    catalogRevision: Sha256Hex.optional(),
+  })
+  .meta({ id: "ReviewCheckRunSummary" });
+export type ReviewCheckRunSummary = z.infer<typeof ReviewCheckRunSummary>;
+
+/**
+ * A Harness's verification support: a separate executor runs the declared
+ * checks against a fresh export of the pinned head. `supported` is only true
+ * when the check sandbox's denial self-test passed on this host; `checks` is
+ * the complete, fixed local allowlist (empty only when none are configured).
+ */
+export const ReviewVerificationSupport = z
+  .object({
+    version: z.int().positive(),
+    supported: z.boolean(),
+    /** Set only when `supported`; the only mode a request may ask for. */
+    mode: ReviewVerificationMode.optional(),
+    /** Set only when `supported`; the enforced isolation backend. */
+    backend: ReviewConfinementBackend.optional(),
+    /** Set only when `supported`; the enforced network policy. */
+    network: ReviewInspectionNetwork.optional(),
+    /** True only after the check sandbox proved host, socket, credential and
+     * Git-state denial while still running one approved command. */
+    denialVerified: z.boolean(),
+    checks: z.array(ReviewCheckDeclaration).max(32),
+    limits: ReviewCheckLimits.optional(),
+    /** Nonsecret opaque digest of the full owner-approved declarations,
+     * including command, args, env, limits and runtime paths (#417). Raw paths
+     * and command strings are never sent to the server or browser. */
+    catalogRevision: Sha256Hex.optional(),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .meta({ id: "ReviewVerificationSupport" });
+export type ReviewVerificationSupport = z.infer<typeof ReviewVerificationSupport>;
+
+/** Why a Runner cannot offer a typed review capability. Never a silent no. */
+export const ReviewCapabilityRefusal = z
+  .enum([
+    "review_support_missing",
+    "review_support_version_unsupported",
+    "review_target_resolution_unsupported",
+    "review_inspection_unsupported",
+    "review_inspection_unverified",
+    "review_inspection_mode_unsupported",
+    "review_verification_unsupported",
+    "review_verification_unverified",
+    "review_verification_mode_unsupported",
+    "review_check_not_allowed",
+    "review_catalog_changed",
+  ])
+  .meta({ id: "ReviewCapabilityRefusal" });
+export type ReviewCapabilityRefusal = z.infer<typeof ReviewCapabilityRefusal>;
+
+/**
+ * One Harness's bounded inspection support. `supported` is only true when a
+ * real confinement backend is present AND its denial self-test passed
+ * (`denialVerified`); `reason` explains every refusal.
+ */
+export const ReviewInspectionSupport = z
+  .object({
+    version: z.int().positive(),
+    supported: z.boolean(),
+    /** Set only when `supported`; the mode a request may ask for. */
+    mode: ReviewInspectionMode.optional(),
+    /** Set only when `supported`; the enforced backend. */
+    backend: ReviewConfinementBackend.optional(),
+    /** Set only when `supported`; the enforced network policy. */
+    network: ReviewInspectionNetwork.optional(),
+    /** True only after this host proved host access, symlinks, commands,
+     * credentials and sockets are denied, not merely after a backend was found. */
+    denialVerified: z.boolean(),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .meta({ id: "ReviewInspectionSupport" });
+export type ReviewInspectionSupport = z.infer<typeof ReviewInspectionSupport>;
+
+/** Owner-only target resolution support: resolve a base/head pair locally. */
+export const ReviewTargetResolutionSupport = z
+  .object({
+    version: z.int().positive(),
+    supported: z.boolean(),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .meta({ id: "ReviewTargetResolutionSupport" });
+export type ReviewTargetResolutionSupport = z.infer<typeof ReviewTargetResolutionSupport>;
+
+/** Runner-level review capability, published with the Harness catalog. */
+export const ReviewSupport = z
+  .object({
+    version: z.int().positive(),
+    targetResolution: ReviewTargetResolutionSupport,
+    /** Owner-configured check verification; absent on Runners without it. */
+    verification: ReviewVerificationSupport.optional(),
+  })
+  .meta({ id: "ReviewSupport" });
+export type ReviewSupport = z.infer<typeof ReviewSupport>;
+
+/** One Harness's review capability, attached to its catalog entry. */
+export const HarnessReviewSupport = z
+  .object({
+    version: z.int().positive(),
+    inspection: ReviewInspectionSupport,
+    /** Additive verification support; absent on older Runners (#416). */
+    verification: ReviewVerificationSupport.optional(),
+  })
+  .meta({ id: "HarnessReviewSupport" });
+export type HarnessReviewSupport = z.infer<typeof HarnessReviewSupport>;
+
 /** One ACP harness discovered on a Runner host, with its probed model list. */
 export const HarnessCatalogEntry = z
   .object({
@@ -121,18 +363,642 @@ export const HarnessCatalogEntry = z
     defaultModel: z.string().trim().min(1).max(200),
     models: z.array(HarnessModel).max(200),
     probedAt: Timestamp,
+    /** Typed review support for this Harness; absent on older Runners. */
+    reviewSupport: HarnessReviewSupport.optional(),
   })
   .meta({ id: "HarnessCatalogEntry" });
 export type HarnessCatalogEntry = z.infer<typeof HarnessCatalogEntry>;
 
-/** A live Runner's locally discovered harnesses, published separately from heartbeats. */
+/**
+ * A live Runner's locally discovered harnesses plus its typed review support,
+ * published separately from heartbeats. Additive fields stay optional so an
+ * older Runner's catalog still parses and an older server ignores them.
+ */
 export const HarnessCatalog = z
   .object({
     harnesses: z.array(HarnessCatalogEntry).max(64),
     probedAt: Timestamp,
+    /** Runner-level review support; absent on older Runners. */
+    reviewSupport: ReviewSupport.optional(),
   })
   .meta({ id: "HarnessCatalog" });
 export type HarnessCatalog = z.infer<typeof HarnessCatalog>;
+
+/**
+ * Read one Harness's typed inspection support. An unsupported or unverified
+ * advertisement is refused with a stable reason so the server can answer a
+ * typed Problem instead of queueing work the Runner cannot honour.
+ */
+export function reviewInspectionEligibility(
+  support: HarnessReviewSupport | undefined | null,
+  requestedMode: ReviewInspectionMode = "tool_only",
+): {
+  supported: true;
+  mode: ReviewInspectionMode;
+  backend: ReviewConfinementBackend;
+  network: ReviewInspectionNetwork;
+} | {
+  supported: false;
+  reason: ReviewCapabilityRefusal;
+  detail: string;
+} {
+  if (support === undefined || support === null) {
+    return {
+      supported: false,
+      reason: "review_support_missing",
+      detail: "This Runner has not advertised review inspection support.",
+    };
+  }
+  if (support.version !== REVIEW_SUPPORT_VERSION) {
+    return {
+      supported: false,
+      reason: "review_support_version_unsupported",
+      detail: `This server understands review support version ${REVIEW_SUPPORT_VERSION}, not ${support.version}.`,
+    };
+  }
+  const inspection = support.inspection;
+  if (inspection.version !== REVIEW_SUPPORT_VERSION) {
+    return {
+      supported: false,
+      reason: "review_support_version_unsupported",
+      detail: `This server understands review inspection version ${REVIEW_SUPPORT_VERSION}, not ${inspection.version}.`,
+    };
+  }
+  if (!inspection.supported) {
+    return {
+      supported: false,
+      reason: "review_inspection_unsupported",
+      detail: inspection.reason ?? "This Harness cannot be confined for inspection.",
+    };
+  }
+  if (!inspection.denialVerified) {
+    return {
+      supported: false,
+      reason: "review_inspection_unverified",
+      detail:
+        inspection.reason ??
+        "This host has not proved that inspection is confined, so inspection stays unavailable.",
+    };
+  }
+  if (inspection.mode !== requestedMode) {
+    return {
+      supported: false,
+      reason: "review_inspection_mode_unsupported",
+      detail: `Requested inspection mode '${requestedMode}' is not one this Harness advertises.`,
+    };
+  }
+  if (inspection.backend === undefined) {
+    return {
+      supported: false,
+      reason: "review_inspection_unverified",
+      detail: "This Harness advertised inspection without naming the confinement backend.",
+    };
+  }
+  if (inspection.network !== "isolated") {
+    return {
+      supported: false,
+      reason: "review_inspection_mode_unsupported",
+      detail: "Inspection must advertise an isolated network policy.",
+    };
+  }
+  return {
+    supported: true,
+    mode: inspection.mode,
+    backend: inspection.backend,
+    network: inspection.network,
+  };
+}
+
+/**
+ * Shared refusal detail for requested check ids that are not in the Runner's
+ * declared allowlist (#416). The server eligibility check and the Runner's
+ * executor use the same wording so a refusal does not depend on where it was
+ * produced.
+ */
+export function unknownReviewChecksDetail(unknown: readonly string[]): string {
+  const shown = unknown.slice(0, 5);
+  return `This Runner has no approved check${unknown.length === 1 ? "" : "s"} named ${shown.map((id) => `'${id}'`).join(", ")}${unknown.length > shown.length ? ", ..." : ""}.`;
+}
+
+/**
+ * Read one Harness's typed verification support (#416). Verification is
+ * independent of the reviewer model, but a review session still inspects the
+ * pinned change, so an ineligible inspection refuses verification too: a Runner
+ * never silently downgrades a verify request to inspection.
+ *
+ * `requestedCheckIds` selects from the fixed local allowlist. An empty request
+ * means every declared check, in declared order; unknown ids are refused before
+ * anything is queued or executed. `requestedCatalogRevision` binds the human's
+ * confirmed opaque catalog digest to the Runner's advertised declaration; the
+ * same id/label with different command, args, env or limits is a new revision.
+ */
+export function reviewVerificationEligibility(
+  support: HarnessReviewSupport | undefined | null,
+  requestedMode: ReviewVerificationMode = "isolated_checks",
+  requestedCheckIds: readonly string[] = [],
+  requestedCatalogRevision?: string,
+): {
+  supported: true;
+  mode: ReviewVerificationMode;
+  backend: ReviewConfinementBackend;
+  network: ReviewInspectionNetwork;
+  checkIds: string[];
+  catalogRevision: string;
+} | {
+  supported: false;
+  reason: ReviewCapabilityRefusal;
+  detail: string;
+} {
+  const inspection = reviewInspectionEligibility(support);
+  if (!inspection.supported) {
+    return {
+      supported: false,
+      reason: inspection.reason,
+      detail: inspection.detail,
+    };
+  }
+  if (support === undefined || support === null) {
+    // Unreachable after the inspection check, but keeps the narrowing explicit.
+    return {
+      supported: false,
+      reason: "review_support_missing",
+      detail: "This Runner has not advertised review verification support.",
+    };
+  }
+  const verification = support.verification;
+  if (verification === undefined) {
+    return {
+      supported: false,
+      reason: "review_verification_unsupported",
+      detail: "This Runner has not advertised isolated check verification.",
+    };
+  }
+  if (verification.version !== REVIEW_SUPPORT_VERSION) {
+    return {
+      supported: false,
+      reason: "review_support_version_unsupported",
+      detail: `This server understands review verification version ${REVIEW_SUPPORT_VERSION}, not ${verification.version}.`,
+    };
+  }
+  if (!verification.supported) {
+    return {
+      supported: false,
+      reason: "review_verification_unsupported",
+      detail: verification.reason ?? "This Runner cannot run isolated checks.",
+    };
+  }
+  if (!verification.denialVerified) {
+    return {
+      supported: false,
+      reason: "review_verification_unverified",
+      detail:
+        verification.reason ??
+        "This host has not proved that the check sandbox is isolated, so verification stays unavailable.",
+    };
+  }
+  if (verification.mode !== requestedMode) {
+    return {
+      supported: false,
+      reason: "review_verification_mode_unsupported",
+      detail: `Requested verification mode '${requestedMode}' is not one this Runner advertises.`,
+    };
+  }
+  if (verification.backend === undefined) {
+    return {
+      supported: false,
+      reason: "review_verification_unverified",
+      detail: "This Runner advertised verification without naming the isolation backend.",
+    };
+  }
+  if (verification.network !== "isolated") {
+    return {
+      supported: false,
+      reason: "review_verification_mode_unsupported",
+      detail: "Verification must advertise an isolated network policy.",
+    };
+  }
+  const catalogRevision = verification.catalogRevision;
+  if (catalogRevision === undefined || !Sha256Hex.safeParse(catalogRevision).success) {
+    return {
+      supported: false,
+      reason: "review_catalog_changed",
+      detail:
+        "This Runner did not advertise a valid opaque approved-check catalog revision; select the checks again.",
+    };
+  }
+  if (requestedCatalogRevision !== undefined && requestedCatalogRevision !== catalogRevision) {
+    return {
+      supported: false,
+      reason: "review_catalog_changed",
+      detail:
+        "The Runner's owner-approved check catalog changed since confirmation; confirm the exact checks again.",
+    };
+  }
+  const declared = verification.checks.map((check) => check.id);
+  if (requestedCheckIds.length === 0) {
+    if (declared.length === 0) {
+      return {
+        supported: false,
+        reason: "review_verification_unsupported",
+        detail: "This Runner has no approved checks configured.",
+      };
+    }
+  } else {
+    const unknown = [...new Set(requestedCheckIds)].filter((id) => !declared.includes(id));
+    if (unknown.length > 0) {
+      return {
+        supported: false,
+        reason: "review_check_not_allowed",
+        detail: unknownReviewChecksDetail(unknown),
+      };
+    }
+  }
+  const selected =
+    requestedCheckIds.length === 0
+      ? declared
+      : declared.filter((id) => requestedCheckIds.includes(id));
+  return {
+    supported: true,
+    mode: verification.mode,
+    backend: verification.backend,
+    network: verification.network,
+    checkIds: selected,
+    catalogRevision,
+  };
+}
+
+/** Read the Runner's target-resolution support, independently of any Harness. */
+export function reviewTargetResolutionEligibility(
+  support: ReviewSupport | undefined | null,
+): { supported: true } | { supported: false; reason: ReviewCapabilityRefusal; detail: string } {
+  if (support === undefined || support === null) {
+    return {
+      supported: false,
+      reason: "review_support_missing",
+      detail: "This Runner has not advertised review support.",
+    };
+  }
+  if (support.version !== REVIEW_SUPPORT_VERSION) {
+    return {
+      supported: false,
+      reason: "review_support_version_unsupported",
+      detail: `This server understands review support version ${REVIEW_SUPPORT_VERSION}, not ${support.version}.`,
+    };
+  }
+  if (support.targetResolution.version !== REVIEW_SUPPORT_VERSION) {
+    return {
+      supported: false,
+      reason: "review_support_version_unsupported",
+      detail: `This server understands target resolution version ${REVIEW_SUPPORT_VERSION}, not ${support.targetResolution.version}.`,
+    };
+  }
+  if (!support.targetResolution.supported) {
+    return {
+      supported: false,
+      reason: "review_target_resolution_unsupported",
+      detail:
+        support.targetResolution.reason ??
+        "This Runner cannot resolve a local review target in its checkout.",
+    };
+  }
+  return { supported: true };
+}
+
+/**
+ * Review comparison preflight (#407). A human asks one eligible Runner to
+ * resolve an explicit local base/head pair; the Server stores the exact pair,
+ * file count and bounded change summary, and binds a later confirmation to the
+ * pair, Runner, Review visit and requirements revision. No local checkout path
+ * is ever part of this wire shape.
+ */
+export const REVIEW_PREFLIGHT_MAX_FILES = 200;
+
+export const ReviewRevisionInput = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .meta({ id: "ReviewRevisionInput" });
+export type ReviewRevisionInput = z.infer<typeof ReviewRevisionInput>;
+
+export const ReviewPreflightSource = z
+  .enum(["handoff", "manual"])
+  .meta({ id: "ReviewPreflightSource" });
+export type ReviewPreflightSource = z.infer<typeof ReviewPreflightSource>;
+
+export const ReviewPreflightState = z
+  .enum(["pending", "resolved", "failed"])
+  .meta({ id: "ReviewPreflightState" });
+export type ReviewPreflightState = z.infer<typeof ReviewPreflightState>;
+
+/** The stable refusal reasons the Runner's hardened Git resolver produces. */
+export const ReviewPreflightFailureReason = z
+  .enum([
+    "git_unavailable",
+    "invalid_target",
+    "target_not_found",
+    "target_not_a_commit",
+    "base_not_ancestor",
+    "empty_change",
+    "command_expired",
+  ])
+  .meta({ id: "ReviewPreflightFailureReason" });
+export type ReviewPreflightFailureReason = z.infer<typeof ReviewPreflightFailureReason>;
+
+/** Which side of the pair a hardened resolver refused, when that is known. */
+export const ReviewPreflightFailureSide = z
+  .enum(["base", "head"])
+  .meta({ id: "ReviewPreflightFailureSide" });
+export type ReviewPreflightFailureSide = z.infer<typeof ReviewPreflightFailureSide>;
+
+export const ReviewPreflightFileStatus = z
+  .enum(["added", "modified", "deleted", "renamed", "copied", "type_changed"])
+  .meta({ id: "ReviewPreflightFileStatus" });
+export type ReviewPreflightFileStatus = z.infer<typeof ReviewPreflightFileStatus>;
+
+export const ReviewPreflightFile = z
+  .object({
+    path: z.string().min(1).max(4096),
+    previousPath: z.string().min(1).max(4096).optional(),
+    status: ReviewPreflightFileStatus,
+    additions: z.int().nonnegative(),
+    deletions: z.int().nonnegative(),
+    binary: z.boolean(),
+  })
+  .meta({ id: "ReviewPreflightFile" });
+export type ReviewPreflightFile = z.infer<typeof ReviewPreflightFile>;
+
+/** Every reason a human or Runner cannot start a review comparison. */
+export const ReviewEligibilityReason = z
+  .enum([
+    "review_unavailable",
+    "not_contributor",
+    "issue_not_in_review",
+    "issue_needs_input",
+    "not_assignee",
+    "no_open_visit",
+    "active_work",
+    "uncertain_dispatch",
+    "runner_not_found",
+    "runner_not_owned",
+    "runner_unavailable",
+    "runner_wrong_project",
+    "agent_unavailable",
+    "review_support_missing",
+    "review_support_version_unsupported",
+    "review_target_resolution_unsupported",
+  ])
+  .meta({ id: "ReviewEligibilityReason" });
+export type ReviewEligibilityReason = z.infer<typeof ReviewEligibilityReason>;
+
+export const ReviewEligibilityReasonDetail = z
+  .object({
+    code: ReviewEligibilityReason,
+    message: z.string().trim().min(1).max(400),
+  })
+  .meta({ id: "ReviewEligibilityReasonDetail" });
+export type ReviewEligibilityReasonDetail = z.infer<typeof ReviewEligibilityReasonDetail>;
+
+export const ReviewPreflightEligibility = z
+  .object({
+    eligible: z.boolean(),
+    reasons: z.array(ReviewEligibilityReasonDetail).max(20),
+  })
+  .meta({ id: "ReviewPreflightEligibility" });
+export type ReviewPreflightEligibility = z.infer<typeof ReviewPreflightEligibility>;
+
+export const ReviewPreflightRunnerOption = z
+  .object({
+    id: RunnerId,
+    displayName: RunnerHostDisplayName,
+    agentId: z.string(),
+    agentName: z.string(),
+    presence: RunnerPresence,
+    eligible: z.boolean(),
+    reasons: z.array(ReviewEligibilityReasonDetail).max(20),
+  })
+  .meta({ id: "ReviewPreflightRunnerOption" });
+export type ReviewPreflightRunnerOption = z.infer<typeof ReviewPreflightRunnerOption>;
+
+export const ReviewPreflightTarget = z
+  .discriminatedUnion("kind", [
+    z.object({ kind: z.literal("handoff") }),
+    z.object({
+      kind: z.literal("manual"),
+      base: ReviewRevisionInput,
+      head: ReviewRevisionInput,
+    }),
+  ])
+  .meta({ id: "ReviewPreflightTarget" });
+export type ReviewPreflightTarget = z.infer<typeof ReviewPreflightTarget>;
+
+export const CreateReviewPreflightRequest = z
+  .object({
+    runnerId: RunnerId,
+    target: ReviewPreflightTarget,
+  })
+  .meta({ id: "CreateReviewPreflightRequest" });
+export type CreateReviewPreflightRequest = z.infer<typeof CreateReviewPreflightRequest>;
+
+export const ReviewTargetConfirmation = z
+  .object({
+    id: z.string(),
+    preflightId: z.string(),
+    issueId: z.string(),
+    runnerId: RunnerId,
+    reviewVisitId: z.string(),
+    requirementsRevisionId: z.string(),
+    baseCommit: ReviewHandoffCommit,
+    headCommit: ReviewHandoffCommit,
+    confirmedByHumanId: z.string(),
+    createdAt: Timestamp,
+  })
+  .meta({ id: "ReviewTargetConfirmation" });
+export type ReviewTargetConfirmation = z.infer<typeof ReviewTargetConfirmation>;
+
+export const ReviewPreflight = z
+  .object({
+    id: z.string(),
+    issueId: z.string(),
+    runnerId: RunnerId,
+    runnerDisplayName: RunnerHostDisplayName.nullable(),
+    reviewVisitId: z.string(),
+    requirementsRevisionId: z.string(),
+    source: ReviewPreflightSource,
+    state: ReviewPreflightState,
+    baseInput: ReviewRevisionInput,
+    headInput: ReviewRevisionInput,
+    baseCommit: ReviewHandoffCommit.nullable(),
+    headCommit: ReviewHandoffCommit.nullable(),
+    fileCount: z.int().nonnegative().nullable(),
+    additions: z.int().nonnegative().nullable(),
+    deletions: z.int().nonnegative().nullable(),
+    files: z.array(ReviewPreflightFile).max(REVIEW_PREFLIGHT_MAX_FILES),
+    filesTruncated: z.boolean(),
+    failureReason: ReviewPreflightFailureReason.nullable(),
+    /** Base or head input the Runner refused to resolve locally, when known. */
+    failureSide: ReviewPreflightFailureSide.nullable(),
+    /** Safe server-generated explanation; never a Runner error or a raw path. */
+    failureMessage: z.string().max(400).nullable(),
+    createdAt: Timestamp,
+    resolvedAt: Timestamp.nullable(),
+    /** Present only for a caller currently eligible to confirm it. */
+    confirmation: ReviewTargetConfirmation.nullable(),
+  })
+  .meta({ id: "ReviewPreflight" });
+export type ReviewPreflight = z.infer<typeof ReviewPreflight>;
+
+export const ReviewPreflightOpenVisit = z
+  .object({
+    id: z.string(),
+    sequence: z.int().positive(),
+    /** Frozen entry snapshot on the Review visit; not necessarily the latest revision. */
+    requirementsRevisionId: z.string(),
+    /** Latest requirements revision for the issue at read time. */
+    currentRequirementsRevisionId: z.string().nullable(),
+    requirementsChanged: z.boolean(),
+  })
+  .meta({ id: "ReviewPreflightOpenVisit" });
+export type ReviewPreflightOpenVisit = z.infer<typeof ReviewPreflightOpenVisit>;
+
+export const ReviewPreflightStateResponse = z
+  .object({
+    issueId: z.string(),
+    openVisit: ReviewPreflightOpenVisit.nullable(),
+    eligibility: ReviewPreflightEligibility,
+    runners: z.array(ReviewPreflightRunnerOption).max(64),
+    preflights: z.array(ReviewPreflight).max(20),
+    /** Separate default-off rollout gate for isolated verification (#417). */
+    verificationEnabled: z.boolean().default(false),
+  })
+  .meta({ id: "ReviewPreflightStateResponse" });
+export type ReviewPreflightStateResponse = z.infer<typeof ReviewPreflightStateResponse>;
+
+export const ConfirmReviewPreflightRequest = z
+  .object({
+    runnerId: RunnerId,
+    reviewVisitId: z.string().min(1).max(200),
+    requirementsRevisionId: z.string().min(1).max(200),
+    baseCommit: ReviewHandoffCommit,
+    headCommit: ReviewHandoffCommit,
+  })
+  .meta({ id: "ConfirmReviewPreflightRequest" });
+export type ConfirmReviewPreflightRequest = z.infer<typeof ConfirmReviewPreflightRequest>;
+
+export const ReviewPreflightResultRequest = z
+  .discriminatedUnion("state", [
+    z
+      .object({
+        state: z.literal("resolved"),
+        baseCommit: ReviewHandoffCommit,
+        headCommit: ReviewHandoffCommit,
+        fileCount: z.int().positive(),
+        additions: z.int().nonnegative(),
+        deletions: z.int().nonnegative(),
+        files: z.array(ReviewPreflightFile).max(REVIEW_PREFLIGHT_MAX_FILES),
+      })
+      .refine((value) => value.baseCommit !== value.headCommit, {
+        message: "A resolved comparison needs two different commits.",
+      }),
+    z.object({
+      state: z.literal("failed"),
+      reason: ReviewPreflightFailureReason,
+      /** The base or head input that could not be resolved locally. */
+      side: ReviewPreflightFailureSide.optional(),
+    }),
+  ])
+  .meta({ id: "ReviewPreflightResultRequest" });
+export type ReviewPreflightResultRequest = z.infer<typeof ReviewPreflightResultRequest>;
+
+/** Resolve one explicit local base/head pair inside the Runner checkout. */
+export const ResolveReviewTargetCommandPayload = z
+  .object({
+    preflightId: z.string().min(1).max(200),
+    issueId: z.string().min(1).max(200),
+    base: ReviewRevisionInput,
+    head: ReviewRevisionInput,
+  })
+  .meta({ id: "ResolveReviewTargetCommandPayload" });
+export type ResolveReviewTargetCommandPayload = z.infer<
+  typeof ResolveReviewTargetCommandPayload
+>;
+
+/** One discussion comment frozen into a review prompt at dispatch/acceptance (#411). */
+export const ReviewContextComment = z
+  .object({
+    id: z.string(),
+    authorName: z.string().min(1).max(300),
+    body: z.string().max(20_000),
+    createdAt: Timestamp,
+  })
+  .meta({ id: "ReviewContextComment" });
+export type ReviewContextComment = z.infer<typeof ReviewContextComment>;
+
+/** The implementation attempt's known surface, shown before selecting a reviewer (#411). */
+export const ReviewImplementationSummary = z
+  .object({
+    agentId: z.string().nullable(),
+    agentName: z.string().nullable(),
+    harness: z.string().nullable(),
+    model: z.string().nullable(),
+  })
+  .meta({ id: "ReviewImplementationSummary" });
+export type ReviewImplementationSummary = z.infer<typeof ReviewImplementationSummary>;
+
+/** The captured handoff subset needed by a review prompt (no local paths). */
+export const ReviewContextHandoff = z
+  .object({
+    state: ReviewHandoffState,
+    reason: ReviewHandoffReason.nullable(),
+    baseCommit: ReviewHandoffCommit.nullable(),
+    headCommit: ReviewHandoffCommit.nullable(),
+    branchName: z.string().nullable(),
+    sourceDispatchId: z.string().nullable(),
+  })
+  .meta({ id: "ReviewContextHandoff" });
+export type ReviewContextHandoff = z.infer<typeof ReviewContextHandoff>;
+
+/**
+ * Everything a fresh review Run needs for its initial prompt (#401, #411):
+ * the pinned requirements revision, the visit's frozen discussion boundary,
+ * the captured handoff (if any) and the known implementation surface. It never
+ * contains the implementation conversation, earlier review reports, local
+ * checkout paths or credentials.
+ */
+export const ReviewInstructionContext = z
+  .object({
+    issueId: z.string(),
+    reviewVisitId: z.string(),
+    reviewVisitSequence: z.int().positive(),
+    requirementsRevisionId: z.string(),
+    requirementsRevision: z.int().positive(),
+    requirementsTitle: z.string(),
+    requirementsBody: z.string(),
+    discussionCutoffAt: Timestamp,
+    discussionTotal: z.int().nonnegative(),
+    discussion: z.array(ReviewContextComment).max(20),
+    baseSha: ReviewHandoffCommit,
+    headSha: ReviewHandoffCommit,
+    mode: ReviewMode,
+    /** Exact selected check ids for verify; empty for inspection. */
+    checkIds: z.array(ReviewCheckId).max(32).default([]),
+    /** Opaque approved catalog revision confirmed for verify; null for inspection. */
+    catalogRevision: Sha256Hex.nullable().default(null),
+    handoff: ReviewContextHandoff.nullable(),
+    implementation: ReviewImplementationSummary.nullable(),
+  })
+  .meta({ id: "ReviewInstructionContext" });
+export type ReviewInstructionContext = z.infer<typeof ReviewInstructionContext>;
+
+/** The split attempt credentials and frozen prompt inputs returned at acceptance. */
+export const ReviewAcceptance = z
+  .object({
+    reviewerToken: z.string().min(1),
+    supervisorToken: z.string().min(1),
+    context: ReviewInstructionContext,
+  })
+  .meta({ id: "ReviewAcceptance" });
+export type ReviewAcceptance = z.infer<typeof ReviewAcceptance>;
 
 /** Newly registered Runners start with an empty catalog until their first probe. */
 export const EMPTY_HARNESS_CATALOG: HarnessCatalog = {
@@ -141,6 +1007,25 @@ export const EMPTY_HARNESS_CATALOG: HarnessCatalog = {
 };
 
 const laterTimestamp = (a: string, b: string): string => (Date.parse(a) >= Date.parse(b) ? a : b);
+
+/**
+ * Strip review capability advertisements from a catalog while preserving
+ * ordinary Harness discovery data (harnesses, models, known efforts,
+ * timestamps). Used across process restarts so a Runner never inherits a
+ * previous process's denial proofs.
+ */
+export function stripHarnessCatalogReviewSupport(catalog: HarnessCatalog): HarnessCatalog {
+  const stripped: HarnessCatalog = {
+    ...catalog,
+    harnesses: catalog.harnesses.map((entry) => {
+      const copy = { ...entry };
+      delete copy.reviewSupport;
+      return copy;
+    }),
+  };
+  delete stripped.reviewSupport;
+  return stripped;
+}
 
 /**
  * Fold a slower/stale catalog refresh into the last published one. A model whose
@@ -164,11 +1049,20 @@ export function mergeHarnessCatalog(
   }
   return HarnessCatalog.parse({
     probedAt: laterTimestamp(stored.probedAt, incoming.probedAt),
+    // The live process is the only authority for its review capabilities: a
+    // cached/partial refresh without them must not erase what this Runner has
+    // already proved (and a fresh advertisement always wins).
+    ...(incoming.reviewSupport === undefined && stored.reviewSupport === undefined
+      ? {}
+      : { reviewSupport: incoming.reviewSupport ?? stored.reviewSupport }),
     harnesses: incoming.harnesses.map((harness) => {
       const previous = stored.harnesses.find((item) => item.id === harness.id);
       return {
         ...harness,
         ...(previous === undefined ? {} : { probedAt: laterTimestamp(previous.probedAt, harness.probedAt) }),
+        ...(harness.reviewSupport === undefined && previous?.reviewSupport !== undefined
+          ? { reviewSupport: previous.reviewSupport }
+          : {}),
         models: harness.models.map((model) => {
           const key = `${harness.id}\u0000${model.id}`;
           const prior = known.get(key);
@@ -443,6 +1337,11 @@ export const Dispatch = z
     agentId: z.string(),
     dispatchAttemptId: DispatchAttemptId,
     state: DispatchState,
+    /**
+     * Defaulted to implementation so older servers keep producing parseable
+     * Dispatches while the fleet upgrades. The server always sets it.
+     */
+    purpose: WorkSessionPurpose.default(WorkSessionPurpose.enum.implementation),
     prompt: NullableDispatchPrompt,
     /** The chosen Harness id, or null when the Runner's local default applies. */
     harness: NullableDispatchHarness,
@@ -468,6 +1367,16 @@ export const CreateDispatchRequest = z
     runnerId: RunnerId,
     agentId: z.string().min(1).max(200).optional(),
     prompt: DispatchPrompt.optional(),
+    /** Omitted means implementation; review is refused until the rollout gate opens. */
+    purpose: WorkSessionPurpose.optional(),
+    /** Required for a review Dispatch: the exact confirmed preflight pair (#407, #411). */
+    reviewConfirmationId: z.string().trim().min(1).max(200).optional(),
+    /** Review execution mode; inspection is the default and verification is gated separately. */
+    mode: ReviewMode.optional(),
+    /** Exact owner-approved checks selected for a verify Dispatch (#417). */
+    checkIds: z.array(ReviewCheckId).max(32).optional(),
+    /** Opaque approved check catalog revision the human confirmed (#417). */
+    catalogRevision: Sha256Hex.optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "CreateDispatchRequest" });
@@ -522,6 +1431,16 @@ export const RunnerDispatchRequest = z
   .object({
     issueId: z.string().min(1).max(200),
     prompt: DispatchPrompt.optional(),
+    /** Omitted means implementation; review is refused until the rollout gate opens. */
+    purpose: WorkSessionPurpose.optional(),
+    /** Required for a review Dispatch: the exact confirmed preflight pair (#407, #411). */
+    reviewConfirmationId: z.string().trim().min(1).max(200).optional(),
+    /** Review execution mode; inspection is the default and verification is gated separately. */
+    mode: ReviewMode.optional(),
+    /** Exact owner-approved checks selected for a verify Dispatch (#417). */
+    checkIds: z.array(ReviewCheckId).max(32).optional(),
+    /** Opaque approved check catalog revision the human confirmed (#417). */
+    catalogRevision: Sha256Hex.optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "RunnerDispatchRequest" });
@@ -609,6 +1528,42 @@ export const RunnerTargetsResponse = z
 export type RunnerTargetsResponse = z.infer<typeof RunnerTargetsResponse>;
 
 /**
+ * Why a Runner refused a queued Review Dispatch before claiming (#401, #411).
+ * Refusal is reported through the authenticated host channel so the pending
+ * Dispatch is settled as failed without creating a Work session; the record
+ * carries a single failure reason and the detailed message stays in the
+ * Runner's local log.
+ */
+export const ReviewDispatchRefusalReason = z
+  .enum([
+    "review_target_required",
+    "review_target_unavailable",
+    "review_target_mismatch",
+    "review_content_unavailable",
+    "review_harness_unavailable",
+    "review_model_unavailable",
+    "review_inspection_unsupported",
+    "review_inspection_unverified",
+    "review_support_missing",
+    "review_support_version_unsupported",
+    "review_verification_unsupported",
+    "review_verification_unverified",
+    "review_verification_mode_unsupported",
+    "review_check_not_allowed",
+    "review_catalog_changed",
+  ])
+  .meta({ id: "ReviewDispatchRefusalReason" });
+export type ReviewDispatchRefusalReason = z.infer<typeof ReviewDispatchRefusalReason>;
+
+export const RefuseDispatchRequest = z
+  .object({
+    dispatchAttemptId: DispatchAttemptId,
+    reason: ReviewDispatchRefusalReason,
+  })
+  .meta({ id: "RefuseDispatchRequest" });
+export type RefuseDispatchRequest = z.infer<typeof RefuseDispatchRequest>;
+
+/**
  * The `orr_dt_...` secret is returned exactly once. Only its SHA-256 digest is
  * persisted, bound to every id in `DispatchScope`.
  */
@@ -617,7 +1572,10 @@ export const DispatchAcceptance = z
     dispatch: Dispatch,
     run: Run,
     session: WorkSession,
+    /** For Review, the reviewer half of the split attempt authority (#408). */
     dispatchToken: z.string().min(1),
+    /** Present only for a review-purpose Dispatch (#411): supervisor secret + prompt inputs. */
+    review: ReviewAcceptance.optional(),
   })
   .meta({ id: "DispatchAcceptance" });
 export type DispatchAcceptance = z.infer<typeof DispatchAcceptance>;
@@ -641,9 +1599,34 @@ export type DispatchScope = z.infer<typeof DispatchScope>;
 
 /** Server-to-runner control commands carried by the transactional outbox. */
 export const RunnerCommandKind = z
-  .enum(["dispatch", "cancel", "input_resolved", "probe_model", "probe_catalog"])
+  .enum([
+    "dispatch",
+    "cancel",
+    "input_resolved",
+    "probe_model",
+    "probe_catalog",
+    "resolve_review_target",
+  ])
   .meta({ id: "RunnerCommandKind" });
 export type RunnerCommandKind = z.infer<typeof RunnerCommandKind>;
+
+/**
+ * Review-only pinned target sent with a Dispatch command (#401, #411). The
+ * Runner re-validates the exact commit pair and required tree content locally
+ * before claiming; implementation commands omit it and keep legacy behavior.
+ */
+export const ReviewDispatchCommand = z
+  .object({
+    baseSha: ReviewHandoffCommit,
+    headSha: ReviewHandoffCommit,
+    mode: ReviewMode,
+    /** Exact selected check ids for verify; empty for inspection. */
+    checkIds: z.array(ReviewCheckId).max(32).default([]),
+    /** Opaque approved catalog revision confirmed for verify; null for inspection. */
+    catalogRevision: Sha256Hex.nullable().default(null),
+  })
+  .meta({ id: "ReviewDispatchCommand" });
+export type ReviewDispatchCommand = z.infer<typeof ReviewDispatchCommand>;
 
 export const DispatchCommandPayload = z
   .object({
@@ -653,7 +1636,11 @@ export const DispatchCommandPayload = z
     projectId: z.string(),
     workspaceId: z.string(),
     agentId: z.string(),
+    /** Optional for older Runner commands; omitted means implementation. */
+    purpose: WorkSessionPurpose.optional(),
     prompt: DispatchPrompt.optional(),
+    /** Present on review-purpose commands; omitted on legacy implementation commands. */
+    review: ReviewDispatchCommand.optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "DispatchCommandPayload" });
@@ -705,6 +1692,7 @@ export const RunnerCommandPayload = z
     InputResolvedCommandPayload,
     ProbeModelCommandPayload,
     ProbeCatalogCommandPayload,
+    ResolveReviewTargetCommandPayload,
   ])
   .meta({ id: "RunnerCommandPayload" });
 export type RunnerCommandPayload = z.infer<typeof RunnerCommandPayload>;
@@ -757,6 +1745,13 @@ export const ProbeCatalogRunnerCommand = z
     payload: ProbeCatalogCommandPayload,
   })
   .meta({ id: "ProbeCatalogRunnerCommand" });
+export const ResolveReviewTargetRunnerCommand = z
+  .object({
+    ...probeCommandBase,
+    kind: z.literal("resolve_review_target"),
+    payload: ResolveReviewTargetCommandPayload,
+  })
+  .meta({ id: "ResolveReviewTargetRunnerCommand" });
 
 /** One durable, ordered command from a Runner's outbox. */
 export const RunnerCommand = z
@@ -766,6 +1761,7 @@ export const RunnerCommand = z
     InputResolvedRunnerCommand,
     ProbeModelRunnerCommand,
     ProbeCatalogRunnerCommand,
+    ResolveReviewTargetRunnerCommand,
   ])
   .meta({ id: "RunnerCommand" });
 export type RunnerCommand = z.infer<typeof RunnerCommand>;

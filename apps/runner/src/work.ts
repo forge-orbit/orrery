@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { DispatchOptions } from "@orrery/contract";
+import { EMPTY_HARNESS_CATALOG, type DispatchOptions } from "@orrery/contract";
 import { harnessConfigKey, readCachedCatalog, verifiedDefaultModel } from "./catalog.ts";
 import { validateCheckout } from "./checkout.ts";
 import { OrreryClient, RunnerRequestError } from "./client.ts";
@@ -10,6 +10,8 @@ import { delay } from "./delay.ts";
 import { loadUserHarnesses, resolveDefaultHarness, validateExplicitHarness } from "./harnesses.ts";
 import { resolveCredentialedOrigin } from "./origin.ts";
 import { resolveWorkAgent } from "./resolution.ts";
+import { resolveReviewPreflight } from "./review-preflight.ts";
+import { detectReviewSupport, withReviewSupport } from "./review-support.ts";
 import { SlotPool, type SlotController, type SupervisionOutcome } from "./slots.ts";
 import { sweepOrphanedSpools } from "./spool.ts";
 import { superviseDispatch } from "./supervise.ts";
@@ -95,6 +97,21 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
     ephemeral: true,
   });
   write(`Registered ephemeral Runner ${runner.id} for ${resolved.identifier}.`);
+
+  // A one-shot Runner publishes an empty Harness catalog, so it cannot claim
+  // any per-harness capability. It still advertises the Runner's own target
+  // resolution so the control plane can tell what it supports; inspection
+  // stays unavailable here instead of being advertised without proof.
+  try {
+    const reviewSupport = await detectReviewSupport({
+      repoPath,
+      harnesses: [],
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+    await client.putCatalog(runner.id, withReviewSupport(EMPTY_HARNESS_CATALOG, reviewSupport));
+  } catch (error) {
+    write(`Could not advertise review support: ${String(error)}`);
+  }
 
   const orphanSweep = sweepOrphanedSpools().catch(() => {});
 
@@ -206,6 +223,7 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
         }
         await reportActiveReconnect("command poll recovered");
         let ackTarget = afterSeq;
+        let reportBlocked = false;
         for (const command of batch.commands) {
           if (command.seq <= afterSeq) continue;
           if (command.dispatchAttemptId === attemptId) {
@@ -217,9 +235,35 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
               );
               activeController?.requestResumeInput(command.payload);
             }
+          } else if (command.kind === "resolve_review_target") {
+            // One-shot Runners advertise the same capabilities, so they must
+            // answer a preflight command instead of silently eating it.
+            const result = await resolveReviewPreflight(
+              options.repoPath ?? process.cwd(),
+              command.payload,
+            );
+            try {
+              await pollClient.reportReviewPreflightResult(
+                runner.id,
+                command.payload.preflightId,
+                result,
+              );
+            } catch (error) {
+              if (error instanceof RunnerRequestError && error.status === 401) {
+                activeController?.requestCancel("revoked");
+                sessionAbort.abort();
+                return;
+              }
+              // Do not ack past a failed report: leave the command durable so
+              // this poll retries it instead of stranding the Server preflight.
+              write(`One-shot review preflight report failed; retrying: ${String(error)}`);
+              reportBlocked = true;
+              break;
+            }
           }
           ackTarget = command.seq;
         }
+        if (reportBlocked) continue;
         if (ackTarget > afterSeq) {
           try {
             await pollClient.ackCommands(runner.id, { upToSeq: ackTarget });
