@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -133,6 +134,79 @@ describe("confinement backend detection", () => {
     expect(confinementReason(error)).toBe("invalid_path");
   });
 
+  it("refuses declared read-only directories containing sockets, FIFOs, credentials, sensitive dirs, or escaping symlinks", async () => {
+    const fixture = makeFixture();
+    const backend = requireBackend();
+    const base = {
+      backend,
+      command: process.execPath,
+      args: [] as string[],
+      pinned: [] as Array<{ source: string; target: string }>,
+      workDir: fixture.workDir,
+    };
+
+    const socketDir = join(fixture.outside, "ro-socket");
+    mkdirSync(join(socketDir, "sub"), { recursive: true });
+    const server = createServer((socket) => socket.destroy());
+    servers.push(server);
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(join(socketDir, "sub", "agent.sock"), () => resolve());
+    });
+    expect(
+      confinementReason(
+        capture(() => buildConfinementPlan({ ...base, readOnlyPaths: [socketDir] })),
+      ),
+    ).toBe("invalid_path");
+
+    const fifoDir = join(fixture.outside, "ro-fifo");
+    mkdirSync(fifoDir, { recursive: true });
+    execFileSync("mkfifo", [join(fifoDir, "pipe")]);
+    expect(
+      confinementReason(capture(() => buildConfinementPlan({ ...base, readOnlyPaths: [fifoDir] }))),
+    ).toBe("invalid_path");
+
+    for (const filename of [
+      ".env",
+      ".npmrc",
+      "runner-credential.json",
+      "host-secret.txt",
+      "server.key",
+      "id_ed25519",
+      "auth-token.txt",
+    ]) {
+      const credDir = join(fixture.outside, `ro-cred-${filename.replace(/[^a-z0-9]/gi, "_")}`);
+      mkdirSync(join(credDir, "nested"), { recursive: true });
+      writeFileSync(join(credDir, "nested", filename), "secret\n");
+      expect({
+        filename,
+        reason: confinementReason(
+          capture(() => buildConfinementPlan({ ...base, readOnlyPaths: [credDir] })),
+        ),
+      }).toEqual({ filename, reason: "invalid_path" });
+    }
+
+    const sshDir = join(fixture.outside, "ro-ssh");
+    mkdirSync(join(sshDir, ".ssh"), { recursive: true });
+    expect(
+      confinementReason(capture(() => buildConfinementPlan({ ...base, readOnlyPaths: [sshDir] }))),
+    ).toBe("invalid_path");
+
+    const symlinkDir = join(fixture.outside, "ro-symlink");
+    mkdirSync(symlinkDir, { recursive: true });
+    symlinkSync("/etc/passwd", join(symlinkDir, "escape"));
+    expect(
+      confinementReason(
+        capture(() => buildConfinementPlan({ ...base, readOnlyPaths: [symlinkDir] })),
+      ),
+    ).toBe("invalid_path");
+
+    const cleanDir = join(fixture.outside, "ro-clean");
+    mkdirSync(join(cleanDir, "weights"), { recursive: true });
+    writeFileSync(join(cleanDir, "weights", "model.bin"), "ok\n");
+    expect(() => buildConfinementPlan({ ...base, readOnlyPaths: [cleanDir] })).not.toThrow();
+  });
+
   it("refuses relative pinned paths, escaping cwd, broad executable roots and runner-scoped env", () => {
     const fixture = makeFixture();
     const backend = requireBackend();
@@ -231,6 +305,8 @@ describe.skipIf(confinedBackend === undefined)("real confinement denials", () =>
       ["credential_read", "denied"],
       ["socket_connect", "denied"],
       ["network_connect", "denied"],
+      ["nested_socket_mount", "denied"],
+      ["nested_credential_mount", "denied"],
     ]);
   });
 

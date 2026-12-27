@@ -333,6 +333,7 @@ async function observeVerificationTrace(issueId: string) {
   return {
     gate,
     capability,
+    proof_fresh: verification?.supported === true && verification.denialVerified,
     catalog_changed,
     requested_mode,
     selected,

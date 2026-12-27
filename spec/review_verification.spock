@@ -17,6 +17,8 @@ const RECHECK_BEFORE_EXECUTION: Bool;
 const CHECK_EVIDENCE_SEPARATE: Bool;
 const IMMUTABLE_SELECTION: Bool;
 const CLEANUP_ON_TERMINAL: Bool;
+const CLEAR_CACHED_CAPABILITY_ON_RESTART: Bool;
+const PROOF_COVERS_RUNTIME_DENY_ROOTS: Bool;
 
 type Mode =
     | Inspect
@@ -53,6 +55,7 @@ struct State {
     executed_ready: Bool,
     trusted_evidence_separate: Bool,
     cleanup_done: Bool,
+    proof_fresh: Bool,
 }
 
 impl State {
@@ -72,6 +75,32 @@ impl State {
             executed_ready: false,
             trusted_evidence_separate: false,
             cleanup_done: false,
+            proof_fresh: true,
+        }
+    }
+
+    action restart(self) -> State {
+        require self.attempt == AttemptState::Idle;
+        Self {
+            ..self,
+            capability:
+                if CLEAR_CACHED_CAPABILITY_ON_RESTART {
+                    Capability::Unavailable
+                } else {
+                    self.capability
+                },
+            proof_fresh: false,
+        }
+    }
+
+    action prove_and_advertise(self) -> State {
+        require self.attempt == AttemptState::Idle;
+        require !self.proof_fresh;
+        let complete = PROOF_COVERS_RUNTIME_DENY_ROOTS;
+        Self {
+            ..self,
+            capability: Capability::Ready,
+            proof_fresh: complete,
         }
     }
 
@@ -290,6 +319,8 @@ impl State {
             self.dispatch_inspect(),
             self.dispatch_verify(),
             self.dispatch_verify_empty(),
+            self.restart(),
+            self.prove_and_advertise(),
             self.close_gate(),
             self.revoke_capability(),
             self.change_catalog(),
@@ -306,6 +337,12 @@ impl State {
     fn verify_dispatch_guards(self) -> Bool {
         (self.requested_mode == Mode::Verify && self.attempt != AttemptState::Idle)
         ==> self.dispatched_ok
+    }
+
+    // A capability advertised as Ready must have been proved by this process
+    // after startup and with every runtime-path denial included.
+    fn capability_requires_fresh_proof(self) -> Bool {
+        self.capability == Capability::Ready ==> self.proof_fresh
     }
 
     fn verify_selection_frozen_and_selected(self) -> Bool {
@@ -362,10 +399,13 @@ model safe {
     const CHECK_EVIDENCE_SEPARATE = true;
     const IMMUTABLE_SELECTION = true;
     const CLEANUP_ON_TERMINAL = true;
+    const CLEAR_CACHED_CAPABILITY_ON_RESTART = true;
+    const PROOF_COVERS_RUNTIME_DENY_ROOTS = true;
     init = State::init;
     next = State::next;
     invariants = [
         State::verify_dispatch_guards,
+        State::capability_requires_fresh_proof,
         State::verify_selection_frozen_and_selected,
         State::verify_attempt_no_downgrade,
         State::verify_claim_was_ready,
@@ -440,4 +480,19 @@ model bug_cleanup_skipped {
     ..safe;
     const CLEANUP_ON_TERMINAL = false;
     expect = invariant(State::terminal_cleans_up);
+}
+
+// Sensitivity: a restart inherits a cached denial proof advertisement.
+model bug_cached_capability_after_restart {
+    ..safe;
+    const CLEAR_CACHED_CAPABILITY_ON_RESTART = false;
+    expect = invariant(State::capability_requires_fresh_proof);
+}
+
+// Sensitivity: an incomplete proof that omits runtime-path deny roots still
+// advertises verification as ready.
+model bug_incomplete_runtime_path_proof {
+    ..safe;
+    const PROOF_COVERS_RUNTIME_DENY_ROOTS = false;
+    expect = invariant(State::capability_requires_fresh_proof);
 }

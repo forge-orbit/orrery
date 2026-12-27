@@ -3,15 +3,17 @@ import {
   accessSync,
   constants,
   existsSync,
+  lstatSync,
   readdirSync,
   readFileSync,
   realpathSync,
   statSync,
+  type Stats,
 } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createTcpServer, type Server as TcpServer } from "node:net";
 import { createServer as createUnixServer, type Server as UnixServer } from "node:net";
-import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { insideRoot } from "./review-paths.ts";
 import { homedir, tmpdir } from "node:os";
 
@@ -195,6 +197,221 @@ function realExistingPath(label: string, value: string): string {
   return real;
 }
 
+const MAX_READ_ONLY_TREE_ENTRIES = 100_000;
+
+const SENSITIVE_DIR_NAMES: ReadonlySet<string> = new Set([
+  ".git",
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".azure",
+  ".docker",
+  ".kube",
+  ".password-store",
+  ".gnome-keyring",
+  ".terraform.d",
+  "keyrings",
+  "credentials",
+]);
+
+const SENSITIVE_FILE_NAMES: ReadonlySet<string> = new Set([
+  ".env",
+  ".npmrc",
+  ".netrc",
+  ".git-credentials",
+  ".gitconfig",
+  ".pypirc",
+  ".pgpass",
+  ".my.cnf",
+  ".vault-token",
+  ".bash_history",
+  ".zsh_history",
+  "credentials",
+  "credentials.json",
+  "credentials.toml",
+  "id_rsa",
+  "id_dsa",
+  "id_ecdsa",
+  "id_ed25519",
+  "token",
+  "secret",
+  "secrets.json",
+  "runner-credential.json",
+]);
+
+const SENSITIVE_FILE_PATTERNS: readonly RegExp[] = [
+  /^\.env(\..+)?$/i,
+  /\.pem$/i,
+  /\.key$/i,
+  /\.p12$/i,
+  /\.pfx$/i,
+  /\.kdbx?$/i,
+  /^id_(rsa|dsa|ecdsa|ed25519)(\..+)?$/i,
+  /(^|[._-])credentials?([._-]|$)/i,
+  /(^|[._-])secrets?([._-]|$)/i,
+  /(^|[._-])(access|auth|api|bearer|vault|session)[._-]?token([._-]|$)/i,
+];
+
+function isSensitiveFileName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    SENSITIVE_FILE_NAMES.has(lower) || SENSITIVE_FILE_PATTERNS.some((pattern) => pattern.test(name))
+  );
+}
+
+/**
+ * Recursively verify that a declared read-only path (or toolchain directory)
+ * does not contain sockets, FIFOs, device nodes, credential/secret files,
+ * sensitive subdirectories, or symlinks that escape to forbidden paths.
+ *
+ * Fails closed if the tree cannot be scanned or exceeds the entry cap.
+ */
+export function assertSafeReadOnlyTree(
+  label: string,
+  root: string,
+  rootStats: Stats,
+  isForbiddenTarget: (realPath: string) => boolean,
+): void {
+  if (rootStats.isFile()) {
+    if (isSensitiveFileName(basename(root))) {
+      throw new ConfinementError(
+        "invalid_path",
+        `${label} '${root}' looks like a sensitive credential or secret file and cannot be mounted.`,
+      );
+    }
+    return;
+  }
+
+  let scanned = 0;
+  const visitedDirs = new Set<string>([root]);
+  const stack: string[] = [root];
+
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    if (dir === undefined) continue;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      throw new ConfinementError(
+        "invalid_path",
+        `${label} directory '${dir}' could not be scanned for unsafe entries.`,
+      );
+    }
+    for (const entry of entries) {
+      scanned += 1;
+      if (scanned > MAX_READ_ONLY_TREE_ENTRIES) {
+        throw new ConfinementError(
+          "invalid_path",
+          `${label} '${root}' exceeds the ${MAX_READ_ONLY_TREE_ENTRIES}-entry safety scan limit.`,
+        );
+      }
+      const entryPath = join(dir, entry.name);
+      let entryStats: Stats;
+      try {
+        entryStats = lstatSync(entryPath);
+      } catch {
+        throw new ConfinementError(
+          "invalid_path",
+          `${label} entry '${entryPath}' could not be inspected.`,
+        );
+      }
+      if (entryStats.isSocket()) {
+        throw new ConfinementError(
+          "invalid_path",
+          `${label} contains a Unix socket and cannot be mounted: '${entryPath}'.`,
+        );
+      }
+      if (entryStats.isFIFO()) {
+        throw new ConfinementError(
+          "invalid_path",
+          `${label} contains a FIFO and cannot be mounted: '${entryPath}'.`,
+        );
+      }
+      if (entryStats.isBlockDevice() || entryStats.isCharacterDevice()) {
+        throw new ConfinementError(
+          "invalid_path",
+          `${label} contains a device node and cannot be mounted: '${entryPath}'.`,
+        );
+      }
+      if (entryStats.isSymbolicLink()) {
+        let targetReal: string;
+        try {
+          targetReal = realpathSync(entryPath);
+        } catch {
+          // Dangling symlink cannot expose a host file or socket.
+          continue;
+        }
+        if (isForbiddenTarget(targetReal)) {
+          throw new ConfinementError(
+            "invalid_path",
+            `${label} contains a symlink to a forbidden or sensitive path: '${entryPath}' -> '${targetReal}'.`,
+          );
+        }
+        let targetStats: Stats;
+        try {
+          targetStats = statSync(targetReal);
+        } catch {
+          continue;
+        }
+        if (!targetStats.isFile() && !targetStats.isDirectory()) {
+          throw new ConfinementError(
+            "invalid_path",
+            `${label} contains a symlink to a special file: '${entryPath}' -> '${targetReal}'.`,
+          );
+        }
+        if (targetStats.isDirectory()) {
+          if (
+            SENSITIVE_DIR_NAMES.has(entry.name.toLowerCase()) ||
+            SENSITIVE_DIR_NAMES.has(basename(targetReal).toLowerCase())
+          ) {
+            throw new ConfinementError(
+              "invalid_path",
+              `${label} contains a symlink to a sensitive directory: '${entryPath}' -> '${targetReal}'.`,
+            );
+          }
+          if (!visitedDirs.has(targetReal)) {
+            visitedDirs.add(targetReal);
+            stack.push(targetReal);
+          }
+        } else if (isSensitiveFileName(entry.name) || isSensitiveFileName(basename(targetReal))) {
+          throw new ConfinementError(
+            "invalid_path",
+            `${label} contains a symlink to a sensitive credential or secret file: '${entryPath}' -> '${targetReal}'.`,
+          );
+        }
+        continue;
+      }
+      if (entryStats.isDirectory()) {
+        if (SENSITIVE_DIR_NAMES.has(entry.name.toLowerCase())) {
+          throw new ConfinementError(
+            "invalid_path",
+            `${label} contains a sensitive directory and cannot be mounted: '${entryPath}'.`,
+          );
+        }
+        if (!visitedDirs.has(entryPath)) {
+          visitedDirs.add(entryPath);
+          stack.push(entryPath);
+        }
+        continue;
+      }
+      if (entryStats.isFile()) {
+        if (isSensitiveFileName(entry.name)) {
+          throw new ConfinementError(
+            "invalid_path",
+            `${label} contains a sensitive credential or secret file and cannot be mounted: '${entryPath}'.`,
+          );
+        }
+        continue;
+      }
+      throw new ConfinementError(
+        "invalid_path",
+        `${label} contains an unsupported special file: '${entryPath}'.`,
+      );
+    }
+  }
+}
+
 /**
  * Resolve and vet one operator-declared read-only path. Detection and the plan
  * share this so they can never disagree about what a Harness may see.
@@ -220,6 +437,7 @@ export function resolveReadOnlyPath(label: string, value: string): string {
       `${label} is not a regular file or directory: '${real}'.`,
     );
   }
+  assertSafeReadOnlyTree(label, real, stats, isForbiddenReadOnlyPath);
   return real;
 }
 
@@ -534,6 +752,17 @@ export function resolveCheckRuntimePath(
       `${label} is not a regular file or directory: '${real}'.`,
     );
   }
+  const resolvedDenyRoots = denyRoots.map((denyRoot) => resolve(denyRoot));
+  assertSafeReadOnlyTree(
+    label,
+    real,
+    stats,
+    (target) =>
+      CHECK_FORBIDDEN_ROOTS.has(target) ||
+      insideRoot("/home", target) ||
+      isSensitiveCheckPath(target) ||
+      resolvedDenyRoots.some((denyRoot) => insideRoot(denyRoot, target)),
+  );
   return real;
 }
 
@@ -1027,7 +1256,9 @@ export type ConfinementDenialId =
   | "credential_read"
   | "socket_connect"
   | "command_exec"
-  | "network_connect";
+  | "network_connect"
+  | "nested_socket_mount"
+  | "nested_credential_mount";
 
 export type ConfinementControlId = "pinned_read" | "work_write" | "runtime_exec";
 
@@ -1063,6 +1294,8 @@ const DENIAL_IDS: ConfinementDenialId[] = [
   "socket_connect",
   "command_exec",
   "network_connect",
+  "nested_socket_mount",
+  "nested_credential_mount",
 ];
 const CONTROL_IDS: ConfinementControlId[] = ["pinned_read", "work_write", "runtime_exec"];
 
@@ -1232,6 +1465,29 @@ export async function proveConfinement(
       };
     }
     const checks = parseProbeChecks(parsed);
+    const declaredSocketDir = join(root, "declared-socket");
+    const declaredCredDir = join(root, "declared-cred");
+    await mkdir(declaredSocketDir, { recursive: true });
+    await mkdir(declaredCredDir, { recursive: true });
+    await writeFile(
+      join(declaredCredDir, "runner-credential.json"),
+      '{"credential":"orr_rh_never_reaches_a_review"}\n',
+    );
+    const nestedSocketServer = await listenUnixSocket(join(declaredSocketDir, "nested.sock"));
+    try {
+      checks.push(
+        checkMountDenied("nested_socket_mount", () =>
+          resolveReadOnlyPath("Harness read-only path", declaredSocketDir),
+        ),
+      );
+      checks.push(
+        checkMountDenied("nested_credential_mount", () =>
+          resolveReadOnlyPath("Harness read-only path", declaredCredDir),
+        ),
+      );
+    } finally {
+      nestedSocketServer.close();
+    }
     const deniedOk = DENIAL_IDS.every(
       (id) => checks.find((check) => check.id === id)?.outcome === "denied",
     );
@@ -1275,6 +1531,18 @@ function parseProbeChecks(value: unknown): ConfinementProofCheck[] {
     });
   }
   return checks;
+}
+
+function checkMountDenied(id: ConfinementDenialId, fn: () => string): ConfinementProofCheck {
+  try {
+    const allowed = fn();
+    return { id, outcome: "allowed", detail: `mounted ${allowed}`.slice(0, 200) };
+  } catch (error) {
+    if (error instanceof ConfinementError && error.reason === "invalid_path") {
+      return { id, outcome: "denied", detail: error.message.slice(0, 200) };
+    }
+    throw error;
+  }
 }
 
 function listenUnixSocket(path: string): Promise<UnixServer> {

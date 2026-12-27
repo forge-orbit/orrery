@@ -10,11 +10,13 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ReviewCheckLimits } from "@orrery/contract";
 import {
+  assertSafeReadOnlyTree,
   buildCheckConfinementPlan,
   detectConfinementBackend,
   resolveCheckRuntimePath,
@@ -230,12 +232,13 @@ describe("checks.json", () => {
 
 describe.skipIf(!confined)("real check isolation", () => {
   it("proves host, socket, credential, Git-state and shell denial while the approved runtime still runs", async () => {
-    makeRepo();
+    const { repo } = makeRepo();
     const proof = await proveCheckIsolation({
       backend: requireBackend(),
       config: config([check("unit", ["pass.mjs"])]),
       limits: limits(),
       prlimitPath: requirePrlimit(),
+      repoPath: repo,
     });
     expect(proof.verified).toBe(true);
     expect(proof.backend).toBe("bubblewrap");
@@ -248,6 +251,8 @@ describe.skipIf(!confined)("real check isolation", () => {
       "network_connect",
       "git_state_read",
       "shell_exec",
+      "nested_runtime_socket",
+      "nested_runtime_credential",
     ] as const;
     for (const id of denied) {
       expect(outcomes.get(id)).toBe("denied");
@@ -491,6 +496,50 @@ describe.skipIf(!confined)("real check isolation", () => {
     ).toThrow(/sensitive host location/);
   });
 
+  it("refuses check runtime directories containing sockets, credentials, sensitive dirs, or escaping symlinks", async () => {
+    const scanRoot = mkdtempSync(join(tmpdir(), "orrery-review-checks-runtime-"));
+    roots.push(scanRoot);
+
+    const socketDir = join(scanRoot, "rt-socket");
+    mkdirSync(join(socketDir, "sub"), { recursive: true });
+    const server = createServer((socket) => socket.destroy());
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(join(socketDir, "sub", "daemon.sock"), () => resolve());
+      });
+      expect(() =>
+        assertSafeReadOnlyTree("Check toolchain path", socketDir, statSync(socketDir), () => false),
+      ).toThrow(/Unix socket/);
+    } finally {
+      server.close();
+    }
+
+    const credDir = join(scanRoot, "rt-cred");
+    mkdirSync(join(credDir, "sub"), { recursive: true });
+    writeFileSync(join(credDir, "sub", "runner-credential.json"), '{"token":"secret"}\n');
+    expect(() =>
+      assertSafeReadOnlyTree("Check toolchain path", credDir, statSync(credDir), () => false),
+    ).toThrow(/credential or secret file/);
+
+    const gitDir = join(scanRoot, "rt-git");
+    mkdirSync(join(gitDir, ".git"), { recursive: true });
+    expect(() =>
+      assertSafeReadOnlyTree("Check toolchain path", gitDir, statSync(gitDir), () => false),
+    ).toThrow(/sensitive directory/);
+
+    const cleanDir = join(scanRoot, "rt-clean");
+    mkdirSync(join(cleanDir, "bin"), { recursive: true });
+    writeFileSync(join(cleanDir, "bin", "tool"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    expect(() =>
+      assertSafeReadOnlyTree("Check toolchain path", cleanDir, statSync(cleanDir), () => false),
+    ).not.toThrow();
+    // Root-level check policy also refuses /tmp itself regardless of contents.
+    expect(() => resolveCheckRuntimePath("Check toolchain path", cleanDir)).toThrow(
+      /too broad or sensitive/,
+    );
+  });
+
   it("mounts only sized tmpfs for writable storage and keeps the host export read-only", async () => {
     const { repo, head } = makeRepo();
     const run = await runReviewChecks({
@@ -654,6 +703,38 @@ function processesWithEnv(name: string, value: string): number[] {
   }
   return found;
 }
+
+describe("check isolation proof runtime path guard", () => {
+  it("refuses a configured runtime path inside the repository or Runner state during the proof", async () => {
+    const withRepoPath = config([], { runtimePaths: ["/usr/bin/env"] });
+    await expect(
+      proveCheckIsolation({
+        backend: { name: "bubblewrap", executable: "/usr/bin/bwrap" },
+        config: withRepoPath,
+        limits: limits(),
+        prlimitPath: "/usr/bin/prlimit",
+        repoPath: "/usr/bin",
+      }),
+    ).rejects.toThrow(/inside Runner or repository state/);
+
+    const saved = process.env.ORRERY_RUNNER_CONFIG_DIR;
+    process.env.ORRERY_RUNNER_CONFIG_DIR = "/usr/bin";
+    try {
+      await expect(
+        proveCheckIsolation({
+          backend: { name: "bubblewrap", executable: "/usr/bin/bwrap" },
+          config: withRepoPath,
+          limits: limits(),
+          prlimitPath: "/usr/bin/prlimit",
+          repoPath: makeRepo().repo,
+        }),
+      ).rejects.toThrow(/inside Runner or repository state/);
+    } finally {
+      if (saved === undefined) delete process.env.ORRERY_RUNNER_CONFIG_DIR;
+      else process.env.ORRERY_RUNNER_CONFIG_DIR = saved;
+    }
+  });
+});
 
 describe("restart cleanup", () => {
   it("removes dead and stale environments but keeps a live run", async () => {

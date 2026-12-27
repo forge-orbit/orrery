@@ -565,6 +565,24 @@ export function catalogCachePath(
   return join(cacheDir, `harness-catalog-${repoFingerprint}${suffix}.json`);
 }
 
+/**
+ * Review capabilities are proven for the current process, never inherited from
+ * a previous startup or a server-stored catalog. Strip them anywhere a cached
+ * or cold catalog seeds registration or catalog publication (#401).
+ */
+function withoutReviewSupport(catalog: HarnessCatalog): HarnessCatalog {
+  const stripped: HarnessCatalog = {
+    ...catalog,
+    harnesses: catalog.harnesses.map((entry) => {
+      const copy = { ...entry };
+      delete copy.reviewSupport;
+      return copy;
+    }),
+  };
+  delete stripped.reviewSupport;
+  return stripped;
+}
+
 /** The last successfully published catalog, used to seed a fast startup register. */
 export function readCachedCatalog(
   repoFingerprint: string,
@@ -585,7 +603,7 @@ export function readCachedCatalog(
     return null;
   }
   const parsed = HarnessCatalog.safeParse(value);
-  return parsed.success ? parsed.data : null;
+  return parsed.success ? withoutReviewSupport(parsed.data) : null;
 }
 
 export async function writeCachedCatalog(
@@ -597,7 +615,9 @@ export async function writeCachedCatalog(
   await mkdir(cacheDir, { recursive: true, mode: 0o700 });
   await chmod(cacheDir, 0o700);
   const path = catalogCachePath(repoFingerprint, cacheDir, configKey);
-  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  await writeFile(path, `${JSON.stringify(withoutReviewSupport(value), null, 2)}\n`, {
+    mode: 0o600,
+  });
   await chmod(path, 0o600);
 }
 
@@ -640,10 +660,14 @@ export class CatalogPublisher {
     this.configKey = options.configKey ?? "";
     this.onUnauthorized = options.onUnauthorized;
     const cached = readCachedCatalog(this.repoFingerprint, this.cacheDir, this.configKey);
+    // A server-stored catalog is also cold state from an older process: keep
+    // its Harness discovery data, never its previously proved review support.
+    const initial =
+      options.initial === undefined ? undefined : withoutReviewSupport(options.initial);
     this.latest =
-      cached !== null && options.initial !== undefined
-        ? mergeHarnessCatalog(options.initial, cached)
-        : (cached ?? options.initial ?? EMPTY_HARNESS_CATALOG);
+      cached !== null && initial !== undefined
+        ? mergeHarnessCatalog(initial, cached)
+        : (cached ?? initial ?? EMPTY_HARNESS_CATALOG);
   }
 
   get current(): HarnessCatalog {
