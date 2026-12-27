@@ -4226,7 +4226,7 @@ export function createProjectsService({
         await cancelReviewAttemptsForProjectHuman(tx, {
           projectId,
           humanId,
-          reason: "access_revoked",
+          reason: "member_removed",
         });
       }
     },
