@@ -57,13 +57,32 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # Confined review inspection is proven by real denial tests, so this job
-      # installs bubblewrap and makes a missing backend a failure, never a skip.
+      # installs bubblewrap and makes a missing or unusable sandbox a failure,
+      # never a skip. ORRERY_REVIEW_CONFINEMENT_REQUIRED below enforces that.
       - name: Install bubblewrap for the confinement tests
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap
-      - name: Allow unprivileged namespace creation for the sandbox
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap apparmor
+      # Ubuntu restricts unprivileged user namespaces through AppArmor, which
+      # bubblewrap needs. Grant that one permission to /usr/bin/bwrap only, as
+      # Ubuntu documents for a single application; every other process keeps the
+      # restriction. Images without the restriction need nothing here, and a
+      # failed load fails the job rather than being ignored.
+      - name: Allow user namespaces for bubblewrap alone
         run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ ! -f "$knob" ] || [ "$(cat "$knob")" != "1" ]; then
+            echo "Unprivileged user namespaces are not AppArmor-restricted here; nothing to grant."
+            exit 0
+          fi
+          sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
       # Includes the live Runner suites: real Postgres, real device-code
       # enrollment, real denial tests for confined inspection, disposable Git
       # checkouts and the pinned legacy Runner protocol baseline (#401/#402).
