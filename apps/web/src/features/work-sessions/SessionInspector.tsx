@@ -23,7 +23,7 @@ import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
 import { ActivityDetailBlockV1, type SessionActivityDetail } from "@orrery/contract";
 import { useQuery } from "@tanstack/react-query";
-import { Copy } from "lucide-react";
+import { CheckCircle2, Circle, Copy } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { AgentAvatar, HarnessBadge } from "../../lib/harness.tsx";
@@ -97,9 +97,22 @@ const blockRenderers: Record<BlockType, BlockRenderer> = {
     block.type === "checklist" ? (
       <Stack as="ul" data-activity-block-kind="checklist" gap={0.5}>
         {block.items.map((item, index) => (
-          <Stack as="li" key={`${item.label}-${index}`} data-checked={String(item.checked)}>
+          <Stack
+            as="li"
+            key={`${item.label}-${index}`}
+            direction="horizontal"
+            gap={1.5}
+            vAlign="center"
+            data-checked={String(item.checked)}
+          >
+            <Icon
+              icon={item.checked ? CheckCircle2 : Circle}
+              size="xsm"
+              color={item.checked ? "accent" : "secondary"}
+              aria-hidden="true"
+            />
             <Text type="inherit" color="inherit">
-              {item.checked ? "✓" : "○"} {item.label}
+              {item.label}
             </Text>
           </Stack>
         ))}
@@ -124,7 +137,7 @@ const blockRenderers: Record<BlockType, BlockRenderer> = {
               <Stack as="li" key={`${testCase.name}-${index}`} data-test-status={testCase.status}>
                 <Stack gap={0.5}>
                   <Text type="inherit" color="inherit">
-                    {testCase.name} — {testCase.status}
+                    {testCase.name}: {testCase.status}
                   </Text>
                   {testCase.message !== undefined && (
                     <Text as="p" display="block" type="supporting" color="secondary">

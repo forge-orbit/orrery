@@ -792,21 +792,7 @@ const ProjectIssues = memo(function ProjectIssues({
                       paddingInline={4}
                       data-row-item=""
                       data-interactive="true"
-                      data-row-clickable=""
                       data-issue-id={issue.id}
-                      onClick={(event) => {
-                        if (
-                          !(event.target instanceof Element) ||
-                          !event.currentTarget.contains(event.target) ||
-                          event.target.closest('a, button, [role="menu"], [role="menuitem"]')
-                        ) {
-                          return;
-                        }
-                        const link = event.currentTarget.querySelector<HTMLAnchorElement>(
-                          `a[href="/issues/${issue.id}"]`,
-                        );
-                        link?.click();
-                      }}
                     >
                       <Stack
                         direction="horizontal"

@@ -55,6 +55,7 @@ import {
   projectQuery,
   projectsQuery,
   purgeProject,
+  ResourceLoadError,
   restoreProject,
   workspaceTrashProjectsQuery,
 } from "../features/projects/index.ts";
@@ -221,6 +222,7 @@ export const Route = createFileRoute("/workspaces/$workspaceId")({
     await Promise.all(loads);
   },
   component: WorkspacePage,
+  errorComponent: ({ error }) => <ResourceLoadError resource="workspace" error={error} />,
 });
 
 function WorkspacePage() {
@@ -728,8 +730,8 @@ function WorkspaceTrash({ workspaceId }: { workspaceId: string }) {
         }
       >
         <Text as="p" color="secondary">
-          Every trashed project in this workspace—and all of their issues, knowledge docs, and
-          attachments—will be permanently deleted. This cannot be undone.
+          Every trashed project in this workspace (and all of their issues, knowledge docs, and
+          attachments) will be permanently deleted. This cannot be undone.
         </Text>
       </OverlayDialog>
     </Stack>

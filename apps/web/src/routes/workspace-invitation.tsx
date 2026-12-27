@@ -34,7 +34,6 @@ import {
 import { ApiProblemError } from "../lib/api.ts";
 import { TextField } from "../lib/fields.tsx";
 import { Link } from "../lib/Link.tsx";
-import { StatusPill } from "../lib/StatusPill.tsx";
 import { formatDateTime, formatFullDateTime, relativeCountdown } from "../lib/time.ts";
 
 export const Route = createFileRoute("/workspace-invitation")({
@@ -146,16 +145,12 @@ function InvitationHeader({ preview }: { preview: WorkspaceInvitationPreview }) 
   return (
     <Stack as="header" gap={3}>
       <Stack gap={1.5}>
-        <Stack direction="horizontal" align="center" gap={1.5} wrap="wrap">
-          <StatusPill status="active_agent" label="Workspace invite" size="sm" hasIcon={false} />
-          <StatusPill status="backlog" label="Member role" size="sm" hasIcon={false} />
-        </Stack>
         <Heading level={1} color="inherit">
           Join {preview.workspaceName}
         </Heading>
         <Text as="p" display="block" type="supporting" color="secondary">
           {preview.invitedByEmail} invited <strong>{preview.email}</strong> to join the{" "}
-          <strong>{preview.workspaceName}</strong> shared workspace.
+          <strong>{preview.workspaceName}</strong> shared workspace as a member.
         </Text>
       </Stack>
 

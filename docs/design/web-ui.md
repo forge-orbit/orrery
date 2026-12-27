@@ -22,6 +22,15 @@ monochrome links pass WCAG 1.4.1.
 The [mark](../../assets/orrery-mark.svg) supplies the brand mark on account pages, in workspace
 navigation, and as the favicon.
 
+### Design dials and rationale
+
+`Dial: ENERGY 1 / RHYTHM 2 / MOTION 1` (also linked from root [`DESIGN.md`](../../DESIGN.md)).
+
+- **Typography:** Manrope Variable gives geometric clarity to balanced page headings; Inter Variable keeps 14px dense issue lists, tables, and comments legible across long sessions; monospace isolates keys, SHAs, and code. `[data-device-code-value]` adds `0.22em` tracking solely so 8-character `XXXX-XXXX` verification codes stay easy to compare with a terminal.
+- **Icons:** Lucide icons match the pinned Astryx icon set's stroke weight for cohesive chrome across controls and navigation. The `Bot` glyph marks agent identity strictly as a fallback (or when no harness logo/monogram exists) so agents stay visually distinct from human avatars (`ADR-0013`). Checklists render accessible `CheckCircle2` / `Circle` icons rather than raw Unicode characters.
+- **Elevation:** Primary panels and selected nav cards use `--orrery-shadow-card` to lift off the warm stone/charcoal chrome; menus/popovers use `--orrery-shadow-sheet`; dialogs/drawers use `--orrery-shadow-overlay`. Dark and sheet shadow stops remain inferred and flagged for designer sign-off.
+- **Ambient motion:** The access-cover `OrbitDiagram` reflects Orrery's mechanical-orrery brand mark solely on unauthenticated split access pages, subscribes live to `prefers-reduced-motion`, and exposes a pause/play button. Inside the authenticated app, transitions are limited to 120ms hover/focus feedback and board drag placement.
+
 The appearance control offers **System**, **Light**, and **Dark**. System follows the device
 setting and updates when it changes. The browser saves an explicit choice on that device.
 
@@ -56,12 +65,12 @@ respect the reduced motion preference.
      trigger (`Cmd+K` / `Ctrl+K`) wired to `GET /api/workspaces/{workspaceId}/search` (`#315`).
   2. **Human-global:** `My work`, `Inbox`, `Review queue`, and `Notifications` with live count
      pills when non-zero (never silently filtered when switching workspaces).
-  3. **Active workspace:** `AGENTS` (`Hub →` shortcut + live sessions from `/api/my-work` with
-     `AgentLogo` and `working` / `stopping` / `stuck` pills), `PROJECTS` expandable tree (`Board`,
-     `Issues`, `Knowledge`, and `Settings` for managers/owners), and `Workspace settings` /
-     `Workspace overview`.
+  3. **Active workspace:** `Agents` (`Hub` shortcut + live sessions from `/api/my-work` with
+     `AgentLogo` and `working` / `stopping` / `stuck` pills), `Projects` expandable tree (`Board`,
+     `Issues`, `Knowledge`, and `Settings` for managers/owners, with an explicit active-agent
+     count pill when agents are running), and `Workspace settings` / `Workspace overview`.
   4. **Installation admin:** `SMTP settings` and `Installation history` under a separated
-     `ADMIN` heading (`System administrator` only).
+     `Admin` heading (`System administrator` only).
   Active workspace resolution derives from the current route's owning workspace
   (workspace/project/board/issue/knowledge/trash/history routes), falling back to the
   last-selected workspace in `localStorage` and then the personal/first accessible workspace.

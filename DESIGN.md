@@ -1,6 +1,6 @@
 # Orrery Design System
 
-> **Status:** Living reference for Orrery’s shipped **Direction B** (`direction-b`) theme on
+> **Status:** Living reference for Orrery's shipped **Direction B** (`direction-b`) theme on
 > `@astryxdesign/core`. **Armillary** is still in progress; until it ships, this document is the
 > source of truth for building and reviewing Orrery UI.
 >
@@ -10,7 +10,25 @@
 > [`apps/web/src/themes/direction-b/directionBTheme.ts`](apps/web/src/themes/direction-b/directionBTheme.ts)
 > (live theme definition).
 
-## 1. Visual language — Ink & Paper
+## Dials & decision rationale
+
+`Dial: ENERGY 1 / RHYTHM 2 / MOTION 1`
+
+- **ENERGY 1 (Calm):** Monochrome Ink & Paper canvas for long-duration issue triage, review queues, and agent supervision without visual fatigue.
+- **RHYTHM 2 (Balanced):** Consistent dense row lists and hairline-divided tables paired with distinct split/rail workspaces on Board, Issue detail, Inbox, and Live session views.
+- **MOTION 1 (Restrained):** Hover/focus transitions (120ms ease) and board drag feedback only, gated by `prefers-reduced-motion`. The single ambient element is the access-cover `OrbitDiagram` representing Orrery's name, which respects live reduced-motion changes and includes a pause/play control.
+
+One-line rationale (R-31):
+
+- **Color (`Ink & Paper` + `Teal` + `Amber`):** High-contrast neutral ink keeps human work calm while reserving teal strictly for live agent identity/activity and amber strictly for attention/Plan B states.
+- **Typography (`Manrope Variable` / `Inter Variable` / mono):** Manrope gives geometric clarity to balanced page titles and headings, Inter keeps 14px dense tables and issue bodies legible at high information density, and the system monospace stack separates issue keys, SHAs, and code (`0.22em` tracking on `[data-device-code-value]` separates 8-character `XXXX-XXXX` verification codes for manual matching).
+- **Icons (`lucide-react` + `Bot`):** Orrery adopts the pinned Astryx icon system's `lucide-react` stroke set so navigation, controls, and status pills share uniform 1.5px geometry; `Bot` is used strictly as the fallback glyph when an agent harness has no brand logo or monogram, separating AI agents visually from human initials/avatars (ADR-0013). Checklists render accessible `CheckCircle2` / `Circle` icons rather than raw Unicode characters.
+- **Radius (`10px` controls, `16px` panels, `24px` dialogs, pill status only):** Sharp hierarchy distinguishes interactive controls and endpoint containers (`10px`), grouped panels (`16px`), and modal dialogs (`24px`) from compact semantic status pills (`9999px`).
+- **Elevation (`--orrery-shadow-*`):** Flat recessed wells handle grouping; low card shadows lift primary interactive cards/panels off the warm stone/charcoal chrome, sheet shadows lift popovers/menus, and overlay shadows lift modals/drawers. Dark and sheet shadow stops remain flagged for designer sign-off in `directionBTheme.ts`.
+- **Ambient motion (`OrbitDiagram`):** Appears only on unauthenticated access split covers to illustrate Orrery's mechanical-orrery brand motif; never runs inside the workspace app and ships with live `prefers-reduced-motion` subscription plus a pause/play button.
+- **Copy punctuation:** Prose, titles, and banners avoid em dashes; the `—` glyph is reserved strictly as the tabular null/unreported-value placeholder specified in `docs/design/web-ui.md` and enforced by `ProjectTelemetryStrip.test.tsx`, `harness.test.tsx`, and `time.test.ts`.
+
+## 1. Visual language: Ink & Paper
 
 Direction B is a calm, monochrome workspace palette with restrained semantic accents. Always pair
 color with text so states never rely on color alone (WCAG 1.4.1).
@@ -28,17 +46,17 @@ color with text so states never rely on color alone (WCAG 1.4.1).
 | Control border | `--orrery-control-border` | `#8a8a95` | `#6b6b77` | Inputs, selectors, buttons |
 | Primary action (Ink) | `--orrery-accent` | `#111113` | `#f2f2f4` | Primary buttons, focus ring |
 | On accent | `--orrery-on-accent` | `#ffffff` | `#0b0b0d` | Text on Ink buttons |
-| Agent activity (Teal) | `--orrery-agent` / `--orrery-agent-fill` | `#0b7a6f` / `#e6f4f1` | `#3fd0bc` / `#0f2a27` | Live agents, `Hub →`, agent monograms |
+| Agent activity (Teal) | `--orrery-agent` / `--orrery-agent-fill` | `#0b7a6f` / `#e6f4f1` | `#3fd0bc` / `#0f2a27` | Live agents, `Hub`, agent monograms |
 | Attention (Amber) | `--orrery-attention-text` / `--orrery-attention-fill` / `--orrery-attention-line` | `#8a4a06` / `#fef6ea` / `#c2670a` | `#f7c26b` / `#241b0d` / `#f5a524` | Warnings, skipped checks, outdated state, Plan B |
 | Error | `--orrery-error` / `--orrery-error-fill` | `#b42318` / `#fdecea` | `#f97066` / `#2b1513` | Errors, destructive confirmations |
 | Success | `--orrery-success` / `--orrery-success-fill` | `#067647` / `#e7f6ee` | `#4ade9b` / `#0f2a1b` | Ready, Passed, Confirmed, Current |
 
-Change colors at their source in `directionBTheme.ts` — never hardcode hex values in feature TSX.
+Change colors at their source in `directionBTheme.ts`; never hardcode hex values in feature TSX.
 
 ## 2. Typography
 
 Defined in **both** `typography` and `tokens` inside `directionBTheme.ts` so the `<1024px` touch
-type scale never reverts to the base theme’s Figtree.
+type scale never reverts to the base theme's Figtree.
 
 | Role | Token | Family |
 | --- | --- | --- |
@@ -49,17 +67,20 @@ type scale never reverts to the base theme’s Figtree.
 - Full commit SHAs (`40` chars), catalog revisions (`64` chars), and UUIDs use `type="code"` and
   must wrap cleanly inside narrow containers (`overflow-wrap: anywhere`).
 - Links inside `@layer orrery-base` remain underlined for contrast/affordance on monochrome UI.
+- Section and group labels use sentence case (no wide-tracked uppercase labels or eyebrow pills
+  above `<h1>`).
 
 ## 3. Radii & elevation
 
 | Surface | Token | Value |
 | --- | --- | --- |
 | Inner row / option | `--radius-inner` | `6px` |
-| Controls (buttons, inputs, selectors) | `--orrery-radius` (`--radius-element`) | `10px` |
+| Controls (buttons, inputs, selectors, endpoint chips) | `--orrery-radius` (`--radius-element`) | `10px` |
 | Panels (cards, popovers, dialogs) | `--orrery-panel-radius` (`--radius-container`) | `16px` |
 | Page sheet | `--radius-page` | `24px` |
 
 Elevation pairs light/dark shadow stops via `light-dark(...)`:
+
 - Cards: `--orrery-shadow-card` → `--shadow-low`
 - Sheets / popovers: `--orrery-shadow-sheet` → `--shadow-med`
 - Overlays / dialogs: `--orrery-shadow-overlay` → `--shadow-high`
@@ -69,10 +90,10 @@ Elevation pairs light/dark shadow stops via `light-dark(...)`:
 - **Standalone controls** (buttons, selectors, search, single-line inputs) follow
   `--orrery-control-size`:
   - Fine pointer (desktop): `2rem` (`32px`)
-  - Coarse pointer (touch): `2.25rem` (`36px`)
-- **Sidebar navigation rows** keep `min-block-size: 2.25rem` (`36px`) across desktop and touch
-  viewports. Footer appearance radio buttons are `1.75rem` square. Tabs keep a `2.75rem` (`44px`)
-  coarse minimum.
+  - Coarse pointer (touch): `2.75rem` (`44px`)
+- **Sidebar navigation rows** keep `min-block-size: 2.25rem` (`36px`) on desktop and `2.75rem`
+  (`44px`) on coarse pointers. Footer appearance radio buttons are `1.75rem` square on desktop and
+  `2.75rem` (`44px`) square on coarse pointers. Tabs keep a `2.75rem` (`44px`) coarse minimum.
 - **Vertical centering inside `Item` rows:** When a rule gives a sidebar `<a>` column a
   `min-block-size` taller than a single line of text, set `justify-content: center` on that flex
   column (see `[data-sidebar-agent-row] > a` in `apps/web/src/orrery.css`) so the label aligns with
@@ -91,6 +112,7 @@ Use one `PageFrame` per route and inherit it for tabs:
 | `wide` | `100%` | Board, Issue detail, Inbox, Review queue (split), Live Studio |
 
 Responsive breakpoints account for the `16rem` (`256px`) desktop sidebar:
+
 - **Review queue:** split frame + sticky inspector at `min-width: 68rem`; single-column reading
   frame + drawer below.
 - **Inbox:** container query at `46rem` of content width.
@@ -139,11 +161,16 @@ of action:
 ## 8. Accessibility, motion & performance
 
 - No `useEffect` for data fetching (use TanStack Query); lint enforces this.
-- Keep keyboard navigation (`J`/`K`, `Enter`, `Cmd+K`/`Ctrl+K`, `Escape`) working while ignoring
-  IME composition and editable controls.
+- Keep base `cursor: pointer` / `cursor: not-allowed` in `@layer orrery-base` (`orrery.css`) and
+  use native links/buttons rather than clickable row containers.
+- Keep keyboard navigation (`J`/`K`, `Enter`, `Cmd+K`/`Ctrl+K`, `?`, `Escape`) working while
+  ignoring IME composition and editable controls.
 - Give repeated row/card links issue- or reviewer-specific `aria-label`s.
 - Use `role="status"` / `role="alert"` sparingly for meaningful async transitions, never every poll.
-- Respect `prefers-reduced-motion` for transitions and capture animations cleanly.
+- Respect `prefers-reduced-motion` for transitions and provide a pause/play toggle for the
+  access-cover `OrbitDiagram`.
+- Provide explicit `width` / `height` on fixed-size `<img>` elements (`AgentLogo`) and
+  `max-inline-size: 100%; block-size: auto;` on markdown attachment images.
 - Use neutral, non-blaming wording in activity logs (e.g. `"had a failed review attempt"`,
   `"had an expired review attempt"`).
 
