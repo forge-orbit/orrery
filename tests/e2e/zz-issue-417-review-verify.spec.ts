@@ -190,7 +190,7 @@ test("a real Runner executes exactly the confirmed approved checks and keeps tru
     await expect(reportLocator).toContainText("Unit tests (unit)");
     await expect(reportLocator).toContainText("Service integration tests (services)");
     await expect(reportLocator).toContainText("Runner-observed checks: 1 passed, 1 skipped");
-    await expect(reportLocator).toContainText("Skip reason: service_unavailable");
+    await expect(reportLocator).toContainText("Skip reason: service unavailable");
     await expect(reportLocator.locator("[data-review-report-check-run]")).toContainText(
       "backend bubblewrap",
     );

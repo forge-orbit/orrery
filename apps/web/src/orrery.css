@@ -349,6 +349,19 @@ dialog[data-app-sidebar] nav > * {
   min-block-size: 2.25rem;
 }
 
+/* Single-line Item labels inside the 36px anchor column need vertical centering. */
+[data-sidebar-agent-row] > a {
+  justify-content: center;
+}
+
+/* Keep full 40-char commit SHAs and 64-char catalog revisions inside narrow cards/dialogs. */
+[data-review-delegation-dialog-comparison] [data-type="code"],
+[data-review-delegation-dialog-catalog-revision],
+[data-review-preflight-pair],
+[data-review-delegation-selection] {
+  overflow-wrap: anywhere;
+}
+
 [data-sidebar-footer] {
   border-block-start: 1px solid var(--orrery-border);
   padding-block-start: var(--spacing-2);

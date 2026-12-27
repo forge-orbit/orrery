@@ -242,59 +242,60 @@ export function ReviewDelegationForm({
       "active_work",
       "Another work session or dispatch is already in flight for this issue. Wait for it to end before starting a review.",
     );
-  }
-  for (const reason of runnerOption?.reasons ?? []) addReason(reason.code, reason.message);
-  if (runnerMissing) {
-    addReason("runner_unavailable", "This Runner is no longer available for the project.");
-  }
-  if (selectedPreflight !== undefined && catalogLoaded && reviewHarnesses.length === 0) {
-    addReason(
-      "review_inspection_unsupported",
-      unsupportedReasons.length > 0
-        ? `No review-capable Harness is available on this Runner. ${unsupportedReasons.join(" ")}`
-        : "This Runner has not advertised a verified tool-only review Harness.",
-    );
-  }
-  if (staleConfirmation) {
-    addReason(
-      "review_confirmation_obsolete",
-      "The selected comparison is no longer current (requirements, visit or Runner eligibility changed). Choose another confirmed comparison or confirm a fresh one above.",
-    );
-  }
-  if (staleHarness) {
-    addReason(
-      "harness_unavailable",
-      "The selected Harness is no longer offered by this Runner. Choose another review Harness.",
-    );
-  }
-  if (staleModel) {
-    addReason(
-      "model_unavailable",
-      "The selected model is no longer offered by this Harness. Choose another model.",
-    );
-  }
-  if (modeChoice === "verify") {
-    if (!state.verificationEnabled) {
+  } else {
+    for (const reason of runnerOption?.reasons ?? []) addReason(reason.code, reason.message);
+    if (runnerMissing) {
+      addReason("runner_unavailable", "This Runner is no longer available for the project.");
+    }
+    if (selectedPreflight !== undefined && catalogLoaded && reviewHarnesses.length === 0) {
       addReason(
-        "review_verification_unavailable",
-        "Verification is disabled on this installation. Choose Inspect explicitly to continue without checks.",
+        "review_inspection_unsupported",
+        unsupportedReasons.length > 0
+          ? `No review-capable Harness is available on this Runner. ${unsupportedReasons.join(" ")}`
+          : "This Runner has not advertised a verified tool-only review Harness.",
       );
-    } else if (!harnessVerification.available) {
+    }
+    if (staleConfirmation) {
       addReason(
-        "review_verification_unavailable",
-        harnessVerification.detail ??
-          "This Harness has not advertised proven isolated verification. Choose Inspect explicitly or select another Harness.",
+        "review_confirmation_obsolete",
+        "The selected comparison is no longer current (requirements, visit or Runner eligibility changed). Choose another confirmed comparison or confirm a fresh one above.",
       );
-    } else if (harnessVerification.checks.length === 0) {
+    }
+    if (staleHarness) {
       addReason(
-        "review_verification_unavailable",
-        "This Runner has no owner-approved checks configured for verification.",
+        "harness_unavailable",
+        "The selected Harness is no longer offered by this Runner. Choose another review Harness.",
       );
-    } else if (selectedCheckIds.length === 0) {
+    }
+    if (staleModel) {
       addReason(
-        "review_check_required",
-        "Choose at least one approved check to run in isolation before delegating verification.",
+        "model_unavailable",
+        "The selected model is no longer offered by this Harness. Choose another model.",
       );
+    }
+    if (modeChoice === "verify") {
+      if (!state.verificationEnabled) {
+        addReason(
+          "review_verification_unavailable",
+          "Verification is disabled on this installation. Choose Inspect explicitly to continue without checks.",
+        );
+      } else if (!harnessVerification.available) {
+        addReason(
+          "review_verification_unavailable",
+          harnessVerification.detail ??
+            "This Harness has not advertised proven isolated verification. Choose Inspect explicitly or select another Harness.",
+        );
+      } else if (harnessVerification.checks.length === 0) {
+        addReason(
+          "review_verification_unavailable",
+          "This Runner has no owner-approved checks configured for verification.",
+        );
+      } else if (selectedCheckIds.length === 0) {
+        addReason(
+          "review_check_required",
+          "Choose at least one approved check to run in isolation before delegating verification.",
+        );
+      }
     }
   }
 
@@ -313,21 +314,24 @@ export function ReviewDelegationForm({
     verificationReady &&
     (!modelRequired || selectedModel !== undefined);
 
-  const nextStep = !canDelegate
-    ? "Only a human with Contribute or Manage access who owns a Runner can delegate a review."
-    : confirmed.length === 0
-      ? "Preview and confirm a comparison in Review comparison above before delegating a review."
-      : selectedPreflight === undefined
-        ? "Choose a confirmed comparison."
-        : selectedHarness === undefined
-          ? "Choose a review-capable Harness and model for this Runner."
-          : modelRequired && selectedModel === undefined
-            ? "Choose the reviewer model."
-            : modeChoice === "verify" && !verificationAvailable
-              ? "Verification is unavailable for this selection. Choose Inspect explicitly if you want a review without checks."
-              : modeChoice === "verify" && selectedCheckIds.length === 0
-                ? "Choose the exact approved checks to verify."
-                : undefined;
+  const nextStep =
+    activeSession !== undefined
+      ? undefined
+      : !canDelegate
+        ? "Only a human with Contribute or Manage access who owns a Runner can delegate a review."
+        : confirmed.length === 0
+          ? "Preview and confirm a comparison in Review comparison above before delegating a review."
+          : selectedPreflight === undefined
+            ? "Choose a confirmed comparison."
+            : selectedHarness === undefined
+              ? "Choose a review-capable Harness and model for this Runner."
+              : modelRequired && selectedModel === undefined
+                ? "Choose the reviewer model."
+                : modeChoice === "verify" && !verificationAvailable
+                  ? "Verification is unavailable for this selection. Choose Inspect explicitly if you want a review without checks."
+                  : modeChoice === "verify" && selectedCheckIds.length === 0
+                    ? "Choose the exact approved checks to verify."
+                    : undefined;
 
   const selection: CreateDispatchRequest | null =
     ready && selectedPreflight && selectedHarness
