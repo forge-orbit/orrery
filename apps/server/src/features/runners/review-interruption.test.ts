@@ -13,6 +13,7 @@ import { createTrace } from "vitest-spock";
 import {
   ExpectedReview,
   IssueReviewContext,
+  Problem,
   ReviewQueueResponse,
   ReviewTarget,
   ReviewTargetCommit,
@@ -495,6 +496,11 @@ describe("review interruption across human paths (#409)", () => {
     });
     expect(stale.status).toBe(409);
     expect(field(stale.body, "code")).toBe("review_conflict");
+    expect(Problem.parse(stale.body)).toMatchObject({
+      status: 409,
+      code: "review_conflict",
+      review: { issueId },
+    });
     const review = recordOf(field(stale.body, "review"));
     expect(field(review, "issueId")).toBe(issueId);
     const current = recordOf(field(review, "current"));
@@ -1141,6 +1147,11 @@ describe("review interruption across human paths (#409)", () => {
     });
     expect(staleStop.status).toBe(409);
     expect(field(staleStop.body, "code")).toBe("review_conflict");
+    expect(Problem.parse(staleStop.body)).toMatchObject({
+      status: 409,
+      code: "review_conflict",
+      review: { issueId: liveIssueId },
+    });
     const lateWrite = await world.api(`/api/issues/${liveIssueId}/work-sessions/progress`, {
       method: "POST",
       token: active.reviewerToken,

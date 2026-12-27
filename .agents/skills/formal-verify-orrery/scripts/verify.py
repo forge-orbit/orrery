@@ -5387,11 +5387,18 @@ def extract_code_facts() -> dict[str, Any]:
         and 'throw new SessionsError("review_unavailable")' in m54_claim_fn
         and '"telemetry",' in m55_activity_fn
     )
+    m55_platform_problem_src = read_text("apps/server/src/platform/problem.ts")
     m55_error_surface = (
         '| "review_scope_forbidden"' in sess_src
         and "review_scope_forbidden: 403," in sess_rest_src
         and "review_scope_forbidden" in sess_rest_src
         and 'const renewKinds = [...writeKinds, "issue_blocked"] as const;' in sess_rest_src
+        and "extensions?: Record<string, unknown>;" in m55_platform_problem_src
+        and "extensionMembers(extensions)" in m55_platform_problem_src
+        and "ReviewConflict" not in m55_platform_problem_src
+        and "review?:" not in m55_platform_problem_src
+        and "extensions: { review: error.review }" in sess_rest_src
+        and "extensions: { review: error.review }" in proj_rest_src
     )
     m55_question_gate = (
         "session.purpose !== WorkSessionPurpose.enum.implementation" in q_src
@@ -14380,9 +14387,9 @@ def check_m55(facts: dict[str, Any]) -> CheckResult:
     Postgres triggers, the purpose-sensitive session gate, the default-deny
     transport allowlists, the status-neutral review claim, the service-level
     refusals for general keys, the supervisor's narrow renewal/release
-    authority, the integration-only private acceptance path and the retained
-    public review refusal. Every extracted guard is proven sensitive by
-    single-guard mutation.
+    authority, the generic platform Problem extension boundary, the
+    integration-only private acceptance path and the retained public review
+    refusal. Every extracted guard is proven sensitive by single-guard mutation.
     """
     files = [
         "apps/server/src/features/index.ts",
@@ -14391,6 +14398,9 @@ def check_m55(facts: dict[str, Any]) -> CheckResult:
         "apps/server/src/features/runners/live-runner-fixture.ts",
         "apps/server/src/features/work-sessions/service.ts",
         "apps/server/src/features/work-sessions/rest.ts",
+        "apps/server/src/features/projects/rest.ts",
+        "apps/server/src/platform/problem.ts",
+        "packages/contract/src/common.ts",
         "apps/server/src/features/agents/service.ts",
         "apps/server/src/features/agents/dispatch.ts",
         "apps/server/src/features/inbox/service.ts",
@@ -14439,7 +14449,7 @@ def check_m55(facts: dict[str, Any]) -> CheckResult:
                 bad.add("service_review_authority_gate_or_status_neutral_claim_missing")
         elif action == "error_surface":
             if not g["m55_error_surface"]:
-                bad.add("review_scope_forbidden_error_surface_missing")
+                bad.add("review_scope_forbidden_or_platform_problem_extension_surface_missing")
         elif action == "question_gate":
             if not g["m55_question_gate"]:
                 bad.add("review_claim_can_open_needs_input_question")

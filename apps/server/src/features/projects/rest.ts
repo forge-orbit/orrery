@@ -1575,7 +1575,7 @@ function failure<K extends readonly ProjectsErrorKind[]>(c: Context, error: unkn
       title: error.message,
       ...(error.detail === undefined ? {} : { detail: error.detail }),
       ...(error.errors === undefined ? {} : { errors: error.errors }),
-      ...(error.review === undefined ? {} : { review: error.review }),
+      ...(error.review === undefined ? {} : { extensions: { review: error.review } }),
     });
   }
   throw error;
