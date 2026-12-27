@@ -132,7 +132,7 @@ async function loadCurrentComparison(
     .where(
       and(eq(issueReviewHandoffs.visitId, openVisitId), eq(issueReviewHandoffs.state, "captured")),
     )
-    .orderBy(desc(issueReviewHandoffs.createdAt))
+    .orderBy(desc(issueReviewHandoffs.createdAt), desc(issueReviewHandoffs.id))
     .limit(1);
   if (handoff?.baseSha != null && handoff.headSha != null) {
     return {

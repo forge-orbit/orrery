@@ -225,7 +225,7 @@ function ReportGroup({
   if (items.length === 0) return null;
   return (
     <Stack gap={3} data-review-report-group={group}>
-      <Heading level={3} color="inherit">
+      <Heading level={2} color="inherit" weight="semibold">
         {`${heading} · ${items.length}`}
       </Heading>
       {items.map((assessment) => (
