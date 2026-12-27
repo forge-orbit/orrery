@@ -114,7 +114,7 @@ import type { ObjectStore } from "../../platform/storage.ts";
 import { tokenHash } from "../../platform/tokens.ts";
 import type { SessionAccount, SessionReader } from "../accounts/index.ts";
 import { newDispatchToken } from "../agents/index.ts";
-import { captureRequirementsRevision, issueBoardOrder } from "../projects/index.ts";
+import { issueBoardOrder } from "../projects/index.ts";
 import { toRun } from "../runs/index.ts";
 import {
   issueCarriesLabel,
@@ -4216,12 +4216,6 @@ export function createRunnersService(deps: RunnersDeps) {
           )
           .limit(1);
         if (visit === undefined) throw new RunnersError("issue_not_dispatchable");
-        // The visit entry snapshot stays immutable, but a later attempt in the
-        // same visit pins the requirements revision current at its dispatch.
-        const attemptRequirements = await captureRequirementsRevision(tx, input.issueId, {
-          humanId: hostHumanId,
-          agentId: agent.id,
-        });
 
         const dispatchId = randomUUID();
         const dispatchAttemptId = randomUUID();
@@ -4243,7 +4237,7 @@ export function createRunnersService(deps: RunnersDeps) {
           dispatchId,
           issueId: input.issueId,
           reviewVisitId: visit.id,
-          requirementsRevisionId: attemptRequirements.id,
+          requirementsRevisionId: visit.requirementsRevisionId,
           discussionCutoffAt: visit.discussionBoundaryAt,
           baseSha: input.baseSha,
           headSha: input.headSha,
@@ -4319,7 +4313,7 @@ export function createRunnersService(deps: RunnersDeps) {
           supervisorToken,
           context: {
             reviewVisitId: visit.id,
-            requirementsRevisionId: attemptRequirements.id,
+            requirementsRevisionId: visit.requirementsRevisionId,
             discussionCutoffAt: visit.discussionBoundaryAt.toISOString(),
             baseSha: input.baseSha,
             headSha: input.headSha,
