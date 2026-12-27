@@ -1,9 +1,17 @@
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createTcpServer, type Server as TcpServer } from "node:net";
 import { createServer as createUnixServer, type Server as UnixServer } from "node:net";
-import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { insideRoot } from "./review-paths.ts";
 import { homedir, tmpdir } from "node:os";
 
@@ -172,7 +180,7 @@ function isForbiddenReadOnlyPath(real: string): boolean {
 }
 
 /** Extra environment a plan may carry; anything runner-scoped is refused. */
-const ENV_KEY = /^[A-Z][A-Z0-9_]{0,63}$/;
+export const CHECK_ENV_KEY = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 function realExistingPath(label: string, value: string): string {
   if (!isAbsolute(value)) {
@@ -355,7 +363,7 @@ export function buildConfinementPlan(input: ConfinementPlanInput): ConfinementPl
   }
   const env: Record<string, string> = { ...input.env };
   for (const [key, value] of Object.entries(env)) {
-    if (!ENV_KEY.test(key) || key.startsWith("ORRERY_")) {
+    if (!CHECK_ENV_KEY.test(key) || key.startsWith("ORRERY_")) {
       throw new ConfinementError(
         "environment_rejected",
         `The confined environment may not carry '${key}'.`,
@@ -446,6 +454,384 @@ export interface ConfinedRunResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** True when the stdout budget killed the process (a bounded failure, not success). */
+  outputExceeded: boolean;
+  /** True when the descendant-task monitor killed the tree at `maxProcesses`. */
+  processLimitExceeded: boolean;
+}
+
+/** Shared by the inspection and check plans; a static runtime needs no closure. */
+export function sharedLibraryClosure(runtime: string): string[] {
+  return runnerLibraryClosure(runtime);
+}
+
+/**
+ * Broad or sensitive host trees a check toolchain may never bind wholesale
+ * (#416). Individual executables and shared libraries below these roots are
+ * fine; the directory itself is not, so a check cannot inherit a shell, a
+ * package manager or host configuration by naming `/usr` or `/usr/bin`.
+ */
+const CHECK_FORBIDDEN_ROOTS: ReadonlySet<string> = new Set([
+  "/",
+  "/usr",
+  "/usr/bin",
+  "/usr/sbin",
+  "/usr/lib",
+  "/usr/lib64",
+  "/usr/local",
+  "/usr/include",
+  "/opt",
+  "/nix",
+  "/snap",
+  "/home",
+  "/root",
+  "/etc",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/run",
+  "/var",
+  "/boot",
+  "/tmp",
+]);
+
+/**
+ * Vet one operator-declared check toolchain path. Unlike the inspection
+ * policy, a check must execute a real build tool, so a specific executable or
+ * toolchain directory is allowed; the repository, Runner state and every
+ * credential-bearing host tree are refused.
+ */
+export function resolveCheckRuntimePath(
+  label: string,
+  value: string,
+  denyRoots: readonly string[] = [],
+): string {
+  const real = realExistingPath(label, value);
+  if (CHECK_FORBIDDEN_ROOTS.has(real) || insideRoot("/home", real) || isSensitiveCheckPath(real)) {
+    throw new ConfinementError(
+      "invalid_path",
+      `${label} '${real}' is too broad or sensitive to expose to a check sandbox; declare a specific toolchain file or directory.`,
+    );
+  }
+  for (const denyRoot of denyRoots) {
+    if (insideRoot(resolve(denyRoot), real)) {
+      throw new ConfinementError(
+        "invalid_path",
+        `${label} '${real}' is inside Runner or repository state and cannot be bound into a check sandbox.`,
+      );
+    }
+  }
+  let stats;
+  try {
+    stats = statSync(real);
+  } catch {
+    throw new ConfinementError("invalid_path", `${label} does not exist: '${value}'.`);
+  }
+  // A socket, FIFO or device would let the check talk to the host.
+  if (!stats.isFile() && !stats.isDirectory()) {
+    throw new ConfinementError(
+      "invalid_path",
+      `${label} is not a regular file or directory: '${real}'.`,
+    );
+  }
+  return real;
+}
+
+export interface CheckConfinementPlanInput {
+  backend: ConfinementBackend;
+  /** An owner-approved executable; the model never supplies this. */
+  command: string;
+  args: string[];
+  /** Read-only toolchain files or directories, already owner-approved. */
+  runtimePaths?: string[];
+  /** PATH lookup entries; each must be a bound file's directory or under a bound directory. */
+  path?: string[];
+  /** Host directory holding the fresh head export; bound read-only at `/export`. */
+  workDir: string;
+  /** Runner-owned wrapper that copies the export into the sized tmpfs and execs the check. */
+  wrapperPath: string;
+  /** Size of the writable tmpfs that holds the export copy (`/work`). */
+  workBytes: number;
+  /** Size of the writable tmpfs for `/tmp` (the sandbox home lives here too). */
+  tmpBytes: number;
+  /** Fixed extra environment; base values (PATH, HOME, ...) cannot be overridden. */
+  env?: Record<string, string>;
+  /** Repository and Runner state paths that must never be bound. */
+  denyRuntimePaths?: string[];
+}
+
+const CHECK_WORK_DIR = "/work";
+const CHECK_EXPORT_DIR = "/export";
+const CHECK_HOME_DIR = "/tmp/home";
+const CHECK_WRAPPER_TARGET = "/runner/check-wrapper.mjs";
+
+/** Base environment keys a check may not override; shared with config validation. */
+export const CHECK_RESERVED_ENV: ReadonlySet<string> = new Set([
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "LANG",
+  "USER",
+  "LOGNAME",
+  "LD_PRELOAD",
+]);
+
+/** Credential, configuration and runtime-state trees a check must never bind into. */
+const CHECK_SENSITIVE_ROOTS = [
+  "/etc",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/run",
+  "/var",
+  "/boot",
+  "/root",
+  "/tmp",
+] as const;
+
+const CHECK_SENSITIVE_SEGMENTS: ReadonlySet<string> = new Set([
+  ".git",
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".docker",
+  "credentials",
+]);
+
+function isSensitiveCheckPath(real: string): boolean {
+  return (
+    CHECK_SENSITIVE_ROOTS.some((root) => insideRoot(root, real)) ||
+    real
+      .split(sep)
+      .filter((segment) => segment !== "")
+      .some((segment) => CHECK_SENSITIVE_SEGMENTS.has(segment.toLowerCase()))
+  );
+}
+
+/**
+ * Build the check executor's sandbox (#416): the fresh export is bound
+ * read-only and copied into a sized tmpfs workspace; all writable storage is
+ * sized tmpfs, so there is no host writable bind. Network, sockets, credentials
+ * and Git metadata are absent, and the sole executable is the owner-approved
+ * check command plus the toolchain paths the owner declared. No shell is bound,
+ * so repository code cannot turn an approved argv into a free-form command line.
+ */
+export function buildCheckConfinementPlan(input: CheckConfinementPlanInput): ConfinementPlan {
+  if (input.backend.name !== "bubblewrap") {
+    throw new ConfinementError(
+      "backend_unavailable",
+      `Unsupported confinement backend '${String(input.backend.name)}'.`,
+    );
+  }
+  const executable = resolveExecutable(input.command);
+  if (isSensitiveCheckPath(executable)) {
+    throw new ConfinementError(
+      "invalid_path",
+      `The check executable '${executable}' is inside a sensitive host location and cannot be bound.`,
+    );
+  }
+  if (input.args.length > 64) {
+    throw new ConfinementError("unsafe_target", "A check may not take more than 64 arguments.");
+  }
+  for (const arg of input.args) {
+    if (arg.length > 2000) {
+      throw new ConfinementError("unsafe_target", "A check argument exceeds the 2000-char limit.");
+    }
+  }
+  const exportDir = realExistingPath("Check export directory", input.workDir);
+  const wrapperPath = realExistingPath("Check wrapper", input.wrapperPath);
+  for (const [label, value] of [
+    ["workBytes", input.workBytes],
+    ["tmpBytes", input.tmpBytes],
+  ] as const) {
+    if (!Number.isInteger(value) || value < 1024 * 1024) {
+      throw new ConfinementError("invalid_path", `${label} must be an integer of at least 1 MiB.`);
+    }
+  }
+  const runtimePaths: string[] = [];
+  for (const path of input.runtimePaths ?? []) {
+    const real = resolveCheckRuntimePath(
+      "Check toolchain path",
+      path,
+      input.denyRuntimePaths ?? [],
+    );
+    if (!runtimePaths.includes(real)) runtimePaths.push(real);
+  }
+  const executableDir = dirname(executable);
+  const derivedPath: string[] = [];
+  for (const path of runtimePaths) {
+    const stats = statSync(path);
+    derivedPath.push(stats.isDirectory() ? path : dirname(path));
+  }
+  // The approved command's own directory is a valid PATH lookup: only the
+  // command itself is bound from it, so any other name still fails to execute.
+  if (!derivedPath.includes(executableDir)) derivedPath.push(executableDir);
+  const pathEntries: string[] = [];
+  for (const entry of input.path ?? derivedPath) {
+    const real = realExistingPath("Check PATH entry", entry);
+    if (!statSync(real).isDirectory()) {
+      throw new ConfinementError("invalid_path", `Check PATH entry is not a directory: '${real}'.`);
+    }
+    const bound =
+      real === executableDir ||
+      runtimePaths.some((path) => {
+        const stats = statSync(path);
+        return stats.isDirectory() ? insideRoot(path, real) : dirname(path) === real;
+      });
+    if (!bound) {
+      throw new ConfinementError(
+        "invalid_path",
+        `Check PATH entry '${real}' is not inside a declared toolchain path.`,
+      );
+    }
+    if (!pathEntries.includes(real)) pathEntries.push(real);
+  }
+  const env: Record<string, string> = { ...input.env };
+  for (const [key, value] of Object.entries(env)) {
+    if (!CHECK_ENV_KEY.test(key) || key.startsWith("ORRERY_") || CHECK_RESERVED_ENV.has(key)) {
+      throw new ConfinementError(
+        "environment_rejected",
+        `The check environment may not carry '${key}'.`,
+      );
+    }
+    if (value.length > 4096) {
+      throw new ConfinementError(
+        "environment_rejected",
+        `Environment variable '${key}' exceeds the 4096-char limit.`,
+      );
+    }
+  }
+  const runtime = realExistingPath("Runner runtime", process.execPath);
+  const sandboxPath =
+    pathEntries.length === 0 ? join(CHECK_WORK_DIR, "no-path") : pathEntries.join(":");
+
+  const args = [
+    "--die-with-parent",
+    "--new-session",
+    "--unshare-user",
+    "--unshare-pid",
+    "--unshare-ipc",
+    "--unshare-uts",
+    "--unshare-cgroup",
+    // A check runs offline: no network namespace at all.
+    "--unshare-net",
+    "--cap-drop",
+    "ALL",
+    "--hostname",
+    "orrery-check",
+    "--clearenv",
+    "--setenv",
+    "PATH",
+    sandboxPath,
+    "--setenv",
+    "HOME",
+    CHECK_HOME_DIR,
+    "--setenv",
+    "TMPDIR",
+    "/tmp",
+    "--setenv",
+    "LANG",
+    "C.UTF-8",
+    "--setenv",
+    "USER",
+    "checker",
+    "--setenv",
+    "LOGNAME",
+    "checker",
+  ];
+  for (const [key, value] of Object.entries(env)) args.push("--setenv", key, value);
+  args.push("--proc", "/proc", "--dev", "/dev");
+  // All writable storage is two sized tmpfs mounts; there is no writable host
+  // bind, so a check cannot fill the host filesystem through its workspace,
+  // `/tmp` or its home. `/dev` has no writable regular files.
+  args.push("--size", String(input.tmpBytes), "--tmpfs", "/tmp");
+  args.push("--size", String(input.workBytes), "--tmpfs", CHECK_WORK_DIR);
+  // Only individual host libraries, never a library directory: a directory
+  // such as `/usr/lib` also contains command entry points.
+  for (const library of new Set([
+    ...sharedLibraryClosure(runtime),
+    ...sharedLibraryClosure(executable),
+  ])) {
+    args.push("--ro-bind", library, library);
+  }
+  if (existsSync(LOADER_CACHE)) args.push("--ro-bind", LOADER_CACHE, LOADER_CACHE);
+  args.push("--ro-bind", executable, executable);
+  if (runtime !== executable) args.push("--ro-bind", runtime, runtime);
+  for (const path of runtimePaths) args.push("--ro-bind", path, path);
+  // The fresh export is read-only; the Runner wrapper copies it into `/work`.
+  args.push("--ro-bind", exportDir, CHECK_EXPORT_DIR);
+  args.push("--ro-bind", wrapperPath, CHECK_WRAPPER_TARGET);
+  args.push("--chdir", CHECK_WORK_DIR);
+  args.push(
+    "--",
+    runtime,
+    CHECK_WRAPPER_TARGET,
+    CHECK_EXPORT_DIR,
+    CHECK_WORK_DIR,
+    executable,
+    ...input.args,
+  );
+
+  return {
+    backend: input.backend,
+    command: input.backend.executable,
+    args,
+    env: {},
+    cwd: exportDir,
+    sandbox: {
+      cwd: CHECK_WORK_DIR,
+      workDir: CHECK_WORK_DIR,
+      homeDir: CHECK_HOME_DIR,
+      readOnlyPaths: runtimePaths,
+      pinned: [],
+      network: "isolated",
+    },
+  };
+}
+
+export interface CheckResourceLimits {
+  cpuSeconds: number;
+  addressSpaceBytes: number;
+  fileSizeBytes: number;
+  openFiles: number;
+}
+
+/**
+ * Wrap a plan in `prlimit` so the check process inherits hard resource
+ * limits. bwrap does not expose `--rlimit-*`, and running `prlimit` outside
+ * the sandbox is safe: limits are inherited across namespaces and the hard
+ * limit cannot be raised back by the confined process. A wall-clock timeout
+ * still bounds CPU-bound hangs; RLIMIT_CPU covers a spinner that outlives it.
+ *
+ * RLIMIT_NPROC is deliberately absent: the kernel counts it per real user,
+ * not per sandbox, so a per-check value would count every process the Runner's
+ * user owns and make a busy host fail to clone. `runConfined` instead watches
+ * the sandbox tree via procfs and kills it when it exceeds `maxProcesses`.
+ */
+export function applyCheckResourceLimits(
+  plan: ConfinementPlan,
+  limits: CheckResourceLimits,
+  prlimitExecutable: string,
+): ConfinementPlan {
+  if (!isAbsolute(prlimitExecutable) || !existsSync(prlimitExecutable)) {
+    throw new ConfinementError(
+      "backend_unavailable",
+      `prlimit is not available at '${prlimitExecutable}'.`,
+    );
+  }
+  return {
+    ...plan,
+    command: prlimitExecutable,
+    args: [
+      `--cpu=${String(limits.cpuSeconds)}`,
+      `--as=${String(limits.addressSpaceBytes)}`,
+      `--fsize=${String(limits.fileSizeBytes)}`,
+      `--nofile=${String(limits.openFiles)}`,
+      "--",
+      plan.command,
+      ...plan.args,
+    ],
+  };
 }
 
 /** Run one bounded command inside a plan; no shell, no inherited environment. */
@@ -454,6 +840,8 @@ export function runConfined(
   options: {
     timeoutMs?: number;
     maxBytes?: number;
+    /** Polling cap on the spawned tree's tasks; 0 disables the monitor. */
+    maxProcesses?: number;
     signal?: AbortSignal | undefined;
   } = {},
 ): Promise<ConfinedRunResult> {
@@ -461,7 +849,14 @@ export function runConfined(
   const maxBytes = options.maxBytes ?? 4 * 1024 * 1024;
   return new Promise<ConfinedRunResult>((resolvePromise, reject) => {
     if (options.signal?.aborted === true) {
-      resolvePromise({ code: null, stdout: "", timedOut: false, stderr: "" });
+      resolvePromise({
+        code: null,
+        stdout: "",
+        timedOut: false,
+        outputExceeded: false,
+        processLimitExceeded: false,
+        stderr: "",
+      });
       return;
     }
     const child = spawn(plan.command, plan.args, {
@@ -473,16 +868,46 @@ export function runConfined(
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let outputExceeded = false;
+    let processLimitExceeded = false;
+    let monitor: ReturnType<typeof setInterval> | undefined;
+    const clearMonitor = (): void => {
+      if (monitor !== undefined) {
+        clearInterval(monitor);
+        monitor = undefined;
+      }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       killGroup(child.pid);
     }, timeoutMs);
+    if (options.maxProcesses !== undefined && options.maxProcesses > 0) {
+      const maxProcesses = options.maxProcesses;
+      monitor = setInterval(() => {
+        if (processLimitExceeded || child.pid === undefined) return;
+        const descendants = descendantPids(child.pid);
+        if (descendants.length > maxProcesses) {
+          processLimitExceeded = true;
+          for (const pid of descendants) {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {
+              // Already gone.
+            }
+          }
+          killGroup(child.pid);
+          clearMonitor();
+        }
+      }, 10);
+      monitor.unref();
+    }
     const onAbort = (): void => killGroup(child.pid);
     options.signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       if (stdout.length + chunk.length > maxBytes) {
+        outputExceeded = true;
         killGroup(child.pid);
         return;
       }
@@ -493,6 +918,7 @@ export function runConfined(
     });
     child.on("error", (error) => {
       clearTimeout(timer);
+      clearMonitor();
       options.signal?.removeEventListener("abort", onAbort);
       reject(
         new ConfinementError(
@@ -503,12 +929,82 @@ export function runConfined(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearMonitor();
       options.signal?.removeEventListener("abort", onAbort);
       // A surviving grandchild is killed with the group even after the leader.
       killGroup(child.pid, "SIGKILL");
-      resolvePromise({ code, stdout, stderr, timedOut });
+      resolvePromise({ code, stdout, stderr, timedOut, outputExceeded, processLimitExceeded });
     });
   });
+}
+
+/**
+ * Every live descendant of `root` (including the root), read from procfs.
+ * bwrap's `--new-session` and pid namespace move the check into its own
+ * process group, so walking the parent chain is the reliable way to see the
+ * whole sandbox tree from the host. Threads are not listed as children, so
+ * this counts processes; threads stay bounded by RLIMIT_AS and RLIMIT_CPU.
+ */
+function descendantPids(root: number): number[] {
+  const seen = new Set<number>();
+  const stack = [root];
+  while (stack.length > 0) {
+    const pid = stack.pop();
+    if (pid === undefined || seen.has(pid)) continue;
+    seen.add(pid);
+    let tids: string[];
+    try {
+      tids = readdirSync(`/proc/${pid}/task`);
+    } catch {
+      continue;
+    }
+    for (const tid of tids) {
+      try {
+        const text = readFileSync(`/proc/${pid}/task/${tid}/children`, "utf8");
+        for (const value of text.trim().split(/\s+/)) {
+          if (value === "") continue;
+          const childPid = Number(value);
+          if (Number.isInteger(childPid) && childPid > 0 && !seen.has(childPid)) {
+            stack.push(childPid);
+          }
+        }
+      } catch {
+        // The task exited or this kernel lacks the children file; the
+        // fallback below covers the latter case.
+      }
+    }
+  }
+  if (existsSync(`/proc/${root}/task/${root}/children`)) return [...seen];
+  // Kernels without `/proc/<pid>/task/<tid>/children`: derive the tree from
+  // every process's ppid in `/proc/<pid>/stat`.
+  const children = new Map<number, number[]>();
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      const ppid = Number(fields[1]);
+      if (!Number.isInteger(ppid)) continue;
+      const list = children.get(ppid) ?? [];
+      list.push(pid);
+      children.set(ppid, list);
+    } catch {
+      // The process exited while scanning.
+    }
+  }
+  const fallback = new Set<number>([root]);
+  const queue = [root];
+  while (queue.length > 0) {
+    const pid = queue.pop();
+    if (pid === undefined) continue;
+    for (const child of children.get(pid) ?? []) {
+      if (fallback.has(child)) continue;
+      fallback.add(child);
+      queue.push(child);
+    }
+  }
+  return [...fallback];
 }
 
 function killGroup(pid: number | undefined, signal: NodeJS.Signals = "SIGKILL"): void {

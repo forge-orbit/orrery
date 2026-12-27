@@ -361,6 +361,81 @@ paths and byte limits.
   example an in-process local model). Provider-backed Harnesses are ineligible in this slice.
 - What remains trusted: the Harness executable and declared read-only paths (operator-approved),
   the Runner-written context server, and bubblewrap/kernel isolation. Tests are not run.
+
+### Fixed verification checks
+
+A Runner owner may also opt into isolated verification. Checks are defined locally in
+`checks.json` next to `harnesses.json`; a review request can only select ids from that file. The
+model and the server never supply a command, argument or environment.
+
+```json
+{
+  "runtimePaths": ["/usr/bin/node", "/usr/lib/node_modules/pnpm"],
+  "limits": {
+    "timeoutMs": 120000,
+    "maxOutputBytes": 4194304,
+    "maxWorkBytes": 536870912,
+    "maxTmpBytes": 268435456,
+    "maxProcesses": 64,
+    "maxRunMs": 600000
+  },
+  "checks": [
+    {
+      "id": "unit",
+      "label": "Unit tests",
+      "command": "/usr/bin/node",
+      "args": ["--test", "apps/runner/src"],
+      "env": { "CI": "1" },
+      "timeoutMs": 60000
+    },
+    {
+      "id": "integration",
+      "label": "Postgres integration",
+      "command": "/usr/bin/node",
+      "args": ["--test", "apps/server/src"],
+      "requiredServices": ["postgres"]
+    }
+  ]
+}
+```
+
+- `command` is an absolute path to an approved executable. `args` are fixed. `runtimePaths` are
+  the only extra host files or directories bound read-only; the repository, Runner state,
+  home directories, `/etc`, `/usr/bin` (as a directory), sockets and credentials are refused.
+- Every run exports the pinned head commit on the host, binds that export read-only at
+  `/export`, and copies it into a sized tmpfs workspace at `/work`. The only writable storage is
+  `/work` (`maxWorkBytes`, default 512 MiB) and `/tmp` (`maxTmpBytes`, default 256 MiB, which
+  also holds `HOME`). There is no writable host bind, so a check cannot fill the host
+  filesystem; writes past the tmpfs size fail with `ENOSPC`. An export larger than
+  `maxWorkBytes` is refused before any check starts. There is no shared Git metadata, no
+  network namespace, no host socket and no inherited environment.
+- Budgets: per-check wall timeout, total run deadline, stdout byte cap, and inherited
+  `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_FSIZE` and `RLIMIT_NOFILE` hard limits via `prlimit`
+  (bubblewrap 0.13 has no `--rlimit-*`). Because the kernel counts `RLIMIT_NPROC` per real
+  user rather than per sandbox, a Runner-side monitor instead walks the sandbox's descendant
+  processes in procfs every 10 ms and SIGKILLs the tree when it exceeds `maxProcesses`
+  (default 64). A cancellation or non-zero exit kills the process group and removes the
+  environment; the next `orrery-runner start` reclaims environments left by a hard crash.
+  Residual limits: a sub-10 ms fork burst can transiently exceed `maxProcesses` before the
+  monitor kills it, thread counts are not part of `maxProcesses` (they are bounded by
+  `RLIMIT_AS`/`RLIMIT_CPU`), and a check that needs subprocesses is allowed them up to the
+  process budget.
+- Checks that need network access or a service are reported `skipped` with a reason instead of
+  being run unconfined. A check whose tool is not installed is `skipped` as `tool_unavailable`.
+  A check not reached before cancellation or the overall deadline is `unrun` with
+  `cancelled`/`budget_exhausted`; a check whose own (possibly deadline-clamped) timeout expires
+  is `failed` with `timedOut: true`. Nothing that did not exit 0 is reported `passed`.
+- The typed capability is published as `reviewSupport.verification` per Runner and Harness:
+  mode `isolated_checks`, backend `bubblewrap`, network `isolated`, the complete check list,
+  effective limits and `denialVerified`. It is only `supported` after a real denial probe
+  passes; an unconfigured or unverified Runner keeps inspection available and refuses
+  verification instead of downgrading it.
+- The user-facing verify mode is wired in the delegated-review follow-up (#417); until then
+  the capability is advertised but no app control selects it.
+
+> Verification runs repository code from the pinned head. Treat the approved checks and the
+> toolchain paths as trusted configuration, and keep the host free of secrets reachable by them.
+
 ### Revocation and offboarding
 
 - **Revoke a Runner host** in the Orrery UI to revoke the host credential and every Runner
@@ -401,7 +476,7 @@ paths and byte limits.
 | `--cancel-grace-ms N` | `ORRERY_CANCEL_GRACE_MS` | `2000` | `start`, `work` | `SIGTERM` → `SIGKILL` grace period in ms |
 | `--worktree-root PATH` | `ORRERY_WORKTREE_ROOT` | `../.orrery-worktrees` | `start`, `work` | Parent directory for per-slot git worktrees |
 | `-v, --version` | — | — | all | Print the runner version and exit (no enrollment needed) |
-| — | `ORRERY_RUNNER_CONFIG_DIR` | `$XDG_CONFIG_HOME/orrery` (`~/.config/orrery`) | all | Portable user config (`harnesses.json`); also isolates `data/`, `state/`, `cache/` subdirs when the specific overrides below are unset |
+| — | `ORRERY_RUNNER_CONFIG_DIR` | `$XDG_CONFIG_HOME/orrery` (`~/.config/orrery`) | all | Portable user config (`harnesses.json`, `checks.json`); also isolates `data/`, `state/`, `cache/` subdirs when the specific overrides below are unset |
 | — | `ORRERY_RUNNER_DATA_DIR` | `$XDG_DATA_HOME/orrery` (`~/.local/share/orrery`) | all | Machine-local identity & bindings (`runner-credential.json`, `repos.json`, `0600`); disables legacy `~/.config/orrery` fallback when explicitly set |
 | — | `ORRERY_RUNNER_STATE_DIR` | `$XDG_STATE_HOME/orrery` (`~/.local/state/orrery`) | `start`, `work` | Runtime stream spools (`runs/<dispatchAttemptId>/stream.jsonl`) and per-checkout locks (`locks/runner-<fp>.lock`) |
 | — | `ORRERY_RUNNER_CACHE_DIR` | `$XDG_CACHE_HOME/orrery` (`~/.cache/orrery`) | `start`, `work` | Regenerable Harness catalog caches (`harness-catalog-<fp>*.json`) |

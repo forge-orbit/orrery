@@ -7,16 +7,19 @@ import {
   HarnessCatalog,
   mergeHarnessCatalog,
   reviewTargetResolutionEligibility,
+  reviewVerificationEligibility,
 } from "@orrery/contract";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ConfinementBackend, ConfinementProof } from "./confinement.ts";
 import type { HarnessDefinition } from "./harnesses.ts";
 import {
+  assertCheckVerification,
   assertConfinedInspection,
   detectReviewSupport,
   ReviewCapabilityError,
   withReviewSupport,
 } from "./review-support.ts";
+import { parseReviewChecksConfig, type ReviewCheckIsolationProof } from "./review-checks.ts";
 import { catalogWithProbedModel } from "./catalog.ts";
 
 const roots: string[] = [];
@@ -52,6 +55,15 @@ function verifiedProof(): ConfinementProof {
     verifiedAt: new Date().toISOString(),
     verified: true,
     checks: [],
+  };
+}
+
+function passedCheckProof(): ReviewCheckIsolationProof {
+  return {
+    backend: "bubblewrap",
+    verifiedAt: new Date().toISOString(),
+    checks: [],
+    verified: true,
   };
 }
 
@@ -118,7 +130,7 @@ describe("deriveReviewSupport", () => {
       prove: async () => verifiedProof(),
     });
 
-    expect(support.harnesses.opencode).toEqual({
+    expect(support.harnesses.opencode).toMatchObject({
       version: 1,
       inspection: {
         version: 1,
@@ -128,6 +140,11 @@ describe("deriveReviewSupport", () => {
         network: "isolated",
         denialVerified: true,
       },
+    });
+    expect(support.harnesses.opencode?.verification).toMatchObject({
+      supported: false,
+      denialVerified: false,
+      reason: expect.stringContaining("checks.json"),
     });
     expect(support.proof?.verified).toBe(true);
   });
@@ -319,6 +336,144 @@ describe("assertConfinedInspection", () => {
       ),
     );
     expect(capabilityReason(unverified)).toBe("review_inspection_unverified");
+  });
+});
+
+describe("verification capability (#416)", () => {
+  const checks = parseReviewChecksConfig(
+    [
+      { id: "unit", label: "Unit tests", command: process.execPath, args: ["--test"] },
+      { id: "lint", label: "Lint", command: process.execPath, args: ["lint.mjs"] },
+    ],
+    "test-checks.json",
+  );
+
+  it("advertises verification per runner and harness only after the check proof passed", async () => {
+    const repo = makeRepo();
+    const support = await detectReviewSupport({
+      repoPath: repo,
+      harnesses: [
+        harness("opencode", process.execPath, { integration: "tool-only" }),
+        harness("plain", process.execPath),
+      ],
+      backend: fakeBackend,
+      prove: async () => verifiedProof(),
+      checks,
+      prlimitPath: "/usr/bin/prlimit",
+      proveChecks: async () => passedCheckProof(),
+    });
+
+    expect(support.runner.verification).toMatchObject({
+      version: 1,
+      supported: true,
+      mode: "isolated_checks",
+      backend: "bubblewrap",
+      network: "isolated",
+      denialVerified: true,
+      checks: [
+        { id: "unit", label: "Unit tests" },
+        { id: "lint", label: "Lint" },
+      ],
+    });
+    expect(support.harnesses.opencode?.verification?.supported).toBe(true);
+    // A harness that cannot inspect can never silently run checks instead.
+    expect(support.harnesses.plain?.verification).toMatchObject({
+      supported: false,
+      denialVerified: false,
+      reason: expect.stringContaining("not declared as a tool-only"),
+    });
+    expect(support.harnesses.opencode?.inspection.mode).toBe("tool_only");
+    expect(reviewVerificationEligibility(support.harnesses.opencode)).toEqual({
+      supported: true,
+      mode: "isolated_checks",
+      backend: "bubblewrap",
+      network: "isolated",
+      checkIds: ["unit", "lint"],
+    });
+    expect(
+      assertCheckVerification(support.harnesses.opencode, "opencode", "isolated_checks", ["lint"]),
+    ).toEqual({
+      mode: "isolated_checks",
+      backend: "bubblewrap",
+      network: "isolated",
+      checkIds: ["lint"],
+    });
+  });
+
+  it("refuses verification when the check proof fails or no allowlist exists", async () => {
+    const repo = makeRepo();
+    const failed = await detectReviewSupport({
+      repoPath: repo,
+      harnesses: [harness("opencode", process.execPath, { integration: "tool-only" })],
+      backend: fakeBackend,
+      prove: async () => verifiedProof(),
+      checks,
+      prlimitPath: "/usr/bin/prlimit",
+      proveChecks: async () => ({
+        backend: "bubblewrap",
+        verifiedAt: new Date().toISOString(),
+        checks: [],
+        verified: false,
+        failure: "user namespaces are restricted",
+      }),
+    });
+    expect(failed.harnesses.opencode?.verification).toMatchObject({
+      supported: false,
+      denialVerified: false,
+      reason: expect.stringContaining("user namespaces"),
+    });
+
+    const unconfigured = await detectReviewSupport({
+      repoPath: repo,
+      harnesses: [harness("opencode", process.execPath, { integration: "tool-only" })],
+      backend: fakeBackend,
+      prove: async () => verifiedProof(),
+    });
+    expect(unconfigured.runner.verification).toMatchObject({ supported: false });
+    expect(unconfigured.harnesses.opencode?.verification?.reason).toContain("checks.json");
+  });
+
+  it("refuses an unknown check id and an older runner without a verification advertisement", () => {
+    const older = {
+      version: 1,
+      inspection: {
+        version: 1,
+        supported: true,
+        mode: "tool_only" as const,
+        backend: "bubblewrap" as const,
+        network: "isolated" as const,
+        denialVerified: true,
+      },
+    };
+    expect(reviewVerificationEligibility(older)).toMatchObject({
+      supported: false,
+      reason: "review_verification_unsupported",
+    });
+
+    const modern = {
+      ...older,
+      verification: {
+        version: 1,
+        supported: true,
+        mode: "isolated_checks" as const,
+        backend: "bubblewrap" as const,
+        network: "isolated" as const,
+        denialVerified: true,
+        checks: [{ id: "unit", label: "Unit tests" }],
+      },
+    };
+    expect(reviewVerificationEligibility(modern, "isolated_checks", ["unit"])).toMatchObject({
+      supported: true,
+      checkIds: ["unit"],
+    });
+    expect(reviewVerificationEligibility(modern, "isolated_checks", ["other"])).toMatchObject({
+      supported: false,
+      reason: "review_check_not_allowed",
+    });
+    const refusal = capture(() =>
+      assertCheckVerification(modern, "opencode", "isolated_checks", ["other"]),
+    );
+    expect(capabilityReason(refusal)).toBe("review_check_not_allowed");
   });
 });
 

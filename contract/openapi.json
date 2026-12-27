@@ -7495,6 +7495,9 @@
           },
           "inspection": {
             "$ref": "#/components/schemas/ReviewInspectionSupport"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/ReviewVerificationSupport"
           }
         },
         "required": [
@@ -7554,6 +7557,145 @@
           "isolated"
         ]
       },
+      "ReviewVerificationSupport": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewVerificationMode"
+          },
+          "backend": {
+            "$ref": "#/components/schemas/ReviewConfinementBackend"
+          },
+          "network": {
+            "$ref": "#/components/schemas/ReviewInspectionNetwork"
+          },
+          "denialVerified": {
+            "type": "boolean"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheckDeclaration"
+            },
+            "maxItems": 32
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ReviewCheckLimits"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "version",
+          "supported",
+          "denialVerified",
+          "checks"
+        ]
+      },
+      "ReviewVerificationMode": {
+        "type": "string",
+        "enum": [
+          "isolated_checks"
+        ]
+      },
+      "ReviewCheckDeclaration": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ReviewCheckId"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ]
+      },
+      "ReviewCheckId": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+      },
+      "ReviewCheckLimits": {
+        "type": "object",
+        "properties": {
+          "timeoutMs": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 900000
+          },
+          "maxOutputBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 16777216
+          },
+          "maxCpuSeconds": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 900
+          },
+          "maxAddressSpaceBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 17179869184
+          },
+          "maxFileSizeBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 1073741824
+          },
+          "maxOpenFiles": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 65536
+          },
+          "maxWorkBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 8589934592
+          },
+          "maxTmpBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 4294967296
+          },
+          "maxProcesses": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 1024
+          },
+          "maxRunMs": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 3600000
+          }
+        },
+        "required": [
+          "timeoutMs",
+          "maxOutputBytes",
+          "maxCpuSeconds",
+          "maxAddressSpaceBytes",
+          "maxFileSizeBytes",
+          "maxOpenFiles",
+          "maxWorkBytes",
+          "maxTmpBytes",
+          "maxProcesses",
+          "maxRunMs"
+        ]
+      },
       "ReviewSupport": {
         "type": "object",
         "properties": {
@@ -7563,6 +7705,9 @@
           },
           "targetResolution": {
             "$ref": "#/components/schemas/ReviewTargetResolutionSupport"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/ReviewVerificationSupport"
           }
         },
         "required": [

@@ -142,6 +142,117 @@ export const ReviewConfinementBackend = z
   .meta({ id: "ReviewConfinementBackend" });
 export type ReviewConfinementBackend = z.infer<typeof ReviewConfinementBackend>;
 
+/**
+ * How a Runner runs owner-approved checks for a review (#416). The only mode
+ * is a separate, disposable sandbox that executes a fixed local set; no mode
+ * ever accepts a command from the model or the server.
+ */
+export const ReviewVerificationMode = z
+  .enum(["isolated_checks"])
+  .meta({ id: "ReviewVerificationMode" });
+export type ReviewVerificationMode = z.infer<typeof ReviewVerificationMode>;
+
+/** Stable ID of one locally approved check; the model cannot invent another. */
+export const ReviewCheckId = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, "Use lowercase letters, digits and _ or -")
+  .meta({ id: "ReviewCheckId" });
+export type ReviewCheckId = z.infer<typeof ReviewCheckId>;
+
+/** One locally approved check, advertised so a requester knows what can run. */
+export const ReviewCheckDeclaration = z
+  .object({
+    id: ReviewCheckId,
+    label: z.string().trim().min(1).max(200),
+  })
+  .meta({ id: "ReviewCheckDeclaration" });
+export type ReviewCheckDeclaration = z.infer<typeof ReviewCheckDeclaration>;
+
+/** What happened to one check. `unrun` is not a skip: the run never reached it. */
+export const ReviewCheckStatus = z
+  .enum(["passed", "failed", "skipped", "unrun"])
+  .meta({ id: "ReviewCheckStatus" });
+export type ReviewCheckStatus = z.infer<typeof ReviewCheckStatus>;
+
+/** Why a check did not run; the report shows this, never a silent omission. */
+export const ReviewCheckSkipReason = z
+  .enum([
+    "network_unavailable",
+    "service_unavailable",
+    "tool_unavailable",
+    "cancelled",
+    "budget_exhausted",
+  ])
+  .meta({ id: "ReviewCheckSkipReason" });
+export type ReviewCheckSkipReason = z.infer<typeof ReviewCheckSkipReason>;
+
+/**
+ * Runner-observed outcome of one check. `detail` is bounded and must explain a
+ * failure or skip without carrying raw logs, credentials or owner-only output.
+ */
+export const ReviewCheckOutcome = z
+  .object({
+    id: ReviewCheckId,
+    label: z.string().trim().min(1).max(200),
+    status: ReviewCheckStatus,
+    durationMs: z.int().nonnegative(),
+    exitCode: z.int().nullable().optional(),
+    timedOut: z.boolean(),
+    outputExceeded: z.boolean(),
+    /** True when the sandbox process tree exceeded `ReviewCheckLimits.maxProcesses`. */
+    processLimitExceeded: z.boolean(),
+    skipReason: ReviewCheckSkipReason.optional(),
+    detail: z.string().trim().max(500).optional(),
+  })
+  .meta({ id: "ReviewCheckOutcome" });
+export type ReviewCheckOutcome = z.infer<typeof ReviewCheckOutcome>;
+
+/** Effective budgets a Runner enforces around every check environment. */
+export const ReviewCheckLimits = z
+  .object({
+    timeoutMs: z.int().positive().max(900_000),
+    maxOutputBytes: z.int().positive().max(16 * 1024 * 1024),
+    maxCpuSeconds: z.int().positive().max(900),
+    maxAddressSpaceBytes: z.int().positive().max(16 * 1024 * 1024 * 1024),
+    maxFileSizeBytes: z.int().positive().max(1024 * 1024 * 1024),
+    maxOpenFiles: z.int().positive().max(65536),
+    /** Sized tmpfs for the writable copy of the pinned export. */
+    maxWorkBytes: z.int().positive().max(8 * 1024 * 1024 * 1024),
+    /** Sized tmpfs for `/tmp` (and the sandbox home). */
+    maxTmpBytes: z.int().positive().max(4 * 1024 * 1024 * 1024),
+    /** Descendant task cap enforced by the Runner's process monitor. */
+    maxProcesses: z.int().positive().max(1024),
+    maxRunMs: z.int().positive().max(3_600_000),
+  })
+  .meta({ id: "ReviewCheckLimits" });
+export type ReviewCheckLimits = z.infer<typeof ReviewCheckLimits>;
+
+/**
+ * A Harness's verification support: a separate executor runs the declared
+ * checks against a fresh export of the pinned head. `supported` is only true
+ * when the check sandbox's denial self-test passed on this host; `checks` is
+ * the complete, fixed local allowlist (empty only when none are configured).
+ */
+export const ReviewVerificationSupport = z
+  .object({
+    version: z.int().positive(),
+    supported: z.boolean(),
+    /** Set only when `supported`; the only mode a request may ask for. */
+    mode: ReviewVerificationMode.optional(),
+    /** Set only when `supported`; the enforced isolation backend. */
+    backend: ReviewConfinementBackend.optional(),
+    /** Set only when `supported`; the enforced network policy. */
+    network: ReviewInspectionNetwork.optional(),
+    /** True only after the check sandbox proved host, socket, credential and
+     * Git-state denial while still running one approved command. */
+    denialVerified: z.boolean(),
+    checks: z.array(ReviewCheckDeclaration).max(32),
+    limits: ReviewCheckLimits.optional(),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .meta({ id: "ReviewVerificationSupport" });
+export type ReviewVerificationSupport = z.infer<typeof ReviewVerificationSupport>;
+
 /** Why a Runner cannot offer a typed review capability. Never a silent no. */
 export const ReviewCapabilityRefusal = z
   .enum([
@@ -151,6 +262,10 @@ export const ReviewCapabilityRefusal = z
     "review_inspection_unsupported",
     "review_inspection_unverified",
     "review_inspection_mode_unsupported",
+    "review_verification_unsupported",
+    "review_verification_unverified",
+    "review_verification_mode_unsupported",
+    "review_check_not_allowed",
   ])
   .meta({ id: "ReviewCapabilityRefusal" });
 export type ReviewCapabilityRefusal = z.infer<typeof ReviewCapabilityRefusal>;
@@ -193,6 +308,8 @@ export const ReviewSupport = z
   .object({
     version: z.int().positive(),
     targetResolution: ReviewTargetResolutionSupport,
+    /** Owner-configured check verification; absent on Runners without it. */
+    verification: ReviewVerificationSupport.optional(),
   })
   .meta({ id: "ReviewSupport" });
 export type ReviewSupport = z.infer<typeof ReviewSupport>;
@@ -202,6 +319,8 @@ export const HarnessReviewSupport = z
   .object({
     version: z.int().positive(),
     inspection: ReviewInspectionSupport,
+    /** Additive verification support; absent on older Runners (#416). */
+    verification: ReviewVerificationSupport.optional(),
   })
   .meta({ id: "HarnessReviewSupport" });
 export type HarnessReviewSupport = z.infer<typeof HarnessReviewSupport>;
@@ -318,6 +437,132 @@ export function reviewInspectionEligibility(
     mode: inspection.mode,
     backend: inspection.backend,
     network: inspection.network,
+  };
+}
+
+/**
+ * Read one Harness's typed verification support (#416). Verification is
+ * independent of the reviewer model, but a review session still inspects the
+ * pinned change, so an ineligible inspection refuses verification too: a Runner
+ * never silently downgrades a verify request to inspection.
+ *
+ * `requestedCheckIds` selects from the fixed local allowlist. An empty request
+ * means every declared check, in declared order; unknown ids are refused before
+ * anything is queued or executed.
+ */
+export function reviewVerificationEligibility(
+  support: HarnessReviewSupport | undefined | null,
+  requestedMode: ReviewVerificationMode = "isolated_checks",
+  requestedCheckIds: readonly string[] = [],
+): {
+  supported: true;
+  mode: ReviewVerificationMode;
+  backend: ReviewConfinementBackend;
+  network: ReviewInspectionNetwork;
+  checkIds: string[];
+} | {
+  supported: false;
+  reason: ReviewCapabilityRefusal;
+  detail: string;
+} {
+  const inspection = reviewInspectionEligibility(support);
+  if (!inspection.supported) {
+    return {
+      supported: false,
+      reason: inspection.reason,
+      detail: inspection.detail,
+    };
+  }
+  if (support === undefined || support === null) {
+    // Unreachable after the inspection check, but keeps the narrowing explicit.
+    return {
+      supported: false,
+      reason: "review_support_missing",
+      detail: "This Runner has not advertised review verification support.",
+    };
+  }
+  const verification = support.verification;
+  if (verification === undefined) {
+    return {
+      supported: false,
+      reason: "review_verification_unsupported",
+      detail: "This Runner has not advertised isolated check verification.",
+    };
+  }
+  if (verification.version !== REVIEW_SUPPORT_VERSION) {
+    return {
+      supported: false,
+      reason: "review_support_version_unsupported",
+      detail: `This server understands review verification version ${REVIEW_SUPPORT_VERSION}, not ${verification.version}.`,
+    };
+  }
+  if (!verification.supported) {
+    return {
+      supported: false,
+      reason: "review_verification_unsupported",
+      detail: verification.reason ?? "This Runner cannot run isolated checks.",
+    };
+  }
+  if (!verification.denialVerified) {
+    return {
+      supported: false,
+      reason: "review_verification_unverified",
+      detail:
+        verification.reason ??
+        "This host has not proved that the check sandbox is isolated, so verification stays unavailable.",
+    };
+  }
+  if (verification.mode !== requestedMode) {
+    return {
+      supported: false,
+      reason: "review_verification_mode_unsupported",
+      detail: `Requested verification mode '${requestedMode}' is not one this Runner advertises.`,
+    };
+  }
+  if (verification.backend === undefined) {
+    return {
+      supported: false,
+      reason: "review_verification_unverified",
+      detail: "This Runner advertised verification without naming the isolation backend.",
+    };
+  }
+  if (verification.network !== "isolated") {
+    return {
+      supported: false,
+      reason: "review_verification_mode_unsupported",
+      detail: "Verification must advertise an isolated network policy.",
+    };
+  }
+  const declared = verification.checks.map((check) => check.id);
+  if (requestedCheckIds.length === 0) {
+    if (declared.length === 0) {
+      return {
+        supported: false,
+        reason: "review_verification_unsupported",
+        detail: "This Runner has no approved checks configured.",
+      };
+    }
+  } else {
+    const unknown = [...new Set(requestedCheckIds)].filter((id) => !declared.includes(id));
+    if (unknown.length > 0) {
+      const shown = unknown.slice(0, 5);
+      return {
+        supported: false,
+        reason: "review_check_not_allowed",
+        detail: `This Runner has no approved check${unknown.length === 1 ? "" : "s"} named ${shown.map((id) => `'${id}'`).join(", ")}${unknown.length > shown.length ? ", ..." : ""}.`,
+      };
+    }
+  }
+  const selected =
+    requestedCheckIds.length === 0
+      ? declared
+      : declared.filter((id) => requestedCheckIds.includes(id));
+  return {
+    supported: true,
+    mode: verification.mode,
+    backend: verification.backend,
+    network: verification.network,
+    checkIds: selected,
   };
 }
 
