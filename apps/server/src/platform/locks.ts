@@ -66,6 +66,8 @@ export const LOCK_ORDER = [
   "issue_dependencies",
   "issue_labels",
   "issue_links",
+  "issue_requirements_revisions",
+  "issue_review_visits",
   "knowledge_entries",
   "project_labels",
   "questions",
