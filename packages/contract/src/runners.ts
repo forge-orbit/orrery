@@ -199,6 +199,8 @@ export const ReviewCheckOutcome = z
     exitCode: z.int().nullable().optional(),
     timedOut: z.boolean(),
     outputExceeded: z.boolean(),
+    /** True when the sandbox process tree exceeded `ReviewCheckLimits.maxProcesses`. */
+    processLimitExceeded: z.boolean(),
     skipReason: ReviewCheckSkipReason.optional(),
     detail: z.string().trim().max(500).optional(),
   })
@@ -214,6 +216,12 @@ export const ReviewCheckLimits = z
     maxAddressSpaceBytes: z.int().positive().max(16 * 1024 * 1024 * 1024),
     maxFileSizeBytes: z.int().positive().max(1024 * 1024 * 1024),
     maxOpenFiles: z.int().positive().max(65536),
+    /** Sized tmpfs for the writable copy of the pinned export. */
+    maxWorkBytes: z.int().positive().max(8 * 1024 * 1024 * 1024),
+    /** Sized tmpfs for `/tmp` (and the sandbox home). */
+    maxTmpBytes: z.int().positive().max(4 * 1024 * 1024 * 1024),
+    /** Descendant task cap enforced by the Runner's process monitor. */
+    maxProcesses: z.int().positive().max(1024),
     maxRunMs: z.int().positive().max(3_600_000),
   })
   .meta({ id: "ReviewCheckLimits" });

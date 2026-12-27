@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   utimesSync,
@@ -15,6 +17,7 @@ import type { ReviewCheckLimits } from "@orrery/contract";
 import {
   buildCheckConfinementPlan,
   detectConfinementBackend,
+  resolveCheckRuntimePath,
   type ConfinementBackend,
 } from "./confinement.ts";
 import {
@@ -107,6 +110,49 @@ const SCRIPTS: Record<string, string> = {
   "path-check.mjs": [
     "import { execFileSync } from 'node:child_process';",
     "process.stdout.write(execFileSync('node', ['--version'], { encoding: 'utf8' }).trim());",
+  ].join("\n"),
+  "fill-work.mjs": [
+    "import { writeFileSync } from 'node:fs';",
+    "const chunk = Buffer.alloc(1024 * 1024, 1);",
+    "let total = 0;",
+    "try {",
+    "  for (let i = 0; i < 100; i++) { writeFileSync(`fill-${i}.bin`, chunk); total += chunk.length; }",
+    "} catch (error) {",
+    "  console.log(JSON.stringify({ total, code: error.code }));",
+    "  process.exit(3);",
+    "}",
+    "console.log(JSON.stringify({ total, code: 'none' }));",
+  ].join("\n"),
+  "fill-tmp.mjs": [
+    "import { writeFileSync } from 'node:fs';",
+    "const chunk = Buffer.alloc(1024 * 1024, 1);",
+    "let total = 0;",
+    "try {",
+    "  for (let i = 0; i < 100; i++) { writeFileSync(`/tmp/fill-${i}.bin`, chunk); total += chunk.length; }",
+    "} catch (error) {",
+    "  console.log(JSON.stringify({ total, code: error.code }));",
+    "  process.exit(3);",
+    "}",
+    "console.log(JSON.stringify({ total, code: 'none' }));",
+  ].join("\n"),
+  "tamper.mjs": [
+    "import { readFileSync, writeFileSync } from 'node:fs';",
+    "let exportDenied = false;",
+    "try { writeFileSync('/export/README.md', 'tampered'); } catch (error) { exportDenied = error.code === 'EROFS' || error.code === 'EACCES'; }",
+    "if (!exportDenied) process.exit(4);",
+    "if (readFileSync('README.md', 'utf8') !== '# fixture\\n') process.exit(5);",
+    "writeFileSync('README.md', 'changed inside the sandbox');",
+    "process.stdout.write('tamper-denied');",
+  ].join("\n"),
+  "spawn-many.mjs": [
+    "import { spawn } from 'node:child_process';",
+    "const children = [];",
+    "for (let i = 0; i < 24; i++) {",
+    "  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });",
+    "  children.push(child);",
+    "  console.log('spawned', child.pid);",
+    "}",
+    "setTimeout(() => {}, 30000);",
   ].join("\n"),
 };
 
@@ -390,26 +436,156 @@ describe.skipIf(!confined)("real check isolation", () => {
   });
 
   it("refuses a broad toolchain root instead of mounting a shell or host config", () => {
-    const root = makeRoot("orrery-review-checks-broad-");
-    const workDir = join(root, "work");
-    const homeDir = join(root, "home");
-    mkdirSync(workDir, { recursive: true });
-    mkdirSync(homeDir, { recursive: true });
-    expect(() =>
-      buildCheckConfinementPlan({
-        backend: requireBackend(),
-        command: process.execPath,
-        args: [],
-        runtimePaths: ["/usr/bin"],
-        workDir,
-        homeDir,
-      }),
-    ).toThrow(/too broad or sensitive/);
+    expect(() => resolveCheckRuntimePath("Check toolchain path", "/usr/bin")).toThrow(
+      /too broad or sensitive/,
+    );
+    expect(() => resolveCheckRuntimePath("Check toolchain path", "/etc")).toThrow(
+      /too broad or sensitive/,
+    );
   });
+
+  it("mounts only sized tmpfs for writable storage and keeps the host export read-only", async () => {
+    const { repo, head } = makeRepo();
+    const run = await runReviewChecks({
+      repoPath: repo,
+      head,
+      checkRoot: makeRoot("orrery-review-checks-tamper-"),
+      config: config([check("tamper", ["tamper.mjs"])]),
+      backend: requireBackend(),
+      prlimitPath: requirePrlimit(),
+    });
+    expect(run.checks[0]?.status).toBe("passed");
+    expect(readFileSync(join(repo, "README.md"), "utf8")).toBe("# fixture\n");
+
+    const root = makeRoot("orrery-review-checks-plan-");
+    const exportDir = join(root, "export");
+    const wrapperPath = join(root, "wrapper.mjs");
+    mkdirSync(exportDir);
+    writeFileSync(wrapperPath, "// wrapper\n");
+    const plan = buildCheckConfinementPlan({
+      backend: requireBackend(),
+      command: process.execPath,
+      args: ["pass.mjs"],
+      workDir: exportDir,
+      wrapperPath,
+      workBytes: 64 * 1024 * 1024,
+      tmpBytes: 16 * 1024 * 1024,
+    });
+    expect(plan.args).not.toContain("--bind");
+    expect(plan.args).toContain("--size");
+    expect(plan.args).toContain("--tmpfs");
+    const exportBind = plan.args.findIndex(
+      (value, index) =>
+        value === "--ro-bind" &&
+        plan.args[index + 1] === exportDir &&
+        plan.args[index + 2] === "/export",
+    );
+    expect(exportBind).toBeGreaterThan(-1);
+    expect(plan.args[plan.args.indexOf("--chdir") + 1]).toBe("/work");
+    expect(plan.sandbox.workDir).toBe("/work");
+    expect(plan.sandbox.homeDir).toBe("/tmp/home");
+  });
+
+  it("bounds workspace and tmp storage with ENOSPC inside the sandbox", async () => {
+    const { repo, head } = makeRepo();
+    const workRun = await runReviewChecks({
+      repoPath: repo,
+      head,
+      checkRoot: makeRoot("orrery-review-checks-fill-work-"),
+      config: config([check("fill-work", ["fill-work.mjs"])]),
+      limits: { maxWorkBytes: 16 * 1024 * 1024, maxTmpBytes: 8 * 1024 * 1024 },
+      backend: requireBackend(),
+      prlimitPath: requirePrlimit(),
+    });
+    expect(workRun.checks[0]?.status).toBe("failed");
+    expect(workRun.checks[0]?.exitCode).toBe(3);
+    const workLog = parseFillLog(workRun.logs[0]?.stdoutTail);
+    expect(workLog.code).toBe("ENOSPC");
+    expect(workLog.total).toBeLessThanOrEqual(16 * 1024 * 1024);
+    expect(readFileSync(join(repo, "README.md"), "utf8")).toBe("# fixture\n");
+
+    const tmpRun = await runReviewChecks({
+      repoPath: repo,
+      head,
+      checkRoot: makeRoot("orrery-review-checks-fill-tmp-"),
+      config: config([check("fill-tmp", ["fill-tmp.mjs"])]),
+      limits: { maxWorkBytes: 16 * 1024 * 1024, maxTmpBytes: 8 * 1024 * 1024 },
+      backend: requireBackend(),
+      prlimitPath: requirePrlimit(),
+    });
+    expect(tmpRun.checks[0]?.status).toBe("failed");
+    expect(tmpRun.checks[0]?.exitCode).toBe(3);
+    const tmpLog = parseFillLog(tmpRun.logs[0]?.stdoutTail);
+    expect(tmpLog.code).toBe("ENOSPC");
+    expect(tmpLog.total).toBeLessThanOrEqual(8 * 1024 * 1024);
+  }, 60_000);
+
+  it("kills a check tree that exceeds the process budget and leaves no descendants", async () => {
+    const { repo, head } = makeRepo();
+    const checkRoot = makeRoot("orrery-review-checks-processes-");
+    const marker = randomUUID();
+    const run = await runReviewChecks({
+      repoPath: repo,
+      head,
+      checkRoot,
+      config: config([
+        check("spawner", ["spawn-many.mjs"], {
+          timeoutMs: 30_000,
+          env: { CHECK_TEST_MARKER: marker },
+        }),
+      ]),
+      limits: { maxProcesses: 12, timeoutMs: 30_000 },
+      backend: requireBackend(),
+      prlimitPath: requirePrlimit(),
+    });
+    const outcome = run.checks[0];
+    expect(outcome?.status).toBe("failed");
+    expect(outcome?.processLimitExceeded).toBe(true);
+    expect(outcome?.timedOut).toBe(false);
+    expect(outcome?.durationMs).toBeLessThan(15_000);
+    expect(readdirSync(checkRoot)).toEqual([]);
+    const pids = [...(run.logs[0]?.stdoutTail ?? "").matchAll(/spawned (\d+)/g)].map((match) =>
+      Number(match[1]),
+    );
+    expect(pids.length).toBeGreaterThan(0);
+    expect(processesWithEnv("CHECK_TEST_MARKER", marker)).toEqual([]);
+  }, 60_000);
 });
 
 function markerFor(pid: number, startedAt: string): string {
   return `${JSON.stringify({ version: 1, pid, startedAt, head: "0".repeat(40) })}\n`;
+}
+
+function parseFillLog(raw: string | undefined): { total?: number; code?: string } {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw ?? "{}");
+  } catch {
+    return {};
+  }
+  if (typeof value !== "object" || value === null) return {};
+  const total = Reflect.get(value, "total");
+  const code = Reflect.get(value, "code");
+  return {
+    ...(typeof total === "number" ? { total } : {}),
+    ...(typeof code === "string" ? { code } : {}),
+  };
+}
+
+function processesWithEnv(name: string, value: string): number[] {
+  const needle = `${name}=${value}\0`;
+  const found: number[] = [];
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      if (readFileSync(`/proc/${entry}/environ`, "utf8").includes(needle)) {
+        found.push(Number(entry));
+      }
+    } catch {
+      // The process exited while scanning.
+    }
+  }
+  return found;
 }
 
 describe("restart cleanup", () => {

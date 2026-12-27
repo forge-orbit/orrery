@@ -63,6 +63,9 @@ export const DEFAULT_REVIEW_CHECK_LIMITS: ReviewCheckLimits = {
   maxAddressSpaceBytes: 4 * 1024 * 1024 * 1024,
   maxFileSizeBytes: 64 * 1024 * 1024,
   maxOpenFiles: 1024,
+  maxWorkBytes: 512 * 1024 * 1024,
+  maxTmpBytes: 256 * 1024 * 1024,
+  maxProcesses: 64,
   maxRunMs: 10 * 60_000,
 };
 
@@ -70,6 +73,40 @@ export const DEFAULT_REVIEW_CHECK_LIMITS: ReviewCheckLimits = {
 const LOG_TAIL_CHARS = 2_000;
 const MARKER_FILE = "run.json";
 const MARKER_VERSION = 1;
+const WRAPPER_FILE = "wrapper.mjs";
+
+/**
+ * Runner-owned entrypoint inside the check sandbox. It copies the read-only
+ * pinned export into the sized tmpfs workspace and execs the approved command
+ * with its fixed argv. The model never controls this file or its arguments.
+ */
+const CHECK_WRAPPER_SOURCE = `import { cpSync, mkdirSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+
+const [exportDir, workDir, command, ...args] = process.argv.slice(2);
+try {
+  mkdirSync("/tmp/home", { recursive: true });
+  for (const entry of readdirSync(exportDir)) {
+    cpSync(join(exportDir, entry), join(workDir, entry), { recursive: true, verbatimSymlinks: true });
+  }
+} catch (error) {
+  process.stderr.write("check wrapper: could not prepare workspace: " + String(error) + "\\n");
+  process.exit(125);
+}
+const result = spawnSync(command, args, { stdio: "inherit", cwd: workDir, env: process.env });
+if (result.error) {
+  process.stderr.write("check wrapper: could not start check: " + String(result.error) + "\\n");
+  process.exit(126);
+}
+process.exit(result.status ?? 1);
+`;
+
+async function writeCheckWrapper(directory: string): Promise<string> {
+  const path = join(directory, WRAPPER_FILE);
+  await writeFile(path, CHECK_WRAPPER_SOURCE, { mode: 0o600 });
+  return path;
+}
 
 export interface ReviewCheckDefinition {
   id: string;
@@ -165,6 +202,17 @@ const ReviewCheckLimitsInput = z.object({
     .max(1024 * 1024 * 1024)
     .optional(),
   maxOpenFiles: z.int().min(16).max(65536).optional(),
+  maxWorkBytes: z
+    .int()
+    .min(16 * 1024 * 1024)
+    .max(8 * 1024 * 1024 * 1024)
+    .optional(),
+  maxTmpBytes: z
+    .int()
+    .min(8 * 1024 * 1024)
+    .max(4 * 1024 * 1024 * 1024)
+    .optional(),
+  maxProcesses: z.int().min(8).max(512).optional(),
   maxRunMs: z.int().min(1_000).max(3_600_000).optional(),
 });
 
@@ -230,6 +278,9 @@ function mergeLimits(
     maxAddressSpaceBytes: override?.maxAddressSpaceBytes ?? base.maxAddressSpaceBytes,
     maxFileSizeBytes: override?.maxFileSizeBytes ?? base.maxFileSizeBytes,
     maxOpenFiles: override?.maxOpenFiles ?? base.maxOpenFiles,
+    maxWorkBytes: override?.maxWorkBytes ?? base.maxWorkBytes,
+    maxTmpBytes: override?.maxTmpBytes ?? base.maxTmpBytes,
+    maxProcesses: override?.maxProcesses ?? base.maxProcesses,
     maxRunMs: override?.maxRunMs ?? base.maxRunMs,
   };
 }
@@ -439,10 +490,9 @@ export async function proveCheckIsolation(
 ): Promise<ReviewCheckIsolationProof> {
   const root = await mkdtemp(join(options.scratchRoot ?? tmpdir(), "orrery-check-proof-"));
   const workDir = join(root, "work");
-  const homeDir = join(root, "home");
   await mkdir(workDir, { recursive: true, mode: 0o700 });
-  await mkdir(homeDir, { recursive: true, mode: 0o700 });
   await mkdir(join(root, "outside"), { recursive: true, mode: 0o700 });
+  const wrapperPath = await writeCheckWrapper(root);
   const secretPath = join(root, "outside", "host-secret.txt");
   const outsideWritePath = join(root, "outside", "escaped.txt");
   const credentialPath = join(root, "outside", "runner-credential.json");
@@ -467,20 +517,22 @@ export async function proveCheckIsolation(
       backend: options.backend,
       command: runtime,
       args: [
-        probePath,
+        "/work/probe.mjs",
         secretPath,
         outsideWritePath,
         credentialPath,
         gitConfigPath,
         socketPath,
-        exportFile,
+        "/work/pinned.txt",
         String(options.limits.maxOpenFiles),
         String(tcp.port),
       ],
       runtimePaths: options.config.runtimePaths,
       ...(options.config.path === undefined ? {} : { path: options.config.path }),
       workDir,
-      homeDir,
+      wrapperPath,
+      workBytes: options.limits.maxWorkBytes,
+      tmpBytes: options.limits.maxTmpBytes,
     };
     const plan = buildCheckConfinementPlan(planInput);
     const bounded = applyCheckResourceLimits(
@@ -495,9 +547,10 @@ export async function proveCheckIsolation(
     );
     const run = await runConfined(bounded, {
       timeoutMs: options.timeoutMs ?? 30_000,
+      maxProcesses: options.limits.maxProcesses,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
-    if (run.code !== 0 || run.timedOut) {
+    if (run.code !== 0 || run.timedOut || run.processLimitExceeded) {
       return {
         backend: options.backend.name,
         verifiedAt: new Date().toISOString(),
@@ -505,7 +558,9 @@ export async function proveCheckIsolation(
         verified: false,
         failure: run.timedOut
           ? "The check isolation probe timed out."
-          : `The check isolation probe exited with ${String(run.code)}: ${run.stderr.trim()}`,
+          : run.processLimitExceeded
+            ? "The check isolation probe exceeded the process budget."
+            : `The check isolation probe exited with ${String(run.code)}: ${run.stderr.trim()}`,
       };
     }
     const checks = parseCheckProbe(run.stdout);
@@ -666,6 +721,7 @@ function skippedOutcome(
     durationMs: 0,
     timedOut: false,
     outputExceeded: false,
+    processLimitExceeded: false,
     skipReason: reason,
     detail,
   };
@@ -683,6 +739,7 @@ function unrunOutcome(
     durationMs: 0,
     timedOut: false,
     outputExceeded: false,
+    processLimitExceeded: false,
     skipReason: reason,
     detail,
   };
@@ -789,9 +846,7 @@ export async function runReviewChecks(
   const runRoot = resolve(options.checkRoot ?? join(stateDirectory(), "review-checks"));
   const runDir = join(runRoot, `run-${randomUUID()}`);
   const workDir = join(runDir, "work");
-  const homeDir = join(runDir, "home");
   await mkdir(runDir, { recursive: true, mode: 0o700 });
-  await mkdir(homeDir, { recursive: true, mode: 0o700 });
   await writeFile(
     join(runDir, MARKER_FILE),
     `${JSON.stringify({
@@ -804,7 +859,14 @@ export async function runReviewChecks(
   );
   let cleanup: ReviewCheckRunResult["cleanup"] = "removed";
   try {
+    const wrapperPath = await writeCheckWrapper(runDir);
     const exported = await exportReviewTree(options.repoPath, options.head, workDir);
+    if (exported.bytes > limits.maxWorkBytes) {
+      throw new ReviewCheckRefusalError(
+        "review_verification_unsupported",
+        `The pinned export (${exported.bytes} bytes) exceeds this Runner's ${limits.maxWorkBytes}-byte check workspace budget.`,
+      );
+    }
     const outcomes: ReviewCheckOutcome[] = [];
     const logs: ReviewCheckLog[] = [];
     let cancelled = false;
@@ -875,7 +937,9 @@ export async function runReviewChecks(
           runtimePaths: config.runtimePaths,
           ...(config.path === undefined ? {} : { path: config.path }),
           workDir,
-          homeDir,
+          wrapperPath,
+          workBytes: limits.maxWorkBytes,
+          tmpBytes: limits.maxTmpBytes,
           env: check.env,
           denyRuntimePaths: [
             options.repoPath,
@@ -908,6 +972,7 @@ export async function runReviewChecks(
       const run = await runConfined(bounded, {
         timeoutMs,
         maxBytes: limits.maxOutputBytes,
+        maxProcesses: limits.maxProcesses,
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       });
       const durationMs = Date.now() - checkStarted;
@@ -932,6 +997,9 @@ export async function runReviewChecks(
       } else if (run.timedOut) {
         status = "failed";
         detail = `Timed out after ${timeoutMs} ms.`;
+      } else if (run.processLimitExceeded) {
+        status = "failed";
+        detail = `Exceeded the ${limits.maxProcesses}-process budget; the sandbox tree was killed.`;
       } else if (run.code !== 0) {
         status = "failed";
         detail =
@@ -947,6 +1015,7 @@ export async function runReviewChecks(
         exitCode: run.code,
         timedOut: run.timedOut,
         outputExceeded: run.outputExceeded,
+        processLimitExceeded: run.processLimitExceeded,
         ...(detail === undefined ? {} : { detail }),
       };
       outcomes.push(ReviewCheckOutcomeSchema.parse(outcome));
@@ -955,7 +1024,6 @@ export async function runReviewChecks(
 
     try {
       await rm(workDir, { recursive: true, force: true });
-      await rm(homeDir, { recursive: true, force: true });
       await rm(runDir, { recursive: true, force: true });
     } catch {
       cleanup = "failed";

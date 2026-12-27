@@ -7462,6 +7462,21 @@
             "exclusiveMinimum": 0,
             "maximum": 65536
           },
+          "maxWorkBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 8589934592
+          },
+          "maxTmpBytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 4294967296
+          },
+          "maxProcesses": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 1024
+          },
           "maxRunMs": {
             "type": "integer",
             "exclusiveMinimum": 0,
@@ -7475,6 +7490,9 @@
           "maxAddressSpaceBytes",
           "maxFileSizeBytes",
           "maxOpenFiles",
+          "maxWorkBytes",
+          "maxTmpBytes",
+          "maxProcesses",
           "maxRunMs"
         ]
       },

@@ -371,7 +371,14 @@ model and the server never supply a command, argument or environment.
 ```json
 {
   "runtimePaths": ["/usr/bin/node", "/usr/lib/node_modules/pnpm"],
-  "limits": { "timeoutMs": 120000, "maxOutputBytes": 4194304, "maxRunMs": 600000 },
+  "limits": {
+    "timeoutMs": 120000,
+    "maxOutputBytes": 4194304,
+    "maxWorkBytes": 536870912,
+    "maxTmpBytes": 268435456,
+    "maxProcesses": 64,
+    "maxRunMs": 600000
+  },
   "checks": [
     {
       "id": "unit",
@@ -395,15 +402,24 @@ model and the server never supply a command, argument or environment.
 - `command` is an absolute path to an approved executable. `args` are fixed. `runtimePaths` are
   the only extra host files or directories bound read-only; the repository, Runner state,
   home directories, `/etc`, `/usr/bin` (as a directory), sockets and credentials are refused.
-- Every run exports the pinned head commit into a fresh directory. The export is the only
-  writable content besides a private home and `/tmp`; there is no shared Git metadata, no
+- Every run exports the pinned head commit on the host, binds that export read-only at
+  `/export`, and copies it into a sized tmpfs workspace at `/work`. The only writable storage is
+  `/work` (`maxWorkBytes`, default 512 MiB) and `/tmp` (`maxTmpBytes`, default 256 MiB, which
+  also holds `HOME`). There is no writable host bind, so a check cannot fill the host
+  filesystem; writes past the tmpfs size fail with `ENOSPC`. An export larger than
+  `maxWorkBytes` is refused before any check starts. There is no shared Git metadata, no
   network namespace, no host socket and no inherited environment.
 - Budgets: per-check wall timeout, total run deadline, stdout byte cap, and inherited
   `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_FSIZE` and `RLIMIT_NOFILE` hard limits via `prlimit`
-  (bubblewrap 0.13 has no `--rlimit-*`). `RLIMIT_NPROC` is not used because the kernel counts
-  it per real user, not per sandbox. A cancellation or non-zero exit kills the process group
-  and removes the environment; the next `orrery-runner start` reclaims environments left by a
-  hard crash.
+  (bubblewrap 0.13 has no `--rlimit-*`). Because the kernel counts `RLIMIT_NPROC` per real
+  user rather than per sandbox, a Runner-side monitor instead walks the sandbox's descendant
+  processes in procfs every 10 ms and SIGKILLs the tree when it exceeds `maxProcesses`
+  (default 64). A cancellation or non-zero exit kills the process group and removes the
+  environment; the next `orrery-runner start` reclaims environments left by a hard crash.
+  Residual limits: a sub-10 ms fork burst can transiently exceed `maxProcesses` before the
+  monitor kills it, thread counts are not part of `maxProcesses` (they are bounded by
+  `RLIMIT_AS`/`RLIMIT_CPU`), and a check that needs subprocesses is allowed them up to the
+  process budget.
 - Checks that need network access or a service are reported `skipped` with a reason instead of
   being run unconfined. A check whose tool is not installed is `skipped` as `tool_unavailable`.
   A check stopped by cancellation or the overall budget is `unrun`, never `passed`.

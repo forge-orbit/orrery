@@ -56,7 +56,7 @@ reviewCheckRoot(): string
 | `prlimitPath` | Defaults to `resolvePrlimit()`. |
 | `checkRoot` | Parent for run environments; defaults to `<stateDir>/review-checks`. |
 | `limits` | Per-run overrides, bounded by the contract. |
-| `signal` | Cancels the running check, kills its process group and removes the environment. |
+| `signal` | Cancels the running check, kills the sandbox tree and removes the environment. |
 | `onProgress` | `started`/`finished` events for live streaming. |
 | `prove` | Test seam only; production always runs the real denial probe. |
 
@@ -76,9 +76,16 @@ reviewCheckRoot(): string
 
 `ReviewCheckOutcome` is the contract type (`packages/contract/src/runners.ts`):
 `id`, `label`, `status` (`passed`/`failed`/`skipped`/`unrun`), `durationMs`, `exitCode`,
-`timedOut`, `outputExceeded`, optional `skipReason`
+`timedOut`, `outputExceeded`, `processLimitExceeded`, optional `skipReason`
 (`network_unavailable`/`service_unavailable`/`tool_unavailable`/`cancelled`/`budget_exhausted`)
 and a bounded `detail`. The report should carry `checks` only; `logs` are local evidence.
+
+`ReviewCheckLimits` publishes the enforced budgets: `timeoutMs`, `maxOutputBytes`,
+`maxCpuSeconds`, `maxAddressSpaceBytes`, `maxFileSizeBytes`, `maxOpenFiles`, `maxWorkBytes`
+(sized tmpfs `/work`), `maxTmpBytes` (sized tmpfs `/tmp` and `HOME`), `maxProcesses` and
+`maxRunMs`. The pinned export is bound read-only at `/export` and copied into `/work` by a
+Runner-owned wrapper; no writable host bind exists. An export larger than `maxWorkBytes` is
+refused before a check starts.
 
 ## Capability path
 
@@ -116,11 +123,14 @@ local recheck to call before starting a verify session. It returns the resolved
 
 ## Known limits
 
-- `RLIMIT_NPROC` is not enforced per sandbox (kernel counts it per real user); the pid
-  namespace, process-group kill and total deadline bound lifetime and cost.
-- `RLIMIT_FSIZE` bounds each written file, but the total bytes a check may write into its
-  disposable workspace are not cgroup-quota-bounded. The workspace is removed on every exit,
-  and the run deadline bounds how long it can grow.
+- `RLIMIT_NPROC` is not enforced per sandbox (the kernel counts it per real user); instead a
+  Runner-side procfs monitor polls every 10 ms and SIGKILLs the sandbox tree when descendant
+  processes exceed `maxProcesses`. A sub-10 ms fork burst can transiently exceed the cap before
+  it is killed, and thread counts are outside `maxProcesses` (bounded by `RLIMIT_AS` and
+  `RLIMIT_CPU`). Subprocesses are allowed within the cap because test runners need them.
+- Writable storage is exactly two sized tmpfs mounts (`/work` and `/tmp`), so total bytes are
+  capped and failures surface as `ENOSPC`; there is no writable host bind. Tmpfs pages consume
+  host RAM up to those caps, and an export larger than `maxWorkBytes` is refused.
 - A check that needs a database, network or Docker is skipped with a reason. This slice does not
   provide service sidecars.
 - macOS and Windows have no bubblewrap backend, so verification stays unsupported there while

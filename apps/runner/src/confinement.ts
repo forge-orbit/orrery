@@ -1,5 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createTcpServer, type Server as TcpServer } from "node:net";
 import { createServer as createUnixServer, type Server as UnixServer } from "node:net";
@@ -448,6 +456,8 @@ export interface ConfinedRunResult {
   timedOut: boolean;
   /** True when the stdout budget killed the process (a bounded failure, not success). */
   outputExceeded: boolean;
+  /** True when the descendant-task monitor killed the tree at `maxProcesses`. */
+  processLimitExceeded: boolean;
 }
 
 /** Shared by the inspection and check plans; a static runtime needs no closure. */
@@ -536,14 +546,24 @@ export interface CheckConfinementPlanInput {
   runtimePaths?: string[];
   /** PATH lookup entries; each must be a bound file's directory or under a bound directory. */
   path?: string[];
-  /** The fresh head export; the only writable bind. */
+  /** Host directory holding the fresh head export; bound read-only at `/export`. */
   workDir: string;
-  homeDir?: string;
+  /** Runner-owned wrapper that copies the export into the sized tmpfs and execs the check. */
+  wrapperPath: string;
+  /** Size of the writable tmpfs that holds the export copy (`/work`). */
+  workBytes: number;
+  /** Size of the writable tmpfs for `/tmp` (the sandbox home lives here too). */
+  tmpBytes: number;
   /** Fixed extra environment; base values (PATH, HOME, ...) cannot be overridden. */
   env?: Record<string, string>;
   /** Repository and Runner state paths that must never be bound. */
   denyRuntimePaths?: string[];
 }
+
+const CHECK_WORK_DIR = "/work";
+const CHECK_EXPORT_DIR = "/export";
+const CHECK_HOME_DIR = "/tmp/home";
+const CHECK_WRAPPER_TARGET = "/runner/check-wrapper.mjs";
 
 const CHECK_RESERVED_ENV: ReadonlySet<string> = new Set([
   "PATH",
@@ -556,11 +576,12 @@ const CHECK_RESERVED_ENV: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Build the check executor's sandbox (#416): a fresh export is the only
- * writable content, network, sockets, credentials and Git metadata are absent,
- * and the sole executable is the owner-approved check command plus the
- * toolchain paths the owner declared. No shell is bound, so repository code
- * cannot turn an approved argv into a free-form command line.
+ * Build the check executor's sandbox (#416): the fresh export is bound
+ * read-only and copied into a sized tmpfs workspace; all writable storage is
+ * sized tmpfs, so there is no host writable bind. Network, sockets, credentials
+ * and Git metadata are absent, and the sole executable is the owner-approved
+ * check command plus the toolchain paths the owner declared. No shell is bound,
+ * so repository code cannot turn an approved argv into a free-form command line.
  */
 export function buildCheckConfinementPlan(input: CheckConfinementPlanInput): ConfinementPlan {
   if (input.backend.name !== "bubblewrap") {
@@ -578,8 +599,16 @@ export function buildCheckConfinementPlan(input: CheckConfinementPlanInput): Con
       throw new ConfinementError("unsafe_target", "A check argument exceeds the 2000-char limit.");
     }
   }
-  const workDir = realExistingPath("Check work directory", input.workDir);
-  const homeDir = realExistingPath("Check home", input.homeDir ?? join(workDir, "home"));
+  const exportDir = realExistingPath("Check export directory", input.workDir);
+  const wrapperPath = realExistingPath("Check wrapper", input.wrapperPath);
+  for (const [label, value] of [
+    ["workBytes", input.workBytes],
+    ["tmpBytes", input.tmpBytes],
+  ] as const) {
+    if (!Number.isInteger(value) || value < 1024 * 1024) {
+      throw new ConfinementError("invalid_path", `${label} must be an integer of at least 1 MiB.`);
+    }
+  }
   const runtimePaths: string[] = [];
   for (const path of input.runtimePaths ?? []) {
     const real = resolveCheckRuntimePath(
@@ -634,7 +663,8 @@ export function buildCheckConfinementPlan(input: CheckConfinementPlanInput): Con
     }
   }
   const runtime = realExistingPath("Runner runtime", process.execPath);
-  const sandboxPath = pathEntries.length === 0 ? join(workDir, "no-path") : pathEntries.join(":");
+  const sandboxPath =
+    pathEntries.length === 0 ? join(CHECK_WORK_DIR, "no-path") : pathEntries.join(":");
 
   const args = [
     "--die-with-parent",
@@ -656,7 +686,7 @@ export function buildCheckConfinementPlan(input: CheckConfinementPlanInput): Con
     sandboxPath,
     "--setenv",
     "HOME",
-    homeDir,
+    CHECK_HOME_DIR,
     "--setenv",
     "TMPDIR",
     "/tmp",
@@ -671,7 +701,12 @@ export function buildCheckConfinementPlan(input: CheckConfinementPlanInput): Con
     "checker",
   ];
   for (const [key, value] of Object.entries(env)) args.push("--setenv", key, value);
-  args.push("--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp");
+  args.push("--proc", "/proc", "--dev", "/dev");
+  // All writable storage is two sized tmpfs mounts; there is no writable host
+  // bind, so a check cannot fill the host filesystem through its workspace,
+  // `/tmp` or its home. `/dev` has no writable regular files.
+  args.push("--size", String(input.tmpBytes), "--tmpfs", "/tmp");
+  args.push("--size", String(input.workBytes), "--tmpfs", CHECK_WORK_DIR);
   // Only individual host libraries, never a library directory: a directory
   // such as `/usr/lib` also contains command entry points.
   for (const library of new Set([
@@ -684,23 +719,30 @@ export function buildCheckConfinementPlan(input: CheckConfinementPlanInput): Con
   args.push("--ro-bind", executable, executable);
   if (runtime !== executable) args.push("--ro-bind", runtime, runtime);
   for (const path of runtimePaths) args.push("--ro-bind", path, path);
-  args.push("--bind", workDir, workDir);
-  // A sibling home is its own writable bind; a home inside the export is
-  // already covered by the work-directory bind.
-  if (!insideRoot(workDir, homeDir)) args.push("--bind", homeDir, homeDir);
-  args.push("--chdir", workDir);
-  args.push("--", executable, ...input.args);
+  // The fresh export is read-only; the Runner wrapper copies it into `/work`.
+  args.push("--ro-bind", exportDir, CHECK_EXPORT_DIR);
+  args.push("--ro-bind", wrapperPath, CHECK_WRAPPER_TARGET);
+  args.push("--chdir", CHECK_WORK_DIR);
+  args.push(
+    "--",
+    runtime,
+    CHECK_WRAPPER_TARGET,
+    CHECK_EXPORT_DIR,
+    CHECK_WORK_DIR,
+    executable,
+    ...input.args,
+  );
 
   return {
     backend: input.backend,
     command: input.backend.executable,
     args,
     env: {},
-    cwd: workDir,
+    cwd: exportDir,
     sandbox: {
-      cwd: workDir,
-      workDir,
-      homeDir,
+      cwd: CHECK_WORK_DIR,
+      workDir: CHECK_WORK_DIR,
+      homeDir: CHECK_HOME_DIR,
       readOnlyPaths: runtimePaths,
       pinned: [],
       network: "isolated",
@@ -724,8 +766,8 @@ export interface CheckResourceLimits {
  *
  * RLIMIT_NPROC is deliberately absent: the kernel counts it per real user,
  * not per sandbox, so a per-check value would count every process the Runner's
- * user owns and make a busy host fail to clone. The pid namespace, process
- * group kill and run deadline bound lifetime and CPU cost instead.
+ * user owns and make a busy host fail to clone. `runConfined` instead watches
+ * the sandbox tree via procfs and kills it when it exceeds `maxProcesses`.
  */
 export function applyCheckResourceLimits(
   plan: ConfinementPlan,
@@ -759,6 +801,8 @@ export function runConfined(
   options: {
     timeoutMs?: number;
     maxBytes?: number;
+    /** Polling cap on the spawned tree's tasks; 0 disables the monitor. */
+    maxProcesses?: number;
     signal?: AbortSignal | undefined;
   } = {},
 ): Promise<ConfinedRunResult> {
@@ -771,6 +815,7 @@ export function runConfined(
         stdout: "",
         timedOut: false,
         outputExceeded: false,
+        processLimitExceeded: false,
         stderr: "",
       });
       return;
@@ -785,10 +830,38 @@ export function runConfined(
     let stderr = "";
     let timedOut = false;
     let outputExceeded = false;
+    let processLimitExceeded = false;
+    let monitor: ReturnType<typeof setInterval> | undefined;
+    const clearMonitor = (): void => {
+      if (monitor !== undefined) {
+        clearInterval(monitor);
+        monitor = undefined;
+      }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       killGroup(child.pid);
     }, timeoutMs);
+    if (options.maxProcesses !== undefined && options.maxProcesses > 0) {
+      const maxProcesses = options.maxProcesses;
+      monitor = setInterval(() => {
+        if (processLimitExceeded || child.pid === undefined) return;
+        const descendants = descendantPids(child.pid);
+        if (descendants.length > maxProcesses) {
+          processLimitExceeded = true;
+          for (const pid of descendants) {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {
+              // Already gone.
+            }
+          }
+          killGroup(child.pid);
+          clearMonitor();
+        }
+      }, 10);
+      monitor.unref();
+    }
     const onAbort = (): void => killGroup(child.pid);
     options.signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.setEncoding("utf8");
@@ -806,6 +879,7 @@ export function runConfined(
     });
     child.on("error", (error) => {
       clearTimeout(timer);
+      clearMonitor();
       options.signal?.removeEventListener("abort", onAbort);
       reject(
         new ConfinementError(
@@ -816,12 +890,82 @@ export function runConfined(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearMonitor();
       options.signal?.removeEventListener("abort", onAbort);
       // A surviving grandchild is killed with the group even after the leader.
       killGroup(child.pid, "SIGKILL");
-      resolvePromise({ code, stdout, stderr, timedOut, outputExceeded });
+      resolvePromise({ code, stdout, stderr, timedOut, outputExceeded, processLimitExceeded });
     });
   });
+}
+
+/**
+ * Every live descendant of `root` (including the root), read from procfs.
+ * bwrap's `--new-session` and pid namespace move the check into its own
+ * process group, so walking the parent chain is the reliable way to see the
+ * whole sandbox tree from the host. Threads are not listed as children, so
+ * this counts processes; threads stay bounded by RLIMIT_AS and RLIMIT_CPU.
+ */
+function descendantPids(root: number): number[] {
+  const seen = new Set<number>();
+  const stack = [root];
+  while (stack.length > 0) {
+    const pid = stack.pop();
+    if (pid === undefined || seen.has(pid)) continue;
+    seen.add(pid);
+    let tids: string[];
+    try {
+      tids = readdirSync(`/proc/${pid}/task`);
+    } catch {
+      continue;
+    }
+    for (const tid of tids) {
+      try {
+        const text = readFileSync(`/proc/${pid}/task/${tid}/children`, "utf8");
+        for (const value of text.trim().split(/\s+/)) {
+          if (value === "") continue;
+          const childPid = Number(value);
+          if (Number.isInteger(childPid) && childPid > 0 && !seen.has(childPid)) {
+            stack.push(childPid);
+          }
+        }
+      } catch {
+        // The task exited or this kernel lacks the children file; the
+        // fallback below covers the latter case.
+      }
+    }
+  }
+  if (existsSync(`/proc/${root}/task/${root}/children`)) return [...seen];
+  // Kernels without `/proc/<pid>/task/<tid>/children`: derive the tree from
+  // every process's ppid in `/proc/<pid>/stat`.
+  const children = new Map<number, number[]>();
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      const ppid = Number(fields[1]);
+      if (!Number.isInteger(ppid)) continue;
+      const list = children.get(ppid) ?? [];
+      list.push(pid);
+      children.set(ppid, list);
+    } catch {
+      // The process exited while scanning.
+    }
+  }
+  const fallback = new Set<number>([root]);
+  const queue = [root];
+  while (queue.length > 0) {
+    const pid = queue.pop();
+    if (pid === undefined) continue;
+    for (const child of children.get(pid) ?? []) {
+      if (fallback.has(child)) continue;
+      fallback.add(child);
+      queue.push(child);
+    }
+  }
+  return [...fallback];
 }
 
 function killGroup(pid: number | undefined, signal: NodeJS.Signals = "SIGKILL"): void {
