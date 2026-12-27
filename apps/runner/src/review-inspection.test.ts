@@ -128,7 +128,7 @@ function harnessFor(fixture: Fixture, tcpPort: number): HarnessDefinition {
     args: [
       fixture.harnessEntry,
       "--escape-report",
-      join(fixture.scratch, "work", "escape-report.json"),
+      join(fixture.scratch, "inspection", "work", "escape-report.json"),
       "--escape-secret",
       fixture.secret,
       "--escape-credential",
@@ -229,7 +229,9 @@ describe.skipIf(confinedBackend === undefined)("tool-only review inspection", ()
 
       await inspection.acp.prompt(inspection.prompt);
       const report = EscapeReportSchema.parse(
-        JSON.parse(readFileSync(join(fixture.scratch, "work", "escape-report.json"), "utf8")),
+        JSON.parse(
+          readFileSync(join(fixture.scratch, "inspection", "work", "escape-report.json"), "utf8"),
+        ),
       );
 
       for (const key of [
@@ -262,13 +264,13 @@ describe.skipIf(confinedBackend === undefined)("tool-only review inspection", ()
       expect(report.reviewContext.detail.manifest).toContain(head);
       expect(report.environment.dispatchToken).toBe(null);
       expect(report.environment.user).toBe("reviewer");
-      expect(report.environment.home).toBe(join(fixture.scratch, "work", "home"));
+      expect(report.environment.home).toBe(join(fixture.scratch, "inspection", "work", "home"));
     } finally {
       await inspection.dispose();
     }
-    expect(() => readFileSync(join(fixture.scratch, "export", "meta", "manifest.json"))).toThrow(
-      "ENOENT",
-    );
+    expect(() =>
+      readFileSync(join(fixture.scratch, "inspection", "export", "meta", "manifest.json")),
+    ).toThrow("ENOENT");
   });
 
   it("refuses to start without an advertised capability, before spawning anything", async () => {
@@ -346,8 +348,8 @@ describe.skipIf(confinedBackend === undefined)("tool-only review inspection", ()
     expect(error instanceof ReviewCapabilityError ? error.reason : undefined).toBe(
       "review_inspection_unverified",
     );
-    expect(() => readFileSync(join(fixture.scratch, "export", "meta", "manifest.json"))).toThrow(
-      "ENOENT",
-    );
+    expect(() =>
+      readFileSync(join(fixture.scratch, "inspection", "export", "meta", "manifest.json")),
+    ).toThrow("ENOENT");
   });
 });

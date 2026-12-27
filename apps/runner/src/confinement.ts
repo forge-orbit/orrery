@@ -1,9 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createTcpServer, type Server as TcpServer } from "node:net";
 import { createServer as createUnixServer, type Server as UnixServer } from "node:net";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
 import { insideRoot } from "./review-paths.ts";
 import { homedir, tmpdir } from "node:os";
 
@@ -93,6 +93,8 @@ const FORBIDDEN_READ_ONLY_ROOTS: ReadonlySet<string> = new Set([
   "/lib32",
   "/lib64",
   "/usr/lib",
+  "/usr/share",
+  "/usr/libexec",
   "/etc",
   "/home",
   "/root",
@@ -133,7 +135,21 @@ function isForbiddenReadOnlyPath(real: string): boolean {
     ".npmrc",
     ".netrc",
     ".git-credentials",
+    ".gitconfig",
+    ".pypirc",
+    ".pgpass",
+    ".my.cnf",
+    ".vault-token",
+    ".terraform.d",
+    ".bash_history",
+    ".zsh_history",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".gem/credentials",
+    ".mozilla",
   ].map((entry) => join(home, entry));
+  // Another user's home is off limits; the Runner's own scratch is under home.
+  if (real.startsWith(`${sep}home${sep}`) && !insideRoot(home, real)) return true;
   const sensitive = [
     ...homeSecrets,
     "/root",
@@ -211,7 +227,9 @@ export function resolveExecutable(command: string, pathEnv = process.env.PATH ??
   }
   for (const candidate of candidates) {
     try {
-      if (statSync(candidate).isFile()) return realpathSync(candidate);
+      if (!statSync(candidate).isFile()) continue;
+      accessSync(candidate, constants.X_OK);
+      return realpathSync(candidate);
     } catch {
       // Not this one.
     }

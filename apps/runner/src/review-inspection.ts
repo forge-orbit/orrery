@@ -118,20 +118,17 @@ export async function startConfinedInspection(
     head: options.head,
     ...(options.maxDiffBytes === undefined ? {} : { maxDiffBytes: options.maxDiffBytes }),
   });
-  const scratchRoot =
+  const scratchBase =
     options.scratchRoot ?? (await mkdtemp(join(tmpdir(), "orrery-review-inspection-")));
-  const ownedScratch = options.scratchRoot === undefined;
+  // A caller-supplied root may hold other work, so the session owns a child
+  // directory and dispose removes only that.
+  const scratchRoot =
+    options.scratchRoot === undefined ? scratchBase : join(scratchBase, "inspection");
+  if (options.scratchRoot !== undefined) {
+    await mkdir(scratchRoot, { recursive: true, mode: 0o700 });
+  }
   const cleanup = async (): Promise<void> => {
-    if (ownedScratch) {
-      await rm(scratchRoot, { recursive: true, force: true });
-      return;
-    }
-    // A caller-supplied root may hold other work: remove only what we created.
-    await Promise.all(
-      ["export", "work"].map((name) =>
-        rm(join(scratchRoot, name), { recursive: true, force: true }),
-      ),
-    );
+    await rm(scratchRoot, { recursive: true, force: true });
   };
   try {
     const exported = await exportReviewTrees(options.repoPath, target, {

@@ -27,19 +27,37 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 const root = process.argv[2];
 const MAX_FILE_BYTES = ${MAX_REVIEW_CONTEXT_FILE_BYTES};
 const MAX_DIFF_BYTES = ${MAX_REVIEW_CONTEXT_DIFF_BYTES};
-const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 8 * 1024 * 1024;
 
-/** Read at most the given byte limit: never load a whole repository file. */
+/** Read up to the limit; return what was read and whether more remains. */
 function readPrefix(file, limit) {
   const fd = openSync(file, "r");
   try {
     const buffer = Buffer.alloc(limit + 1);
-    const read = readSync(fd, buffer, 0, limit + 1, 0);
-    const text = buffer.subarray(0, Math.min(read, limit)).toString("utf8");
-    return read > limit ? text + "\n[truncated at " + limit + " bytes]" : text;
+    let offset = 0;
+    while (offset < buffer.length) {
+      const read = readSync(fd, buffer, offset, buffer.length - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    return {
+      text: buffer.subarray(0, Math.min(offset, limit)).toString("utf8"),
+      truncated: offset > limit,
+    };
   } finally {
     closeSync(fd);
   }
+}
+
+function readBounded(file, limit) {
+  const result = readPrefix(file, limit);
+  return result.truncated ? result.text + "\n[truncated at " + limit + " bytes]" : result.text;
+}
+
+function readJson(file, limit, label) {
+  const result = readPrefix(file, limit);
+  if (result.truncated) throw new Error(label + " exceeds the " + limit + "-byte read limit");
+  return JSON.parse(result.text);
 }
 const manifestPath = join(root, "meta", "manifest.json");
 const diffPath = join(root, "meta", "changes.diff");
@@ -65,11 +83,11 @@ function readTreeFile(tree, requestPath) {
   const real = realpathSync(candidate);
   if (!inside(base, real)) throw new Error("path resolves outside the pinned tree");
   if (!statSync(real).isFile()) throw new Error("path is not a regular file");
-  return readPrefix(real, MAX_FILE_BYTES);
+  return readBounded(real, MAX_FILE_BYTES);
 }
 
 function readDiff() {
-  return readPrefix(diffPath, MAX_DIFF_BYTES);
+  return readBounded(diffPath, MAX_DIFF_BYTES);
 }
 
 const tools = [
@@ -105,10 +123,10 @@ const tools = [
 
 function callTool(name, args) {
   if (name === "review_read_manifest") {
-    return readPrefix(manifestPath, MAX_MANIFEST_BYTES);
+    return readBounded(manifestPath, MAX_MANIFEST_BYTES);
   }
   if (name === "review_list_files") {
-    const manifest = JSON.parse(readPrefix(manifestPath, MAX_MANIFEST_BYTES));
+    const manifest = readJson(manifestPath, MAX_MANIFEST_BYTES, "manifest");
     return JSON.stringify(manifest.files ?? []);
   }
   if (name === "review_read_diff") return readDiff();
