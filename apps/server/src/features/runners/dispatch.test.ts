@@ -7,6 +7,7 @@ import {
   DeviceCodeResponse,
   Dispatch,
   DispatchAcceptance,
+  DispatchCommandPayload,
   HostCredentialResponse,
   Issue,
   KnowledgeEntry,
@@ -38,11 +39,13 @@ import {
 import { loadConfig } from "../../platform/config.ts";
 import { createDb, type Database } from "../../platform/db.ts";
 import type { ToolRegistrar } from "../../platform/feature.ts";
+import { rootCause } from "../../platform/errors.ts";
 import { createApp } from "../../platform/http.ts";
 import { createLogger } from "../../platform/log.ts";
 import { migrate } from "../../platform/migrate.ts";
 import { tokenHash } from "../../platform/tokens.ts";
 import { createFeatures } from "../index.ts";
+import type { SessionsFeature } from "../work-sessions/index.ts";
 
 const SECRET = "dispatch-test-bootstrap-secret-123456";
 const ADMIN_EMAIL = "dispatch-admin@example.com";
@@ -230,6 +233,19 @@ async function dispatchCommand(dispatchId: string) {
     .where(and(eq(runnerCommands.dispatchId, dispatchId), eq(runnerCommands.kind, "dispatch")));
   if (command === undefined) throw new Error("no dispatch command in the outbox");
   return command;
+}
+
+async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}
+
+function isSessionsFeature(feature: { name: string }): feature is SessionsFeature {
+  return feature.name === "work-sessions" && "service" in feature;
 }
 
 async function acceptedFixture() {
@@ -1433,7 +1449,13 @@ describe("delegated review purpose (#403)", () => {
             ? "Todo"
             : fresh.status === "in_progress"
               ? "InProgress"
-              : "Review",
+              : fresh.status === "review"
+                ? "Review"
+                : fresh.status === "done"
+                  ? "Done"
+                  : (() => {
+                      throw new Error(`unexpected trace issue status: ${fresh.status}`);
+                    })(),
         dispatch_purpose: dispatch.purpose === "review" ? "Review" : "Implementation",
         session_purpose: session?.purpose === "review" ? "Review" : "Implementation",
         session_active: session?.status === "active",
@@ -1458,6 +1480,87 @@ describe("delegated review purpose (#403)", () => {
     });
     expect(stopped.status).toBe(200);
     trace.step("stop_implementation", await observe());
+
+    await expect(trace).toConformTo("spec/delegated_review.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("keeps completion semantics (spock trace)", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential);
+    const issue = await createIssue(`purpose-done-${randomUUID()}`);
+
+    const created = await request(`/api/issues/${issue.id}/dispatches`, {
+      method: "POST",
+      body: { runnerId: runner.id, purpose: "implementation" },
+      cookie: adminCookie,
+    });
+    expect(created.status).toBe(201);
+    const dispatch = Dispatch.parse(await created.json());
+
+    const observe = async () => {
+      const [fresh] = await database.db
+        .select({ status: issues.status })
+        .from(issues)
+        .where(eq(issues.id, issue.id));
+      if (fresh === undefined) throw new Error("the trace issue was not found");
+      const [session] = await database.db
+        .select({ status: workSessions.status, purpose: workSessions.purpose })
+        .from(workSessions)
+        .where(eq(workSessions.issueId, issue.id));
+      return {
+        issue_status:
+          fresh.status === "todo"
+            ? "Todo"
+            : fresh.status === "in_progress"
+              ? "InProgress"
+              : fresh.status === "review"
+                ? "Review"
+                : fresh.status === "done"
+                  ? "Done"
+                  : (() => {
+                      throw new Error(`unexpected trace issue status: ${fresh.status}`);
+                    })(),
+        dispatch_purpose: "Implementation",
+        session_purpose: session?.purpose === "review" ? "Review" : "Implementation",
+        session_active: session?.status === "active",
+        review_claimed: false,
+      };
+    };
+    const trace = createTrace(await observe());
+
+    const accepted = await request(`/api/runners/${runner.id}/dispatches/${dispatch.id}/accept`, {
+      method: "POST",
+      token: host.credential,
+    });
+    expect(accepted.status).toBe(200);
+    const acceptance = DispatchAcceptance.parse(await accepted.json());
+    trace.step("claim_implementation", await observe());
+
+    // The Dispatch token cannot close an issue directly; completion remains the
+    // normal agent-session path, which must still record implementation.
+    const sessionsFeature = features.find(isSessionsFeature);
+    if (sessionsFeature === undefined) throw new Error("the work-sessions feature was not wired");
+    const completed = await sessionsFeature.service.stop(
+      {
+        kind: "agent",
+        identity: {
+          agentId: acceptance.session.agentId,
+          name: "dispatch-completion-test",
+          humanId: adminHumanId,
+          keyId: "test-key",
+          workspaceId,
+          validity: "never",
+          projects: [{ projectId, projectName: "Dispatch repo", level: "contribute" }],
+        },
+      },
+      issue.id,
+      "done",
+    );
+    expect(completed.purpose).toBe("implementation");
+    trace.step("complete_implementation", await observe());
 
     await expect(trace).toConformTo("spec/delegated_review.spock", {
       model: "safe",
@@ -1557,6 +1660,16 @@ describe("delegated review purpose (#403)", () => {
       .where(eq(issues.id, issue.id));
     expect(fresh).toEqual({ status: "todo" });
 
+    // A legacy one-shot request without a purpose stays implementation.
+    const legacyIssue = await createIssue(`purpose-legacy-one-shot-${randomUUID()}`);
+    const legacyOneShot = await request(`/api/runners/${runner.id}/dispatches`, {
+      method: "POST",
+      body: { issueId: legacyIssue.id },
+      token: host.credential,
+    });
+    expect(legacyOneShot.status).toBe(201);
+    expect(Dispatch.parse(await legacyOneShot.json()).purpose).toBe("implementation");
+
     // A directly seeded review attempt must still fail closed rather than
     // borrowing the implementation claim path.
     const reviewDispatchId = randomUUID();
@@ -1618,20 +1731,52 @@ describe("delegated review purpose (#403)", () => {
       })
       .returning();
     expect(legacySessionRow?.purpose).toBe("implementation");
+    const [legacyDispatchRow] = await database.db
+      .insert(runnerDispatches)
+      .values({
+        id: randomUUID(),
+        runnerId: dispatch.runnerId,
+        workspaceId,
+        projectId,
+        issueId: issue.id,
+        requestedByHumanId: adminHumanId,
+        agentId: session.agentId,
+        dispatchAttemptId: randomUUID(),
+        state: "pending",
+      })
+      .returning();
+    expect(legacyDispatchRow?.purpose).toBe("implementation");
+
+    const commandPayload = DispatchCommandPayload.parse(
+      (await dispatchCommand(dispatch.id)).payload,
+    );
+    expect(commandPayload.purpose).toBe("implementation");
+    const legacyCommand = Object.fromEntries(
+      Object.entries(commandPayload).filter(([key]) => key !== "purpose"),
+    );
+    expect(DispatchCommandPayload.parse(legacyCommand).purpose).toBeUndefined();
 
     // Purpose is immutable once written.
-    await expect(
-      database.db
-        .update(workSessions)
-        .set({ purpose: "review" })
-        .where(eq(workSessions.id, session.id)),
-    ).rejects.toBeInstanceOf(Error);
-    await expect(
-      database.db
-        .update(runnerDispatches)
-        .set({ purpose: "review" })
-        .where(eq(runnerDispatches.id, dispatch.id)),
-    ).rejects.toBeInstanceOf(Error);
+    expect(
+      rootCause(
+        await rejectionOf(
+          database.db
+            .update(workSessions)
+            .set({ purpose: "review" })
+            .where(eq(workSessions.id, session.id)),
+        ),
+      ),
+    ).toMatchObject({ code: "23514" });
+    expect(
+      rootCause(
+        await rejectionOf(
+          database.db
+            .update(runnerDispatches)
+            .set({ purpose: "review" })
+            .where(eq(runnerDispatches.id, dispatch.id)),
+        ),
+      ),
+    ).toMatchObject({ code: "23514" });
 
     // A Dispatch can only link a Work session with the same purpose.
     const [reviewSession] = await database.db
@@ -1647,25 +1792,39 @@ describe("delegated review purpose (#403)", () => {
         leaseExpiresAt: sql`statement_timestamp() + interval '5 minutes'`,
       })
       .returning();
-    await expect(
-      database.db
-        .update(runnerDispatches)
-        .set({ workSessionId: reviewSession!.id })
-        .where(eq(runnerDispatches.id, dispatch.id)),
-    ).rejects.toBeInstanceOf(Error);
+    expect(
+      rootCause(
+        await rejectionOf(
+          database.db
+            .update(runnerDispatches)
+            .set({ workSessionId: reviewSession!.id })
+            .where(eq(runnerDispatches.id, dispatch.id)),
+        ),
+      ),
+    ).toMatchObject({
+      code: "23503",
+      constraint_name: "runner_dispatches_work_session_purpose",
+    });
 
     // The pre-existing one-active-claim index still covers both purposes.
-    await expect(
-      database.db.insert(workSessions).values({
-        id: randomUUID(),
-        agentId: session.agentId,
-        runId: session.runId,
-        workspaceId,
-        issueId: issue.id,
-        status: "active",
-        purpose: "implementation",
-        leaseExpiresAt: sql`statement_timestamp() + interval '5 minutes'`,
-      }),
-    ).rejects.toBeInstanceOf(Error);
+    expect(
+      rootCause(
+        await rejectionOf(
+          database.db.insert(workSessions).values({
+            id: randomUUID(),
+            agentId: session.agentId,
+            runId: session.runId,
+            workspaceId,
+            issueId: issue.id,
+            status: "active",
+            purpose: "implementation",
+            leaseExpiresAt: sql`statement_timestamp() + interval '5 minutes'`,
+          }),
+        ),
+      ),
+    ).toMatchObject({
+      code: "23505",
+      constraint_name: "one_active_work_session_per_issue",
+    });
   });
 });

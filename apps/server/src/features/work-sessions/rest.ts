@@ -417,6 +417,7 @@ const claimKinds = [
   "issue_blocked",
   "issue_needs_input",
   "issue_assigned_to_other_human",
+  "review_unavailable",
 ] as const;
 const writeKinds = [
   "not_signed_in",
@@ -447,6 +448,7 @@ const reacquireKinds = [
   "issue_blocked",
   "session_required",
   "issue_assigned_to_other_human",
+  "review_unavailable",
 ] as const;
 const currentKinds = writeKinds;
 const listActivitiesKinds = ["not_signed_in", "issue_not_found", "session_not_found"] as const;

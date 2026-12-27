@@ -1962,7 +1962,6 @@ async function insertDispatchLocked(
   tx: DbTransaction,
   input: DispatchCreationInput,
 ): Promise<Dispatch> {
-  assertReviewAvailable(input.purpose);
   const [uncertain] = await tx
     .select({ id: runnerDispatches.id })
     .from(runnerDispatches)

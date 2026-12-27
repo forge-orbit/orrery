@@ -16,6 +16,7 @@ type IssueStatus =
     | Todo
     | InProgress
     | Review
+    | Done
 
 struct State {
     issue_status: IssueStatus,
@@ -51,7 +52,6 @@ impl State {
     action request_review(self) -> State {
         require self.issue_status == Review;
         require !self.session_active;
-        require !self.review_claimed;
         require REVIEW_ENABLED || !RESPECT_REVIEW_GATE;
         Self {
             ..self,
@@ -63,6 +63,7 @@ impl State {
     action claim_review(self) -> State {
         require self.issue_status == Review;
         require self.dispatch_purpose == Review;
+        require self.review_claimed;
         require !self.session_active;
         let purpose = if HONOR_SESSION_PURPOSE { Purpose::Review } else { Purpose::Implementation };
         let status = if REVIEW_STATUS_NEUTRAL {
@@ -84,6 +85,16 @@ impl State {
         Self {
             ..self,
             issue_status: Review,
+            session_active: false,
+        }
+    }
+
+    action complete_implementation(self) -> State {
+        require self.session_active;
+        require self.session_purpose == Implementation;
+        Self {
+            ..self,
+            issue_status: Done,
             session_active: false,
         }
     }
@@ -149,6 +160,7 @@ impl State {
             self.request_review(),
             self.claim_review(),
             self.stop_implementation(),
+            self.complete_implementation(),
             self.release_implementation(),
             self.expire_implementation(),
             self.stop_review(),
