@@ -42,6 +42,7 @@ export {
 export {
   deriveReviewReportFreshness,
   loadIssueReviewStatus,
+  loadReviewQueueEvidence,
   type ReviewFreshnessContext,
 } from "./review-status.ts";
 

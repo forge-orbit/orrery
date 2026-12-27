@@ -1,5 +1,6 @@
 import {
   reviewRecommendationLabel,
+  type ReviewAttemptState,
   type ReviewCheckOutcome,
   type ReviewMode,
   type ReviewRecommendation,
@@ -28,6 +29,37 @@ export const REVIEW_MODE_LABELS: Record<ReviewMode, string> = {
   inspect: "Inspection",
   verify: "Verification",
 };
+
+export type ReviewAttemptTone = "green" | "orange" | "red" | "gray" | "teal" | "blue";
+
+const ATTEMPT_STATE_LABELS: Record<ReviewAttemptState, string> = {
+  queued: "Queued",
+  running: "Running",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  expired: "Expired",
+  uncertain: "Uncertain",
+  reported: "Reported",
+};
+
+const ATTEMPT_STATE_TONES: Record<ReviewAttemptState, ReviewAttemptTone> = {
+  queued: "gray",
+  running: "teal",
+  failed: "red",
+  cancelled: "gray",
+  expired: "gray",
+  uncertain: "orange",
+  reported: "blue",
+};
+
+/** Shared attempt-state wording across review history and the Review queue (#413/#414). */
+export function reviewAttemptStateLabel(state: ReviewAttemptState): string {
+  return ATTEMPT_STATE_LABELS[state];
+}
+
+export function reviewAttemptStateTone(state: ReviewAttemptState): ReviewAttemptTone {
+  return ATTEMPT_STATE_TONES[state];
+}
 
 export const REVIEW_TERMINATION_LABELS: Record<ReviewTerminationReason, string> = {
   failed: "Failed without a report",

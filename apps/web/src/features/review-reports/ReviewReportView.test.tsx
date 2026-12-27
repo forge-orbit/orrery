@@ -140,6 +140,7 @@ describe("ReviewReportView (#410)", () => {
 
   it("links findings by a report-id-namespaced anchor and shows path and line", () => {
     const markup = renderToStaticMarkup(<ReviewReportView report={baseReport({})} />);
+    expect(markup).toContain('id="review-report-report-1"');
     expect(markup).toContain('id="review-report-1-finding-blocker-1"');
     expect(markup).toContain('href="#review-report-1-finding-blocker-1"');
     expect(markup).toContain("apps/server/src/features/review.ts:42");

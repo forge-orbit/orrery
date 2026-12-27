@@ -77,7 +77,7 @@ const listReviewQueue = createRoute({
   path: "/api/workspaces/{workspaceId}/review-queue",
   summary: "The workspace Review queue",
   description:
-    "Human-only. Lists every non-trashed issue in `review` across non-trashed projects the caller can read, grouped into `waitingOnYou` (assigned to the caller) and `everyoneElse`, oldest first by `updatedAt`, with group counts and `totalCount`. Ungranted and trashed projects and issues are omitted, and each item includes its display fields and the nullable handing-off actor from the latest `issue_review_handoff` activity.",
+    "Human-only. Lists every non-trashed issue in `review` across non-trashed projects the caller can read, grouped into `waitingOnYou` (assigned to the caller) and `everyoneElse`, oldest first by `updatedAt`, with group counts and `totalCount`. Ungranted and trashed projects and issues are omitted, and each item includes its display fields, the nullable handing-off actor from the latest `issue_review_handoff` activity, the latest review attempt (queued, running, failed, cancelled, expired, uncertain or reported) separate from the compact current report recommendations derived with the issue review-status freshness rules, and whether current reviewers disagree. Full report bodies and findings are never included.",
   request: { params: WorkspaceParams },
   responses: {
     200: {

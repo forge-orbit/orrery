@@ -19,6 +19,7 @@ export * from "./questions.ts";
 export * from "./recovery.ts";
 export * from "./review.ts";
 export * from "./review-reports.ts";
+export * from "./review-queue.ts";
 export * from "./review-status.ts";
 export * from "./runners.ts";
 export * from "./runs.ts";

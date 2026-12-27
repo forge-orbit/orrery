@@ -98,6 +98,16 @@ export function reviewFindingLink(reportId: string, findingId: string): string {
   return `#${reviewFindingAnchor(reportId, findingId)}`;
 }
 
+/** Stable element id for one report; lets the Review queue link to its history card. */
+export function reviewReportAnchor(reportId: string): string {
+  return `review-report-${reportId}`;
+}
+
+/** Stable link to one report within the issue's review history. */
+export function reviewReportLink(reportId: string): string {
+  return `#${reviewReportAnchor(reportId)}`;
+}
+
 /** Stored finding with its stable report-local anchor link. */
 export const ReviewFinding = z
   .object({
@@ -274,6 +284,8 @@ export const ReviewAttempt = z
   .object({
     dispatchId: z.string(),
     issueId: z.string(),
+    /** Runner bound to the review attempt; needed to link live progress (#414). */
+    runnerId: z.string(),
     workSessionId: z.string().nullable(),
     state: ReviewAttemptState,
     terminationReason: ReviewTerminationReason.nullable(),

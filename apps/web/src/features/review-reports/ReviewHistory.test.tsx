@@ -79,6 +79,7 @@ const makeAssessment = (
 const makeAttempt = (overrides: Partial<ReviewAttempt> = {}): ReviewAttempt => ({
   dispatchId: "dispatch-2",
   issueId: "issue-1",
+  runnerId: "runner-1",
   workSessionId: "session-2",
   state: "reported",
   terminationReason: null,
@@ -146,6 +147,8 @@ describe("ReviewHistoryView (#413)", () => {
     });
     const markup = renderToStaticMarkup(<ReviewHistoryView status={status} />);
     expect(markup).toContain("Review history");
+    expect(markup).toContain('id="review-history"');
+    expect(markup).toContain('id="review-report-report-approval"');
     expect(markup).toContain("Reviewers disagree");
     expect(markup).toContain(
       "Current reviewers disagree: approval and change requests are both recorded",

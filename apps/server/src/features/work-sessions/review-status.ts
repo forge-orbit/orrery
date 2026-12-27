@@ -2,13 +2,15 @@ import {
   hasOpposingReviewRecommendations,
   type IssueReviewStatus,
   type ReviewFreshnessReason,
+  type ReviewQueueEvidence,
+  type ReviewQueueRecommendation,
   type ReviewReport,
   type ReviewReportAssessment,
   type ReviewReportFreshness,
   type ReviewStatusComparison,
   type ReviewStatusOpenVisit,
 } from "@orrery/contract";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import {
   issueComments,
   issueRequirementsRevisions,
@@ -20,7 +22,11 @@ import {
   runnerDispatches,
 } from "../../db/schema.ts";
 import type { DbTransaction } from "../../platform/db.ts";
-import { loadReviewAttempts, loadReviewReports } from "./review-reports.ts";
+import {
+  loadLatestReviewAttempts,
+  loadReviewAttempts,
+  loadReviewReports,
+} from "./review-reports.ts";
 
 export interface ReviewFreshnessContext {
   openVisitId: string | null;
@@ -30,6 +36,15 @@ export interface ReviewFreshnessContext {
   newerCommentCounts: ReadonlyMap<string, number>;
 }
 
+/** Minimal report facts needed for freshness; full report bodies stay out. */
+export interface ReviewFreshnessReport {
+  id: string;
+  snapshot: Pick<
+    ReviewReport["snapshot"],
+    "reviewVisitId" | "requirementsRevisionId" | "baseSha" | "headSha"
+  >;
+}
+
 /**
  * Derive one report's freshness. Visit, comparison and requirements decide
  * currency; comments after the report's frozen cutoff are a separate advisory
@@ -37,7 +52,7 @@ export interface ReviewFreshnessContext {
  * part of this assessment: it only blocks a later rerun preflight.
  */
 export function deriveReviewReportFreshness(
-  report: ReviewReport,
+  report: ReviewFreshnessReport,
   context: ReviewFreshnessContext,
 ): ReviewReportFreshness {
   const sameVisit =
@@ -76,36 +91,50 @@ export function deriveReviewReportFreshness(
   };
 }
 
-async function loadCurrentComparison(
+async function loadCurrentComparisons(
   tx: DbTransaction,
-  issueId: string,
-  openVisitId: string | null,
-): Promise<ReviewStatusComparison | null> {
-  if (openVisitId === null) return null;
+  openVisitByIssue: ReadonlyMap<string, string>,
+): Promise<Map<string, ReviewStatusComparison>> {
+  const result = new Map<string, ReviewStatusComparison>();
+  const issueIds = [...openVisitByIssue.keys()].toSorted();
+  if (issueIds.length === 0) return result;
+  const visitIds = [...new Set(openVisitByIssue.values())].toSorted();
 
   // A confirmed comparison is the most explicit human selection in the open
   // visit. Failed or pending preflights never select a comparison, so a local
   // missing object cannot rewrite report freshness.
-  const [confirmation] = await tx
-    .select({
+  const confirmations = await tx
+    .selectDistinctOn([reviewPreflightConfirmations.issueId], {
+      issueId: reviewPreflightConfirmations.issueId,
+      reviewVisitId: reviewPreflightConfirmations.reviewVisitId,
       baseSha: reviewPreflightConfirmations.baseCommit,
       headSha: reviewPreflightConfirmations.headCommit,
     })
     .from(reviewPreflightConfirmations)
     .where(
       and(
-        eq(reviewPreflightConfirmations.issueId, issueId),
-        eq(reviewPreflightConfirmations.reviewVisitId, openVisitId),
+        inArray(reviewPreflightConfirmations.issueId, issueIds),
+        inArray(reviewPreflightConfirmations.reviewVisitId, visitIds),
       ),
     )
-    .orderBy(desc(reviewPreflightConfirmations.createdAt), desc(reviewPreflightConfirmations.id))
-    .limit(1);
-  if (confirmation !== undefined) {
-    return { ...confirmation, source: "confirmation" };
+    .orderBy(
+      reviewPreflightConfirmations.issueId,
+      desc(reviewPreflightConfirmations.createdAt),
+      desc(reviewPreflightConfirmations.id),
+    );
+  for (const row of confirmations) {
+    if (openVisitByIssue.get(row.issueId) !== row.reviewVisitId) continue;
+    result.set(row.issueId, {
+      baseSha: row.baseSha,
+      headSha: row.headSha,
+      source: "confirmation",
+    });
   }
 
-  const [attempt] = await tx
-    .select({
+  const attempts = await tx
+    .selectDistinctOn([reviewAttemptContexts.issueId], {
+      issueId: reviewAttemptContexts.issueId,
+      reviewVisitId: reviewAttemptContexts.reviewVisitId,
       baseSha: reviewAttemptContexts.baseSha,
       headSha: reviewAttemptContexts.headSha,
     })
@@ -113,35 +142,58 @@ async function loadCurrentComparison(
     .innerJoin(runnerDispatches, eq(runnerDispatches.id, reviewAttemptContexts.dispatchId))
     .where(
       and(
-        eq(reviewAttemptContexts.issueId, issueId),
-        eq(reviewAttemptContexts.reviewVisitId, openVisitId),
+        inArray(reviewAttemptContexts.issueId, issueIds),
+        inArray(reviewAttemptContexts.reviewVisitId, visitIds),
       ),
     )
-    .orderBy(desc(runnerDispatches.createdAt), desc(runnerDispatches.id))
-    .limit(1);
-  if (attempt !== undefined) {
-    return { ...attempt, source: "attempt" };
+    .orderBy(
+      reviewAttemptContexts.issueId,
+      desc(runnerDispatches.createdAt),
+      desc(runnerDispatches.id),
+    );
+  for (const row of attempts) {
+    if (result.has(row.issueId)) continue;
+    if (openVisitByIssue.get(row.issueId) !== row.reviewVisitId) continue;
+    result.set(row.issueId, {
+      baseSha: row.baseSha,
+      headSha: row.headSha,
+      source: "attempt",
+    });
   }
 
-  const [handoff] = await tx
-    .select({
+  const handoffs = await tx
+    .selectDistinctOn([issueReviewVisits.issueId], {
+      issueId: issueReviewVisits.issueId,
+      visitId: issueReviewVisits.id,
       baseSha: issueReviewHandoffs.baseCommit,
       headSha: issueReviewHandoffs.headCommit,
     })
     .from(issueReviewHandoffs)
+    .innerJoin(issueReviewVisits, eq(issueReviewVisits.id, issueReviewHandoffs.visitId))
     .where(
-      and(eq(issueReviewHandoffs.visitId, openVisitId), eq(issueReviewHandoffs.state, "captured")),
+      and(
+        inArray(issueReviewHandoffs.visitId, visitIds),
+        eq(issueReviewHandoffs.state, "captured"),
+        isNotNull(issueReviewHandoffs.baseCommit),
+        isNotNull(issueReviewHandoffs.headCommit),
+      ),
     )
-    .orderBy(desc(issueReviewHandoffs.createdAt), desc(issueReviewHandoffs.id))
-    .limit(1);
-  if (handoff?.baseSha != null && handoff.headSha != null) {
-    return {
-      baseSha: handoff.baseSha,
-      headSha: handoff.headSha,
+    .orderBy(
+      issueReviewVisits.issueId,
+      desc(issueReviewHandoffs.createdAt),
+      desc(issueReviewHandoffs.id),
+    );
+  for (const row of handoffs) {
+    if (result.has(row.issueId)) continue;
+    if (openVisitByIssue.get(row.issueId) !== row.visitId) continue;
+    if (row.baseSha === null || row.headSha === null) continue;
+    result.set(row.issueId, {
+      baseSha: row.baseSha,
+      headSha: row.headSha,
       source: "handoff",
-    };
+    });
   }
-  return null;
+  return result;
 }
 
 async function loadNewerCommentCounts(
@@ -204,7 +256,10 @@ export async function loadIssueReviewStatus(
           discussionBoundary: openVisitRow.discussionBoundaryAt.toISOString(),
         };
 
-  const currentComparison = await loadCurrentComparison(tx, issueId, openVisitRow?.id ?? null);
+  const openVisitByIssue = new Map<string, string>();
+  if (openVisitRow !== undefined) openVisitByIssue.set(issueId, openVisitRow.id);
+  const currentComparison =
+    (await loadCurrentComparisons(tx, openVisitByIssue)).get(issueId) ?? null;
   const reports = await loadReviewReports(tx, issueId);
   const newerCommentCounts = await loadNewerCommentCounts(tx, issueId);
   const context: ReviewFreshnessContext = {
@@ -230,4 +285,119 @@ export async function loadIssueReviewStatus(
     latestAttempt: attempts[0] ?? null,
     reviewersDisagree: hasOpposingReviewRecommendations(assessments),
   };
+}
+
+function emptyQueueEvidence(): ReviewQueueEvidence {
+  return { latestAttempt: null, currentRecommendations: [], reviewersDisagree: false };
+}
+
+interface QueueReportFacts {
+  reportId: string;
+  recommendation: ReviewQueueRecommendation["recommendation"];
+  freshness: ReviewReportFreshness;
+}
+
+/**
+ * Load compact Review queue evidence for many issues in a bounded set of
+ * batched queries: the latest attempt per issue and only the report id,
+ * recommendation and freshness facts needed to derive current advice. Full
+ * report bodies and findings never load, and the freshness/disagreement rules
+ * are the exact #413 derivation shared with the issue review-status read.
+ */
+export async function loadReviewQueueEvidence(
+  tx: DbTransaction,
+  issueIds: readonly string[],
+): Promise<Map<string, ReviewQueueEvidence>> {
+  const ids = [...new Set(issueIds)].toSorted();
+  const result = new Map<string, ReviewQueueEvidence>(
+    ids.map((issueId) => [issueId, emptyQueueEvidence()]),
+  );
+  if (ids.length === 0) return result;
+
+  const latestAttempts = await loadLatestReviewAttempts(tx, ids);
+  for (const [issueId, attempt] of latestAttempts) {
+    const evidence = result.get(issueId);
+    if (evidence !== undefined) evidence.latestAttempt = attempt;
+  }
+
+  const revisions = await tx
+    .selectDistinctOn([issueRequirementsRevisions.issueId], {
+      issueId: issueRequirementsRevisions.issueId,
+      id: issueRequirementsRevisions.id,
+    })
+    .from(issueRequirementsRevisions)
+    .where(inArray(issueRequirementsRevisions.issueId, ids))
+    .orderBy(issueRequirementsRevisions.issueId, desc(issueRequirementsRevisions.revision));
+  const revisionByIssue = new Map(revisions.map((row) => [row.issueId, row.id]));
+
+  const openVisits = await tx
+    .select({ issueId: issueReviewVisits.issueId, id: issueReviewVisits.id })
+    .from(issueReviewVisits)
+    .where(and(inArray(issueReviewVisits.issueId, ids), isNull(issueReviewVisits.exitedAt)));
+  const openVisitByIssue = new Map(openVisits.map((row) => [row.issueId, row.id]));
+  if (openVisitByIssue.size === 0) return result;
+
+  const comparisons = await loadCurrentComparisons(tx, openVisitByIssue);
+  const reportRows = await tx
+    .select({
+      id: reviewReports.id,
+      issueId: reviewReports.issueId,
+      recommendation: reviewReports.recommendation,
+      reviewVisitId: reviewReports.reviewVisitId,
+      requirementsRevisionId: reviewReports.requirementsRevisionId,
+      baseSha: reviewReports.baseSha,
+      headSha: reviewReports.headSha,
+    })
+    .from(reviewReports)
+    .where(
+      and(
+        inArray(reviewReports.issueId, ids),
+        inArray(reviewReports.reviewVisitId, [...openVisitByIssue.values()]),
+      ),
+    )
+    .orderBy(desc(reviewReports.submittedAt), desc(reviewReports.id));
+
+  const factsByIssue = new Map<string, QueueReportFacts[]>();
+  for (const row of reportRows) {
+    const openVisitId = openVisitByIssue.get(row.issueId);
+    const revisionId = revisionByIssue.get(row.issueId);
+    if (openVisitId === undefined || revisionId === undefined) continue;
+    const comparison = comparisons.get(row.issueId) ?? null;
+    const freshness = deriveReviewReportFreshness(
+      {
+        id: row.id,
+        snapshot: {
+          reviewVisitId: row.reviewVisitId,
+          requirementsRevisionId: row.requirementsRevisionId,
+          baseSha: row.baseSha,
+          headSha: row.headSha,
+        },
+      },
+      {
+        openVisitId,
+        currentRequirementsRevisionId: revisionId,
+        currentComparison:
+          comparison === null ? null : { baseSha: comparison.baseSha, headSha: comparison.headSha },
+        newerCommentCounts: new Map(),
+      },
+    );
+    const facts = factsByIssue.get(row.issueId) ?? [];
+    facts.push({ reportId: row.id, recommendation: row.recommendation, freshness });
+    factsByIssue.set(row.issueId, facts);
+  }
+
+  for (const [issueId, facts] of factsByIssue) {
+    const evidence = result.get(issueId);
+    if (evidence === undefined) continue;
+    evidence.currentRecommendations = facts
+      .filter((fact) => fact.freshness.state === "current")
+      .map((fact) => ({ reportId: fact.reportId, recommendation: fact.recommendation }));
+    evidence.reviewersDisagree = hasOpposingReviewRecommendations(
+      facts.map((fact) => ({
+        report: { recommendation: fact.recommendation },
+        freshness: fact.freshness,
+      })),
+    );
+  }
+  return result;
 }

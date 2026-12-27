@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { Timestamp } from "./common.ts";
+import type {
+  ReviewRecommendation} from "./review-reports.ts";
 import {
   ReviewAttempt,
   ReviewReport,
@@ -123,13 +125,18 @@ export function groupReviewReportAssessments(
   return grouped;
 }
 
+export interface ReviewRecommendationAssessment {
+  report: { recommendation: ReviewRecommendation };
+  freshness: { state: ReviewReportFreshnessState };
+}
+
 /**
  * True when current reports include both Recommend approval and Request
  * changes. Inconclusive and non-current reports never vote or cancel each
- * other out; both recommendations remain in the list.
+ * other out; both recommendations stay visible.
  */
 export function hasOpposingReviewRecommendations(
-  reports: readonly ReviewReportAssessment[],
+  reports: readonly ReviewRecommendationAssessment[],
 ): boolean {
   let approval = false;
   let changes = false;
