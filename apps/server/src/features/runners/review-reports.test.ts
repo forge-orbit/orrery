@@ -19,6 +19,7 @@ import {
   reviewAttemptTerminations,
   reviewCheckReports,
   reviewReports,
+  runnerCommands,
   runnerDispatches,
   workSessions,
   workspaceMemberships,
@@ -247,6 +248,20 @@ async function activitiesFor(issueId: string) {
     .select()
     .from(projectActivity)
     .where(eq(projectActivity.issueId, issueId));
+}
+
+function terminationsOf(dispatchId: string) {
+  return world.database.db
+    .select()
+    .from(reviewAttemptTerminations)
+    .where(eq(reviewAttemptTerminations.dispatchId, dispatchId));
+}
+
+function reportsOfAttempt(dispatchId: string) {
+  return world.database.db
+    .select()
+    .from(reviewReports)
+    .where(eq(reviewReports.dispatchId, dispatchId));
 }
 
 const check = (overrides: Record<string, unknown> = {}) => ({
@@ -1320,6 +1335,367 @@ describe("durable review reports (#410)", () => {
       .where(eq(runnerDispatches.id, uncertainTraceAttempt.dispatchId));
     uncertainTrace.step("mark_uncertain", await observeReportTrace(uncertainTraceIssue));
     await conformReportTrace(uncertainTrace);
+  });
+
+  it("records durable history on lazy retirement before a preflight or another attempt", async () => {
+    const expiryIssue = await createIssueIn(world.projectId, "lazy-retire");
+    await moveToReviewIn(world.projectId, expiryIssue);
+    const first = await seedAttempt(expiryIssue);
+    await world.database.sql`
+      update work_sessions set lease_expires_at = statement_timestamp() - interval '1 minute'
+      where id = ${first.sessionId}
+    `;
+    // Seeding again runs lazy retirement: the lapsed attempt must still get a
+    // termination row, activity and one notification before the new attempt.
+    const second = await seedAttempt(expiryIssue);
+    expect(second.dispatchId).not.toBe(first.dispatchId);
+    const [firstDispatch] = await world.database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, first.dispatchId));
+    expect(firstDispatch?.state).toBe("ended");
+    const [firstSession] = await world.database.db
+      .select({ status: workSessions.status })
+      .from(workSessions)
+      .where(eq(workSessions.id, first.sessionId));
+    expect(firstSession?.status).toBe("expired");
+    const firstTerminations = await world.database.db
+      .select()
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, first.dispatchId));
+    expect(firstTerminations).toHaveLength(1);
+    expect(firstTerminations[0]?.reason).toBe("expired");
+    expect(firstTerminations[0]?.workSessionId).toBe(first.sessionId);
+    expect((await activitiesFor(expiryIssue)).map((row) => row.type)).toContain(
+      "issue_review_expired",
+    );
+    expect(await notificationsFor(world.adminHumanId, expiryIssue)).toHaveLength(1);
+    const firstAttempt =
+      recordOf(
+        list((await attemptsOf(expiryIssue)).body).find(
+          (item) => field(recordOf(item), "dispatchId") === first.dispatchId,
+        ),
+      ) ?? {};
+    expect(field(firstAttempt, "state")).toBe("expired");
+    expect(field(firstAttempt, "terminationReason")).toBe("expired");
+    await world.sweepSessions();
+    expect(
+      await world.database.db
+        .select()
+        .from(reviewAttemptTerminations)
+        .where(eq(reviewAttemptTerminations.dispatchId, first.dispatchId)),
+    ).toHaveLength(1);
+    expect(await notificationsFor(world.adminHumanId, expiryIssue)).toHaveLength(1);
+
+    // A queued Dispatch whose command expired lazily retires with cancelled
+    // history and an acked dispatch command, then allows a fresh queued attempt.
+    const queuedIssue = await createIssueIn(world.projectId, "lazy-queued");
+    await moveToReviewIn(world.projectId, queuedIssue);
+    const pending = await world.seedPendingReviewAttempt(queuedIssue, runnerId, {
+      baseSha,
+      headSha,
+    });
+    await world.database.sql`
+      update runner_commands
+      set created_at = statement_timestamp() - interval '2 hours',
+          expires_at = statement_timestamp() - interval '1 minute'
+      where dispatch_id = ${pending.dispatchId} and kind = 'dispatch'
+    `;
+    const nextPending = await world.seedPendingReviewAttempt(queuedIssue, runnerId, {
+      baseSha,
+      headSha,
+    });
+    expect(nextPending.dispatchId).not.toBe(pending.dispatchId);
+    const pendingDispatch = await world.database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, pending.dispatchId));
+    expect(pendingDispatch[0]?.state).toBe("ended");
+    const pendingTerminations = await world.database.db
+      .select()
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, pending.dispatchId));
+    expect(pendingTerminations).toHaveLength(1);
+    expect(pendingTerminations[0]?.reason).toBe("cancelled");
+    expect(pendingTerminations[0]?.workSessionId).toBeNull();
+    expect((await activitiesFor(queuedIssue)).map((row) => row.type)).toContain(
+      "issue_review_cancelled",
+    );
+    const pendingCommands = await world.database.db
+      .select({ kind: runnerCommands.kind, ackedAt: runnerCommands.ackedAt })
+      .from(runnerCommands)
+      .where(eq(runnerCommands.dispatchId, pending.dispatchId));
+    expect(
+      pendingCommands.filter((row) => row.kind === "dispatch").every((row) => row.ackedAt !== null),
+    ).toBe(true);
+  });
+
+  it("records expired and notifies when an uncertain attempt resolves after the sweep", async () => {
+    const markUncertain = async (dispatchId: string) => {
+      await world.database.db
+        .update(runnerDispatches)
+        .set({ state: "uncertain", needsHumanResolution: true })
+        .where(eq(runnerDispatches.id, dispatchId));
+    };
+    const lapse = async (sessionId: string) => {
+      await world.database.sql`
+        update work_sessions set lease_expires_at = statement_timestamp() - interval '1 minute'
+        where id = ${sessionId}
+      `;
+    };
+
+    // Sweep first expires the session while leaving the uncertain Dispatch;
+    // resolution must still record expired + one notification (parity with
+    // resolving immediately).
+    const sweptIssue = await createIssueIn(world.projectId, "resolve-after-sweep");
+    await moveToReviewIn(world.projectId, sweptIssue);
+    const sweptAttempt = await seedAttempt(sweptIssue);
+    await markUncertain(sweptAttempt.dispatchId);
+    await lapse(sweptAttempt.sessionId);
+    await world.sweepSessions();
+    expect(
+      await world.database.db
+        .select()
+        .from(reviewAttemptTerminations)
+        .where(eq(reviewAttemptTerminations.dispatchId, sweptAttempt.dispatchId)),
+    ).toHaveLength(0);
+    expect(
+      (await notificationsFor(world.adminHumanId, sweptIssue)).filter(
+        (row) => row.kind === "review_result",
+      ),
+    ).toHaveLength(0);
+    const sweptResolved = await world.api(
+      `/api/runners/dispatches/${sweptAttempt.dispatchId}/resolve`,
+      { method: "POST", cookie: world.cookie, body: { outcome: "released" } },
+    );
+    expect(sweptResolved.status).toBe(200);
+    const sweptTerminations = await world.database.db
+      .select()
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, sweptAttempt.dispatchId));
+    expect(sweptTerminations).toHaveLength(1);
+    expect(sweptTerminations[0]?.reason).toBe("expired");
+    expect((await activitiesFor(sweptIssue)).map((row) => row.type)).toContain(
+      "issue_review_expired",
+    );
+    const sweptNotifications = await notificationsFor(world.adminHumanId, sweptIssue);
+    expect(sweptNotifications).toHaveLength(1);
+    expect(sweptNotifications[0]?.kind).toBe("review_result");
+    expect(sweptNotifications[0]?.summary).toContain("expired");
+
+    // Resolving immediately after the lease lapsed yields the same outcome.
+    const directIssue = await createIssueIn(world.projectId, "resolve-lapsed-direct");
+    await moveToReviewIn(world.projectId, directIssue);
+    const directAttempt = await seedAttempt(directIssue);
+    await markUncertain(directAttempt.dispatchId);
+    await lapse(directAttempt.sessionId);
+    const directResolved = await world.api(
+      `/api/runners/dispatches/${directAttempt.dispatchId}/resolve`,
+      { method: "POST", cookie: world.cookie, body: { outcome: "released" } },
+    );
+    expect(directResolved.status).toBe(200);
+    const directTerminations = await world.database.db
+      .select()
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, directAttempt.dispatchId));
+    expect(directTerminations).toHaveLength(1);
+    expect(directTerminations[0]?.reason).toBe("expired");
+    const directNotifications = await notificationsFor(world.adminHumanId, directIssue);
+    expect(directNotifications).toHaveLength(1);
+    expect(directNotifications[0]?.kind).toBe("review_result");
+  });
+
+  it("cancels a queued review attempt on Trash and preserves uncertain attempts", async () => {
+    const queuedIssue = await createIssueIn(world.projectId, "trash-queued");
+    await moveToReviewIn(world.projectId, queuedIssue);
+    const pending = await world.seedPendingReviewAttempt(queuedIssue, runnerId, {
+      baseSha,
+      headSha,
+    });
+    const trashedQueued = await world.api(`/api/issues/${queuedIssue}`, {
+      method: "DELETE",
+      cookie: world.cookie,
+    });
+    expect(trashedQueued.status).toBe(204);
+    const pendingDispatch = await world.database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, pending.dispatchId));
+    expect(pendingDispatch[0]?.state).toBe("ended");
+    const pendingTerminations = await world.database.db
+      .select()
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, pending.dispatchId));
+    expect(pendingTerminations).toHaveLength(1);
+    expect(pendingTerminations[0]?.reason).toBe("cancelled");
+    expect((await activitiesFor(queuedIssue)).map((row) => row.type)).toContain(
+      "issue_review_cancelled",
+    );
+    const pendingCommands = await world.database.db
+      .select({ kind: runnerCommands.kind, ackedAt: runnerCommands.ackedAt })
+      .from(runnerCommands)
+      .where(eq(runnerCommands.dispatchId, pending.dispatchId));
+    expect(
+      pendingCommands.filter((row) => row.kind === "dispatch").every((row) => row.ackedAt !== null),
+    ).toBe(true);
+    expect(pendingCommands.some((row) => row.kind === "cancel")).toBe(false);
+    const restoredQueued = await world.api(`/api/issues/${queuedIssue}/restore`, {
+      method: "POST",
+      cookie: world.cookie,
+    });
+    expect(restoredQueued.status).toBe(200);
+    expect(recordOf(list((await attemptsOf(queuedIssue)).body)[0])).toMatchObject({
+      state: "cancelled",
+      terminationReason: "cancelled",
+    });
+
+    // Uncertain work is not silently settled by Trash; it stays resolvable.
+    const uncertainIssue = await createIssueIn(world.projectId, "trash-uncertain");
+    await moveToReviewIn(world.projectId, uncertainIssue);
+    const uncertainAttempt = await seedAttempt(uncertainIssue);
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, uncertainAttempt.dispatchId));
+    await world.database.sql`
+      update work_sessions set lease_expires_at = statement_timestamp() - interval '1 minute'
+      where id = ${uncertainAttempt.sessionId}
+    `;
+    const trashedUncertain = await world.api(`/api/issues/${uncertainIssue}`, {
+      method: "DELETE",
+      cookie: world.cookie,
+    });
+    expect(trashedUncertain.status).toBe(204);
+    const uncertainRow = await world.database.db
+      .select({
+        state: runnerDispatches.state,
+        needsHumanResolution: runnerDispatches.needsHumanResolution,
+      })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, uncertainAttempt.dispatchId));
+    expect(uncertainRow[0]?.state).toBe("uncertain");
+    expect(uncertainRow[0]?.needsHumanResolution).toBe(true);
+    expect(
+      await world.database.db
+        .select()
+        .from(reviewAttemptTerminations)
+        .where(eq(reviewAttemptTerminations.dispatchId, uncertainAttempt.dispatchId)),
+    ).toHaveLength(0);
+    expect(
+      (await activitiesFor(uncertainIssue)).filter(
+        (row) => row.type === "issue_review_cancelled" || row.type === "issue_review_expired",
+      ),
+    ).toHaveLength(0);
+    const restoredUncertain = await world.api(`/api/issues/${uncertainIssue}/restore`, {
+      method: "POST",
+      cookie: world.cookie,
+    });
+    expect(restoredUncertain.status).toBe(200);
+    const resolvedUncertain = await world.api(
+      `/api/runners/dispatches/${uncertainAttempt.dispatchId}/resolve`,
+      { method: "POST", cookie: world.cookie, body: { outcome: "released" } },
+    );
+    expect(resolvedUncertain.status).toBe(200);
+    const resolvedTerminations = await world.database.db
+      .select()
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, uncertainAttempt.dispatchId));
+    expect(resolvedTerminations).toHaveLength(1);
+    expect(resolvedTerminations[0]?.reason).toBe("expired");
+    expect((await activitiesFor(uncertainIssue)).map((row) => row.type)).toContain(
+      "issue_review_expired",
+    );
+    expect(
+      (await notificationsFor(world.adminHumanId, uncertainIssue)).filter(
+        (row) => row.kind === "review_result",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("serializes concurrent report, human action and revocation writes without deadlock", async () => {
+    // Report publication vs host revocation, repeated to overlap locks.
+    for (let round = 0; round < 3; round += 1) {
+      const host = await world.enroll(`race-revoke-${randomUUID().slice(0, 8)}`);
+      const raceRunnerId = await world.registerRunner(host.credential);
+      const issueId = await createIssueIn(world.projectId, `race-revoke-${round}`);
+      await moveToReviewIn(world.projectId, issueId);
+      const attempt = await seedAttempt(issueId, { runner: raceRunnerId });
+      const [report, revoked] = await Promise.all([
+        submitReport(attempt.reviewerToken, issueId, reportBody({})),
+        world.api(`/api/runner-hosts/${host.hostId}/revoke`, {
+          method: "POST",
+          cookie: world.cookie,
+          body: {},
+        }),
+      ]);
+      expect(revoked.status).toBe(200);
+      expect([201, 401, 409]).toContain(report.status);
+      const reports = await reportsOfAttempt(attempt.dispatchId);
+      const terminations = await terminationsOf(attempt.dispatchId);
+      expect(reports.length + terminations.length).toBe(1);
+      const reportWon = report.status === 201;
+      expect(reports).toHaveLength(reportWon ? 1 : 0);
+      expect(terminations).toHaveLength(reportWon ? 0 : 1);
+      expect(terminations.map((row) => row.reason)).toEqual(reportWon ? [] : ["cancelled"]);
+    }
+
+    // Report publication vs one-shot offline marking.
+    for (let round = 0; round < 2; round += 1) {
+      const host = await world.enroll(`race-offline-${randomUUID().slice(0, 8)}`);
+      const raceRunnerId = await world.registerRunner(host.credential);
+      const issueId = await createIssueIn(world.projectId, `race-offline-${round}`);
+      await moveToReviewIn(world.projectId, issueId);
+      const attempt = await seedAttempt(issueId, { runner: raceRunnerId });
+      const [report, offline] = await Promise.all([
+        submitReport(attempt.reviewerToken, issueId, reportBody({})),
+        world.api(`/api/runners/${raceRunnerId}/offline`, {
+          method: "POST",
+          token: host.credential,
+        }),
+      ]);
+      expect(offline.status).toBe(200);
+      expect([201, 401, 409]).toContain(report.status);
+      const reports = await reportsOfAttempt(attempt.dispatchId);
+      const terminations = await terminationsOf(attempt.dispatchId);
+      expect(reports.length + terminations.length).toBe(1);
+    }
+
+    // Human status change leaving Review vs host revocation.
+    for (let round = 0; round < 2; round += 1) {
+      const host = await world.enroll(`race-human-${randomUUID().slice(0, 8)}`);
+      const raceRunnerId = await world.registerRunner(host.credential);
+      const issueId = await createIssueIn(world.projectId, `race-human-${round}`);
+      await moveToReviewIn(world.projectId, issueId);
+      const attempt = await seedAttempt(issueId, { runner: raceRunnerId });
+      const [changed, revoked] = await Promise.all([
+        world.api(`/api/issues/${issueId}`, {
+          method: "PATCH",
+          cookie: world.cookie,
+          body: { status: "todo" },
+        }),
+        world.api(`/api/runner-hosts/${host.hostId}/revoke`, {
+          method: "POST",
+          cookie: world.cookie,
+          body: {},
+        }),
+      ]);
+      expect(changed.status).toBe(200);
+      expect(revoked.status).toBe(200);
+      expect(await world.issueStatus(issueId)).toBe("todo");
+      const [dispatchRow] = await world.database.db
+        .select({ state: runnerDispatches.state })
+        .from(runnerDispatches)
+        .where(eq(runnerDispatches.id, attempt.dispatchId));
+      expect(dispatchRow?.state).toBe("ended");
+      const reports = await reportsOfAttempt(attempt.dispatchId);
+      const terminations = await terminationsOf(attempt.dispatchId);
+      expect(reports).toHaveLength(0);
+      expect(terminations).toHaveLength(1);
+      expect(terminations[0]?.reason).toBe("cancelled");
+      expect(
+        (await activitiesFor(issueId)).filter((row) => row.type === "issue_review_cancelled"),
+      ).toHaveLength(1);
+    }
   });
 
   it("retains reports with the issue through Trash, purge and workspace deletion", async () => {

@@ -38,7 +38,9 @@ import {
 import type { DbTransaction } from "../../platform/db.ts";
 import { tokenHash as hashToken } from "../../platform/tokens.ts";
 import type { SessionAccount } from "../accounts/index.ts";
+import type { NotifyActivity } from "../notifications/index.ts";
 import { revokeProjectRunners } from "../runners/index.ts";
+import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
 import { loadProjectSummaryCounts, type ProjectSummaryCounts } from "../projects/index.ts";
 import { transferAuthorizationMachine } from "./state-machine.ts";
 
@@ -83,6 +85,8 @@ const AUTHORIZATION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 export interface TransfersDeps {
   db: PostgresJsDatabase;
+  notifyActivity?: NotifyActivity | undefined;
+  onActivity?: EnqueueWebhookActivity | undefined;
 }
 
 export interface TransfersService {
@@ -590,7 +594,8 @@ async function acceptInTransaction(
   tx: DbTransaction,
   auth: AuthorizationLike,
   acceptorHumanId: string,
-  newKey?: string,
+  newKey: string | undefined,
+  options: Pick<TransfersDeps, "notifyActivity" | "onActivity"> = {},
 ): Promise<Project> {
   const [row] = await tx
     .select()
@@ -761,8 +766,9 @@ async function acceptInTransaction(
   await tx.delete(projectAccessGrants).where(eq(projectAccessGrants.projectId, auth.projectId));
   await tx.delete(agentApiKeyProjects).where(eq(agentApiKeyProjects.projectId, auth.projectId));
   // Source-workspace Runners and their pending/uncertain dispatches must not
-  // survive the transfer or block dispatch in the destination workspace.
-  await revokeProjectRunners(tx, source.id, auth.projectId);
+  // survive the transfer or block dispatch in the destination workspace;
+  // settlement history is recorded for any review attempt first.
+  await revokeProjectRunners(tx, source.id, auth.projectId, options);
   // Keep the source workspace's webhook scopes from widening: remove the transferred
   // project from their explicit project lists but leave all_projects untouched.
   const sourceWebhookIds = tx
@@ -923,7 +929,12 @@ async function acceptInTransaction(
   return readProjectView(tx, auth.projectId, "manage");
 }
 
-export function createTransfersService({ db }: TransfersDeps): TransfersService {
+export function createTransfersService({
+  db,
+  notifyActivity,
+  onActivity,
+}: TransfersDeps): TransfersService {
+  const runnerOptions = { notifyActivity, onActivity };
   return {
     async preview(account, projectId, destinationWorkspaceId) {
       if (account === null) throw new TransfersError("not_signed_in");
@@ -1033,7 +1044,7 @@ export function createTransfersService({ db }: TransfersDeps): TransfersService 
       return db.transaction(async (tx) => {
         await lockOwnershipWrites(tx);
         const row = await pendingAuthorizationByToken(tx, token, true);
-        return acceptInTransaction(tx, row, account.humanId, key);
+        return acceptInTransaction(tx, row, account.humanId, key, runnerOptions);
       });
     },
 
@@ -1068,6 +1079,7 @@ export function createTransfersService({ db }: TransfersDeps): TransfersService 
           },
           account.humanId,
           key,
+          runnerOptions,
         );
       });
     },

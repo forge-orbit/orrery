@@ -179,6 +179,7 @@ export function createFeatures(
     readReviewInterruptions,
     cancelReviewAttempts,
     cancelReviewAttemptsForProjectHuman,
+    cancelReviewDispatch: (commandTx, input) => enqueueCancelForDispatch(commandTx, input),
 
     evaluateQuestionDeadline: evaluateDeadline,
     onActivity: webhooks.enqueueForActivity,
@@ -428,6 +429,8 @@ export function createFeatures(
     createTransfersFeature({
       db: database.db,
       sessionReader: accounts.sessionReader,
+      notifyActivity: notifications.notifyActivity,
+      onActivity: webhooks.enqueueForActivity,
     }),
     runners,
   ];

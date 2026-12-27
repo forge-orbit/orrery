@@ -2073,10 +2073,27 @@ export type WorkSessionGate = (
 
 export type IssueSessionGate = (tx: DbTransaction, issueId: string) => Promise<boolean>;
 
+export type CancelReviewDispatch = (
+  tx: DbTransaction,
+  input: {
+    runnerId: string;
+    dispatchId: string;
+    dispatchAttemptId: string;
+    issueId: string;
+    reason: string;
+  },
+) => Promise<void>;
+
 export type ReleaseIssueWorkSessions = (
   tx: DbTransaction,
   issueId: string,
   liveOutcome?: "released" | "completed",
+  options?: {
+    notifyActivity?: NotifyActivity | undefined;
+    onActivity?: EnqueueWebhookActivity | undefined;
+    onCancelReviewDispatch?: CancelReviewDispatch | undefined;
+    cancelReason?: string | undefined;
+  },
 ) => Promise<void>;
 
 export type ReadReviewInterruptions = (
@@ -2090,6 +2107,7 @@ export type CancelReviewAttempts = (
     issueIds: readonly string[];
     reason: string;
     keepRequestedByHumanId?: string | null | undefined;
+    onlyPending?: boolean | undefined;
     notifyActivity?: NotifyActivity | undefined;
     onActivity?: EnqueueWebhookActivity | undefined;
   },
@@ -2115,6 +2133,7 @@ export interface ProjectsDeps {
   readReviewInterruptions?: ReadReviewInterruptions | undefined;
   cancelReviewAttempts?: CancelReviewAttempts | undefined;
   cancelReviewAttemptsForProjectHuman?: CancelReviewAttemptsForProjectHuman | undefined;
+  cancelReviewDispatch?: CancelReviewDispatch | undefined;
 
   evaluateQuestionDeadline?: ((tx: DbTransaction, issueId: string) => Promise<void>) | undefined;
   onActivity?: EnqueueWebhookActivity | undefined;
@@ -2625,6 +2644,7 @@ export function createProjectsService({
     ),
   cancelReviewAttempts = async () => [],
   cancelReviewAttemptsForProjectHuman = async () => [],
+  cancelReviewDispatch,
   evaluateQuestionDeadline,
   onActivity = async () => {},
   notifyActivity = async () => {},
@@ -4503,6 +4523,15 @@ export function createProjectsService({
           effectiveTrashState(current.deletedAt !== null, current.purgedAt !== null),
           "trashed",
         );
+        // A queued review attempt must not stay pending through Trash: cancel
+        // it durably so restore never resurrects a stale queued Dispatch.
+        await cancelReviewAttempts(tx, {
+          issueIds: [issueId],
+          reason: "trashed",
+          onlyPending: true,
+          notifyActivity,
+          onActivity,
+        });
         await tx
           .update(issues)
           .set({
@@ -5243,7 +5272,12 @@ export function createProjectsService({
         if (statusChanged && status !== IssueStatus.enum.in_progress) {
           const completedByAgent =
             actor.kind === "agent" && (terminalNow || status === IssueStatus.enum.review);
-          await releaseIssueWorkSessions(tx, issueId, completedByAgent ? "completed" : "released");
+          await releaseIssueWorkSessions(tx, issueId, completedByAgent ? "completed" : "released", {
+            notifyActivity,
+            onActivity,
+            onCancelReviewDispatch: cancelReviewDispatch,
+            cancelReason: reviewExitReason(status),
+          });
         }
 
         const workflowMove = statusChanged && !terminalNow && !wasTerminal;

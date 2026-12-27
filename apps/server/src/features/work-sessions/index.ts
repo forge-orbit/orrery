@@ -16,18 +16,21 @@ export { routes as sessionsRoutes };
 export {
   claimInTransaction,
   issueCarriesLabel,
-  recordResolvedReviewAttempt,
-  recordReviewAttemptOutcome,
   releaseIssueWorkSessions,
   releaseMemberWorkSessions,
   releaseOwnedAgentWorkSessions,
+  reviewTerminationReasonForSession,
+  settleReviewAttempt,
   SessionsError,
   toSession,
   wantedLabels,
 } from "./service.ts";
 export type {
   ClaimInTransactionDeps,
+  ReleaseIssueSessionsOptions,
   ReleaseOwnedSessionsOptions,
+  ReviewCancelCommand,
+  ReviewSessionFacts,
   SessionsErrorKind,
   SessionsService,
 } from "./service.ts";
