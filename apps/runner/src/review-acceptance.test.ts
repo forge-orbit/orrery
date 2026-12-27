@@ -1,0 +1,289 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  DispatchCommandPayload,
+  HarnessCatalog,
+  type HarnessReviewSupport,
+} from "@orrery/contract";
+import { afterEach, describe, expect, it } from "vitest";
+import type { SupervisionConfig } from "./config.ts";
+import type { ConfinementBackend, ConfinementProof } from "./confinement.ts";
+import type { HarnessDefinition } from "./harnesses.ts";
+import { ReviewAcceptanceError, verifyReviewDispatchBeforeClaim } from "./review-acceptance.ts";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+}
+
+function commitAll(cwd: string, message: string): string {
+  git(cwd, ["add", "-A"]);
+  git(cwd, [
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-q",
+    "-m",
+    message,
+  ]);
+  return git(cwd, ["rev-parse", "HEAD"]);
+}
+
+function makeRepo(): { repo: string; base: string; head: string } {
+  const repo = mkdtempSync(join(tmpdir(), "orrery-review-accept-"));
+  roots.push(repo);
+  git(repo, ["init", "-q", "-b", "main"]);
+  git(repo, ["config", "user.email", "test@example.com"]);
+  git(repo, ["config", "user.name", "Test"]);
+  writeFileSync(join(repo, "unchanged.txt"), "same in both trees\n");
+  writeFileSync(join(repo, "feature.txt"), "before\n");
+  const base = commitAll(repo, "base");
+  writeFileSync(join(repo, "feature.txt"), "after\n");
+  const head = commitAll(repo, "head");
+  return { repo, base, head };
+}
+
+const config: SupervisionConfig = {
+  acp: { command: process.execPath, args: [] },
+  acpOverridden: false,
+  defaults: {},
+  leaseRenewMs: 40_000,
+  cancelGraceMs: 1_000,
+  worktreeRoot: undefined,
+};
+
+const backend: ConfinementBackend = { name: "bubblewrap", executable: "/usr/bin/bwrap" };
+
+const hiddenInspection: HarnessReviewSupport = {
+  version: 1,
+  inspection: {
+    version: 1,
+    supported: true,
+    mode: "tool_only",
+    backend: "bubblewrap",
+    network: "isolated",
+    denialVerified: true,
+  },
+};
+
+function proto(harnessId = "review-stub"): HarnessDefinition {
+  return {
+    id: harnessId,
+    displayName: harnessId,
+    command: process.execPath,
+    args: [],
+    review: { integration: "tool-only" },
+  };
+}
+
+function catalogWith(modelId = "model-a", harnessId = "review-stub"): HarnessCatalog {
+  return HarnessCatalog.parse({
+    probedAt: new Date().toISOString(),
+    reviewSupport: { version: 1, targetResolution: { version: 1, supported: true } },
+    harnesses: [
+      {
+        id: harnessId,
+        displayName: harnessId,
+        defaultModel: modelId,
+        models: [{ id: modelId, reasoningDiscovery: "known", supportedEfforts: ["low"] }],
+        probedAt: new Date().toISOString(),
+        reviewSupport: hiddenInspection,
+      },
+    ],
+  });
+}
+
+function commandFor(
+  base: string,
+  head: string,
+  overrides: Record<string, unknown> = {},
+): DispatchCommandPayload {
+  return DispatchCommandPayload.parse({
+    dispatchId: "dispatch-1",
+    dispatchAttemptId: "attempt-1",
+    issueId: "issue-1",
+    projectId: "project-1",
+    workspaceId: "workspace-1",
+    agentId: "agent-1",
+    purpose: "review",
+    harness: "review-stub",
+    model: "model-a",
+    review: { baseSha: base, headSha: head, mode: "inspect" },
+    ...overrides,
+  });
+}
+
+function optionsFor(repo: { repo: string; base: string; head: string }) {
+  return {
+    repoPath: repo.repo,
+    command: commandFor(repo.base, repo.head),
+    config,
+    definitions: [proto()],
+    reviewSupport: { "review-stub": hiddenInspection },
+    catalog: catalogWith(),
+    backend,
+    prove: async (): Promise<ConfinementProof> => ({
+      backend: "bubblewrap",
+      verifiedAt: new Date().toISOString(),
+      verified: true,
+      checks: [],
+    }),
+  };
+}
+
+async function refusalOf(run: () => Promise<void>): Promise<ReviewAcceptanceError> {
+  try {
+    await run();
+  } catch (error) {
+    if (error instanceof ReviewAcceptanceError) return error;
+    throw error;
+  }
+  throw new Error("expected a ReviewAcceptanceError");
+}
+
+describe("verifyReviewDispatchBeforeClaim", () => {
+  it("accepts an intact pinned pair with the confirmed Harness, model, support and proof", async () => {
+    const repo = makeRepo();
+    const options = optionsFor(repo);
+    let proved = 0;
+    await expect(
+      verifyReviewDispatchBeforeClaim({
+        ...options,
+        prove: async (candidate) => {
+          proved += 1;
+          expect(candidate.name).toBe("bubblewrap");
+          return {
+            backend: "bubblewrap",
+            verifiedAt: new Date().toISOString(),
+            verified: true,
+            checks: [],
+          };
+        },
+      }),
+    ).resolves.toBeUndefined();
+    expect(proved).toBe(1);
+  });
+
+  it("leaves legacy/implementation commands untouched", async () => {
+    const command = DispatchCommandPayload.parse({
+      dispatchId: "dispatch-1",
+      dispatchAttemptId: "attempt-1",
+      issueId: "issue-1",
+      projectId: "project-1",
+      workspaceId: "workspace-1",
+      agentId: "agent-1",
+    });
+    await expect(
+      verifyReviewDispatchBeforeClaim({
+        repoPath: "/not/a/repository",
+        command,
+        config,
+        definitions: [],
+        reviewSupport: {},
+        catalog: catalogWith(),
+        backend,
+        prove: async () => {
+          throw new Error("proof must not run for legacy implementation commands");
+        },
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses a review command without its pinned pair or with a non-inspect mode", async () => {
+    const repo = makeRepo();
+    const missing = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...optionsFor(repo),
+        command: commandFor(repo.base, repo.head, { review: undefined }),
+      }),
+    );
+    expect(missing.reason).toBe("review_target_required");
+    const verify = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...optionsFor(repo),
+        command: commandFor(repo.base, repo.head, {
+          review: { baseSha: repo.base, headSha: repo.head, mode: "verify" },
+        }),
+      }),
+    );
+    expect(verify.reason).toBe("review_verification_unsupported");
+  });
+
+  it("refuses missing/non-tool-only Harness and missing/unknown models before resolution", async () => {
+    const repo = makeRepo();
+    const missingHarness = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({ ...optionsFor(repo), definitions: [] }),
+    );
+    expect(missingHarness.reason).toBe("review_harness_unavailable");
+    const notToolOnly = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...optionsFor(repo),
+        definitions: [{ ...proto(), review: undefined }],
+      }),
+    );
+    expect(notToolOnly.reason).toBe("review_inspection_unsupported");
+    const noModel = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...optionsFor(repo),
+        command: commandFor(repo.base, repo.head, { model: undefined }),
+      }),
+    );
+    expect(noModel.reason).toBe("review_model_unavailable");
+    const badModel = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...optionsFor(repo),
+        command: commandFor(repo.base, repo.head, { model: "unreported" }),
+      }),
+    );
+    expect(badModel.reason).toBe("review_model_unavailable");
+  });
+
+  it("refuses unverified support and a failed fresh confinement proof", async () => {
+    const repo = makeRepo();
+    const unsupported = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...optionsFor(repo),
+        reviewSupport: {},
+      }),
+    );
+    expect(unsupported.reason).toBe("review_inspection_unsupported");
+    const failedProof = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...optionsFor(repo),
+        prove: async () => ({
+          backend: "bubblewrap",
+          verifiedAt: new Date().toISOString(),
+          verified: false,
+          failure: "denial proof failed",
+          checks: [],
+        }),
+      }),
+    );
+    expect(failedProof.reason).toBe("review_inspection_unverified");
+    expect(failedProof.message).toContain("denial proof failed");
+  });
+
+  it("refuses a missing commit or missing required unchanged content", async () => {
+    const repo = makeRepo();
+    const headPath = join(repo.repo, ".git", "objects", repo.head.slice(0, 2), repo.head.slice(2));
+    rmSync(headPath);
+    const missingCommit = await refusalOf(() => verifyReviewDispatchBeforeClaim(optionsFor(repo)));
+    expect(missingCommit.reason).toBe("review_target_unavailable");
+
+    const intact = makeRepo();
+    const blob = git(intact.repo, ["rev-parse", `${intact.base}:unchanged.txt`]);
+    rmSync(join(intact.repo, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    const missingContent = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim(optionsFor(intact)),
+    );
+    expect(missingContent.reason).toBe("review_content_unavailable");
+  });
+});

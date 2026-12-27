@@ -6,8 +6,12 @@
  * dispatch/acceptance validation and real Postgres races.
  */
 import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTrace } from "vitest-spock";
 import {
   DispatchAcceptance,
   ReviewAttemptsResponse,
@@ -47,6 +51,18 @@ let headSha: string;
 let reviewModel: string;
 
 const secret = (prefix: string): string => `${prefix}_${randomBytes(6).toString("hex")}`;
+
+const reviewHarnesses = () => ({
+  harnesses: [
+    {
+      id: "review-stub",
+      displayName: "Review stub",
+      command: process.execPath,
+      args: [STUB_ACP_PATH],
+      review: { integration: "tool-only", readOnlyPaths: [STUB_ACP_PATH] },
+    },
+  ],
+});
 
 function reviewCatalog(harnessId: string, modelId: string): HarnessCatalog {
   const probedAt = new Date().toISOString();
@@ -292,6 +308,22 @@ async function settleFakePreflight(
   return ReviewTargetConfirmation.parse(confirmed.body);
 }
 
+function observeDispatchTrace(row: Record<string, unknown>) {
+  return {
+    dispatch_state:
+      str(field(row, "state")) === "pending"
+        ? "Pending"
+        : str(field(row, "state")) === "active"
+          ? "Active"
+          : str(field(row, "state")) === "uncertain"
+            ? "Uncertain"
+            : "Ended",
+    accepted_at: field(row, "acceptedAt") !== null,
+    ended_at: field(row, "endedAt") !== null,
+    token: "NoToken",
+  };
+}
+
 beforeAll(async () => {
   world = await LiveRunnerWorld.start({ reviewInspection: true, integrationReviewAttempts: false });
   checkout = await world.checkout("review-live");
@@ -305,17 +337,7 @@ beforeAll(async () => {
     name: "review-live-runner",
     concurrency: 1,
     harness: "review-stub",
-    harnesses: {
-      harnesses: [
-        {
-          id: "review-stub",
-          displayName: "Review stub",
-          command: process.execPath,
-          args: [STUB_ACP_PATH],
-          review: { integration: "tool-only", readOnlyPaths: [STUB_ACP_PATH] },
-        },
-      ],
-    },
+    harnesses: reviewHarnesses(),
   });
   await waitForReviewRunner(runner.runnerId);
 }, 180_000);
@@ -896,5 +918,163 @@ describe("production review delegation (#411)", { timeout: 180_000 }, () => {
       body: { sessionId: DispatchAcceptance.parse(accessAccept.body).session.id },
     });
     expect([401, 409]).toContain(cancelledRenew.status);
+  });
+
+  it("settles a locally refused pending review dispatch idempotently without a live session", async () => {
+    const fake = await startFakeHost("refusal-host");
+    const issueId = await newReviewIssue(`refusal ${randomUUID()}`);
+    const confirmation = await settleFakePreflight(fake, issueId);
+    const created = await createReviewDispatch(issueId, {
+      runnerId: fake.runnerId,
+      purpose: "review",
+      reviewConfirmationId: confirmation.id,
+      harness: fake.harnessId,
+      model: fake.model,
+    });
+    expect(created.status).toBe(201);
+    const dispatchId = str(field(created.body, "id"));
+    const dispatchAttemptId = str(field(created.body, "dispatchAttemptId"));
+    const trace = createTrace(observeDispatchTrace(recordOf(created.body) ?? {}));
+    const refusal = await world.api(
+      `/api/runners/${fake.runnerId}/dispatches/${dispatchId}/refuse`,
+      {
+        method: "POST",
+        token: fake.enrollment.credential,
+        body: { dispatchAttemptId, reason: "review_target_unavailable" },
+      },
+    );
+    expect(refusal.status).toBe(200);
+    expect(field(refusal.body, "state")).toBe("ended");
+    expect(field(refusal.body, "acceptedAt")).toBeNull();
+    expect(field(refusal.body, "workSessionId")).toBeNull();
+    trace.step("refuse_pending", observeDispatchTrace(recordOf(refusal.body) ?? {}));
+    await expect(trace).toConformTo("spec/runner_dispatch.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+    const replay = await world.api(
+      `/api/runners/${fake.runnerId}/dispatches/${dispatchId}/refuse`,
+      {
+        method: "POST",
+        token: fake.enrollment.credential,
+        body: { dispatchAttemptId, reason: "review_target_unavailable" },
+      },
+    );
+    expect(replay.status).toBe(200);
+    expect(field(replay.body, "state")).toBe("ended");
+    const sessions = await world.database.db
+      .select({ id: workSessions.id })
+      .from(workSessions)
+      .where(eq(workSessions.issueId, issueId));
+    expect(sessions).toHaveLength(0);
+    const tokens = await world.database.db
+      .select({ id: dispatchTokens.id })
+      .from(dispatchTokens)
+      .where(eq(dispatchTokens.dispatchId, dispatchId));
+    expect(tokens).toHaveLength(0);
+    const attempts = ReviewAttemptsResponse.parse(
+      (await world.api(`/api/issues/${issueId}/review-attempts`, { cookie: world.cookie })).body,
+    );
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({
+      dispatchId,
+      state: "failed",
+      terminationReason: "failed",
+      workSessionId: null,
+      acceptedAt: null,
+    });
+    expect(attempts[0]?.endedAt).not.toBeNull();
+    const unauthorized = await world.api(
+      `/api/runners/${runner.runnerId}/dispatches/${dispatchId}/refuse`,
+      {
+        method: "POST",
+        token: fake.enrollment.credential,
+        body: { dispatchAttemptId, reason: "review_target_unavailable" },
+      },
+    );
+    expect(unauthorized.status).toBe(404);
+    const lateAccept = await acceptDispatch(fake.runnerId, dispatchId, fake.enrollment.credential);
+    expect(lateAccept.status).toBe(409);
+    expect(await world.issueStatus(issueId)).toBe("review");
+  });
+
+  it("refuses and settles a review dispatch before claim when pinned objects disappear after preflight", async () => {
+    const lossCheckout = await world.checkout("review-lost-objects");
+    const lossBase = headCommit(lossCheckout);
+    const lossHead = await world.commit(lossCheckout, "lost.txt", "content to inspect\n");
+    const lossEnrollment = await world.enroll("review-loss-host");
+    const lossRunner = await world.startRunner({
+      checkout: lossCheckout,
+      enrollment: lossEnrollment,
+      name: "review-loss-runner",
+      concurrency: 1,
+      harness: "review-stub",
+      harnesses: reviewHarnesses(),
+    });
+    await waitForReviewRunner(lossRunner.runnerId);
+    const issueId = await newReviewIssue(`object loss ${randomUUID()}`);
+    const confirmation = await previewAndConfirm(issueId, lossRunner.runnerId, lossBase, lossHead);
+    const objectPath = join(
+      lossCheckout.repo,
+      ".git",
+      "objects",
+      lossHead.slice(0, 2),
+      lossHead.slice(2),
+    );
+    expect(existsSync(objectPath)).toBe(true);
+    await rm(objectPath);
+    expect(existsSync(objectPath)).toBe(false);
+    const markerBefore = (await lossRunner.markerEvents()).length;
+    const created = await createReviewDispatch(issueId, {
+      runnerId: lossRunner.runnerId,
+      purpose: "review",
+      reviewConfirmationId: confirmation.id,
+      harness: "review-stub",
+      model: reviewModel,
+      mode: "inspect",
+    });
+    expect(created.status).toBe(201);
+    const dispatchId = str(field(created.body, "id"));
+    const attempts = await until(async () => {
+      const response = await world.api(`/api/issues/${issueId}/review-attempts`, {
+        cookie: world.cookie,
+      });
+      if (response.status !== 200) return undefined;
+      const parsed = ReviewAttemptsResponse.parse(response.body);
+      const attempt = parsed.find((item) => item.dispatchId === dispatchId);
+      return attempt?.state === "failed" ? parsed : undefined;
+    }, 30_000);
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({
+      dispatchId,
+      state: "failed",
+      terminationReason: "failed",
+      workSessionId: null,
+      acceptedAt: null,
+    });
+    expect(attempts[0]?.endedAt).not.toBeNull();
+    const dispatches = await world.api(`/api/issues/${issueId}/dispatches`, {
+      cookie: world.cookie,
+    });
+    const dispatch = list(field(dispatches.body, "dispatches")).find(
+      (item) => recordOf(item)?.id === dispatchId,
+    );
+    expect(dispatch).toMatchObject({ state: "ended", acceptedAt: null, workSessionId: null });
+    expect(
+      await world.database.db
+        .select({ id: workSessions.id })
+        .from(workSessions)
+        .where(eq(workSessions.issueId, issueId)),
+    ).toHaveLength(0);
+    expect(await lossRunner.markerEvents()).toHaveLength(markerBefore);
+    expect(lossRunner.output).toMatch(/Refused review dispatch .* before claim/);
+    expect(await world.issueStatus(issueId)).toBe("review");
+    // The command was acknowledged after durable settlement and is never retried.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(lossRunner.output.match(/Refused review dispatch/g) ?? []).toHaveLength(1);
+    const after = ReviewAttemptsResponse.parse(
+      (await world.api(`/api/issues/${issueId}/review-attempts`, { cookie: world.cookie })).body,
+    );
+    expect(after).toHaveLength(1);
   });
 });

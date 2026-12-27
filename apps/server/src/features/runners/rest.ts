@@ -34,6 +34,7 @@ import {
   HostCredentialResponse,
   ReconnectRequest,
   ReconnectResponse,
+  RefuseDispatchRequest,
   RegisterRunnerRequest,
   ResolveUncertainRequest,
   ReviewReportStatus,
@@ -437,6 +438,33 @@ const acceptDispatch = createRoute({
       content: { "application/json": { schema: DispatchAcceptance } },
     },
     ...dispatchErrors,
+  },
+});
+
+const refuseDispatchErrors = {
+  400: problem("The refusal request is invalid"),
+  401: problem("The Runner host credential is invalid or was revoked"),
+  403: problem("The Runner host cannot contribute to this project"),
+  404: problem("No such pending Review Dispatch is accessible"),
+  409: problem("The Dispatch is no longer pending or the attempt does not match"),
+};
+
+const refuseDispatchRoute = createRoute({
+  method: "post",
+  path: "/api/runners/{runnerId}/dispatches/{dispatchId}/refuse",
+  summary: "Refuse a queued Review Dispatch before claim",
+  description:
+    "Runner host credential only. After local pre-claim revalidation of the pinned object pair/content, Harness, model, capability and confinement proof refuses a Review Dispatch, this settles the pending Dispatch as a failed attempt with history and no Run or Work session. Replays are idempotent; an already accepted or ended-by-other-cause Dispatch is never rewritten.",
+  request: {
+    params: DispatchAcceptParams,
+    body: { content: { "application/json": { schema: RefuseDispatchRequest } }, required: true },
+  },
+  responses: {
+    200: {
+      description: "The settled Dispatch",
+      content: { "application/json": { schema: Dispatch } },
+    },
+    ...refuseDispatchErrors,
   },
 });
 
@@ -897,6 +925,7 @@ export const routes = [
   reportReviewPreflightResult,
   readDispatchRoute,
   acceptDispatch,
+  refuseDispatchRoute,
   pollCommands,
   ackCommands,
   ingestStream,
@@ -1102,6 +1131,18 @@ export function createRunnersRest(service: RunnersService, sessionReader: Sessio
       return c.json(await service.acceptDispatch(bearer(c), runnerId, dispatchId), 200);
     } catch (error) {
       return failure(c, error);
+    }
+  });
+
+  app.openapi(refuseDispatchRoute, async (c) => {
+    try {
+      const { runnerId, dispatchId } = c.req.valid("param");
+      return c.json(
+        await service.refuseDispatch(bearer(c), runnerId, dispatchId, c.req.valid("json")),
+        200,
+      );
+    } catch (error) {
+      return reviewEvidenceFailure(c, error);
     }
   });
 

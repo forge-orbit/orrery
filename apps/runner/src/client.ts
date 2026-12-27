@@ -26,6 +26,7 @@ import {
   type HeartbeatRequest,
   type IssueResolveRequest,
   type ReconnectRequest,
+  type RefuseDispatchRequest,
   type RegisterRunnerRequest,
   type ReviewPreflightResultRequest,
   type RunnerDispatchRequest,
@@ -206,6 +207,19 @@ export class OrreryClient {
       await this.request(
         `/api/runners/${encodeURIComponent(runnerId)}/dispatches/${encodeURIComponent(dispatchId)}/accept`,
         { method: "POST" },
+      ),
+    );
+  }
+
+  /**
+   * #401/#411: report a local pre-claim refusal through the authenticated
+   * host channel so the pending Review Dispatch settles as failed history.
+   */
+  async refuseDispatch(runnerId: string, dispatchId: string, input: RefuseDispatchRequest) {
+    return Dispatch.parse(
+      await this.request(
+        `/api/runners/${encodeURIComponent(runnerId)}/dispatches/${encodeURIComponent(dispatchId)}/refuse`,
+        { method: "POST", body: JSON.stringify(input) },
       ),
     );
   }

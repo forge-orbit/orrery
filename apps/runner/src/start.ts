@@ -29,6 +29,7 @@ import { acquireCheckoutLock } from "./lock.ts";
 import { resolveCredentialedOrigin } from "./origin.ts";
 import { findBinding, readReposFile, saveBinding } from "./repos.ts";
 import { loadReviewChecksConfig, reclaimAbandonedReviewChecks } from "./review-checks.ts";
+import { ReviewAcceptanceError, verifyReviewDispatchBeforeClaim } from "./review-acceptance.ts";
 import { resolveReviewPreflight } from "./review-preflight.ts";
 import {
   detectReviewSupport,
@@ -562,6 +563,19 @@ export async function start(options: StartOptions): Promise<void> {
               continue;
             }
             try {
+              if (command.payload.purpose === "review") {
+                await verifyReviewDispatchBeforeClaim({
+                  repoPath: options.repoPath ?? process.cwd(),
+                  command: command.payload,
+                  config: supervision,
+                  definitions: localDefinitions(),
+                  reviewSupport: reviewSupport.harnesses,
+                  catalog: publisher.current,
+                  ...(reviewSupport.backend === undefined
+                    ? {}
+                    : { backend: reviewSupport.backend }),
+                });
+              }
               const acceptance = await client.acceptDispatch(runner.id, command.dispatchId);
               const running = superviseDispatch({
                 server,
@@ -580,6 +594,7 @@ export async function start(options: StartOptions): Promise<void> {
                 // registration updates the cached default model used here.
                 defaultModelFor: (harnessId) => verifiedDefaultModel(publisher.current, harnessId),
                 reviewSupport: reviewSupport.harnesses,
+                harnessDefinitions: localDefinitions(),
                 onController: options.onController,
               });
               pending.add(running);
@@ -587,6 +602,45 @@ export async function start(options: StartOptions): Promise<void> {
               replayed.add(command.seq);
             } catch (error) {
               pool.release(slot);
+              if (error instanceof ReviewAcceptanceError) {
+                write(
+                  `Refused review dispatch ${command.dispatchId} before claim (${error.reason}): ${error.message}`,
+                );
+                try {
+                  await client.refuseDispatch(runner.id, command.dispatchId, {
+                    dispatchAttemptId: command.dispatchAttemptId,
+                    reason: error.reason,
+                  });
+                  replayed.add(command.seq);
+                } catch (refusalError) {
+                  if (refusalError instanceof RunnerRequestError && refusalError.status === 401) {
+                    revoke(
+                      "Dispatch refusal rejected (401). Stopping local operation immediately.",
+                    );
+                    return;
+                  }
+                  if (
+                    refusalError instanceof RunnerRequestError &&
+                    refusalError.status >= 400 &&
+                    refusalError.status < 500
+                  ) {
+                    // The Dispatch is no longer pending (or was already
+                    // settled); never retry the review work itself.
+                    write(
+                      `Refused review dispatch ${command.dispatchId} was already settled: ${String(refusalError)}`,
+                    );
+                    replayed.add(command.seq);
+                  } else {
+                    // Keep the outbox command unacknowledged until the durable
+                    // failure settlement commits; never accept the review.
+                    write(
+                      `Could not settle refused review dispatch ${command.dispatchId}; retrying: ${String(refusalError)}`,
+                    );
+                    blockedSeq = Math.min(blockedSeq ?? command.seq, command.seq);
+                  }
+                }
+                continue;
+              }
               if (error instanceof RunnerRequestError && error.status === 401) {
                 revoke("Dispatch acceptance rejected (401). Stopping local operation immediately.");
                 return;

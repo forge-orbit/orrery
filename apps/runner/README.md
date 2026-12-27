@@ -174,6 +174,11 @@ Requirements and limits:
   rather than run unconfined. The automated test drives a real ACP Harness over the trusted
   tool-only channel; it ships no model, so a model-backed run is supplied by the operator and
   reported as such.
+- Before accepting a review Dispatch, the Runner revalidates the command's pinned commit pair and
+  required tree/blob content locally, then checks the confirmed Harness/model, typed support and a
+  fresh confinement proof; an object or capability loss refuses the pending Dispatch through the
+  host-authenticated refusal route (failed history, no live session, no auto-retry). Legacy
+  implementation commands carry no `review` block and keep their existing behavior.
 - The server rollout guard is `ORRERY_REVIEW_INSPECTION=true` (default `false`). It must be
   set on every serving instance before the issue UI can delegate review; without it review
   stays `409 review_unavailable`. The prompt asks the Harness for one JSON review report in a

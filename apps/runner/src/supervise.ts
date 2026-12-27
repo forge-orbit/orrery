@@ -53,6 +53,8 @@ export interface SupervisionOptions {
   defaultModelFor?: ((harnessId: string) => string | null) | undefined;
   /** The process's proven review support per Harness (#406), rechecked locally. */
   reviewSupport?: Record<string, HarnessReviewSupport> | undefined;
+  /** Local registry snapshot used to resolve review Harnesses (#411). */
+  harnessDefinitions?: readonly HarnessDefinition[] | undefined;
   /** Called as soon as the controller exists, before any local work starts. */
   onController?: ((controller: SlotController) => void) | undefined;
 }

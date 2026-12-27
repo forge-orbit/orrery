@@ -5001,6 +5001,12 @@ def extract_code_facts() -> dict[str, Any]:
     # Todo work exactly as before while review is refused before any write.
     m54_mig_schema = read_text("db/migrations/0076_easy_dreaming_celestial.sql")
     m54_mig_trigger = read_text("db/migrations/0077_preserve_purpose.sql")
+    m54_review_acceptance_src = read_text("apps/runner/src/review-acceptance.ts")
+    m54_review_export_src = read_text("apps/runner/src/review-export.ts")
+    m54_start_src = read_text("apps/runner/src/start.ts")
+    m54_refuse_fn = slice_between(
+        runners_src, "async refuseDispatch(", "Runner-host acceptance."
+    )
     m54_create_dispatch_fn = slice_between(
         runners_src, "async createDispatch(", "async listIssueDispatches("
     )
@@ -5096,6 +5102,11 @@ def extract_code_facts() -> dict[str, Any]:
         in runners_contract_src
         and "purpose: WorkSessionPurpose.optional()," in m54_runner_request
         and "purpose: WorkSessionPurpose.optional()," in m54_one_shot_request
+        and "export const ReviewDispatchCommand = z" in runners_contract_src
+        and "baseSha: ReviewHandoffCommit," in runners_contract_src
+        and "headSha: ReviewHandoffCommit," in runners_contract_src
+        and "mode: ReviewMode," in runners_contract_src
+        and "review: ReviewDispatchCommand.optional()," in runners_contract_src
     )
     m54_creation_gate = (
         "const reviewGateEnabled = () =>" in runners_src
@@ -5112,6 +5123,9 @@ def extract_code_facts() -> dict[str, Any]:
         and "const validation = await validateReviewConfirmation(tx, deps, {" in m54_create_dispatch_fn
         and "preflightConfirmationId: input.reviewContext.confirmationId," in m54_insert_row_fn
         and "purpose: input.purpose," in m54_insert_row_fn
+        and "baseSha: input.reviewContext.baseSha," in m54_insert_row_fn
+        and "headSha: input.reviewContext.headSha," in m54_insert_row_fn
+        and "mode: input.reviewContext.mode," in m54_insert_row_fn
         and "if (input.purpose === WorkSessionPurpose.enum.implementation) {" in m54_insert_locked_fn
         and "else if (input.reviewContext === undefined) {" in m54_insert_locked_fn
         and 'throw new RunnersError("review_confirmation_required");' in m54_insert_locked_fn
@@ -5133,6 +5147,17 @@ def extract_code_facts() -> dict[str, Any]:
         and "ignoreDispatchId: dispatchId," in m54_accept_fn
         and "assertReviewHarnessCapability(" in m54_accept_fn
         and "purpose: dispatch.purpose," in m54_accept_fn
+        and "async refuseDispatch(" in runners_src
+        and "authenticateHostRunnerForDeps(" in m54_refuse_fn
+        and "peek.purpose !== WorkSessionPurpose.enum.review" in m54_refuse_fn
+        and "peek.dispatchAttemptId !== input.dispatchAttemptId" in m54_refuse_fn
+        and 'if (dispatch.state === "ended") {' in m54_refuse_fn
+        and 'state: "ended",' in m54_refuse_fn
+        and "workSessionId: null," in m54_refuse_fn
+        and 'reason: "failed",' in m54_refuse_fn
+        and "settleReviewAttempt(tx, {" in m54_refuse_fn
+        and 'priorState: "pending",' in m54_refuse_fn
+        and 'reason: "review_refused",' in m54_refuse_fn
     )
     m54_claim_guard = (
         "if (input.purpose === WorkSessionPurpose.enum.review)" in m54_claim_fn
@@ -5236,6 +5261,33 @@ def extract_code_facts() -> dict[str, Any]:
         and "requirementsRevisionId: context.requirementsRevisionId," in m55_instructions_src
         and "lte(issueComments.createdAt, context.discussionCutoffAt)" in m55_instructions_src
         and "reviewReports" not in m55_instructions_src
+        and "async refuseDispatch(" in runners_src
+        and "authenticateHostRunnerForDeps(" in m54_refuse_fn
+        and "peek.purpose !== WorkSessionPurpose.enum.review" in m54_refuse_fn
+        and "peek.dispatchAttemptId !== input.dispatchAttemptId" in m54_refuse_fn
+        and 'if (dispatch.state === "ended") {' in m54_refuse_fn
+        and 'state: "ended",' in m54_refuse_fn
+        and "workSessionId: null," in m54_refuse_fn
+        and 'reason: "failed",' in m54_refuse_fn
+        and "settleReviewAttempt(tx, {" in m54_refuse_fn
+        and 'priorState: "pending",' in m54_refuse_fn
+        and 'reason: "review_refused",' in m54_refuse_fn
+        and "refuseDispatchRoute" in runners_rest_src
+        and "/api/runners/{runnerId}/dispatches/{dispatchId}/refuse" in runners_rest_src
+        and "service.refuseDispatch(" in runners_rest_src
+        and "export async function verifyReviewDispatchBeforeClaim(" in m54_review_acceptance_src
+        and "if (command.purpose !== \"review\") return;" in m54_review_acceptance_src
+        and 'pinned.mode !== "inspect"' in m54_review_acceptance_src
+        and "resolveReviewTarget(options.repoPath, {" in m54_review_acceptance_src
+        and "verifyPinnedReviewContent(options.repoPath, {" in m54_review_acceptance_src
+        and 'assertConfinedInspection(support, harness.id, "tool_only")' in m54_review_acceptance_src
+        and "proveConfinement({" in m54_review_acceptance_src
+        and "catalogEntry.models.length > 0" in m54_review_acceptance_src
+        and "export async function verifyPinnedReviewContent(" in m54_review_export_src
+        and '"cat-file", "--batch-check"' in m54_review_export_src
+        and "await verifyReviewDispatchBeforeClaim({" in m54_start_src
+        and "client.refuseDispatch(runner.id, command.dispatchId, {" in m54_start_src
+        and "error instanceof ReviewAcceptanceError" in m54_start_src
     )
     m55_contract = (
         "export const DispatchCredentialRole = z" in sess_contract

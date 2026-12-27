@@ -10302,6 +10302,35 @@
           "model"
         ]
       },
+      "RefuseDispatchRequest": {
+        "type": "object",
+        "properties": {
+          "dispatchAttemptId": {
+            "$ref": "#/components/schemas/DispatchAttemptId"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ReviewDispatchRefusalReason"
+          }
+        },
+        "required": [
+          "dispatchAttemptId",
+          "reason"
+        ]
+      },
+      "ReviewDispatchRefusalReason": {
+        "type": "string",
+        "enum": [
+          "review_target_required",
+          "review_target_unavailable",
+          "review_target_mismatch",
+          "review_content_unavailable",
+          "review_harness_unavailable",
+          "review_model_unavailable",
+          "review_inspection_unsupported",
+          "review_inspection_unverified",
+          "review_verification_unsupported"
+        ]
+      },
       "RunnerCommandsResponse": {
         "type": "object",
         "properties": {
@@ -10424,6 +10453,9 @@
           "prompt": {
             "$ref": "#/components/schemas/DispatchPrompt"
           },
+          "review": {
+            "$ref": "#/components/schemas/ReviewDispatchCommand"
+          },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"
           },
@@ -10441,6 +10473,25 @@
           "projectId",
           "workspaceId",
           "agentId"
+        ]
+      },
+      "ReviewDispatchCommand": {
+        "type": "object",
+        "properties": {
+          "baseSha": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewMode"
+          }
+        },
+        "required": [
+          "baseSha",
+          "headSha",
+          "mode"
         ]
       },
       "CancelRunnerCommand": {
@@ -25036,6 +25087,102 @@
           },
           "429": {
             "description": "Too many failed dispatch attempts; try again later",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runners/{runnerId}/dispatches/{dispatchId}/refuse": {
+      "post": {
+        "summary": "Refuse a queued Review Dispatch before claim",
+        "description": "Runner host credential only. After local pre-claim revalidation of the pinned object pair/content, Harness, model, capability and confinement proof refuses a Review Dispatch, this settles the pending Dispatch as a failed attempt with history and no Run or Work session. Replays are idempotent; an already accepted or ended-by-other-cause Dispatch is never rewritten.",
+        "parameters": [
+          {
+            "schema": {
+              "$ref": "#/components/schemas/RunnerId"
+            },
+            "required": true,
+            "name": "runnerId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/DispatchId"
+            },
+            "required": true,
+            "name": "dispatchId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefuseDispatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The settled Dispatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dispatch"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The refusal request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The Runner host credential is invalid or was revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The Runner host cannot contribute to this project",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such pending Review Dispatch is accessible",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The Dispatch is no longer pending or the attempt does not match",
             "content": {
               "application/problem+json": {
                 "schema": {
