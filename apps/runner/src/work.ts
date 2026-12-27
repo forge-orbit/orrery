@@ -223,6 +223,7 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
         }
         await reportActiveReconnect("command poll recovered");
         let ackTarget = afterSeq;
+        let reportBlocked = false;
         for (const command of batch.commands) {
           if (command.seq <= afterSeq) continue;
           if (command.dispatchAttemptId === attemptId) {
@@ -253,11 +254,16 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
                 sessionAbort.abort();
                 return;
               }
-              write(`One-shot review preflight report failed: ${String(error)}`);
+              // Do not ack past a failed report: leave the command durable so
+              // this poll retries it instead of stranding the Server preflight.
+              write(`One-shot review preflight report failed; retrying: ${String(error)}`);
+              reportBlocked = true;
+              break;
             }
           }
           ackTarget = command.seq;
         }
+        if (reportBlocked) continue;
         if (ackTarget > afterSeq) {
           try {
             await pollClient.ackCommands(runner.id, { upToSeq: ackTarget });

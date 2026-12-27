@@ -21,6 +21,7 @@ export {
   loadReviewIssueForHuman,
   loadReviewRunner,
   reviewEligibilityReasonDetail,
+  reviewRunnerFailureCode,
   reviewPreflightFailureMessage,
   validateReviewConfirmation,
 } from "./review-preflight.ts";

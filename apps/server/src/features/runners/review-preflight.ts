@@ -4,6 +4,7 @@ import type {
   ReviewEligibilityReason,
   ReviewEligibilityReasonDetail,
   ReviewPreflightFailureReason,
+  ReviewPreflightFailureSide,
   RunnerPresence,
 } from "@orrery/contract";
 import { reviewTargetResolutionEligibility } from "@orrery/contract";
@@ -122,12 +123,57 @@ const failureMessages: Record<ReviewPreflightFailureReason, string> = {
   target_not_a_commit: "That revision does not resolve to a commit in this Runner's checkout.",
   base_not_ancestor: "The base commit is not an ancestor of the head commit.",
   empty_change: "The compared revisions have no changes between them.",
+  command_expired: "The Runner did not resolve this comparison before its command expired.",
 };
 
 export function reviewPreflightFailureMessage(
   reason: ReviewPreflightFailureReason | null,
+  side: ReviewPreflightFailureSide | null = null,
 ): string | null {
-  return reason === null ? null : failureMessages[reason];
+  if (reason === null) return null;
+  if (side !== null) {
+    const label = side === "base" ? "base revision" : "head revision";
+    if (reason === "invalid_target") {
+      return `The ${label} is not an explicit local branch name or full commit ID.`;
+    }
+    if (reason === "target_not_found") {
+      return `The ${label} is not in this Runner's checkout.`;
+    }
+    if (reason === "target_not_a_commit") {
+      return `The ${label} does not resolve to a commit in this Runner's checkout.`;
+    }
+  }
+  return failureMessages[reason];
+}
+
+type ReviewRunnerFailureCode =
+  | "review_capability_unsupported"
+  | "runner_unavailable"
+  | "runner_forbidden"
+  | "runner_not_for_issue"
+  | "agent_not_found"
+  | "review_not_eligible";
+
+/**
+ * One mapping from shared Runner eligibility reasons to stable failure codes,
+ * used by preflight dispatch, confirmation acceptance and #411 validation.
+ */
+export function reviewRunnerFailureCode(
+  reasons: readonly { code: string }[],
+): ReviewRunnerFailureCode {
+  const codes = new Set(reasons.map((reason) => reason.code));
+  if (
+    codes.has("review_support_missing") ||
+    codes.has("review_support_version_unsupported") ||
+    codes.has("review_target_resolution_unsupported")
+  ) {
+    return "review_capability_unsupported";
+  }
+  if (codes.has("runner_unavailable")) return "runner_unavailable";
+  if (codes.has("runner_not_owned")) return "runner_forbidden";
+  if (codes.has("runner_wrong_project")) return "runner_not_for_issue";
+  if (codes.has("agent_unavailable")) return "agent_not_found";
+  return "review_not_eligible";
 }
 
 function buildAssessment(
@@ -520,46 +566,16 @@ export async function validateReviewConfirmation(
 
   const runnerAssessment = assessReviewRunnerEligibility(input.humanId, issue, runner);
   if (!runnerAssessment.eligible) {
-    const codes = new Set(runnerAssessment.reasons.map((reason) => reason.code));
-    if (codes.has("review_support_missing")) {
-      return {
-        valid: false,
-        code: "review_capability_unsupported",
-        detail: runnerAssessment.reasons.map((reason) => reason.message).join(" "),
-        assessment: runnerAssessment,
-      };
-    }
-    if (codes.has("review_support_version_unsupported")) {
-      return {
-        valid: false,
-        code: "review_capability_unsupported",
-        detail: runnerAssessment.reasons.map((reason) => reason.message).join(" "),
-        assessment: runnerAssessment,
-      };
-    }
-    if (codes.has("review_target_resolution_unsupported")) {
-      return {
-        valid: false,
-        code: "review_capability_unsupported",
-        detail: runnerAssessment.reasons.map((reason) => reason.message).join(" "),
-        assessment: runnerAssessment,
-      };
-    }
-    if (codes.has("runner_unavailable")) {
-      return {
-        valid: false,
-        code: "runner_unavailable",
-        detail: runnerAssessment.reasons.map((reason) => reason.message).join(" "),
-        assessment: runnerAssessment,
-      };
-    }
-    if (codes.has("runner_not_owned")) {
-      return { valid: false, code: "runner_forbidden", detail: undefined };
-    }
-    if (codes.has("runner_wrong_project")) {
-      return { valid: false, code: "runner_not_for_issue", detail: undefined };
-    }
-    return { valid: false, code: "agent_not_found", detail: undefined };
+    const code = reviewRunnerFailureCode(runnerAssessment.reasons);
+    return {
+      valid: false,
+      code,
+      detail:
+        code === "review_capability_unsupported" || code === "review_not_eligible"
+          ? runnerAssessment.reasons.map((reason) => reason.message).join(" ")
+          : undefined,
+      assessment: runnerAssessment,
+    };
   }
 
   return { valid: true, confirmation, preflight, issue, runner, assessment };

@@ -187,14 +187,20 @@ describe("review preflight live Runner resolution (#407)", { timeout: 180_000 },
     expect(missing).toMatchObject({
       state: "failed",
       failureReason: "target_not_found",
+      failureSide: "head",
+      failureMessage: "The head revision is not in this Runner's checkout.",
       baseCommit: null,
       headCommit: null,
       files: [],
     });
-    expect(missing.failureMessage).toContain("does not contain");
+    expect(missing.failureMessage).toContain("head revision");
 
     const notCommit = await resolveOn(issueId, runnerA.runnerId, baseSha, treeSha);
-    expect(notCommit).toMatchObject({ state: "failed", failureReason: "target_not_a_commit" });
+    expect(notCommit).toMatchObject({
+      state: "failed",
+      failureReason: "target_not_a_commit",
+      failureSide: "head",
+    });
 
     const ancestry = await resolveOn(issueId, runnerA.runnerId, h1, baseSha);
     expect(ancestry).toMatchObject({ state: "failed", failureReason: "base_not_ancestor" });
@@ -203,13 +209,32 @@ describe("review preflight live Runner resolution (#407)", { timeout: 180_000 },
     expect(empty).toMatchObject({ state: "failed", failureReason: "empty_change" });
 
     const headName = await resolveOn(issueId, runnerA.runnerId, baseSha, "HEAD");
-    expect(headName).toMatchObject({ state: "failed", failureReason: "target_not_found" });
+    expect(headName).toMatchObject({
+      state: "failed",
+      failureReason: "target_not_found",
+      failureSide: "head",
+    });
 
     const abbreviated = await resolveOn(issueId, runnerA.runnerId, baseSha, h1.slice(0, 12));
-    expect(abbreviated).toMatchObject({ state: "failed", failureReason: "invalid_target" });
+    expect(abbreviated).toMatchObject({
+      state: "failed",
+      failureReason: "invalid_target",
+      failureSide: "head",
+    });
 
     const unknownObject = await resolveOn(issueId, runnerA.runnerId, baseSha, "d".repeat(40));
-    expect(unknownObject).toMatchObject({ state: "failed", failureReason: "target_not_found" });
+    expect(unknownObject).toMatchObject({
+      state: "failed",
+      failureReason: "target_not_found",
+      failureSide: "head",
+    });
+    const missingBaseObject = await resolveOn(issueId, runnerB.runnerId, h2, h1);
+    expect(missingBaseObject).toMatchObject({
+      state: "failed",
+      failureReason: "target_not_found",
+      failureSide: "base",
+      failureMessage: "The base revision is not in this Runner's checkout.",
+    });
   });
 
   it("keeps a moved ref's previewed pair intact and resolves the new head next", async () => {
@@ -344,6 +369,7 @@ describe("review preflight live Runner resolution (#407)", { timeout: 180_000 },
         source: "handoff",
         state: "failed",
         failureReason: "target_not_found",
+        failureSide: "head",
       });
     } finally {
       await runnerA.setMode("normal");

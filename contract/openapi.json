@@ -8580,6 +8580,9 @@
           "failureReason": {
             "$ref": "#/components/schemas/ReviewPreflightFailureReason"
           },
+          "failureSide": {
+            "$ref": "#/components/schemas/ReviewPreflightFailureSide"
+          },
           "failureMessage": {
             "type": [
               "string",
@@ -8626,6 +8629,7 @@
           "files",
           "filesTruncated",
           "failureReason",
+          "failureSide",
           "failureMessage",
           "createdAt",
           "resolvedAt",
@@ -8711,6 +8715,18 @@
           "target_not_a_commit",
           "base_not_ancestor",
           "empty_change",
+          "command_expired",
+          null
+        ]
+      },
+      "ReviewPreflightFailureSide": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "base",
+          "head",
           null
         ]
       },
@@ -8908,6 +8924,9 @@
               },
               "reason": {
                 "$ref": "#/components/schemas/ReviewPreflightFailureReason"
+              },
+              "side": {
+                "$ref": "#/components/schemas/ReviewPreflightFailureSide"
               }
             },
             "required": [

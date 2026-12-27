@@ -18,6 +18,7 @@ const HONOR_STALENESS: Bool;
 const HONOR_CONFIRM_GATE: Bool;
 const HONOR_CONFIRM_ELIGIBILITY: Bool;
 const BLOCK_PREVIEW_AFTER_EDIT: Bool;
+const BLOCK_RETRY_AFTER_EXPIRY: Bool;
 
 type Preflight =
     | NoPreflight
@@ -76,6 +77,7 @@ impl State {
 
     action request_preview(self) -> State {
         require self.preflight != Pending;
+        require self.preflight != Failed || !BLOCK_RETRY_AFTER_EXPIRY;
         require self.issue_place == InReview;
         require self.gate_open || !HONOR_GATE;
         require self.eligible || !HONOR_ELIGIBILITY;
@@ -105,6 +107,17 @@ impl State {
         Self {
             ..self,
             preflight: Failed,
+            command_queued: false,
+        }
+    }
+
+    action expire_command(self) -> State {
+        require self.preflight == Pending;
+        require self.command_queued;
+        Self {
+            ..self,
+            preflight: Failed,
+            confirmation: NoConfirmation,
             command_queued: false,
         }
     }
@@ -239,6 +252,7 @@ impl State {
             self.request_preview(),
             self.settle_resolved(),
             self.settle_failed(),
+            self.expire_command(),
             self.confirm(),
             self.mismatch_pair(),
             self.change_requirements(),
@@ -271,6 +285,18 @@ impl State {
         ==> !BLOCK_PREVIEW_AFTER_EDIT
     }
 
+    fn expired_preview_allows_retry(self) -> Bool {
+        (
+            self.preflight == Failed
+            && self.issue_place == InReview
+            && self.gate_open
+            && self.eligible
+            && self.runner_support == Capable
+            && !self.command_queued
+        )
+        ==> !BLOCK_RETRY_AFTER_EXPIRY
+    }
+
     fn confirmation_binds_current_pair(self) -> Bool {
         (self.confirmation == Confirmed)
         ==> (
@@ -296,11 +322,13 @@ model safe {
     const HONOR_CONFIRM_GATE = true;
     const HONOR_CONFIRM_ELIGIBILITY = true;
     const BLOCK_PREVIEW_AFTER_EDIT = false;
+    const BLOCK_RETRY_AFTER_EXPIRY = false;
     init = State::init;
     next = State::next;
     invariants = [
         State::command_requires_eligible_preview,
         State::edited_requirements_still_allow_preview,
+        State::expired_preview_allows_retry,
         State::confirmation_binds_current_pair,
     ];
     deadlock = false;
@@ -334,6 +362,13 @@ model bug_preview_blocked_after_edit {
     ..safe;
     const BLOCK_PREVIEW_AFTER_EDIT = true;
     expect = invariant(State::edited_requirements_still_allow_preview);
+}
+
+// Sensitivity: an expired preview command permanently blocks a retry.
+model bug_expired_preview_blocks_retry {
+    ..safe;
+    const BLOCK_RETRY_AFTER_EXPIRY = true;
+    expect = invariant(State::expired_preview_allows_retry);
 }
 
 // Sensitivity: a pending or failed preflight can be confirmed as if resolved.

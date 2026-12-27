@@ -639,9 +639,16 @@ export const ReviewPreflightFailureReason = z
     "target_not_a_commit",
     "base_not_ancestor",
     "empty_change",
+    "command_expired",
   ])
   .meta({ id: "ReviewPreflightFailureReason" });
 export type ReviewPreflightFailureReason = z.infer<typeof ReviewPreflightFailureReason>;
+
+/** Which side of the pair a hardened resolver refused, when that is known. */
+export const ReviewPreflightFailureSide = z
+  .enum(["base", "head"])
+  .meta({ id: "ReviewPreflightFailureSide" });
+export type ReviewPreflightFailureSide = z.infer<typeof ReviewPreflightFailureSide>;
 
 export const ReviewPreflightFileStatus = z
   .enum(["added", "modified", "deleted", "renamed", "copied", "type_changed"])
@@ -768,6 +775,8 @@ export const ReviewPreflight = z
     files: z.array(ReviewPreflightFile).max(REVIEW_PREFLIGHT_MAX_FILES),
     filesTruncated: z.boolean(),
     failureReason: ReviewPreflightFailureReason.nullable(),
+    /** Base or head input the Runner refused to resolve locally, when known. */
+    failureSide: ReviewPreflightFailureSide.nullable(),
     /** Safe server-generated explanation; never a Runner error or a raw path. */
     failureMessage: z.string().max(400).nullable(),
     createdAt: Timestamp,
@@ -831,6 +840,8 @@ export const ReviewPreflightResultRequest = z
     z.object({
       state: z.literal("failed"),
       reason: ReviewPreflightFailureReason,
+      /** The base or head input that could not be resolved locally. */
+      side: ReviewPreflightFailureSide.optional(),
     }),
   ])
   .meta({ id: "ReviewPreflightResultRequest" });

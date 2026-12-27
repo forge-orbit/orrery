@@ -19,9 +19,10 @@ import {
   Runner,
   type HarnessCatalog,
 } from "@orrery/contract";
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createTrace } from "vitest-spock";
 import {
   agents,
   browserSessions,
@@ -29,11 +30,13 @@ import {
   issueRequirementsRevisions,
   issueReviewHandoffs,
   issueReviewVisits,
+  issues,
   projectAccessGrants,
   projects,
   reviewPreflightConfirmations,
   reviewPreflights,
   runnerCommands,
+  runners,
   workspaceMemberships,
   workspaces,
 } from "../../db/schema.ts";
@@ -306,6 +309,98 @@ async function resolvedPreflight(
   return ReviewPreflight.parse(await reported.json());
 }
 
+async function ackResolveCommands(runnerId: string, credential: string): Promise<void> {
+  const [latestCommand] = await database.db
+    .select({ seq: runnerCommands.seq })
+    .from(runnerCommands)
+    .where(
+      and(eq(runnerCommands.runnerId, runnerId), eq(runnerCommands.kind, "resolve_review_target")),
+    )
+    .orderBy(desc(runnerCommands.seq))
+    .limit(1);
+  if (latestCommand === undefined) return;
+  const acked = await request(`/api/runners/${runnerId}/commands/ack`, {
+    method: "POST",
+    body: { upToSeq: latestCommand.seq },
+    token: credential,
+  });
+  expect(acked.status).toBe(200);
+}
+
+/** Read the trace state from real HTTP responses and Postgres rows, never literals. */
+async function observePreflightTrace(
+  issueId: string,
+  runnerId: string,
+): Promise<Record<string, unknown>> {
+  const stateResponse = await request(`/api/issues/${issueId}/review-preflight`, {
+    cookie: adminCookie,
+  });
+  expect(stateResponse.status).toBe(200);
+  const state = ReviewPreflightStateResponse.parse(await stateResponse.json());
+  const [issue] = await database.db
+    .select({ status: issues.status })
+    .from(issues)
+    .where(eq(issues.id, issueId));
+  if (issue === undefined) throw new Error("trace issue disappeared");
+  const latest = state.preflights[0];
+  const [command] =
+    latest === undefined
+      ? []
+      : await database.db
+          .select({ ackedAt: runnerCommands.ackedAt })
+          .from(runnerCommands)
+          .where(
+            and(
+              eq(runnerCommands.runnerId, runnerId),
+              eq(runnerCommands.kind, "resolve_review_target"),
+              sql`${runnerCommands.payload} ->> 'preflightId' = ${latest.id}`,
+            ),
+          )
+          .orderBy(desc(runnerCommands.seq))
+          .limit(1);
+  const runner = state.runners.find((option) => option.id === runnerId);
+  const capabilityCodes = new Set([
+    "review_support_missing",
+    "review_support_version_unsupported",
+    "review_target_resolution_unsupported",
+  ]);
+  const runnerCapable =
+    runner !== undefined && !runner.reasons.some((reason) => capabilityCodes.has(reason.code));
+  return {
+    preflight:
+      latest === undefined
+        ? "NoPreflight"
+        : latest.state === "pending"
+          ? "Pending"
+          : latest.state === "resolved"
+            ? "Resolved"
+            : "Failed",
+    confirmation:
+      latest?.confirmation !== null && latest?.confirmation !== undefined
+        ? "Confirmed"
+        : "NoConfirmation",
+    runner_support: runnerCapable ? "Capable" : "OldRunner",
+    gate_open: !state.eligibility.reasons.some((reason) => reason.code === "review_unavailable"),
+    eligible: state.eligibility.eligible,
+    pair_matches:
+      latest === undefined ||
+      latest.confirmation === null ||
+      (latest.baseCommit === latest.confirmation.baseCommit &&
+        latest.headCommit === latest.confirmation.headCommit),
+    issue_place: issue.status === "review" ? "InReview" : "LeftReview",
+    visit_age:
+      latest === undefined || latest.reviewVisitId === state.openVisit?.id
+        ? "SameVisit"
+        : "VisitChanged",
+    requirements_age:
+      latest === undefined ||
+      latest.requirementsRevisionId === state.openVisit?.currentRequirementsRevisionId
+        ? "SameRevision"
+        : "RevisionChanged",
+    command_queued: latest !== undefined && command !== undefined && command.ackedAt === null,
+  };
+}
+
 async function runnerCommandCount(runnerId: string): Promise<number> {
   const rows = await database.db
     .select({ id: runnerCommands.id })
@@ -548,6 +643,58 @@ describe("review preflight rollout gate (#407)", () => {
     const adminParsed = ReviewPreflightStateResponse.parse(await adminState.json());
     expect(adminParsed.preflights[0]?.confirmation).toEqual(confirmed);
     expect(JSON.stringify(adminParsed)).not.toMatch(/\/home\/|checkout-|repoPath/i);
+  });
+
+  it("hides a confirmation from other contributors and whenever its Runner is ineligible", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential, { catalog: capableCatalog });
+    const issueId = await createReviewIssue("hidden-runner");
+    const preflight = await resolvedPreflight(issueId, {
+      id: runner.id,
+      credential: host.credential,
+    });
+    const confirmResponse = await confirmPreflight(issueId, preflight.id, {
+      runnerId: runner.id,
+      reviewVisitId: preflight.reviewVisitId,
+      requirementsRevisionId: preflight.requirementsRevisionId,
+      baseCommit: BASE,
+      headCommit: HEAD,
+    });
+    expect(confirmResponse.status).toBe(200);
+    const confirmed = ReviewTargetConfirmation.parse(await confirmResponse.json());
+
+    // A contributor eligible for the issue still cannot see a confirmation
+    // bound to a Runner they do not own (and cannot confirm).
+    const contributor = await insertHuman(`${randomUUID()}@example.com`);
+    const contributorCookie = await addMember(contributor.id, "contribute");
+    const contributorState = await request(`/api/issues/${issueId}/review-preflight`, {
+      cookie: contributorCookie,
+    });
+    expect(contributorState.status).toBe(200);
+    const contributorParsed = ReviewPreflightStateResponse.parse(await contributorState.json());
+    expect(contributorParsed.eligibility.eligible).toBe(true);
+    expect(contributorParsed.runners).toEqual([]);
+    expect(contributorParsed.preflights[0]?.confirmation).toBeNull();
+
+    // The owner stops seeing it as soon as the Runner is no longer eligible.
+    await database.db
+      .update(runners)
+      .set({ revokedAt: new Date() })
+      .where(eq(runners.id, runner.id));
+    const revokedState = await request(`/api/issues/${issueId}/review-preflight`, {
+      cookie: adminCookie,
+    });
+    const revokedParsed = ReviewPreflightStateResponse.parse(await revokedState.json());
+    expect(revokedParsed.eligibility.eligible).toBe(true);
+    expect(revokedParsed.runners.find((candidate) => candidate.id === runner.id)?.eligible).toBe(
+      false,
+    );
+    expect(revokedParsed.preflights[0]?.confirmation).toBeNull();
+    expect(
+      (await request(`/api/issues/${issueId}/review-preflight`, { cookie: adminCookie })).status,
+    ).toBe(200);
+    // Keep the assertion honest: the confirmation exists and was hidden only by eligibility.
+    expect(confirmed.issueId).toBe(issueId);
   });
 
   it("checks contributor, owner, assignee and old-Runner eligibility before a command", async () => {
@@ -1270,5 +1417,185 @@ describe("review preflight preview and confirmation (#407)", () => {
       baseInput: "main",
       headInput: "feature",
     });
+  });
+});
+
+describe("review preflight trace, expiry and failure diagnostics (#407)", () => {
+  it("conforms the real HTTP/Postgres lifecycle to the safe Spock trace", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential, { catalog: capableCatalog });
+    const issueId = await createReviewIssue("trace");
+    const trace = createTrace(await observePreflightTrace(issueId, runner.id));
+
+    const created = await createPreflight(issueId, runner.id, {
+      runnerId: runner.id,
+      target: { kind: "manual", base: "main", head: "feature" },
+    });
+    expect(created.status).toBe(201);
+    const pending = ReviewPreflight.parse(await created.json());
+    trace.step("request_preview", await observePreflightTrace(issueId, runner.id));
+
+    const resultBody = {
+      state: "resolved" as const,
+      baseCommit: BASE,
+      headCommit: HEAD,
+      fileCount: 2,
+      additions: 7,
+      deletions: 3,
+      files: [
+        {
+          path: "src/a.txt",
+          status: "modified" as const,
+          additions: 5,
+          deletions: 1,
+          binary: false,
+        },
+      ],
+    };
+    const reported = await reportResult(runner.id, pending.id, host.credential, resultBody);
+    expect(reported.status).toBe(200);
+    await ackResolveCommands(runner.id, host.credential);
+    trace.step("settle_resolved", await observePreflightTrace(issueId, runner.id));
+
+    const confirmed = await confirmPreflight(issueId, pending.id, {
+      runnerId: runner.id,
+      reviewVisitId: pending.reviewVisitId,
+      requirementsRevisionId: pending.requirementsRevisionId,
+      baseCommit: BASE,
+      headCommit: HEAD,
+    });
+    expect(confirmed.status).toBe(200);
+    trace.step("confirm", await observePreflightTrace(issueId, runner.id));
+
+    const edited = await request(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      body: { title: `trace-edit-${randomUUID()}` },
+      cookie: adminCookie,
+    });
+    expect(edited.status).toBe(200);
+    trace.step("change_requirements", await observePreflightTrace(issueId, runner.id));
+
+    const freshCreated = await createPreflight(issueId, runner.id, {
+      runnerId: runner.id,
+      target: { kind: "manual", base: "main", head: "feature" },
+    });
+    expect(freshCreated.status).toBe(201);
+    const fresh = ReviewPreflight.parse(await freshCreated.json());
+    trace.step("request_preview", await observePreflightTrace(issueId, runner.id));
+
+    const freshReported = await reportResult(runner.id, fresh.id, host.credential, resultBody);
+    expect(freshReported.status).toBe(200);
+    await ackResolveCommands(runner.id, host.credential);
+    trace.step("settle_resolved", await observePreflightTrace(issueId, runner.id));
+
+    const freshConfirmed = await confirmPreflight(issueId, fresh.id, {
+      runnerId: runner.id,
+      reviewVisitId: fresh.reviewVisitId,
+      requirementsRevisionId: fresh.requirementsRevisionId,
+      baseCommit: BASE,
+      headCommit: HEAD,
+    });
+    expect(freshConfirmed.status).toBe(200);
+    trace.step("confirm", await observePreflightTrace(issueId, runner.id));
+
+    await expect(trace).toConformTo("spec/review_preflight.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("settles an expired resolve command as failed and allows a fresh preflight retry", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential, { catalog: capableCatalog });
+    const issueId = await createReviewIssue("expired");
+    const created = await createPreflight(issueId, runner.id, {
+      runnerId: runner.id,
+      target: { kind: "manual", base: "main", head: "feature" },
+    });
+    expect(created.status).toBe(201);
+    const pending = ReviewPreflight.parse(await created.json());
+    await database.db
+      .update(runnerCommands)
+      .set({
+        createdAt: sql`statement_timestamp() - interval '2 hours'`,
+        expiresAt: sql`statement_timestamp() - interval '1 hour'`,
+      })
+      .where(
+        and(
+          eq(runnerCommands.runnerId, runner.id),
+          eq(runnerCommands.kind, "resolve_review_target"),
+        ),
+      );
+
+    const stateResponse = await request(`/api/issues/${issueId}/review-preflight`, {
+      cookie: adminCookie,
+    });
+    const state = ReviewPreflightStateResponse.parse(await stateResponse.json());
+    const expired = state.preflights.find((item) => item.id === pending.id);
+    expect(expired).toMatchObject({
+      state: "failed",
+      failureReason: "command_expired",
+      failureSide: null,
+      failureMessage: "The Runner did not resolve this comparison before its command expired.",
+    });
+    await expectProblem(
+      await confirmPreflight(issueId, pending.id, {
+        runnerId: runner.id,
+        reviewVisitId: pending.reviewVisitId,
+        requirementsRevisionId: pending.requirementsRevisionId,
+        baseCommit: BASE,
+        headCommit: HEAD,
+      }),
+      409,
+      "review_preflight_failed",
+    );
+
+    const retry = await createPreflight(issueId, runner.id, {
+      runnerId: runner.id,
+      target: { kind: "manual", base: "main", head: "feature" },
+    });
+    expect(retry.status).toBe(201);
+    expect(await preflightCount(issueId)).toBe(2);
+    expect(await runnerCommandCount(runner.id)).toBe(2);
+  });
+
+  it("identifies the refused side in a failed result's safe message", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential, { catalog: capableCatalog });
+    const issueId = await createReviewIssue("failure-side");
+    const created = await createPreflight(issueId, runner.id, {
+      runnerId: runner.id,
+      target: { kind: "manual", base: "main", head: "feature" },
+    });
+    expect(created.status).toBe(201);
+    const pending = ReviewPreflight.parse(await created.json());
+    const failed = await reportResult(runner.id, pending.id, host.credential, {
+      state: "failed",
+      reason: "target_not_found",
+      side: "base",
+    });
+    expect(failed.status).toBe(200);
+    const settled = ReviewPreflight.parse(await failed.json());
+    expect(settled).toMatchObject({
+      state: "failed",
+      failureReason: "target_not_found",
+      failureSide: "base",
+      failureMessage: "The base revision is not in this Runner's checkout.",
+    });
+    const repeated = await reportResult(runner.id, pending.id, host.credential, {
+      state: "failed",
+      reason: "target_not_found",
+      side: "base",
+    });
+    expect(repeated.status).toBe(200);
+    await expectProblem(
+      await reportResult(runner.id, pending.id, host.credential, {
+        state: "failed",
+        reason: "target_not_found",
+        side: "head",
+      }),
+      409,
+      "review_preflight_conflict",
+    );
   });
 });

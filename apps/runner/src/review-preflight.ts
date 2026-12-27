@@ -32,7 +32,11 @@ export async function resolveReviewPreflight(
     };
   } catch (error) {
     if (error instanceof ReviewTargetError) {
-      return { state: "failed", reason: error.reason };
+      return {
+        state: "failed",
+        reason: error.reason,
+        ...(error.side === undefined ? {} : { side: error.side }),
+      };
     }
     return { state: "failed", reason: "git_unavailable" };
   }

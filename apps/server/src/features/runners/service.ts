@@ -138,6 +138,7 @@ import {
   loadReviewIssueForHuman,
   loadReviewRunner,
   reviewPreflightFailureMessage,
+  reviewRunnerFailureCode,
   type ReviewEligibilityAssessment,
 } from "./review-preflight.ts";
 import {
@@ -704,6 +705,25 @@ async function endDispatchesWithoutLiveSession(
  * without a live session are ended, never an uncertain attempt.
  */
 async function retireExpiredWorkForIssue(tx: DbTransaction, issueId: string): Promise<void> {
+  // End dispatches and revoke their tokens first: runner_dispatches and
+  // dispatch_tokens precede work_sessions in the canonical lock order.
+  await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId));
+  const expired = await lockRows(
+    tx,
+    tx
+      .select({ id: workSessions.id })
+      .from(workSessions)
+      .where(
+        and(
+          eq(workSessions.issueId, issueId),
+          eq(workSessions.status, WorkSessionStatus.enum.active),
+          lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+        ),
+      ),
+    workSessions,
+    { strength: "update" },
+  );
+  if (expired.length === 0) return;
   await tx
     .update(workSessions)
     .set({
@@ -712,13 +732,39 @@ async function retireExpiredWorkForIssue(tx: DbTransaction, issueId: string): Pr
       updatedAt: sql`statement_timestamp()`,
     })
     .where(
-      and(
-        eq(workSessions.issueId, issueId),
-        eq(workSessions.status, WorkSessionStatus.enum.active),
-        lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+      inArray(
+        workSessions.id,
+        expired.map((row) => row.id),
       ),
     );
-  await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId));
+}
+
+/**
+ * A resolve command is hidden from the poll after its expiry. Settle any such
+ * pending preflight as failed in the same transaction so the partial
+ * one-pending-preflight index cannot permanently block a retry.
+ */
+async function expireStaleReviewPreflights(tx: DbTransaction, issueId: string): Promise<void> {
+  await tx
+    .update(reviewPreflights)
+    .set({
+      state: "failed",
+      failureReason: "command_expired",
+      failureSide: null,
+      resolvedAt: sql`statement_timestamp()`,
+    })
+    .where(
+      and(
+        eq(reviewPreflights.issueId, issueId),
+        eq(reviewPreflights.state, "pending"),
+        sql`exists (
+          select 1 from "runner_commands" rc
+          where rc."kind" = 'resolve_review_target'
+            and rc."payload" ->> 'preflightId' = ${reviewPreflights.id}
+            and rc."expires_at" <= statement_timestamp()
+        )`,
+      ),
+    );
 }
 
 /** The existing claim rules, checked without writing the issue's assignee. */
@@ -2315,7 +2361,8 @@ function toReviewPreflight(
     files: row.files,
     filesTruncated: row.filesTruncated,
     failureReason: row.failureReason,
-    failureMessage: reviewPreflightFailureMessage(row.failureReason),
+    failureSide: row.failureSide,
+    failureMessage: reviewPreflightFailureMessage(row.failureReason, row.failureSide),
     createdAt: row.createdAt.toISOString(),
     resolvedAt: row.resolvedAt?.toISOString() ?? null,
     confirmation:
@@ -2330,20 +2377,12 @@ function throwIssueEligibilityFailure(assessment: ReviewEligibilityAssessment): 
 }
 
 function throwRunnerEligibilityFailure(assessment: ReviewEligibilityAssessment): never {
-  const codes = new Set(assessment.reasons.map((reason) => reason.code));
+  const kind = reviewRunnerFailureCode(assessment.reasons);
   const detail = assessment.reasons.map((reason) => reason.message).join(" ");
-  if (
-    codes.has("review_support_missing") ||
-    codes.has("review_support_version_unsupported") ||
-    codes.has("review_target_resolution_unsupported")
-  ) {
-    throw new RunnersError("review_capability_unsupported", undefined, detail);
+  if (kind === "review_capability_unsupported" || kind === "review_not_eligible") {
+    throw new RunnersError(kind, undefined, detail);
   }
-  if (codes.has("runner_unavailable")) throw new RunnersError("runner_unavailable");
-  if (codes.has("runner_not_owned")) throw new RunnersError("runner_forbidden");
-  if (codes.has("runner_wrong_project")) throw new RunnersError("runner_not_for_issue");
-  if (codes.has("agent_unavailable")) throw new RunnersError("agent_not_found");
-  throw new RunnersError("review_not_eligible", undefined, detail);
+  throw new RunnersError(kind);
 }
 
 export function createRunnersService(deps: RunnersDeps) {
@@ -3211,6 +3250,7 @@ export function createRunnersService(deps: RunnersDeps) {
       return db.transaction(async (tx) => {
         const issue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
         if (issue === null) throw new RunnersError("issue_not_found");
+        await expireStaleReviewPreflights(tx, issueId);
         const gateEnabled = reviewGateEnabled();
         const issueAssessment = await assessReviewIssueEligibility(tx, deps, human.humanId, issue, {
           gateEnabled,
@@ -3231,6 +3271,7 @@ export function createRunnersService(deps: RunnersDeps) {
           .orderBy(asc(runners.createdAt))
           .limit(64);
         const runnerOptions: ReviewPreflightRunnerOption[] = [];
+        const runnerEligibility = new Map<string, boolean>();
         for (const runnerRow of runnerRows) {
           const runner = await loadReviewRunner(tx, runnerRow.id);
           if (runner === undefined) continue;
@@ -3239,6 +3280,7 @@ export function createRunnersService(deps: RunnersDeps) {
           for (const reason of issueAssessment.reasons) reasons.set(reason.code, reason);
           for (const reason of runnerAssessment.reasons) reasons.set(reason.code, reason);
           const combined = [...reasons.values()];
+          runnerEligibility.set(runner.id, combined.length === 0);
           runnerOptions.push({
             id: runner.id,
             displayName: runner.displayName,
@@ -3273,7 +3315,7 @@ export function createRunnersService(deps: RunnersDeps) {
                 eq(reviewPreflights.reviewVisitId, issue.visit.id),
               ),
             )
-            .orderBy(desc(reviewPreflights.createdAt))
+            .orderBy(desc(reviewPreflights.createdAt), desc(reviewPreflights.id))
             .limit(20);
           const confirmations =
             rows.length === 0
@@ -3293,7 +3335,8 @@ export function createRunnersService(deps: RunnersDeps) {
           for (const row of rows) {
             const confirmationIsCurrent =
               issueAssessment.eligible &&
-              row.preflight.requirementsRevisionId === issue.currentRequirementsRevisionId;
+              row.preflight.requirementsRevisionId === issue.currentRequirementsRevisionId &&
+              runnerEligibility.get(row.preflight.runnerId) === true;
             preflights.push(
               toReviewPreflight(
                 row.preflight,
@@ -3436,6 +3479,7 @@ export function createRunnersService(deps: RunnersDeps) {
           { strength: "update" },
         );
         if (lockedIssue === undefined) throw new RunnersError("issue_not_found");
+        await expireStaleReviewPreflights(tx, issueId);
         const [lockedRunner] = await lockRows(
           tx,
           tx
@@ -3617,6 +3661,7 @@ export function createRunnersService(deps: RunnersDeps) {
           { strength: "update" },
         );
         if (lockedIssue === undefined) throw new RunnersError("issue_not_found");
+        await expireStaleReviewPreflights(tx, issueId);
         const [lockedRunner] = await lockRows(
           tx,
           tx
@@ -3668,7 +3713,8 @@ export function createRunnersService(deps: RunnersDeps) {
             undefined,
             preflight.failureReason === null
               ? undefined
-              : (reviewPreflightFailureMessage(preflight.failureReason) ?? undefined),
+              : (reviewPreflightFailureMessage(preflight.failureReason, preflight.failureSide) ??
+                  undefined),
           );
         }
         if (
@@ -3755,7 +3801,11 @@ export function createRunnersService(deps: RunnersDeps) {
         if (preflight === undefined) throw new RunnersError("review_preflight_not_found");
         const settledMatches = (row: ReviewPreflightRow): boolean => {
           if (input.state === "failed") {
-            return row.state === "failed" && row.failureReason === input.reason;
+            return (
+              row.state === "failed" &&
+              row.failureReason === input.reason &&
+              row.failureSide === (input.side ?? null)
+            );
           }
           return (
             row.state === "resolved" &&
@@ -3796,6 +3846,7 @@ export function createRunnersService(deps: RunnersDeps) {
             .set({
               state: "failed",
               failureReason: input.reason,
+              failureSide: input.side ?? null,
               resolvedAt: sql`statement_timestamp()`,
             })
             .where(and(eq(reviewPreflights.id, preflightId), eq(reviewPreflights.state, "pending")))

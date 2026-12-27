@@ -456,6 +456,7 @@ export async function start(options: StartOptions): Promise<void> {
               continue;
             }
             activeReviewPreflights.add(preflightId);
+            const commandExpiresAt = Date.parse(command.expiresAt);
             const task = (async () => {
               const result = await resolveReviewPreflight(
                 options.repoPath ?? process.cwd(),
@@ -463,6 +464,7 @@ export async function start(options: StartOptions): Promise<void> {
               );
               for (;;) {
                 if (controller.signal.aborted) return;
+                if (Date.now() >= commandExpiresAt) return;
                 try {
                   await client.reportReviewPreflightResult(runner.id, preflightId, result);
                   write(
@@ -478,15 +480,9 @@ export async function start(options: StartOptions): Promise<void> {
                     );
                     return;
                   }
-                  if (
-                    error instanceof RunnerRequestError &&
-                    error.status >= 400 &&
-                    error.status < 500
-                  ) {
-                    write(`Review preflight ${preflightId} result rejected: ${String(error)}`);
-                    replayed.add(command.seq);
-                    return;
-                  }
+                  // Keep the command unacknowledged until a report is accepted:
+                  // a permanent 4xx (for example a temporarily closed gate) or a
+                  // transient failure must not consume the durable outbox entry.
                   write(`Review preflight result report failed; retrying: ${String(error)}`);
                   await delay(1000, controller.signal, "Runner stopped.").catch(() => {});
                 }

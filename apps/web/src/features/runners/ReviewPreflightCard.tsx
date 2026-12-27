@@ -14,7 +14,7 @@ import type {
 } from "@orrery/contract";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { ApiProblemError } from "../../lib/api.ts";
+import { problemMessage } from "../../lib/api.ts";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { TextField } from "../../lib/fields.tsx";
 import { formatFullDateTime } from "../../lib/time.ts";
@@ -30,11 +30,6 @@ import {
   summarizeReviewPreflight,
 } from "./review-preflight.ts";
 import { reviewPreflightStateQuery, reviewPreflightStateQueryKey } from "./queries.ts";
-
-function problemMessage(cause: unknown): string {
-  if (cause instanceof ApiProblemError) return cause.message;
-  return cause instanceof Error ? cause.message : "Could not complete the comparison request.";
-}
 
 export interface ReviewPreflightCardProps {
   issueId: string;
@@ -76,7 +71,7 @@ export function ReviewPreflightCard({
             status="error"
             role="alert"
             title="Could not load review comparison"
-            description={problemMessage(stateQuery.error)}
+            description={problemMessage(stateQuery.error, "Could not load the review comparison.")}
           />
         </Stack>
       ) : stateQuery.data === undefined ? null : (
@@ -321,7 +316,10 @@ export function ReviewPreflightForm({
           status="error"
           role="alert"
           title="Could not preview comparison"
-          description={problemMessage(createMutation.error)}
+          description={problemMessage(
+            createMutation.error,
+            "Could not preview the review comparison.",
+          )}
         />
       )}
       {confirmMutation.error !== null && (
@@ -329,7 +327,10 @@ export function ReviewPreflightForm({
           status="error"
           role="alert"
           title="Could not confirm comparison"
-          description={problemMessage(confirmMutation.error)}
+          description={problemMessage(
+            confirmMutation.error,
+            "Could not confirm the review comparison.",
+          )}
         />
       )}
 

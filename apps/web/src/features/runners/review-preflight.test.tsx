@@ -47,6 +47,7 @@ function preflight(overrides: Partial<ReviewPreflight> = {}): ReviewPreflight {
     ],
     filesTruncated: false,
     failureReason: null,
+    failureSide: null,
     failureMessage: null,
     createdAt: nowIso,
     resolvedAt: nowIso,
@@ -113,13 +114,14 @@ describe("review preflight summaries (#407)", () => {
           deletions: null,
           files: [],
           failureReason: "target_not_found",
-          failureMessage: "This Runner's checkout does not contain that revision.",
+          failureSide: "head",
+          failureMessage: "The head revision is not in this Runner's checkout.",
         }),
       ),
     ).toMatchObject({
       label: "Not resolved",
       tone: "red",
-      description: "This Runner's checkout does not contain that revision.",
+      description: "The head revision is not in this Runner's checkout.",
     });
     expect(summarizeReviewPreflight(preflight())).toMatchObject({
       label: "Resolved",
@@ -378,6 +380,7 @@ describe("ReviewPreflightForm (#407)", () => {
               deletions: null,
               files: [],
               failureReason: "base_not_ancestor",
+              failureSide: null,
               failureMessage: "The base commit is not an ancestor of the head commit.",
             }),
           ],

@@ -71,4 +71,36 @@ describe("resolveReviewPreflight", () => {
     });
     expect(result).toEqual({ state: "failed", reason: "base_not_ancestor" });
   });
+
+  it("identifies which side could not be resolved locally", async () => {
+    const dir = makeRepo();
+    const base = git(dir, ["rev-parse", "HEAD"]);
+    writeFileSync(join(dir, "change.txt"), "changed\n");
+    const head = commitAll(dir, "change");
+
+    expect(
+      await resolveReviewPreflight(dir, {
+        preflightId: "preflight-3",
+        issueId: "issue-1",
+        base: "missing-base",
+        head,
+      }),
+    ).toEqual({ state: "failed", reason: "target_not_found", side: "base" });
+    expect(
+      await resolveReviewPreflight(dir, {
+        preflightId: "preflight-4",
+        issueId: "issue-1",
+        base,
+        head: "HEAD",
+      }),
+    ).toEqual({ state: "failed", reason: "target_not_found", side: "head" });
+    expect(
+      await resolveReviewPreflight(dir, {
+        preflightId: "preflight-5",
+        issueId: "issue-1",
+        base,
+        head: head.slice(0, 12),
+      }),
+    ).toEqual({ state: "failed", reason: "invalid_target", side: "head" });
+  });
 });

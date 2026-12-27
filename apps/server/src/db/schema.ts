@@ -1,3 +1,4 @@
+import type { ReviewPreflightFailureSide } from "@orrery/contract";
 import {
   AgentIntakeStatus,
   AgentKeyEventType,
@@ -2302,6 +2303,7 @@ export const reviewPreflights = pgTable(
     files: jsonb("files").$type<ReviewPreflightFile[]>().notNull().default([]),
     filesTruncated: boolean("files_truncated").notNull().default(false),
     failureReason: text("failure_reason").$type<ReviewPreflightFailureReason>(),
+    failureSide: text("failure_side").$type<ReviewPreflightFailureSide>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   },
@@ -2321,6 +2323,10 @@ export const reviewPreflights = pgTable(
       )})`,
     ),
     check(
+      "review_preflights_failure_side",
+      sql`${t.failureSide} is null or (${t.state} = 'failed' and ${t.failureSide} in ('base', 'head'))`,
+    ),
+    check(
       "review_preflights_inputs_bounded",
       sql`char_length(${t.baseInput}) between 1 and 200 and char_length(${t.headInput}) between 1 and 200`,
     ),
@@ -2334,8 +2340,8 @@ export const reviewPreflights = pgTable(
     ),
     check(
       "review_preflights_shape",
-      sql`(${t.state} = 'pending' and ${t.baseCommit} is null and ${t.headCommit} is null and ${t.fileCount} is null and ${t.additions} is null and ${t.deletions} is null and ${t.failureReason} is null and ${t.filesTruncated} = false and jsonb_array_length(${t.files}) = 0 and ${t.resolvedAt} is null)
-        or (${t.state} = 'resolved' and ${t.baseCommit} is not null and ${t.headCommit} is not null and ${t.baseCommit} <> ${t.headCommit} and ${t.fileCount} is not null and ${t.fileCount} > 0 and ${t.additions} is not null and ${t.additions} >= 0 and ${t.deletions} is not null and ${t.deletions} >= 0 and ${t.failureReason} is null and ${t.resolvedAt} is not null and ${t.filesTruncated} = (${t.fileCount} > jsonb_array_length(${t.files})))
+      sql`(${t.state} = 'pending' and ${t.baseCommit} is null and ${t.headCommit} is null and ${t.fileCount} is null and ${t.additions} is null and ${t.deletions} is null and ${t.failureReason} is null and ${t.failureSide} is null and ${t.filesTruncated} = false and jsonb_array_length(${t.files}) = 0 and ${t.resolvedAt} is null)
+        or (${t.state} = 'resolved' and ${t.baseCommit} is not null and ${t.headCommit} is not null and ${t.baseCommit} <> ${t.headCommit} and ${t.fileCount} is not null and ${t.fileCount} > 0 and ${t.additions} is not null and ${t.additions} >= 0 and ${t.deletions} is not null and ${t.deletions} >= 0 and ${t.failureReason} is null and ${t.failureSide} is null and ${t.resolvedAt} is not null and ${t.filesTruncated} = (${t.fileCount} > jsonb_array_length(${t.files})))
         or (${t.state} = 'failed' and ${t.baseCommit} is null and ${t.headCommit} is null and ${t.fileCount} is null and ${t.additions} is null and ${t.deletions} is null and ${t.failureReason} is not null and ${t.resolvedAt} is not null and ${t.filesTruncated} = false and jsonb_array_length(${t.files}) = 0)`,
     ),
     uniqueIndex("one_pending_review_preflight_per_issue_runner")

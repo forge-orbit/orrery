@@ -776,29 +776,23 @@ function readDispatchFailure(c: Context, error: unknown) {
   return runnersProblem(c, status, error);
 }
 
-// Check output is harmless and gives the exact response status set.
-function reviewPreflightReadFailure(c: Context, error: unknown) {
+function reviewPreflightFailure<S extends Status>(
+  c: Context,
+  error: unknown,
+  isAllowed: (status: Status) => status is S,
+) {
   if (!(error instanceof RunnersError)) throw error;
   const status = statusFor[error.kind];
-  if (status !== 400 && status !== 401 && status !== 404) throw error;
+  if (!isAllowed(status)) throw error;
   return runnersProblem(c, status, error);
 }
 
-function reviewPreflightWriteFailure(c: Context, error: unknown) {
-  if (!(error instanceof RunnersError)) throw error;
-  const status = statusFor[error.kind];
-  if (status !== 400 && status !== 401 && status !== 403 && status !== 404 && status !== 409) {
-    throw error;
-  }
-  return runnersProblem(c, status, error);
-}
-
-function reviewPreflightResultFailure(c: Context, error: unknown) {
-  if (!(error instanceof RunnersError)) throw error;
-  const status = statusFor[error.kind];
-  if (status !== 400 && status !== 401 && status !== 404 && status !== 409) throw error;
-  return runnersProblem(c, status, error);
-}
+const isReviewPreflightReadStatus = (status: Status): status is 400 | 401 | 404 =>
+  status === 400 || status === 401 || status === 404;
+const isReviewPreflightWriteStatus = (status: Status): status is 400 | 401 | 403 | 404 | 409 =>
+  status === 400 || status === 401 || status === 403 || status === 404 || status === 409;
+const isReviewPreflightResultStatus = (status: Status): status is 400 | 401 | 404 | 409 =>
+  status === 400 || status === 401 || status === 404 || status === 409;
 
 /** `listTargets` only emits credential and bound-cap failures. */
 function targetsFailure(c: Context, error: unknown) {
@@ -979,7 +973,7 @@ export function createRunnersRest(service: RunnersService, sessionReader: Sessio
       const { issueId } = c.req.valid("param");
       return c.json(await service.getReviewPreflightState(await sessionReader(c), issueId), 200);
     } catch (error) {
-      return reviewPreflightReadFailure(c, error);
+      return reviewPreflightFailure(c, error, isReviewPreflightReadStatus);
     }
   });
 
@@ -991,7 +985,7 @@ export function createRunnersRest(service: RunnersService, sessionReader: Sessio
         201,
       );
     } catch (error) {
-      return reviewPreflightWriteFailure(c, error);
+      return reviewPreflightFailure(c, error, isReviewPreflightWriteStatus);
     }
   });
 
@@ -1008,7 +1002,7 @@ export function createRunnersRest(service: RunnersService, sessionReader: Sessio
         200,
       );
     } catch (error) {
-      return reviewPreflightWriteFailure(c, error);
+      return reviewPreflightFailure(c, error, isReviewPreflightWriteStatus);
     }
   });
 
@@ -1025,7 +1019,7 @@ export function createRunnersRest(service: RunnersService, sessionReader: Sessio
         200,
       );
     } catch (error) {
-      return reviewPreflightResultFailure(c, error);
+      return reviewPreflightFailure(c, error, isReviewPreflightResultStatus);
     }
   });
 
