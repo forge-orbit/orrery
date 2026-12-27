@@ -56,11 +56,16 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Confined review inspection is proven by real denial tests, so this job
-      # installs bubblewrap and makes a missing or unusable sandbox a failure,
-      # never a skip. ORRERY_REVIEW_CONFINEMENT_REQUIRED below enforces that.
+      # Confined review inspection and isolated checks are proven by real
+      # denial tests, so this job installs bubblewrap and util-linux's prlimit,
+      # and makes a missing or unusable sandbox a failure, never a skip.
+      # ORRERY_REVIEW_CONFINEMENT_REQUIRED and ORRERY_REVIEW_CHECKS_REQUIRED
+      # below enforce that.
       - name: Install bubblewrap for the confinement tests
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap apparmor
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap apparmor util-linux
+          prlimit --version
       # Ubuntu restricts unprivileged user namespaces through AppArmor, which
       # bubblewrap needs. Grant that one permission to /usr/bin/bwrap only, as
       # Ubuntu documents for a single application; every other process keeps the
@@ -90,6 +95,7 @@ jobs:
         run: pnpm test
         env:
           ORRERY_REVIEW_CONFINEMENT_REQUIRED: "1"
+          ORRERY_REVIEW_CHECKS_REQUIRED: "1"
 
   e2e:
     name: End-to-end against the Docker image

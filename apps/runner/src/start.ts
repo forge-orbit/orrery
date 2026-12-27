@@ -28,6 +28,7 @@ import {
 import { acquireCheckoutLock } from "./lock.ts";
 import { resolveCredentialedOrigin } from "./origin.ts";
 import { findBinding, readReposFile, saveBinding } from "./repos.ts";
+import { loadReviewChecksConfig, reclaimAbandonedReviewChecks } from "./review-checks.ts";
 import {
   detectReviewSupport,
   withReviewSupport,
@@ -248,6 +249,17 @@ export async function start(options: StartOptions): Promise<void> {
     }
     write(`Runner ${runner.id} registered (${runner.presence}).`);
 
+    // A crashed check executor leaves an environment behind; reclaim it before
+    // this Runner can be asked to run another (#416).
+    try {
+      const reclaimed = await reclaimAbandonedReviewChecks();
+      if (reclaimed > 0) {
+        write(`Reclaimed ${reclaimed} abandoned review check environment(s).`);
+      }
+    } catch (error) {
+      write(`Could not reclaim abandoned review check environments: ${String(error)}`);
+    }
+
     const publisher = new CatalogPublisher({
       client,
       runnerId: runner.id,
@@ -263,13 +275,16 @@ export async function start(options: StartOptions): Promise<void> {
       detectHarnesses(supervision.acpOverridden ? { acpOverride: supervision.acp } : {});
 
     /**
-     * Typed review support (#406). The denial proof runs here, once per
+     * Typed review support (#406, #416). The denial proofs run here, once per
      * process, before the capability is advertised: a Runner must never claim
-     * bounded inspection it has not demonstrated on this host.
+     * bounded inspection or isolated checks it has not demonstrated on this
+     * host. A malformed `checks.json` fails startup instead of advertising an
+     * incomplete allowlist.
      */
     const reviewSupport: ReviewSupportDetection = await detectReviewSupport({
       repoPath,
       harnesses: localDefinitions(),
+      checks: loadReviewChecksConfig(),
       signal: controller.signal,
     });
 

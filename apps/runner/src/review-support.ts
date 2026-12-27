@@ -8,7 +8,10 @@ import {
   type ReviewInspectionNetwork,
   type ReviewSupport,
   type ReviewTargetResolutionSupport,
+  type ReviewVerificationMode,
+  type ReviewVerificationSupport,
   reviewInspectionEligibility,
+  reviewVerificationEligibility,
 } from "@orrery/contract";
 import {
   ConfinementError,
@@ -20,6 +23,14 @@ import {
   type ConfinementProof,
 } from "./confinement.ts";
 import type { HarnessDefinition } from "./harnesses.ts";
+import {
+  proveCheckIsolation,
+  resolvePrlimit,
+  verificationSupportFor,
+  type ReviewCheckIsolationOptions,
+  type ReviewCheckIsolationProof,
+  type ReviewChecksConfig,
+} from "./review-checks.ts";
 import { runHardenedGit } from "./review-git.ts";
 
 /**
@@ -50,6 +61,19 @@ export interface DetectReviewSupportOptions {
   signal?: AbortSignal | undefined;
   /** Test seam: replace the (real) denial proof. */
   prove?: ((backend: ConfinementBackend) => Promise<ConfinementProof>) | undefined;
+  /**
+   * The owner-configured fixed check set (#416). `null`/`undefined` means this
+   * Runner has no local allowlist, so verification is advertised unsupported.
+   * Production callers pass `loadReviewChecksConfig()`; tests pass a fixture.
+   */
+  checks?: ReviewChecksConfig | null | undefined;
+  /** Test seam for `prlimit` discovery. */
+  prlimitPath?: string | undefined;
+  checksProofTimeoutMs?: number | undefined;
+  /** Test seam: replace the real check-isolation proof. */
+  proveChecks?:
+    | ((options: ReviewCheckIsolationOptions) => Promise<ReviewCheckIsolationProof>)
+    | undefined;
 }
 
 const MAX_REASON_CHARS = 500;
@@ -87,29 +111,47 @@ async function detectTargetResolution(repoPath: string): Promise<ReviewTargetRes
   }
 }
 
-function refusal(reason: string, detail?: string): HarnessReviewSupport {
+function inspectionRefusal(reason: string, detail?: string): HarnessReviewSupport["inspection"] {
   return {
     version: REVIEW_SUPPORT_VERSION,
-    inspection: {
-      version: REVIEW_SUPPORT_VERSION,
-      supported: false,
-      denialVerified: false,
-      reason: clampReason(detail === undefined ? reason : `${reason} ${detail}`),
-    },
+    supported: false,
+    denialVerified: false,
+    reason: clampReason(detail === undefined ? reason : `${reason} ${detail}`),
   };
 }
 
-function supportedInspection(backend: ConfinementBackend): HarnessReviewSupport {
+function supportedInspection(backend: ConfinementBackend): HarnessReviewSupport["inspection"] {
   return {
     version: REVIEW_SUPPORT_VERSION,
-    inspection: {
-      version: REVIEW_SUPPORT_VERSION,
-      supported: true,
-      mode: "tool_only",
-      backend: backend.name,
-      network: "isolated",
-      denialVerified: true,
-    },
+    supported: true,
+    mode: "tool_only",
+    backend: backend.name,
+    network: "isolated",
+    denialVerified: true,
+  };
+}
+
+function refuseVerification(
+  verification: ReviewVerificationSupport | undefined,
+  reason: string,
+): ReviewVerificationSupport {
+  return {
+    version: REVIEW_SUPPORT_VERSION,
+    supported: false,
+    denialVerified: false,
+    checks: verification?.checks ?? [],
+    reason: clampReason(reason),
+  };
+}
+
+function harnessSupport(
+  inspection: HarnessReviewSupport["inspection"],
+  verification: ReviewVerificationSupport,
+): HarnessReviewSupport {
+  return {
+    version: REVIEW_SUPPORT_VERSION,
+    inspection,
+    verification,
   };
 }
 
@@ -117,22 +159,27 @@ function supportedInspection(backend: ConfinementBackend): HarnessReviewSupport 
  * Qualify one Harness against the proven backend. A Harness that opts out, an
  * unresolvable executable, or a declared read-only path that does not exist
  * keeps inspection off for that Harness even when the host itself qualifies.
+ * Verification is attached only when inspection is eligible: a verify request
+ * is never downgraded to a checks-only run without the reviewer reading the
+ * pinned change.
  */
 function qualifyHarness(
   definition: HarnessDefinition,
   backend: ConfinementBackend,
   verified: boolean,
   failure: string | undefined,
+  verification: ReviewVerificationSupport,
 ): HarnessReviewSupport {
   if (definition.review?.integration !== "tool-only") {
-    return refusal(
-      'This Harness is not declared as a tool-only review integration (review.integration: "tool-only").',
-    );
+    const reason =
+      'This Harness is not declared as a tool-only review integration (review.integration: "tool-only").';
+    return harnessSupport(inspectionRefusal(reason), refuseVerification(verification, reason));
   }
   if (!verified) {
-    return refusal(
-      "The confinement denial proof failed on this host.",
-      failure === undefined ? "" : failure,
+    const reason = "The confinement denial proof failed on this host.";
+    return harnessSupport(
+      inspectionRefusal(reason, failure === undefined ? "" : failure),
+      refuseVerification(verification, reason),
     );
   }
   try {
@@ -141,12 +188,13 @@ function qualifyHarness(
       resolveReadOnlyPath("Harness read-only path", path);
     }
   } catch (error) {
-    if (error instanceof ConfinementError) {
-      return refusal("This Harness cannot be confined for inspection.", error.message);
-    }
-    return refusal("This Harness cannot be confined for inspection.");
+    const reason = "This Harness cannot be confined for inspection.";
+    return harnessSupport(
+      inspectionRefusal(reason, error instanceof ConfinementError ? error.message : undefined),
+      refuseVerification(verification, reason),
+    );
   }
-  return supportedInspection(backend);
+  return harnessSupport(supportedInspection(backend), verification);
 }
 
 /**
@@ -157,30 +205,49 @@ export async function detectReviewSupport(
   options: DetectReviewSupportOptions,
 ): Promise<ReviewSupportDetection> {
   const targetResolution = await detectTargetResolution(options.repoPath);
-  const runner: ReviewSupport = { version: REVIEW_SUPPORT_VERSION, targetResolution };
   const harnesses: Record<string, HarnessReviewSupport> = {};
+  const checks = options.checks ?? null;
+  const prlimitPath =
+    checks === null
+      ? undefined
+      : (options.prlimitPath ?? resolvePrlimit(options.pathEnv ?? process.env.PATH ?? ""));
+  const runner: ReviewSupport = {
+    version: REVIEW_SUPPORT_VERSION,
+    targetResolution,
+  };
   if (options.harnesses.length === 0) {
     return { runner, harnesses };
   }
+  const unconfigured = verificationSupportFor(checks ?? undefined, {
+    backend: undefined,
+    prlimitPath,
+    proof: undefined,
+  });
+  const attachUnsupported = (reason: string): void => {
+    for (const definition of options.harnesses) {
+      harnesses[definition.id] = harnessSupport(
+        inspectionRefusal(reason),
+        refuseVerification(unconfigured, reason),
+      );
+    }
+  };
   // Nothing to prove (and no bwrap startup cost) until an operator declares a
   // tool-only harness; every undeclared Harness is refused for that reason.
   const declaredToolOnly = options.harnesses.filter(
     (definition) => definition.review?.integration === "tool-only",
   );
   if (declaredToolOnly.length === 0) {
-    const notDeclared = refusal(
+    attachUnsupported(
       'No Harness is declared as a tool-only review integration (harnesses.json: "review": { "integration": "tool-only" }).',
     );
-    for (const definition of options.harnesses) harnesses[definition.id] = notDeclared;
     return { runner, harnesses };
   }
   const backend =
     options.backend ?? detectConfinementBackend(options.pathEnv ?? process.env.PATH ?? "");
   if (backend === undefined) {
-    const support = refusal(
+    attachUnsupported(
       "No OS confinement backend (bubblewrap) is available on this Runner host, so bounded inspection cannot be provided.",
     );
-    for (const definition of options.harnesses) harnesses[definition.id] = support;
     return { runner, harnesses };
   }
   const prove =
@@ -204,8 +271,40 @@ export async function detectReviewSupport(
       failure: clampReason(error instanceof Error ? error.message : String(error)),
     };
   }
+  // Verification is a separate capability (#416): prove the check sandbox only
+  // when an owner-configured allowlist exists and prlimit can bound it.
+  let checkProof: ReviewCheckIsolationProof | undefined;
+  let checkFailure: string | undefined;
+  if (checks !== null && checks.checks.length > 0 && prlimitPath !== undefined) {
+    try {
+      checkProof = await (options.proveChecks ?? proveCheckIsolation)({
+        backend,
+        config: checks,
+        limits: checks.limits,
+        prlimitPath,
+        timeoutMs: options.checksProofTimeoutMs ?? 30_000,
+        ...(options.scratchRoot === undefined ? {} : { scratchRoot: options.scratchRoot }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      });
+    } catch (error) {
+      checkFailure = clampReason(error instanceof Error ? error.message : String(error));
+    }
+  }
+  const verification = verificationSupportFor(checks ?? undefined, {
+    backend,
+    prlimitPath,
+    proof: checkProof,
+    ...(checkFailure === undefined ? {} : { reason: checkFailure }),
+  });
+  runner.verification = verification;
   for (const definition of options.harnesses) {
-    harnesses[definition.id] = qualifyHarness(definition, backend, proof.verified, proof.failure);
+    harnesses[definition.id] = qualifyHarness(
+      definition,
+      backend,
+      proof.verified,
+      proof.failure,
+      verification,
+    );
   }
   return { runner, harnesses, backend, proof };
 }
@@ -266,5 +365,36 @@ export function assertConfinedInspection(
     mode: eligibility.mode,
     backend: eligibility.backend,
     network: eligibility.network,
+  };
+}
+
+/**
+ * Recheck verification capability locally before the executor starts (#416).
+ * The server's queue-time check can be stale, and a runner must refuse an
+ * unknown check id or a lost proof instead of downgrading to inspection.
+ */
+export function assertCheckVerification(
+  support: HarnessReviewSupport | undefined | null,
+  harnessId: string,
+  requestedMode: ReviewVerificationMode = "isolated_checks",
+  requestedCheckIds: readonly string[] = [],
+): {
+  mode: ReviewVerificationMode;
+  backend: ReviewConfinementBackend;
+  network: ReviewInspectionNetwork;
+  checkIds: string[];
+} {
+  const eligibility = reviewVerificationEligibility(support, requestedMode, requestedCheckIds);
+  if (!eligibility.supported) {
+    throw new ReviewCapabilityError(
+      eligibility.reason,
+      `Harness '${harnessId}' cannot run isolated checks: ${eligibility.detail}`,
+    );
+  }
+  return {
+    mode: eligibility.mode,
+    backend: eligibility.backend,
+    network: eligibility.network,
+    checkIds: eligibility.checkIds,
   };
 }

@@ -192,7 +192,7 @@ async function forEachBlob(
   }
 }
 
-interface WrittenTree {
+export interface WrittenTree {
   files: number;
   bytes: number;
   deniedSymlinks: Array<{ path: string; target: string }>;
@@ -259,6 +259,29 @@ async function writeTree(
     await writeFile(target, bytes, { mode: executable ? 0o755 : 0o644 });
   });
   return written;
+}
+
+/**
+ * Materialise one pinned commit as a fresh, writable export (#416). The check
+ * executor copies the head tree here instead of binding the repository: no
+ * shared Git metadata, no checkout, no hooks and no filters. The caller owns
+ * the destination and its lifetime.
+ */
+export async function exportReviewTree(
+  repoPath: string,
+  commit: string,
+  destination: string,
+  options: { maxFiles?: number; maxBytes?: number } = {},
+): Promise<WrittenTree> {
+  const root = resolve(destination);
+  await mkdir(root, { recursive: true, mode: 0o755 });
+  return writeTree(
+    repoPath,
+    commit,
+    root,
+    options.maxFiles ?? REVIEW_MAX_EXPORT_FILES,
+    options.maxBytes ?? REVIEW_MAX_EXPORT_BYTES,
+  );
 }
 
 /**
