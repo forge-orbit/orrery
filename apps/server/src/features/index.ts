@@ -306,6 +306,7 @@ export function createFeatures(
       projects.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
     projectAccessAtLeast,
     integrationReviewAttempts: options.integrationReviewAttempts ?? false,
+    reviewInspectionEnabled: config.ORRERY_REVIEW_INSPECTION,
     notifyActivity: notifications.notifyActivity,
     onActivity: webhooks.enqueueForActivity,
     claimWorkSession: (tx, identity, input) =>

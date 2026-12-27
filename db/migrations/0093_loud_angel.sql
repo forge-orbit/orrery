@@ -1,0 +1,3 @@
+ALTER TABLE "review_attempt_contexts" DROP CONSTRAINT "review_attempt_contexts_preflight_confirmation_id_review_preflight_confirmations_id_fk";
+--> statement-breakpoint
+ALTER TABLE "review_attempt_contexts" ADD CONSTRAINT "review_attempt_contexts_preflight_confirmation_id_review_preflight_confirmations_id_fk" FOREIGN KEY ("preflight_confirmation_id") REFERENCES "public"."review_preflight_confirmations"("id") ON DELETE cascade ON UPDATE no action;

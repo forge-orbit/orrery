@@ -32,6 +32,14 @@ const Env = z
       .default("false")
       .transform((value) => value === "true"),
 
+    // Rollout gate for delegated Review (#401/#411). Default off: production
+    // review dispatch stays unavailable until every serving instance enforces
+    // the review lifecycle (#415).
+    ORRERY_REVIEW_INSPECTION: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+
     // Object storage is deployment-only configuration (ADR-0008): switching backends
     // live would strand blobs, so drivers are selected here rather than in settings.
     ORRERY_STORAGE_DRIVER: z.enum(["local", "s3"]).default("local"),

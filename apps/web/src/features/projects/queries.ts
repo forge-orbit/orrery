@@ -21,6 +21,7 @@ import {
 } from "@orrery/contract";
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { getJson } from "../../lib/api.ts";
+import { issueReviewContextQueryKey } from "../../lib/review-query-keys.ts";
 
 export const projectsQuery = (workspaceId: string) =>
   queryOptions({
@@ -171,7 +172,7 @@ export const issueQuery = (issueId: string) =>
 
 export const issueReviewContextQuery = (issueId: string) =>
   queryOptions({
-    queryKey: ["issues", issueId, "review-context"],
+    queryKey: issueReviewContextQueryKey(issueId),
     queryFn: () =>
       getJson(`/api/issues/${encodeURIComponent(issueId)}/review-context`, (value) =>
         IssueReviewContext.parse(value),

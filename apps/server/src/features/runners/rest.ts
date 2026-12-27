@@ -275,7 +275,7 @@ const createDispatch = createRoute({
   path: "/api/issues/{issueId}/dispatches",
   summary: "Delegate an issue to one of your online Runners",
   description:
-    "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed. The optional purpose defaults to implementation; review delegation is refused with `409 review_unavailable` until every serving instance supports the review lifecycle.",
+    "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed. The optional purpose defaults to implementation; review requires a confirmed comparison (`reviewConfirmationId`), an explicit review-capable Harness and the open rollout gate, and is refused with `409 review_unavailable` while the gate is closed.",
   request: {
     params: IssueParams,
     body: { content: { "application/json": { schema: CreateDispatchRequest } }, required: true },
@@ -429,7 +429,7 @@ const acceptDispatch = createRoute({
   path: "/api/runners/{runnerId}/dispatches/{dispatchId}/accept",
   summary: "Accept a Dispatch from a Runner host",
   description:
-    "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction. A review-purpose attempt is refused with `409 review_unavailable` while review is disabled.",
+    "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction. A review-purpose attempt returns split reviewer and supervisor credentials plus its frozen prompt context after revalidating the rollout gate, confirmation and Harness capability; it is refused with `409 review_unavailable` while review is disabled.",
   request: { params: DispatchAcceptParams },
   responses: {
     200: {
@@ -640,7 +640,7 @@ const createRunnerDispatch = createRoute({
   path: "/api/runners/{runnerId}/dispatches",
   summary: "Create a Dispatch for an explicitly resolved issue",
   description:
-    "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path. The optional purpose defaults to implementation; review delegation is refused with `409 review_unavailable` until every serving instance supports the review lifecycle.",
+    "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path. The optional purpose defaults to implementation; review requires a confirmed comparison, explicit review Harness and the open rollout gate, and is refused with `409 review_unavailable` while the gate is closed.",
   request: {
     params: RunnerParams,
     body: { content: { "application/json": { schema: RunnerDispatchRequest } }, required: true },
@@ -799,6 +799,7 @@ const statusFor = {
   review_preflight_conflict: 409,
   review_target_mismatch: 409,
   review_confirmation_obsolete: 409,
+  review_confirmation_required: 409,
   review_evidence_not_allowed: 409,
   review_evidence_conflict: 409,
   review_completion_forbidden: 409,

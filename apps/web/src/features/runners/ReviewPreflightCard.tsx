@@ -15,6 +15,7 @@ import type {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { problemMessage } from "../../lib/api.ts";
+import { invalidateIssueReviewQueries } from "../../lib/review-query-keys.ts";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { TextField } from "../../lib/fields.tsx";
 import { formatFullDateTime } from "../../lib/time.ts";
@@ -29,7 +30,7 @@ import {
   reviewPreflightVisibleFiles,
   summarizeReviewPreflight,
 } from "./review-preflight.ts";
-import { reviewPreflightStateQuery, reviewPreflightStateQueryKey } from "./queries.ts";
+import { reviewPreflightStateQuery } from "./queries.ts";
 
 export interface ReviewPreflightCardProps {
   issueId: string;
@@ -119,12 +120,14 @@ export function ReviewPreflightForm({
     selectedRunner?.eligible === true &&
     (effectiveTarget === "handoff" || manualReady);
 
-  const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: reviewPreflightStateQueryKey(issueId) });
+  const invalidate = () => invalidateIssueReviewQueries(queryClient, issueId);
 
   const createMutation = useMutation({
     mutationFn: (input: CreateReviewPreflightRequest) => createReviewPreflight(issueId, input),
     onSuccess: async () => {
+      await invalidate();
+    },
+    onError: async () => {
       await invalidate();
     },
   });
@@ -132,6 +135,9 @@ export function ReviewPreflightForm({
     mutationFn: (input: { preflightId: string; body: ConfirmReviewPreflightRequest }) =>
       confirmReviewPreflight(issueId, input.preflightId, input.body),
     onSuccess: async () => {
+      await invalidate();
+    },
+    onError: async () => {
       await invalidate();
     },
   });

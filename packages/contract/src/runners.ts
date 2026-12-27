@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { Timestamp, WorkspaceKind } from "./common.ts";
-import { ProjectAccessLevel, ReviewHandoffCommit } from "./projects.ts";
+import {
+  ProjectAccessLevel,
+  ReviewHandoffCommit,
+  ReviewHandoffReason,
+  ReviewHandoffState,
+} from "./projects.ts";
+import { ReviewMode } from "./review.ts";
 import { Run } from "./runs.ts";
 import { DispatchState, LabelFilter, ReadyWorkFilter, WorkSession, WorkSessionPurpose } from "./sessions.ts";
 
@@ -866,7 +872,82 @@ export const ResolveReviewTargetCommandPayload = z
     head: ReviewRevisionInput,
   })
   .meta({ id: "ResolveReviewTargetCommandPayload" });
-export type ResolveReviewTargetCommandPayload = z.infer<typeof ResolveReviewTargetCommandPayload>;
+export type ResolveReviewTargetCommandPayload = z.infer<
+  typeof ResolveReviewTargetCommandPayload
+>;
+
+/** One discussion comment frozen into a review prompt at dispatch/acceptance (#411). */
+export const ReviewContextComment = z
+  .object({
+    id: z.string(),
+    authorName: z.string().min(1).max(300),
+    body: z.string().max(20_000),
+    createdAt: Timestamp,
+  })
+  .meta({ id: "ReviewContextComment" });
+export type ReviewContextComment = z.infer<typeof ReviewContextComment>;
+
+/** The implementation attempt's known surface, shown before selecting a reviewer (#411). */
+export const ReviewImplementationSummary = z
+  .object({
+    agentId: z.string().nullable(),
+    agentName: z.string().nullable(),
+    harness: z.string().nullable(),
+    model: z.string().nullable(),
+  })
+  .meta({ id: "ReviewImplementationSummary" });
+export type ReviewImplementationSummary = z.infer<typeof ReviewImplementationSummary>;
+
+/** The captured handoff subset needed by a review prompt (no local paths). */
+export const ReviewContextHandoff = z
+  .object({
+    state: ReviewHandoffState,
+    reason: ReviewHandoffReason.nullable(),
+    baseCommit: ReviewHandoffCommit.nullable(),
+    headCommit: ReviewHandoffCommit.nullable(),
+    branchName: z.string().nullable(),
+    sourceDispatchId: z.string().nullable(),
+  })
+  .meta({ id: "ReviewContextHandoff" });
+export type ReviewContextHandoff = z.infer<typeof ReviewContextHandoff>;
+
+/**
+ * Everything a fresh review Run needs for its initial prompt (#401, #411):
+ * the pinned requirements revision, the visit's frozen discussion boundary,
+ * the captured handoff (if any) and the known implementation surface. It never
+ * contains the implementation conversation, earlier review reports, local
+ * checkout paths or credentials.
+ */
+export const ReviewInstructionContext = z
+  .object({
+    issueId: z.string(),
+    reviewVisitId: z.string(),
+    reviewVisitSequence: z.int().positive(),
+    requirementsRevisionId: z.string(),
+    requirementsRevision: z.int().positive(),
+    requirementsTitle: z.string(),
+    requirementsBody: z.string(),
+    discussionCutoffAt: Timestamp,
+    discussionTotal: z.int().nonnegative(),
+    discussion: z.array(ReviewContextComment).max(20),
+    baseSha: ReviewHandoffCommit,
+    headSha: ReviewHandoffCommit,
+    mode: ReviewMode,
+    handoff: ReviewContextHandoff.nullable(),
+    implementation: ReviewImplementationSummary.nullable(),
+  })
+  .meta({ id: "ReviewInstructionContext" });
+export type ReviewInstructionContext = z.infer<typeof ReviewInstructionContext>;
+
+/** The split attempt credentials and frozen prompt inputs returned at acceptance. */
+export const ReviewAcceptance = z
+  .object({
+    reviewerToken: z.string().min(1),
+    supervisorToken: z.string().min(1),
+    context: ReviewInstructionContext,
+  })
+  .meta({ id: "ReviewAcceptance" });
+export type ReviewAcceptance = z.infer<typeof ReviewAcceptance>;
 
 /** Newly registered Runners start with an empty catalog until their first probe. */
 export const EMPTY_HARNESS_CATALOG: HarnessCatalog = {
@@ -1218,6 +1299,10 @@ export const CreateDispatchRequest = z
     prompt: DispatchPrompt.optional(),
     /** Omitted means implementation; review is refused until the rollout gate opens. */
     purpose: WorkSessionPurpose.optional(),
+    /** Required for a review Dispatch: the exact confirmed preflight pair (#407, #411). */
+    reviewConfirmationId: z.string().trim().min(1).max(200).optional(),
+    /** Review execution mode; inspection is the default and verification is gated separately. */
+    mode: ReviewMode.optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "CreateDispatchRequest" });
@@ -1274,6 +1359,10 @@ export const RunnerDispatchRequest = z
     prompt: DispatchPrompt.optional(),
     /** Omitted means implementation; review is refused until the rollout gate opens. */
     purpose: WorkSessionPurpose.optional(),
+    /** Required for a review Dispatch: the exact confirmed preflight pair (#407, #411). */
+    reviewConfirmationId: z.string().trim().min(1).max(200).optional(),
+    /** Review execution mode; inspection is the default and verification is gated separately. */
+    mode: ReviewMode.optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "RunnerDispatchRequest" });
@@ -1369,7 +1458,10 @@ export const DispatchAcceptance = z
     dispatch: Dispatch,
     run: Run,
     session: WorkSession,
+    /** For Review, the reviewer half of the split attempt authority (#408). */
     dispatchToken: z.string().min(1),
+    /** Present only for a review-purpose Dispatch (#411): supervisor secret + prompt inputs. */
+    review: ReviewAcceptance.optional(),
   })
   .meta({ id: "DispatchAcceptance" });
 export type DispatchAcceptance = z.infer<typeof DispatchAcceptance>;

@@ -3571,6 +3571,30 @@
               }
             ]
           },
+          "sourceAgentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceAgentName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceHarness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capturedAt": {
             "$ref": "#/components/schemas/Timestamp"
           }
@@ -9123,6 +9147,14 @@
           "purpose": {
             "$ref": "#/components/schemas/WorkSessionPurpose"
           },
+          "reviewConfirmationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewMode"
+          },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"
           },
@@ -9778,6 +9810,9 @@
           "dispatchToken": {
             "type": "string",
             "minLength": 1
+          },
+          "review": {
+            "$ref": "#/components/schemas/ReviewAcceptance"
           }
         },
         "required": [
@@ -9876,6 +9911,205 @@
           "endedAt",
           "endedReason",
           "lastHeartbeatAt"
+        ]
+      },
+      "ReviewAcceptance": {
+        "type": "object",
+        "properties": {
+          "reviewerToken": {
+            "type": "string",
+            "minLength": 1
+          },
+          "supervisorToken": {
+            "type": "string",
+            "minLength": 1
+          },
+          "context": {
+            "$ref": "#/components/schemas/ReviewInstructionContext"
+          }
+        },
+        "required": [
+          "reviewerToken",
+          "supervisorToken",
+          "context"
+        ]
+      },
+      "ReviewInstructionContext": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "reviewVisitId": {
+            "type": "string"
+          },
+          "reviewVisitSequence": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "requirementsRevisionId": {
+            "type": "string"
+          },
+          "requirementsRevision": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "requirementsTitle": {
+            "type": "string"
+          },
+          "requirementsBody": {
+            "type": "string"
+          },
+          "discussionCutoffAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "discussionTotal": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "discussion": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewContextComment"
+            },
+            "maxItems": 20
+          },
+          "baseSha": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewMode"
+          },
+          "handoff": {
+            "$ref": "#/components/schemas/ReviewContextHandoff"
+          },
+          "implementation": {
+            "$ref": "#/components/schemas/ReviewImplementationSummary"
+          }
+        },
+        "required": [
+          "issueId",
+          "reviewVisitId",
+          "reviewVisitSequence",
+          "requirementsRevisionId",
+          "requirementsRevision",
+          "requirementsTitle",
+          "requirementsBody",
+          "discussionCutoffAt",
+          "discussionTotal",
+          "discussion",
+          "baseSha",
+          "headSha",
+          "mode",
+          "handoff",
+          "implementation"
+        ]
+      },
+      "ReviewContextComment": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "authorName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 20000
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "authorName",
+          "body",
+          "createdAt"
+        ]
+      },
+      "ReviewContextHandoff": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/ReviewHandoffState"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ReviewHandoffReason"
+          },
+          "baseCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "headCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "branchName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceDispatchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "reason",
+          "baseCommit",
+          "headCommit",
+          "branchName",
+          "sourceDispatchId"
+        ]
+      },
+      "ReviewImplementationSummary": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agentName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agentId",
+          "agentName",
+          "harness",
+          "model"
         ]
       },
       "RunnerCommandsResponse": {
@@ -11011,6 +11245,14 @@
           },
           "purpose": {
             "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
+          "reviewConfirmationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewMode"
           },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"
@@ -23871,7 +24113,7 @@
     "/api/issues/{issueId}/dispatches": {
       "post": {
         "summary": "Delegate an issue to one of your online Runners",
-        "description": "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed. The optional purpose defaults to implementation; review delegation is refused with `409 review_unavailable` until every serving instance supports the review lifecycle.",
+        "description": "Owner-only: the selected Runner host must belong to the signed-in human. The issue's assignee is never changed. The optional purpose defaults to implementation; review requires a confirmed comparison (`reviewConfirmationId`), an explicit review-capable Harness and the open rollout gate, and is refused with `409 review_unavailable` while the gate is closed.",
         "parameters": [
           {
             "schema": {
@@ -24452,7 +24694,7 @@
     "/api/runners/{runnerId}/dispatches/{dispatchId}/accept": {
       "post": {
         "summary": "Accept a Dispatch from a Runner host",
-        "description": "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction. A review-purpose attempt is refused with `409 review_unavailable` while review is disabled.",
+        "description": "Authenticates with the `orr_rh_...` host credential. Registers the Run, claims the Work session and returns the single-use `orr_dt_...` Dispatch token in one transaction. A review-purpose attempt returns split reviewer and supervisor credentials plus its frozen prompt context after revalidating the rollout gate, confirmation and Harness capability; it is refused with `409 review_unavailable` while review is disabled.",
         "parameters": [
           {
             "schema": {
@@ -25275,7 +25517,7 @@
     "/api/runners/{runnerId}/dispatches": {
       "post": {
         "summary": "Create a Dispatch for an explicitly resolved issue",
-        "description": "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path. The optional purpose defaults to implementation; review delegation is refused with `409 review_unavailable` until every serving instance supports the review lifecycle.",
+        "description": "Runner host credential only. Used by the ephemeral one-shot `orrery-runner work` flow; shares the human delegation Dispatch creation path. The optional purpose defaults to implementation; review requires a confirmed comparison, explicit review Harness and the open rollout gate, and is refused with `409 review_unavailable` while the gate is closed.",
         "parameters": [
           {
             "schema": {

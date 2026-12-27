@@ -381,6 +381,63 @@ async function onPrompt(id: unknown): Promise<void> {
   promptId = id;
   if (escapeReport !== undefined) await runEscapeProbe();
   record({ event: "prompt", cwd: process.cwd(), text: lastPromptText });
+  if (/^Orrery review report/m.test(lastPromptText)) {
+    // #411: a real ACP harness answer inside the confined review sandbox. It
+    // uses only the trusted review-context MCP server and emits one report
+    // JSON block; the Runner validates and publishes it with its reviewer
+    // credential.
+    if (reviewContext !== undefined) {
+      try {
+        const context = await readThroughReviewContext(reviewContext);
+        record({ event: "review-context", tools: context.tools.length });
+      } catch (error) {
+        record({ event: "review-context-error", error: String(error) });
+      }
+    }
+    const title = /^Requirements \(revision \d+\): (.+)$/m.exec(lastPromptText)?.[1]?.trim();
+    const head = /^- Head commit: ([0-9a-f]{40,64})$/m.exec(lastPromptText)?.[1];
+    const discussion = /SECRET_DISCUSSION_[a-z0-9-]+/i.exec(lastPromptText)?.[0];
+    const earlier = /EARLIER_REPORT_[a-z0-9-]+/i.exec(lastPromptText)?.[0];
+    const summary = [
+      `Review of ${title ?? "the pinned change"}.`,
+      head === undefined ? "" : `Pinned head ${head}.`,
+      discussion === undefined ? "" : `Discussion marker ${discussion}.`,
+      earlier === undefined ? "" : `Earlier marker ${earlier}.`,
+    ]
+      .filter((part) => part !== "")
+      .join(" ");
+    const report = {
+      recommendation: "request_changes",
+      summary,
+      limitations: ["Tests not run: inspection mode does not execute repository code."],
+      findings: [
+        {
+          id: "stub-finding",
+          severity: "minor",
+          evidence:
+            "The pinned comparison deserves a human check for the exact risk summarized here.",
+          suggestedAction: "Confirm this finding against the pinned head before sending back.",
+          path: "feature.txt",
+          line: 1,
+        },
+      ],
+    };
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "```json\n" + JSON.stringify(report) + "\n```" },
+        },
+      },
+    });
+    reply(id, { stopReason: "end_turn" });
+    record({ event: "review-report", summary });
+    await wait(20);
+    process.exit(0);
+  }
   if (sleepMs > 0) await wait(sleepMs);
   if (mode === "crash") {
     record({ event: "crash" });

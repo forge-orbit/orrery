@@ -5006,6 +5006,11 @@ def extract_code_facts() -> dict[str, Any]:
         "async function insertDispatchRow(",
         "async function insertDispatchLocked(",
     )
+    m54_insert_locked_fn = slice_between(
+        runners_src,
+        "async function insertDispatchLocked(",
+        "type ParsedIssueTarget =",
+    )
     m54_claim_fn = slice_between(
         sess_src,
         "export async function claimInTransaction(",
@@ -5087,20 +5092,40 @@ def extract_code_facts() -> dict[str, Any]:
         and "purpose: WorkSessionPurpose.optional()," in m54_one_shot_request
     )
     m54_creation_gate = (
-        "function assertReviewAvailable(purpose: WorkSessionPurpose): void {"
+        "const reviewGateEnabled = () =>" in runners_src
+        and "deps.reviewInspectionEnabled === true || deps.integrationReviewAttempts === true;"
         in runners_src
-        and 'throw new RunnersError("review_unavailable")' in runners_src
-        and "assertReviewAvailable(input.purpose);" in m54_insert_row_fn
+        and "if (isReview && !reviewGateEnabled()) throw new RunnersError(\"review_unavailable\");"
+        in m54_create_dispatch_fn
+        and "if (isReview && !reviewGateEnabled()) throw new RunnersError(\"review_unavailable\");"
+        in m54_runner_dispatch_fn
+        and "if (input.reviewConfirmationId === undefined) {" in m54_create_dispatch_fn
+        and 'throw new RunnersError("review_confirmation_required");' in m54_create_dispatch_fn
+        and "assertReviewHarnessCapability(" in m54_create_dispatch_fn
+        and "Choose a reviewer model explicitly" in runners_src
+        and "const validation = await validateReviewConfirmation(tx, deps, {" in m54_create_dispatch_fn
+        and "preflightConfirmationId: input.reviewContext.confirmationId," in m54_insert_row_fn
         and "purpose: input.purpose," in m54_insert_row_fn
+        and "if (input.purpose === WorkSessionPurpose.enum.implementation) {" in m54_insert_locked_fn
+        and "else if (input.reviewContext === undefined) {" in m54_insert_locked_fn
+        and 'throw new RunnersError("review_confirmation_required");' in m54_insert_locked_fn
         and "const purpose = input.purpose ??" in m54_create_dispatch_fn
-        and "assertReviewAvailable(purpose);" in m54_create_dispatch_fn
         and "const purpose = input.purpose ??" in m54_runner_dispatch_fn
-        and "assertReviewAvailable(purpose);" in m54_runner_dispatch_fn
+        and "if (input.reviewConfirmationId === undefined) {" in m54_runner_dispatch_fn
+        and "const validation = await validateReviewConfirmation(tx, deps, {" in m54_runner_dispatch_fn
+        and "assertReviewHarnessCapability(" in m54_runner_dispatch_fn
         and "purpose: WorkSessionPurpose.enum.implementation,"
         in m54_auto_claim_fn
     )
     m54_accept_gate = (
-        "assertReviewAvailable(dispatch.purpose);" in m54_accept_fn
+        "if (dispatch.purpose !== WorkSessionPurpose.enum.implementation && !reviewGateEnabled()) {"
+        in m54_accept_fn
+        and 'throw new RunnersError("review_unavailable");' in m54_accept_fn
+        and "if (contextRow === undefined || contextRow.preflightConfirmationId === null) {"
+        in m54_accept_fn
+        and "const validation = await validateReviewConfirmation(tx, deps, {" in m54_accept_fn
+        and "ignoreDispatchId: dispatchId," in m54_accept_fn
+        and "assertReviewHarnessCapability(" in m54_accept_fn
         and "purpose: dispatch.purpose," in m54_accept_fn
     )
     m54_claim_guard = (
@@ -5131,6 +5156,10 @@ def extract_code_facts() -> dict[str, Any]:
     # the private acceptance path is integration-only and off the wire.
     m55_mig = read_text("db/migrations/0082_red_sumo.sql")
     m55_mig_trigger = read_text("db/migrations/0083_review_attempt_context_immutability.sql")
+    m55_mig_context_binding = read_text("db/migrations/0091_condemned_rage.sql")
+    m55_mig_confirmation_binding = read_text("db/migrations/0092_review_attempt_confirmation_binding.sql")
+    m55_mig_fk_cascade = read_text("db/migrations/0093_loud_angel.sql")
+    m55_instructions_src = read_text("apps/server/src/features/runners/review-instructions.ts")
     m55_tokens_schema = slice_between(
         schema_src,
         "export const dispatchTokens = pgTable(",
@@ -5171,6 +5200,9 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m55_context_storage = (
         'CREATE TABLE "review_attempt_contexts"' in m55_mig
+        and 'ADD COLUMN "preflight_confirmation_id" text' in m55_mig_context_binding
+        and 'ON DELETE cascade' in m55_mig_fk_cascade
+        and 'preflightConfirmationId: text("preflight_confirmation_id")' in m55_context_schema
         and 'reviewVisitId: text("review_visit_id")' in m55_context_schema
         and 'requirementsRevisionId: text("requirements_revision_id")' in m55_context_schema
         and 'discussionCutoffAt: timestamp("discussion_cutoff_at"' in m55_context_schema
@@ -5185,6 +5217,19 @@ def extract_code_facts() -> dict[str, Any]:
         and 'CREATE FUNCTION "require_review_attempt_context_matches_visit"()' in m55_mig_trigger
         and 'CREATE TRIGGER "review_attempt_contexts_match_visit"' in m55_mig_trigger
         and "d.\"purpose\" = 'review'" in m55_mig_trigger
+        and 'CREATE OR REPLACE FUNCTION "reject_review_attempt_context_change"()'
+        in m55_mig_confirmation_binding
+        and 'NEW."preflight_confirmation_id" IS DISTINCT FROM OLD."preflight_confirmation_id"'
+        in m55_mig_confirmation_binding
+        and 'CREATE OR REPLACE FUNCTION "require_review_attempt_context_matches_visit"()'
+        in m55_mig_confirmation_binding
+        and 'c."base_commit" = NEW."base_sha"' in m55_mig_confirmation_binding
+        and 'c."head_commit" = NEW."head_sha"' in m55_mig_confirmation_binding
+        and 'c."runner_id" = d."runner_id"' in m55_mig_confirmation_binding
+        and 'c."workspace_id" = p."workspace_id"' in m55_mig_confirmation_binding
+        and "requirementsRevisionId: context.requirementsRevisionId," in m55_instructions_src
+        and "lte(issueComments.createdAt, context.discussionCutoffAt)" in m55_instructions_src
+        and "reviewReports" not in m55_instructions_src
     )
     m55_contract = (
         "export const DispatchCredentialRole = z" in sess_contract
@@ -5304,7 +5349,8 @@ def extract_code_facts() -> dict[str, Any]:
         and "process.env.VITEST" not in runners_src
         and "integrationReviewAttempts?: boolean | undefined;" in m55_features_src
         and "integrationReviewAttempts: options.integrationReviewAttempts ?? false," in m55_features_src
-        and "integrationReviewAttempts: true" in m55_live_fixture
+        and "integrationReviewAttempts: options.integrationReviewAttempts ?? true"
+        in m55_live_fixture
         and "async seedReviewAttempt(input: ReviewAttemptSeedInput): Promise<ReviewAttemptSeed> {"
         in runners_src
         and "await tx.insert(reviewAttemptContexts).values({" in m55_seed_fn
@@ -5312,13 +5358,37 @@ def extract_code_facts() -> dict[str, Any]:
         and 'insertAttemptToken(tx, scope, "supervisor")' in m55_seed_fn
         and "seedReviewAttempt" not in runners_rest_src
     )
+    m55_config_src = read_text("apps/server/src/platform/config.ts")
     m55_public_gate = (
-        'function assertReviewAvailable(purpose: WorkSessionPurpose): void {' in runners_src
-        and 'throw new RunnersError("review_unavailable")' in runners_src
-        and "assertReviewAvailable(input.purpose);" in runners_src
-        and "assertReviewAvailable(purpose);" in runners_src
-        and "assertReviewAvailable(dispatch.purpose);" in runners_src
-        and "const purpose = input.purpose ?? WorkSessionPurpose.enum.implementation;" in runners_src
+        'ORRERY_REVIEW_INSPECTION: z' in m55_config_src
+        and '.default("false")' in m55_config_src
+        and "reviewInspectionEnabled: config.ORRERY_REVIEW_INSPECTION," in m55_features_src
+        and "const reviewGateEnabled = () =>" in runners_src
+        and "deps.reviewInspectionEnabled === true || deps.integrationReviewAttempts === true;"
+        in runners_src
+        and 'if (isReview && !reviewGateEnabled()) throw new RunnersError("review_unavailable");'
+        in m54_create_dispatch_fn
+        and 'if (isReview && !reviewGateEnabled()) throw new RunnersError("review_unavailable");'
+        in m54_runner_dispatch_fn
+        and "validateReviewConfirmation(tx, deps, {" in m54_create_dispatch_fn
+        and "validateReviewConfirmation(tx, deps, {" in m54_runner_dispatch_fn
+        and "validateReviewConfirmation(tx, deps, {" in m54_accept_fn
+        and "ignoreDispatchId: dispatchId," in m54_accept_fn
+        and "const retryValidation = await validateReviewConfirmation(tx, deps, {"
+        in m54_accept_fn
+        and "ignoreWorkSessionId: existingSession.id," in m54_accept_fn
+        and "discussionCutoffAt: await databaseStatementTime(tx)," in runners_src
+        and "preflightConfirmationId" in m55_context_schema
+        and '!== "inspect"' in runners_src
+        and "reviewerToken = await insertAttemptToken(tx, scope, \"reviewer\");" in runners_src
+        and "supervisorToken = await insertAttemptToken(tx, scope, \"supervisor\");" in runners_src
+        and "review: { reviewerToken, supervisorToken, context: reviewInstructions },"
+        in runners_src
+        and "const purpose = input.purpose ?? WorkSessionPurpose.enum.implementation;"
+        in runners_src
+        and "requirementsRevisionId: context.requirementsRevisionId," in m55_instructions_src
+        and "lte(issueComments.createdAt, context.discussionCutoffAt)" in m55_instructions_src
+        and "reviewReports" not in m55_instructions_src
     )
 
     # M58 (#410): Durable review reports, trusted runner checks, distinct
@@ -14110,7 +14180,7 @@ def check_m54(facts: dict[str, Any]) -> CheckResult:
                 bad.add("purpose_response_default_or_request_field_missing")
         elif action == "creation_gate":
             if not g["m54_creation_gate"]:
-                bad.add("review_dispatch_creation_not_refused_before_write")
+                bad.add("review_dispatch_creation_not_gated_or_missing_confirmation_check")
         elif action == "accept_gate":
             if not g["m54_accept_gate"]:
                 bad.add("review_dispatch_acceptance_not_fenced")
@@ -14153,7 +14223,7 @@ def check_m54(facts: dict[str, Any]) -> CheckResult:
         return bfs_check(
             check_id,
             "Immutable Review Purpose and Rollout Gate (#403)",
-            "Dispatch and Work session default to implementation, match one immutable purpose in Postgres, reject public review dispatch and accept before any write, keep implementation claims Todo-only with one active claim, let only the private review path claim Review without moving the issue, and parse older payloads as implementation",
+            "Dispatch and Work session default to implementation, match one immutable purpose in Postgres, refuse review dispatch and accept behind the default-off operator rollout guard, require a confirmed preflight comparison and tool-only inspect capability before any write, keep implementation claims Todo-only with one active claim, let only the validated review path claim Review without moving the issue, and parse older payloads as implementation",
             "safety",
             init,
             next_states,
@@ -14279,7 +14349,7 @@ def check_m55(facts: dict[str, Any]) -> CheckResult:
                 bad.add("private_review_acceptance_unguarded_or_exposed_on_the_wire")
         elif action == "public_gate":
             if not g["m55_public_gate"]:
-                bad.add("public_review_delegation_not_refused")
+                bad.add("public_review_delegation_not_gated_by_rollout_and_confirmation")
         return bad
 
     actions = (
@@ -14320,7 +14390,7 @@ def check_m55(facts: dict[str, Any]) -> CheckResult:
         return bfs_check(
             check_id,
             "Review Claim Authority Split and Supervisor Access (#408)",
-            "A review attempt holds one Review claim without moving the issue, the attempt-bound supervisor keeps renewal and release, the reviewer only reads, reports telemetry and submits the report, a general API key of the same agent gets no review write with or without a session id, and public review delegation stays closed",
+            "A review attempt holds one Review claim without moving the issue, the attempt-bound supervisor keeps renewal and release, the reviewer only reads, reports telemetry and submits the report, a general API key of the same agent gets no review write with or without a session id, and public review delegation only opens behind the default-off operator rollout guard with a confirmed comparison and tool-only inspect capability",
             "safety",
             init,
             next_states,

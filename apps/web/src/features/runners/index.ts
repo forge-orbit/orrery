@@ -1,5 +1,12 @@
 export { ReviewPreflightCard, ReviewPreflightForm } from "./ReviewPreflightCard.tsx";
 export {
+  ReviewDelegationCard,
+  ReviewDelegationForm,
+  type ReviewDelegationCardProps,
+  type ReviewDelegationFormProps,
+  type ReviewImplementationInfo,
+} from "./ReviewDelegationCard.tsx";
+export {
   reviewPreflightFileLine,
   reviewPreflightIsCurrent,
   reviewPreflightPairLine,

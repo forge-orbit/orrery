@@ -20,6 +20,8 @@ services:
       ORRERY_ENCRYPTION_KEY: ${ORRERY_ENCRYPTION_KEY:-}
       # Default-deny SSRF: webhooks only reach public https URLs unless explicitly opted in.
       ORRERY_WEBHOOK_ALLOW_PRIVATE_URLS: ${ORRERY_WEBHOOK_ALLOW_PRIVATE_URLS:-false}
+      # Delegated Review inspection rollout gate (#411); off unless explicitly enabled.
+      ORRERY_REVIEW_INSPECTION: ${ORRERY_REVIEW_INSPECTION:-false}
       # Object storage (ADR-0008). The default driver needs no extra services: blobs
       # live under ORRERY_DATA_DIR/objects, backed by the named `orrery-data` volume.
       # Set ORRERY_STORAGE_DRIVER=s3 in .env and start `--profile storage` (or point

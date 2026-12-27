@@ -112,6 +112,9 @@ jobs:
       ORRERY_ENCRYPTION_KEY: dGhpcy1rZXktaXMtanVzdC1hLXRlc3QtZml4dHVyZSE=
       # The webhook e2e spec delivers to a receiver on the host; opt in to private URLs.
       ORRERY_WEBHOOK_ALLOW_PRIVATE_URLS: "true"
+      # Exercise the delegated-review inspection rollout guard in the throwaway
+      # stack; production keeps it off by default until #415 releases it.
+      ORRERY_REVIEW_INSPECTION: "true"
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4

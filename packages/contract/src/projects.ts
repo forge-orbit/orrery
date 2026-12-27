@@ -778,6 +778,11 @@ export const IssueReviewHandoff = z
     sourceRunnerId: z.string().nullable(),
     sourceRunnerName: z.string().nullable(),
     sourceRunnerOwner: Actor.nullable(),
+    /** The implementation attempt's surface when its source Dispatch is known (#411). */
+    sourceAgentId: z.string().nullable().optional(),
+    sourceAgentName: z.string().nullable().optional(),
+    sourceHarness: z.string().nullable().optional(),
+    sourceModel: z.string().nullable().optional(),
     capturedAt: Timestamp,
   })
   .meta({ id: "IssueReviewHandoff" });

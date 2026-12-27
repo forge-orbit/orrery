@@ -7,13 +7,13 @@ import type { ExpectedReview, Issue, IssueDetail } from "@orrery/contract";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiProblemError } from "../../lib/api.ts";
+import { invalidateIssueReviewQueries } from "../../lib/review-query-keys.ts";
 import { HumanAvatar } from "../../lib/avatar.tsx";
 import { updateIssue } from "./commands.ts";
 import {
   invalidateReviewQueueForProject,
   issueActivityQuery,
   issueQuery,
-  issueReviewContextQuery,
   issuesQuery,
   projectActivityQuery,
 } from "./queries.ts";
@@ -63,15 +63,14 @@ export function AssigneeControl({
         }),
         queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
         invalidateReviewQueueForProject(queryClient, issue.projectId),
+        invalidateIssueReviewQueries(queryClient, issue.id),
       ]);
       toast({ body: chosen ? `Assigned to ${chosen.label}.` : "Assignee cleared." });
     } catch (cause) {
       if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
-          queryClient.invalidateQueries({
-            queryKey: issueReviewContextQuery(issue.id).queryKey,
-          }),
+          invalidateIssueReviewQueries(queryClient, issue.id),
           invalidateReviewQueueForProject(queryClient, issue.projectId),
         ]);
       }

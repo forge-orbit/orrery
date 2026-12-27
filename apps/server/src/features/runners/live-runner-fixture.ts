@@ -35,6 +35,7 @@ const ADMIN_EMAIL = "live-runner@example.com";
 const ADMIN_PASSWORD = "live-runner-password";
 const RUNNER_MAIN = fileURLToPath(new URL("../../../../runner/src/main.ts", import.meta.url));
 const STUB_ACP = fileURLToPath(new URL("../../../../runner/src/stub-acp.ts", import.meta.url));
+export const STUB_ACP_PATH = STUB_ACP;
 const MIGRATIONS = fileURLToPath(new URL("../../../../../db/migrations", import.meta.url));
 
 export const field = (value: unknown, key: string): unknown =>
@@ -153,6 +154,10 @@ export interface StartLiveRunnerOptions {
   marker?: string;
   modeFile?: string;
   env?: Readonly<Record<string, string>>;
+  /** Explicit `--harness` selection; otherwise the stub ACP override is used. */
+  harness?: string;
+  /** harnesses.json contents written into the enrollment config dir before start. */
+  harnesses?: unknown;
 }
 
 /**
@@ -200,10 +205,9 @@ export class LiveRunnerProcess {
       String(options.leaseRenewMs ?? 40),
       "--cancel-grace-ms",
       String(options.cancelGraceMs ?? 500),
-      "--acp-command",
-      process.execPath,
-      "--acp-arg",
-      STUB_ACP,
+      ...(options.harness === undefined
+        ? ["--acp-command", process.execPath, "--acp-arg", STUB_ACP]
+        : ["--harness", options.harness]),
       "--worktree-root",
       options.checkout.worktrees,
     ];
@@ -402,6 +406,13 @@ export interface LivePendingReviewAttempt {
  * it. Every test file owns one; `close()` stops child runners, the HTTP server,
  * Postgres and the temporary directory.
  */
+export interface LiveRunnerWorldOptions {
+  /** Open the production review rollout gate (ORRERY_REVIEW_INSPECTION). */
+  reviewInspection?: boolean;
+  /** Enable legacy private fixture seeds (#408). Defaults to true. */
+  integrationReviewAttempts?: boolean;
+}
+
 export class LiveRunnerWorld {
   readonly root: string;
   readonly baseUrl: string;
@@ -433,7 +444,7 @@ export class LiveRunnerWorld {
     this.features = features;
   }
 
-  static async start(): Promise<LiveRunnerWorld> {
+  static async start(options: LiveRunnerWorldOptions = {}): Promise<LiveRunnerWorld> {
     const root = await mkdtemp(join(tmpdir(), "orrery-live-runner-"));
     let pg: StartedPostgreSqlContainer | undefined;
     let database: Database | undefined;
@@ -448,11 +459,12 @@ export class LiveRunnerWorld {
         LOG_LEVEL: "error",
         // Keep local object storage out of the repository checkout.
         ORRERY_DATA_DIR: join(root, "data"),
+        ...(options.reviewInspection === true ? { ORRERY_REVIEW_INSPECTION: "true" } : {}),
       });
       database = createDb(config.DATABASE_URL);
       await migrate(database.sql, MIGRATIONS);
       const features = createFeatures(database, config, createLogger("error"), undefined, {
-        integrationReviewAttempts: true,
+        integrationReviewAttempts: options.integrationReviewAttempts ?? true,
       });
       const app = createApp({ features, publicUrl: baseUrl, log: createLogger("error") });
       server = serve({ fetch: app.fetch, port: Number(new URL(baseUrl).port) });
@@ -681,6 +693,12 @@ export class LiveRunnerWorld {
   async startRunner(options: StartLiveRunnerOptions): Promise<LiveRunnerProcess> {
     const modeFile = options.modeFile ?? join(this.root, `acp-mode-${options.name}.txt`);
     await writeFile(modeFile, "normal");
+    if (options.harnesses !== undefined) {
+      await writeFile(
+        join(options.enrollment.configDir, "harnesses.json"),
+        JSON.stringify(options.harnesses),
+      );
+    }
     const runner = new LiveRunnerProcess(this, { ...options, modeFile });
     this.processes.push(runner);
     await runner.ready();

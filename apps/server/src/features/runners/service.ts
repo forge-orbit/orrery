@@ -21,6 +21,7 @@ import type {
   ConfirmReviewPreflightRequest,
   CreateReviewPreflightRequest,
   ReviewEligibilityReasonDetail,
+  ReviewInstructionContext,
   ReviewPreflight,
   ReviewPreflightOpenVisit,
   ReviewPreflightResultRequest,
@@ -33,6 +34,7 @@ import {
   HarnessCatalog,
   mergeHarnessCatalog,
   REVIEW_PREFLIGHT_MAX_FILES,
+  reviewInspectionEligibility,
   RUNNER_TARGETS_MAX_AGENTS,
   RUNNER_TARGETS_MAX_PROJECTS,
   RUNNER_TARGETS_MAX_WORKSPACES,
@@ -151,6 +153,7 @@ import {
   loadReviewRunner,
   reviewPreflightFailureMessage,
   reviewRunnerFailureCode,
+  validateReviewConfirmation,
   type ReviewEligibilityAssessment,
 } from "./review-preflight.ts";
 import {
@@ -167,6 +170,7 @@ import {
   insertRunnerCommand,
 } from "./outbox.ts";
 import { endReviewSessionsForProject, endReviewSessionsForRunners } from "./review-interruption.ts";
+import { loadReviewInstructionContext } from "./review-instructions.ts";
 import {
   computeAckedSeq,
   DISPATCH_UNCERTAIN_AFTER_SECONDS,
@@ -249,6 +253,7 @@ export type RunnersErrorKind =
   | "review_preflight_conflict"
   | "review_target_mismatch"
   | "review_confirmation_obsolete"
+  | "review_confirmation_required"
   | "review_evidence_not_allowed"
   | "review_evidence_conflict"
   | "review_completion_forbidden";
@@ -309,6 +314,8 @@ const messages: Record<RunnersErrorKind, string> = {
   review_target_mismatch: "The confirmation does not match the resolved commit pair or Runner.",
   review_confirmation_obsolete:
     "This confirmation is obsolete because the Review visit or issue requirements changed.",
+  review_confirmation_required:
+    "Confirm and select one review comparison before delegating a review.",
   review_evidence_not_allowed:
     "Runner-observed checks can only be reported for a live verification attempt; inspection stays Tests not run.",
   review_evidence_conflict:
@@ -369,9 +376,11 @@ export interface RunnersDeps {
   /**
    * #408: integration-only opt-in for the private Review acceptance path.
    * Production never sets it, so public review delegation stays closed; the
-   * live-runner fixture is the only caller that enables it.
+   * live-runner fixture is the only caller that enables it for legacy seeds.
    */
   integrationReviewAttempts?: boolean | undefined;
+  /** #411: production rollout guard for delegated Review inspection (ORRERY_REVIEW_INSPECTION). */
+  reviewInspectionEnabled?: boolean | undefined;
 }
 
 const randomUserCode = () => {
@@ -2018,6 +2027,16 @@ function createStreamHelpers(deps: RunnersDeps) {
   };
 }
 
+interface ReviewAttemptCreationContext {
+  confirmationId: string;
+  reviewVisitId: string;
+  requirementsRevisionId: string;
+  discussionCutoffAt: Date;
+  baseSha: string;
+  headSha: string;
+  mode: ReviewMode;
+}
+
 interface DispatchCreationInput extends DispatchOptions {
   runnerId: string;
   issueId: string;
@@ -2027,16 +2046,65 @@ interface DispatchCreationInput extends DispatchOptions {
   requestedByHumanId: string;
   prompt: string | undefined;
   purpose: WorkSessionPurpose;
+  reviewContext?: ReviewAttemptCreationContext | undefined;
 }
 
 /**
- * #403 rollout guard: review is not served until every instance enforces its
- * lifecycle and authorization rules. Refuse before writing any Dispatch or
- * command, so an old Runner can never receive a review attempt.
+ * #411: resolve the requested mode and Harness locally from the Runner's
+ * advertised, verified catalog. A missing or unverified capability is refused
+ * before queueing and cannot silently degrade to inspection or another harness.
  */
-function assertReviewAvailable(purpose: WorkSessionPurpose): void {
-  if (purpose !== WorkSessionPurpose.enum.implementation) {
-    throw new RunnersError("review_unavailable");
+function assertReviewHarnessCapability(
+  catalog: HarnessCatalog | null | undefined,
+  harness: string | undefined,
+  model: string | undefined,
+  mode: ReviewMode,
+): asserts harness is string {
+  if (harness === undefined) {
+    throw new RunnersError(
+      "review_capability_unsupported",
+      undefined,
+      "Choose a review-capable Harness explicitly; the Runner will not pick one silently.",
+    );
+  }
+  if (mode !== "inspect") {
+    throw new RunnersError(
+      "review_unavailable",
+      undefined,
+      "Verification review is not enabled on this installation yet.",
+    );
+  }
+  const entry = catalog?.harnesses.find((candidate) => candidate.id === harness);
+  if (entry === undefined) {
+    throw new RunnersError(
+      "harness_unavailable",
+      undefined,
+      catalog?.harnesses.length
+        ? `This Runner reports: ${catalog.harnesses.map((candidate) => candidate.id).join(", ")}.`
+        : "This Runner has no Harnesses installed.",
+    );
+  }
+  const eligibility = reviewInspectionEligibility(entry.reviewSupport);
+  if (!eligibility.supported) {
+    throw new RunnersError("review_capability_unsupported", undefined, eligibility.detail);
+  }
+  if (entry.models.length > 0) {
+    if (model === undefined) {
+      throw new RunnersError(
+        "review_capability_unsupported",
+        undefined,
+        `Choose a reviewer model explicitly; this Harness reports: ${entry.models
+          .map((candidate) => candidate.id)
+          .join(", ")}.`,
+      );
+    }
+    if (!entry.models.some((candidate) => candidate.id === model)) {
+      throw new RunnersError(
+        "review_capability_unsupported",
+        undefined,
+        `This Harness reports models: ${entry.models.map((candidate) => candidate.id).join(", ")}.`,
+      );
+    }
   }
 }
 
@@ -2249,12 +2317,20 @@ function assertHarnessAvailable(
   }
 }
 
+/** Database time for a frozen review context cutoff (#411). */
+async function databaseStatementTime(tx: DbTransaction): Promise<Date> {
+  const [clock] = await tx.execute<{ now: string | Date }>(
+    sql`select statement_timestamp() as now`,
+  );
+  if (clock === undefined) throw new Error("Could not read the database clock.");
+  return clock.now instanceof Date ? clock.now : new Date(clock.now);
+}
+
 /**
  * Insert one pending Dispatch row and build its outbox payload so callers
  * enqueue the command in the same transaction without drifting fields.
  */
 async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput) {
-  assertReviewAvailable(input.purpose);
   const [created] = await tx
     .insert(runnerDispatches)
     .values({
@@ -2275,7 +2351,23 @@ async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput
       createdAt: sql`statement_timestamp()`,
     })
     .returning({ id: runnerDispatches.id });
-  const row = await readDispatch(tx, created!.id);
+  const createdId = created!.id;
+  if (input.reviewContext !== undefined) {
+    await tx.insert(reviewAttemptContexts).values({
+      id: randomUUID(),
+      dispatchId: createdId,
+      issueId: input.issueId,
+      reviewVisitId: input.reviewContext.reviewVisitId,
+      requirementsRevisionId: input.reviewContext.requirementsRevisionId,
+      preflightConfirmationId: input.reviewContext.confirmationId,
+      discussionCutoffAt: input.reviewContext.discussionCutoffAt,
+      baseSha: input.reviewContext.baseSha,
+      headSha: input.reviewContext.headSha,
+      mode: input.reviewContext.mode,
+      createdAt: sql`statement_timestamp()`,
+    });
+  }
+  const row = await readDispatch(tx, createdId);
   const payload = {
     dispatchId: row.id,
     dispatchAttemptId: row.dispatchAttemptId,
@@ -2305,8 +2397,12 @@ async function insertDispatchLocked(
     )
     .limit(1);
   if (uncertain !== undefined) throw new RunnersError("dispatch_uncertain");
-  // Every call site sets requestedByHumanId to the Runner host's owner human.
-  await assertIssueDispatchable(tx, input.issueId, input.requestedByHumanId);
+  if (input.purpose === WorkSessionPurpose.enum.implementation) {
+    // Every call site sets requestedByHumanId to the Runner host's owner human.
+    await assertIssueDispatchable(tx, input.issueId, input.requestedByHumanId);
+  } else if (input.reviewContext === undefined) {
+    throw new RunnersError("review_confirmation_required");
+  }
   const { row, payload } = await insertDispatchRow(tx, input);
   await enqueueRunnerCommand(tx, {
     runnerId: input.runnerId,
@@ -2561,7 +2657,8 @@ export function createRunnersService(deps: RunnersDeps) {
   const stream = createStreamHelpers(deps);
   // ONE listener for the whole replica, lazily started on the first long-poll.
   const notifier = deps.sql === undefined ? undefined : createCommandNotifier(deps.sql);
-  const reviewGateEnabled = () => deps.integrationReviewAttempts === true;
+  const reviewGateEnabled = () =>
+    deps.reviewInspectionEnabled === true || deps.integrationReviewAttempts === true;
 
   /** Live host/runner/workspace/project check shared by poll and ack. */
   const readRunnerAccessForCommands = async (
@@ -3286,7 +3383,8 @@ export function createRunnersService(deps: RunnersDeps) {
         }
         assertHarnessAvailable(joined.runner.harnessCatalog, input.harness);
 
-        const agentId = input.agentId ?? joined.runner.agentId;
+        const isReview = purpose === WorkSessionPurpose.enum.review;
+        const agentId = isReview ? joined.runner.agentId : (input.agentId ?? joined.runner.agentId);
         // A prompt that is only whitespace is the same as no prompt; a kept
         // prompt is stored trimmed so Live Studio never shows padding.
         const requestedPrompt = input.prompt ?? "";
@@ -3313,7 +3411,25 @@ export function createRunnersService(deps: RunnersDeps) {
         // Refuse review only after the caller has passed the same non-enumeration
         // and ownership checks as implementation; the rollout gate must not
         // turn a 404/403 into a feature-state oracle.
-        assertReviewAvailable(purpose);
+        if (isReview && !reviewGateEnabled()) throw new RunnersError("review_unavailable");
+        if (isReview) {
+          if (input.agentId !== undefined && input.agentId !== joined.runner.agentId) {
+            throw new RunnersError(
+              "review_not_eligible",
+              undefined,
+              "A review attempt runs as the selected Runner's own Agent.",
+            );
+          }
+          if (input.reviewConfirmationId === undefined) {
+            throw new RunnersError("review_confirmation_required");
+          }
+          assertReviewHarnessCapability(
+            joined.runner.harnessCatalog,
+            input.harness,
+            input.model,
+            input.mode ?? "inspect",
+          );
+        }
         // Lock the project row first, then the issue row (global lock order:
         // projects -> issues) before checking uncertain dispatches so
         // markDisconnected and project Trash cannot race this check.
@@ -3381,8 +3497,37 @@ export function createRunnersService(deps: RunnersDeps) {
           )
           .limit(1);
         if (inFlight !== undefined) throw new RunnersError("issue_not_claimable");
-        // Validate with Orrery's claim rules, without mutating issues.assignee.
-        await assertIssueDispatchable(tx, issueId, joined.hostHumanId);
+        let reviewContext: ReviewAttemptCreationContext | undefined;
+        if (isReview) {
+          const confirmationId = input.reviewConfirmationId;
+          if (confirmationId === undefined) throw new RunnersError("review_confirmation_required");
+          const validation = await validateReviewConfirmation(tx, deps, {
+            confirmationId,
+            humanId: human.humanId,
+            gateEnabled: reviewGateEnabled(),
+            expected: { issueId, runnerId },
+          });
+          if (!validation.valid) {
+            throw new RunnersError(validation.code, undefined, validation.detail);
+          }
+          if (validation.issue.visit === null) {
+            throw new RunnersError("review_confirmation_obsolete");
+          }
+          reviewContext = {
+            confirmationId: validation.confirmation.id,
+            reviewVisitId: validation.confirmation.reviewVisitId,
+            requirementsRevisionId: validation.confirmation.requirementsRevisionId,
+            // Freeze discussion at dispatch, including comments posted after
+            // this Review visit opened but before the human delegated (#401).
+            discussionCutoffAt: await databaseStatementTime(tx),
+            baseSha: validation.confirmation.baseCommit,
+            headSha: validation.confirmation.headCommit,
+            mode: input.mode ?? "inspect",
+          };
+        } else {
+          // Validate with Orrery's claim rules, without mutating issues.assignee.
+          await assertIssueDispatchable(tx, issueId, joined.hostHumanId);
+        }
 
         const { row, payload } = await insertDispatchRow(tx, {
           runnerId,
@@ -3396,6 +3541,7 @@ export function createRunnersService(deps: RunnersDeps) {
           harness: input.harness,
           model: input.model,
           effort: input.effort,
+          reviewContext,
         });
         await enqueueRunnerCommand(tx, {
           runnerId,
@@ -4311,10 +4457,47 @@ export function createRunnersService(deps: RunnersDeps) {
           throw new RunnersError("issue_not_found");
         }
         assertHarnessAvailable(runner.harnessCatalog, input.harness);
+        const isReview = purpose === WorkSessionPurpose.enum.review;
         // Same order as the manual path: authenticate and resolve the target
         // before revealing that review is closed.
-        assertReviewAvailable(purpose);
-        await assertIssueStillDispatchable(tx, issueId, host.humanId, "all");
+        if (isReview && !reviewGateEnabled()) throw new RunnersError("review_unavailable");
+        let reviewContext: ReviewAttemptCreationContext | undefined;
+        if (isReview) {
+          if (input.reviewConfirmationId === undefined) {
+            throw new RunnersError("review_confirmation_required");
+          }
+          assertReviewHarnessCapability(
+            runner.harnessCatalog,
+            input.harness,
+            input.model,
+            input.mode ?? "inspect",
+          );
+          const validation = await validateReviewConfirmation(tx, deps, {
+            confirmationId: input.reviewConfirmationId,
+            humanId: host.humanId,
+            gateEnabled: reviewGateEnabled(),
+            expected: { issueId, runnerId },
+          });
+          if (!validation.valid) {
+            throw new RunnersError(validation.code, undefined, validation.detail);
+          }
+          if (validation.issue.visit === null) {
+            throw new RunnersError("review_confirmation_obsolete");
+          }
+          reviewContext = {
+            confirmationId: validation.confirmation.id,
+            reviewVisitId: validation.confirmation.reviewVisitId,
+            requirementsRevisionId: validation.confirmation.requirementsRevisionId,
+            // Freeze discussion at dispatch, including comments posted after
+            // this Review visit opened but before the human delegated (#401).
+            discussionCutoffAt: await databaseStatementTime(tx),
+            baseSha: validation.confirmation.baseCommit,
+            headSha: validation.confirmation.headCommit,
+            mode: input.mode ?? "inspect",
+          };
+        } else {
+          await assertIssueStillDispatchable(tx, issueId, host.humanId, "all");
+        }
         return await insertDispatchLocked(tx, {
           runnerId,
           issueId,
@@ -4327,6 +4510,7 @@ export function createRunnersService(deps: RunnersDeps) {
           harness: input.harness,
           model: input.model,
           effort: input.effort,
+          reviewContext,
         });
       });
     },
@@ -4579,7 +4763,7 @@ export function createRunnersService(deps: RunnersDeps) {
       dispatchId: string,
     ): Promise<DispatchAcceptance> {
       const outcome = await db.transaction(
-        async (tx): Promise<DispatchAcceptance | { error: "issue_not_dispatchable" }> => {
+        async (tx): Promise<DispatchAcceptance | { error: RunnersError }> => {
           const host = await readHostByCredential(tx, credential);
           const [joined] = await tx
             .select({
@@ -4727,7 +4911,16 @@ export function createRunnersService(deps: RunnersDeps) {
             { strength: "update" },
           );
           if (dispatch === undefined) throw new RunnersError("dispatch_not_found");
-          assertReviewAvailable(dispatch.purpose);
+          if (dispatch.purpose !== WorkSessionPurpose.enum.implementation && !reviewGateEnabled()) {
+            throw new RunnersError("review_unavailable");
+          }
+          const rejectPendingReview = async (kind: RunnersErrorKind, detail?: string) => {
+            await tx
+              .update(runnerDispatches)
+              .set({ state: "ended", endedAt: sql`statement_timestamp()` })
+              .where(eq(runnerDispatches.id, dispatchId));
+            return { error: new RunnersError(kind, undefined, detail) };
+          };
           if (!canAcceptDispatch(dispatch.state)) {
             // A redelivered dispatch command (the ack had not committed) must be
             // idempotent: reuse the existing Run and Work session, never claim a
@@ -4754,7 +4947,65 @@ export function createRunnersService(deps: RunnersDeps) {
                 .where(eq(runs.id, dispatch.runId))
                 .limit(1);
               if (existingSession !== undefined && existingRun !== undefined) {
-                const retrySecret = newDispatchToken();
+                if (dispatch.purpose === WorkSessionPurpose.enum.review) {
+                  // Redelivery must not mint a fresh reviewer/supervisor pair
+                  // for a private-seeded attempt or a now-invalid comparison.
+                  const [retryContext] = await tx
+                    .select()
+                    .from(reviewAttemptContexts)
+                    .where(eq(reviewAttemptContexts.dispatchId, dispatchId))
+                    .limit(1);
+                  if (retryContext === undefined || retryContext.preflightConfirmationId === null) {
+                    throw new RunnersError(
+                      "review_confirmation_required",
+                      undefined,
+                      "This review Dispatch has no confirmed comparison context.",
+                    );
+                  }
+                  if (retryContext.mode !== "inspect") {
+                    throw new RunnersError(
+                      "review_unavailable",
+                      undefined,
+                      "Verification review is not enabled on this installation yet.",
+                    );
+                  }
+                  assertReviewHarnessCapability(
+                    joined.runner.harnessCatalog,
+                    dispatch.harness ?? undefined,
+                    dispatch.model ?? undefined,
+                    retryContext.mode,
+                  );
+                  const retryValidation = await validateReviewConfirmation(tx, deps, {
+                    confirmationId: retryContext.preflightConfirmationId,
+                    humanId: host.humanId,
+                    gateEnabled: reviewGateEnabled(),
+                    expected: {
+                      issueId: dispatch.issueId,
+                      runnerId,
+                      reviewVisitId: retryContext.reviewVisitId,
+                      requirementsRevisionId: retryContext.requirementsRevisionId,
+                      baseCommit: retryContext.baseSha,
+                      headCommit: retryContext.headSha,
+                    },
+                    ignoreDispatchId: dispatchId,
+                    ignoreWorkSessionId: existingSession.id,
+                  });
+                  if (!retryValidation.valid) {
+                    throw new RunnersError(retryValidation.code, undefined, retryValidation.detail);
+                  }
+                }
+                const retryScope: AttemptTokenScope = {
+                  runnerHostId: joined.runner.hostId,
+                  runnerId,
+                  dispatchId,
+                  dispatchAttemptId: dispatch.dispatchAttemptId,
+                  agentId: dispatch.agentId,
+                  workspaceId: joined.runner.workspaceId,
+                  projectId: joined.runner.projectId,
+                  issueId: dispatch.issueId,
+                  runId: dispatch.runId,
+                  workSessionId: dispatch.workSessionId,
+                };
                 // Fence the superseded secret before minting its replacement:
                 // at most one dispatch token may be live for an attempt, or a
                 // leaked first token would stay valid for the whole dispatch.
@@ -4767,19 +5018,32 @@ export function createRunnersService(deps: RunnersDeps) {
                       isNull(dispatchTokens.revokedAt),
                     ),
                   );
+                if (dispatch.purpose === WorkSessionPurpose.enum.review) {
+                  const reviewerToken = await insertAttemptToken(tx, retryScope, "reviewer");
+                  const supervisorToken = await insertAttemptToken(tx, retryScope, "supervisor");
+                  const context = await loadReviewInstructionContext(tx, dispatchId);
+                  if (context === undefined) {
+                    return await rejectPendingReview(
+                      "review_confirmation_required",
+                      "This review Dispatch has no confirmed comparison context.",
+                    );
+                  }
+                  return {
+                    dispatch: toDispatch({ ...dispatch, hostId: joined.runner.hostId }),
+                    run: toRun(existingRun),
+                    session: toSession({
+                      ...existingSession,
+                      effectiveStatus: existingSession.status,
+                    }),
+                    dispatchToken: reviewerToken,
+                    review: { reviewerToken, supervisorToken, context },
+                  };
+                }
+                const retrySecret = newDispatchToken();
                 await tx.insert(dispatchTokens).values({
                   id: randomUUID(),
                   tokenHash: tokenHash(retrySecret),
-                  runnerHostId: joined.runner.hostId,
-                  runnerId,
-                  dispatchId,
-                  dispatchAttemptId: dispatch.dispatchAttemptId,
-                  agentId: dispatch.agentId,
-                  workspaceId: joined.runner.workspaceId,
-                  projectId: joined.runner.projectId,
-                  issueId: dispatch.issueId,
-                  runId: dispatch.runId,
-                  workSessionId: dispatch.workSessionId,
+                  ...retryScope,
                   createdAt: sql`statement_timestamp()`,
                 });
                 return {
@@ -4807,9 +5071,65 @@ export function createRunnersService(deps: RunnersDeps) {
             throw new RunnersError("agent_not_found");
           }
 
+          let chosenReviewHarness: string | undefined;
+          if (dispatch.purpose === WorkSessionPurpose.enum.review) {
+            const [contextRow] = await tx
+              .select()
+              .from(reviewAttemptContexts)
+              .where(eq(reviewAttemptContexts.dispatchId, dispatchId))
+              .limit(1);
+            if (contextRow === undefined || contextRow.preflightConfirmationId === null) {
+              return await rejectPendingReview(
+                "review_confirmation_required",
+                "This review Dispatch has no confirmed comparison context.",
+              );
+            }
+            if (contextRow.mode !== "inspect") {
+              return await rejectPendingReview(
+                "review_unavailable",
+                "Verification review is not enabled on this installation yet.",
+              );
+            }
+            try {
+              const requestedHarness = dispatch.harness ?? undefined;
+              assertReviewHarnessCapability(
+                joined.runner.harnessCatalog,
+                requestedHarness,
+                dispatch.model ?? undefined,
+                contextRow.mode,
+              );
+              chosenReviewHarness = requestedHarness;
+            } catch (error) {
+              if (error instanceof RunnersError) {
+                return await rejectPendingReview(error.kind, error.detail);
+              }
+              throw error;
+            }
+            const validation = await validateReviewConfirmation(tx, deps, {
+              confirmationId: contextRow.preflightConfirmationId,
+              humanId: host.humanId,
+              gateEnabled: reviewGateEnabled(),
+              expected: {
+                issueId: dispatch.issueId,
+                runnerId,
+                reviewVisitId: contextRow.reviewVisitId,
+                requirementsRevisionId: contextRow.requirementsRevisionId,
+                baseCommit: contextRow.baseSha,
+                headCommit: contextRow.headSha,
+              },
+              ignoreDispatchId: dispatchId,
+            });
+            if (!validation.valid) {
+              return await rejectPendingReview(validation.code, validation.detail);
+            }
+          }
+
           // The chosen Harness and model are recorded on the Run (issue #241);
           // a Dispatch that left them to the Runner keeps the previous fallback.
-          const harness = dispatch.harness ?? joined.runner.capabilities[0] ?? "opencode";
+          const harness =
+            dispatch.purpose === WorkSessionPurpose.enum.review
+              ? (chosenReviewHarness ?? dispatch.harness ?? "opencode")
+              : (dispatch.harness ?? joined.runner.capabilities[0] ?? "opencode");
           const runId = randomUUID();
           const [insertedRun] = await tx
             .insert(runs)
@@ -4886,11 +5206,11 @@ export function createRunnersService(deps: RunnersDeps) {
                 .update(runnerDispatches)
                 .set({ state: "ended", endedAt: sql`statement_timestamp()` })
                 .where(eq(runnerDispatches.id, dispatchId));
-              return { error: "issue_not_dispatchable" as const };
+              return { error: new RunnersError("issue_not_dispatchable") };
             }
             throw error;
           }
-          const scope = {
+          const scope: AttemptTokenScope = {
             runnerHostId: joined.runner.hostId,
             runnerId,
             dispatchId,
@@ -4902,12 +5222,24 @@ export function createRunnersService(deps: RunnersDeps) {
             runId: runRow.id,
             workSessionId: session.id,
           };
-          await tx.insert(dispatchTokens).values({
-            id: tokenId,
-            tokenHash: tokenHash(secret),
-            ...scope,
-            createdAt: sql`statement_timestamp()`,
-          });
+          let reviewerToken: string | undefined;
+          let supervisorToken: string | undefined;
+          let reviewInstructions: ReviewInstructionContext | undefined;
+          if (dispatch.purpose === WorkSessionPurpose.enum.review) {
+            reviewerToken = await insertAttemptToken(tx, scope, "reviewer");
+            supervisorToken = await insertAttemptToken(tx, scope, "supervisor");
+            reviewInstructions = await loadReviewInstructionContext(tx, dispatchId);
+            if (reviewInstructions === undefined) {
+              throw new RunnersError("review_confirmation_required");
+            }
+          } else {
+            await tx.insert(dispatchTokens).values({
+              id: tokenId,
+              tokenHash: tokenHash(secret),
+              ...scope,
+              createdAt: sql`statement_timestamp()`,
+            });
+          }
           const [updated] = await tx
             .update(runnerDispatches)
             .set({
@@ -4919,6 +5251,20 @@ export function createRunnersService(deps: RunnersDeps) {
             .where(eq(runnerDispatches.id, dispatchId))
             .returning(dispatchBaseFields);
           if (updated === undefined) throw new RunnersError("dispatch_not_found");
+          if (
+            dispatch.purpose === WorkSessionPurpose.enum.review &&
+            reviewerToken !== undefined &&
+            supervisorToken !== undefined &&
+            reviewInstructions !== undefined
+          ) {
+            return {
+              dispatch: toDispatch({ ...updated, hostId: joined.runner.hostId }),
+              run: toRun(runRow),
+              session,
+              dispatchToken: reviewerToken,
+              review: { reviewerToken, supervisorToken, context: reviewInstructions },
+            };
+          }
           return {
             dispatch: toDispatch({ ...updated, hostId: joined.runner.hostId }),
             run: toRun(runRow),
@@ -4927,7 +5273,7 @@ export function createRunnersService(deps: RunnersDeps) {
           };
         },
       );
-      if ("error" in outcome) throw new RunnersError(outcome.error);
+      if ("error" in outcome) throw outcome.error;
       return outcome;
     },
 

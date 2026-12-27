@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type {
   DispatchAcceptance,
   DispatchCommandPayload,
+  HarnessReviewSupport,
   InputResolvedCommandPayload,
   ReviewHandoffCapture,
   SessionDiagnostic,
@@ -20,6 +21,7 @@ import {
   type HarnessDefinition,
 } from "./harnesses.ts";
 import { McpAuthError, RunnerMcpClient } from "./mcp-client.ts";
+import { superviseReviewDispatch } from "./review-supervision.ts";
 import { createStreamSpool, spoolDirectory, type StreamSpool } from "./spool.ts";
 import type { Slot, SlotController, SlotPool } from "./slots.ts";
 import {
@@ -49,6 +51,8 @@ export interface SupervisionOptions {
   adapterFor?: AdapterResolver | undefined;
   /** The Harness's cached default model, read from the local catalog. */
   defaultModelFor?: ((harnessId: string) => string | null) | undefined;
+  /** The process's proven review support per Harness (#406), rechecked locally. */
+  reviewSupport?: Record<string, HarnessReviewSupport> | undefined;
   /** Called as soon as the controller exists, before any local work starts. */
   onController?: ((controller: SlotController) => void) | undefined;
 }
@@ -81,6 +85,9 @@ const recordOf = (value: unknown): Record<string, unknown> | undefined =>
  * revocation, then report and either prune or preserve the worktree.
  */
 export async function superviseDispatch(options: SupervisionOptions): Promise<SlotController> {
+  if (options.acceptance.dispatch.purpose === "review") {
+    return await superviseReviewDispatch(options);
+  }
   const { acceptance, command, slot, pool, config, write } = options;
   const { dispatch, session, run } = acceptance;
   const token = acceptance.dispatchToken;
