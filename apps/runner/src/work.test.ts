@@ -13,6 +13,7 @@ const flags = vi.hoisted(() => ({ noOpencode: false }));
 const captured = vi.hoisted(() => ({
   command: undefined as DispatchCommandPayload | undefined,
   getTargetsCalls: 0,
+  catalog: null as unknown,
   registeredAgentId: undefined as string | undefined,
 }));
 
@@ -195,6 +196,10 @@ vi.mock("./client.ts", () => {
     async pollCommands() {
       return new Promise<never>(() => undefined);
     }
+    async putCatalog(_runnerId: string, catalog: unknown) {
+      captured.catalog = catalog;
+      return { harnessCatalog: catalog };
+    }
     async markRunnerOffline() {
       return { runnerId: "runner-1", revokedRunners: 1 };
     }
@@ -254,6 +259,15 @@ describe("one-shot work execution options (#241)", () => {
       harness: "node",
       model: "stub-deep",
       effort: "high",
+    });
+    // A one-shot Runner advertises target resolution only: it publishes no
+    // Harness catalog, so it must not claim per-Harness inspection (#406).
+    expect(captured.catalog).toMatchObject({
+      harnesses: [],
+      reviewSupport: {
+        version: 1,
+        targetResolution: { version: 1, supported: true },
+      },
     });
   });
 

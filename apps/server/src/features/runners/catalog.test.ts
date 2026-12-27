@@ -395,6 +395,87 @@ describe("runner harness catalog API", () => {
     expect(stored!.harnessCatalog).toEqual(live);
   });
 
+  it("round-trips typed review support and keeps it across a later model-only update", async () => {
+    const { human, cookie } = await insertHuman();
+    const { workspace, project } = await insertWorkspaceAndProject(human.id);
+    const credential = await enrollHost(cookie);
+    const reviewSupport = {
+      version: 1,
+      targetResolution: { version: 1, supported: true },
+    };
+    const inspection = {
+      version: 1,
+      inspection: {
+        version: 1,
+        supported: true,
+        mode: "tool_only" as const,
+        backend: "bubblewrap" as const,
+        network: "isolated" as const,
+        denialVerified: true,
+      },
+    };
+    const initial: HarnessCatalog = {
+      ...catalog("2026-05-01T00:00:00.000Z", {
+        ...entry("opencode", [knownModel("gpt-5")]),
+        reviewSupport: inspection,
+      }),
+      reviewSupport,
+    };
+
+    const created = await register(credential, workspace.id, project.id, initial);
+    expect(created.harnessCatalog.reviewSupport).toEqual(reviewSupport);
+    expect(created.harnessCatalog.harnesses[0]?.reviewSupport).toEqual(inspection);
+
+    // A later refresh carries only models; the typed capability this Runner
+    // already proved must not be erased by the merge.
+    const refreshed = catalog("2026-05-02T00:00:00.000Z", entry("opencode", [knownModel("gpt-5")]));
+    const res = await request(
+      app,
+      "PUT",
+      `/api/runners/${created.id}/catalog`,
+      refreshed,
+      credential,
+    );
+    expect(res.status).toBe(200);
+    const merged = Runner.parse(await res.json()).harnessCatalog;
+    expect(merged.reviewSupport).toEqual(reviewSupport);
+    expect(merged.harnesses[0]?.reviewSupport).toEqual(inspection);
+  });
+
+  it("keeps a refused inspection advertisement visible as a typed refusal", async () => {
+    const { human, cookie } = await insertHuman();
+    const { workspace, project } = await insertWorkspaceAndProject(human.id);
+    const credential = await enrollHost(cookie);
+    const refused: HarnessCatalog = {
+      ...catalog("2026-05-01T00:00:00.000Z", {
+        ...entry("opencode", [knownModel("gpt-5")]),
+        reviewSupport: {
+          version: 1,
+          inspection: {
+            version: 1,
+            supported: false,
+            denialVerified: false,
+            reason: "No OS confinement backend (bubblewrap) is available on this Runner host.",
+          },
+        },
+      }),
+      reviewSupport: {
+        version: 1,
+        targetResolution: { version: 1, supported: false, reason: "Not a Git work tree." },
+      },
+    };
+
+    const created = await register(credential, workspace.id, project.id, refused);
+    expect(created.harnessCatalog.reviewSupport?.targetResolution).toMatchObject({
+      supported: false,
+      reason: "Not a Git work tree.",
+    });
+    expect(created.harnessCatalog.harnesses[0]?.reviewSupport?.inspection).toMatchObject({
+      supported: false,
+      denialVerified: false,
+    });
+  });
+
   it("updates the catalog under a live host credential and project access", async () => {
     const { human, cookie } = await insertHuman();
     const { workspace, project } = await insertWorkspaceAndProject(human.id);

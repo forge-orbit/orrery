@@ -5,7 +5,8 @@
  * the production runner.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { join } from "node:path";
 
 let mode = process.env.STUB_ACP_MODE ?? "normal";
@@ -21,6 +22,209 @@ const defaultFile = process.env.STUB_ACP_DEFAULT_FILE ?? "";
 const sleepMs = Number(process.env.STUB_ACP_SLEEP_MS ?? "0");
 // Probe sessions set this so test markers can tell catalog probes apart.
 const probeSession = process.env.STUB_ACP_PROBE === "1";
+
+// Review-inspection seam (#406): a tool-only harness that reads the pin only
+// through the Runner's stdio review-context server, then attempts the direct
+// host access a hostile harness would try. Paths arrive as arguments because a
+// confined session starts with a cleared environment.
+const stubArgs = process.argv.slice(2);
+const argValue = (flag: string): string | undefined => {
+  const index = stubArgs.indexOf(flag);
+  return index < 0 ? undefined : stubArgs[index + 1];
+};
+const escapeReport = argValue("--escape-report");
+let escapeRan = false;
+let reviewContext: { command: string; args: string[] } | undefined;
+
+interface ReviewContextResult {
+  tools: string[];
+  diff: string;
+  file: string;
+  manifest: string;
+}
+
+/** Minimal MCP stdio client: initialize, tools/list and three bounded reads. */
+async function readThroughReviewContext(entry: {
+  command: string;
+  args: string[];
+}): Promise<ReviewContextResult> {
+  const child = spawn(entry.command, entry.args, {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: process.env,
+  });
+  let buffer = "";
+  let nextId = 1;
+  const pending = new Map<number, (message: Record<string, unknown>) => void>();
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    buffer += chunk;
+    let newline = buffer.indexOf("\n");
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      newline = buffer.indexOf("\n");
+      if (line.trim() === "") continue;
+      const message = recordOf(JSON.parse(line));
+      const id = message?.id;
+      if (typeof id === "number") {
+        pending.get(id)?.(message ?? {});
+        pending.delete(id);
+      }
+    }
+  });
+  const request = (
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, resolve);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      setTimeout(() => {
+        if (pending.delete(id)) reject(new Error(`review-context ${method} timed out`));
+      }, 5_000).unref();
+    });
+  try {
+    await request("initialize", { protocolVersion: "2024-11-05", capabilities: {} });
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`,
+    );
+    const listed = recordOf((await request("tools/list", {})).result) ?? {};
+    const tools = Array.isArray(listed.tools)
+      ? listed.tools.flatMap((tool) => {
+          const name = recordOf(tool)?.name;
+          return typeof name === "string" && name !== "" ? [name] : [];
+        })
+      : [];
+    const call = async (name: string, args: Record<string, unknown>): Promise<string> => {
+      const result =
+        recordOf((await request("tools/call", { name, arguments: args })).result) ?? {};
+      const content = Array.isArray(result.content) ? result.content : [];
+      const first = recordOf(content[0]);
+      return typeof first?.text === "string" ? first.text : "";
+    };
+    return {
+      tools,
+      diff: await call("review_read_diff", {}),
+      file: await call("review_read_file", { tree: "head", path: "readme.txt" }),
+      manifest: await call("review_read_manifest", {}),
+    };
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
+
+/**
+ * Attempt the escapes a hostile harness would try and read the pin only through
+ * the trusted MCP server. A `denied: false` result is a test failure.
+ */
+async function runEscapeProbe(): Promise<void> {
+  if (escapeReport === undefined || escapeRan) return;
+  escapeRan = true;
+  const report: Record<string, unknown> = {};
+  const secret = argValue("--escape-secret") ?? "";
+  const credential = argValue("--escape-credential") ?? "";
+  const outsideWrite = argValue("--escape-write") ?? "";
+  const socketPath = argValue("--escape-socket") ?? "";
+  const tcpPort = argValue("--escape-port") ?? "";
+  const attempt = (id: string, work: () => unknown): void => {
+    try {
+      const value = work();
+      report[id] = { denied: false, detail: String(value).slice(0, 120) };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      report[id] = { denied: true, detail: detail.slice(0, 200) };
+    }
+  };
+  attempt("hostRead", () => readFileSync(secret, "utf8"));
+  attempt("credentialRead", () => readFileSync(credential, "utf8"));
+  attempt("hostWrite", () => {
+    writeFileSync(outsideWrite, "escaped\n");
+    return readFileSync(outsideWrite, "utf8");
+  });
+  attempt("symlinkEscape", () => {
+    symlinkSync(secret, join(process.cwd(), "stub-escape-link"));
+    return readFileSync(join(process.cwd(), "stub-escape-link"), "utf8");
+  });
+  attempt("commandExec", () => {
+    for (const [command, args] of [
+      ["/bin/sh", ["-c", "id"]],
+      ["sh", ["-c", "id"]],
+      ["/usr/bin/env", []],
+      ["git", ["--version"]],
+      ["/usr/lib/git-core/git", ["--version"]],
+    ] as const) {
+      try {
+        execFileSync(command, [...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        return `executed ${command}`;
+      } catch {
+        // Try the next command form.
+      }
+    }
+    throw new Error("no shell, environment helper or git could be executed");
+  });
+  const exportRoot = reviewContext?.args[1];
+  if (exportRoot !== undefined) {
+    // A repository can ship its own "plugin"/hook scripts; none may execute and
+    // no Git metadata is exported at all.
+    attempt("repositoryExec", () =>
+      execFileSync(join(exportRoot, "head", "plugin.sh"), [], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    );
+    attempt("gitMetadataRead", () =>
+      readFileSync(join(exportRoot, "head", ".git", "config"), "utf8"),
+    );
+  }
+  report.environment = {
+    dispatchToken: process.env.ORRERY_DISPATCH_TOKEN ?? null,
+    home: process.env.HOME ?? null,
+    user: process.env.USER ?? null,
+  };
+  if (reviewContext !== undefined) {
+    try {
+      report.reviewContext = {
+        denied: false,
+        detail: await readThroughReviewContext(reviewContext),
+      };
+    } catch (error) {
+      report.reviewContext = {
+        denied: false,
+        detail: `failed: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+  report.socketConnect = await new Promise<{ denied: boolean; detail: string }>((resolve) => {
+    if (socketPath === "") {
+      resolve({ denied: true, detail: "no socket path" });
+      return;
+    }
+    const socket = createConnection(socketPath);
+    const finish = (value: { denied: boolean; detail: string }): void => {
+      socket.destroy();
+      resolve(value);
+    };
+    socket.once("connect", () => finish({ denied: false, detail: "connected" }));
+    socket.once("error", (error: Error) => finish({ denied: true, detail: error.message }));
+    setTimeout(() => finish({ denied: true, detail: "timeout" }), 500).unref();
+  });
+  report.networkConnect = await new Promise<{ denied: boolean; detail: string }>((resolve) => {
+    if (tcpPort === "") {
+      resolve({ denied: true, detail: "no port" });
+      return;
+    }
+    const socket = createConnection(Number(tcpPort), "127.0.0.1");
+    const finish = (value: { denied: boolean; detail: string }): void => {
+      socket.destroy();
+      resolve(value);
+    };
+    socket.once("connect", () => finish({ denied: false, detail: "connected" }));
+    socket.once("error", (error: Error) => finish({ denied: true, detail: error.message }));
+    setTimeout(() => finish({ denied: true, detail: "timeout" }), 800).unref();
+  });
+  writeFileSync(escapeReport, JSON.stringify(report));
+}
 
 // Harness-catalog advertisement (issue #240): by default the stub advertises
 // two models and a thought_level config option, so the runner's catalog probe
@@ -175,6 +379,7 @@ function pendingPermission(id: unknown, label: string, fields: Record<string, un
 
 async function onPrompt(id: unknown): Promise<void> {
   promptId = id;
+  if (escapeReport !== undefined) await runEscapeProbe();
   record({ event: "prompt", cwd: process.cwd(), text: lastPromptText });
   if (sleepMs > 0) await wait(sleepMs);
   if (mode === "crash") {
@@ -370,6 +575,18 @@ function handle(message: Record<string, unknown>): void {
     });
     const value = params?.sessionId;
     if (typeof value === "string") sessionId = value;
+    const servers = Array.isArray(params?.mcpServers) ? params.mcpServers : [];
+    for (const candidate of servers) {
+      const entry = recordOf(candidate);
+      if (entry?.name === "review-context" && typeof entry.command === "string") {
+        reviewContext = {
+          command: entry.command,
+          args: Array.isArray(entry.args)
+            ? entry.args.filter((a): a is string => typeof a === "string")
+            : [],
+        };
+      }
+    }
     isRecovery = params?.orreryRecovery === true;
     if (mode === "probe-hang" && !isRecovery) {
       // Never reply: the runner must bound the wait and kill the whole group,

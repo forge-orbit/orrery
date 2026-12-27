@@ -6,6 +6,27 @@ import { configDirectory } from "./paths.ts";
 
 export type HarnessSourceKind = HarnessSource;
 
+/**
+ * Review inspection policy for one locally configured Harness (#406).
+ *
+ * Inspection is only advertised for a Harness the operator explicitly declares
+ * as a `tool-only` integration: a model client whose entire tool surface is the
+ * Runner's stdio review-context server, with no shell, command, repository or
+ * network capability of its own. Undeclared Harnesses (including the built-in
+ * coding presets) stay ineligible instead of being downgraded to an unconfined
+ * run.
+ */
+export interface HarnessReviewPolicy {
+  /** Required marker of a tool-only review integration. */
+  integration?: "tool-only" | undefined;
+  /**
+   * Extra read-only host paths made visible inside the inspection sandbox, for
+   * example local model weights or the Harness's own config. The Runner's
+   * credential, state and socket directories are never bound.
+   */
+  readOnlyPaths?: string[] | undefined;
+}
+
 /** A locally executable ACP harness the Runner may probe and delegate to. */
 export interface HarnessDefinition {
   id: string;
@@ -14,6 +35,8 @@ export interface HarnessDefinition {
   source?: HarnessSourceKind | undefined;
   command: string;
   args: string[];
+  /** Optional confined-review policy; omitted means eligible once proven. */
+  review?: HarnessReviewPolicy | undefined;
 }
 
 /**
@@ -75,6 +98,18 @@ const UserHarness = z.object({
   displayName: z.string().min(1).max(120),
   command: z.string().min(1).max(2000),
   args: z.array(z.string().max(500)).max(64).optional(),
+  /**
+   * Declares a review-capable harness: `tool-only` means the harness has no
+   * command/file tools of its own and relies on the Runner's stdio review
+   * context. Paths are absolute and must already exist; the Runner never binds
+   * a whole home directory.
+   */
+  review: z
+    .object({
+      integration: z.enum(["tool-only"]).optional(),
+      readOnlyPaths: z.array(z.string().min(1).max(2000)).max(16).optional(),
+    })
+    .optional(),
 });
 
 const HarnessesFile = z.union([
@@ -140,14 +175,28 @@ export function loadUserHarnesses(configDir = configDirectory()): HarnessDefinit
         `Invalid harnesses.json at ${filePath}: harness id "custom" is reserved for --acp-command overrides`,
       );
     }
-    return {
-      id: item.id,
-      displayName: item.displayName,
-      source: "user" as const,
-      command: item.command,
-      args: item.args === undefined ? ["acp"] : [...item.args],
-    };
+    return toUserHarnessDefinition(item);
   });
+}
+
+/** Build one definition from a validated harnesses.json entry. */
+function toUserHarnessDefinition(item: z.infer<typeof UserHarness>): HarnessDefinition {
+  const definition: HarnessDefinition = {
+    id: item.id,
+    displayName: item.displayName,
+    source: "user",
+    command: item.command,
+    args: item.args === undefined ? ["acp"] : [...item.args],
+  };
+  if (item.review !== undefined) {
+    definition.review = {
+      ...(item.review.integration === undefined ? {} : { integration: item.review.integration }),
+      ...(item.review.readOnlyPaths === undefined
+        ? {}
+        : { readOnlyPaths: [...item.review.readOnlyPaths] }),
+    };
+  }
+  return definition;
 }
 
 export interface HarnessDetectionOptions {

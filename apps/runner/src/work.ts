@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { DispatchOptions } from "@orrery/contract";
+import { EMPTY_HARNESS_CATALOG, type DispatchOptions } from "@orrery/contract";
 import { harnessConfigKey, readCachedCatalog, verifiedDefaultModel } from "./catalog.ts";
 import { validateCheckout } from "./checkout.ts";
 import { OrreryClient, RunnerRequestError } from "./client.ts";
@@ -10,6 +10,7 @@ import { delay } from "./delay.ts";
 import { loadUserHarnesses, resolveDefaultHarness, validateExplicitHarness } from "./harnesses.ts";
 import { resolveCredentialedOrigin } from "./origin.ts";
 import { resolveWorkAgent } from "./resolution.ts";
+import { detectReviewSupport, withReviewSupport } from "./review-support.ts";
 import { SlotPool, type SlotController, type SupervisionOutcome } from "./slots.ts";
 import { sweepOrphanedSpools } from "./spool.ts";
 import { superviseDispatch } from "./supervise.ts";
@@ -95,6 +96,21 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
     ephemeral: true,
   });
   write(`Registered ephemeral Runner ${runner.id} for ${resolved.identifier}.`);
+
+  // A one-shot Runner publishes an empty Harness catalog, so it cannot claim
+  // any per-harness capability. It still advertises the Runner's own target
+  // resolution so the control plane can tell what it supports; inspection
+  // stays unavailable here instead of being advertised without proof.
+  try {
+    const reviewSupport = await detectReviewSupport({
+      repoPath,
+      harnesses: [],
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+    await client.putCatalog(runner.id, withReviewSupport(EMPTY_HARNESS_CATALOG, reviewSupport));
+  } catch (error) {
+    write(`Could not advertise review support: ${String(error)}`);
+  }
 
   const orphanSweep = sweepOrphanedSpools().catch(() => {});
 
