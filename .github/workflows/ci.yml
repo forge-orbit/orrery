@@ -56,8 +56,11 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Testcontainers starts a real Postgres through the runner's Docker.
-      - run: pnpm test
+      # Includes the live Runner suites: real Postgres, real device-code
+      # enrollment, disposable Git checkouts and the pinned legacy Runner
+      # protocol baseline (#402). Testcontainers starts Postgres through Docker.
+      - name: Unit, Postgres, live Runner and legacy protocol baseline
+        run: pnpm test
 
   e2e:
     name: End-to-end against the Docker image
