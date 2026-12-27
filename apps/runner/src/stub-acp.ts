@@ -398,6 +398,18 @@ async function onPrompt(id: unknown): Promise<void> {
     const head = /^- Head commit: ([0-9a-f]{40,64})$/m.exec(lastPromptText)?.[1];
     const discussion = /SECRET_DISCUSSION_[a-z0-9-]+/i.exec(lastPromptText)?.[0];
     const earlier = /EARLIER_REPORT_[a-z0-9-]+/i.exec(lastPromptText)?.[0];
+    // E2E control seam (#415): a prompt or discussion comment carrying
+    // REVIEW_BEHAVIOR:<mode> selects what this deterministic harness answers.
+    // The last marker wins so a later discussion comment can change the next
+    // review without editing the issue requirements.
+    const behaviorMatches = [
+      ...lastPromptText.matchAll(/REVIEW_BEHAVIOR:(request_changes|approve|inconclusive|hold)\b/gi),
+    ];
+    const reviewBehavior = behaviorMatches.at(-1)?.[1]?.toLowerCase() ?? "request_changes";
+    if (reviewBehavior === "hold") {
+      record({ event: "review-hold" });
+      return;
+    }
     const summary = [
       `Review of ${title ?? "the pinned change"}.`,
       head === undefined ? "" : `Pinned head ${head}.`,
@@ -406,22 +418,41 @@ async function onPrompt(id: unknown): Promise<void> {
     ]
       .filter((part) => part !== "")
       .join(" ");
-    const report = {
-      recommendation: "request_changes",
-      summary,
-      limitations: ["Tests not run: inspection mode does not execute repository code."],
-      findings: [
-        {
-          id: "stub-finding",
-          severity: "minor",
-          evidence:
-            "The pinned comparison deserves a human check for the exact risk summarized here.",
-          suggestedAction: "Confirm this finding against the pinned head before sending back.",
-          path: "feature.txt",
-          line: 1,
-        },
-      ],
-    };
+    const report =
+      reviewBehavior === "approve"
+        ? {
+            recommendation: "recommend_approval",
+            summary: `${summary} Approved after inspecting the pinned comparison.`,
+            limitations: ["Tests not run: inspection mode does not execute repository code."],
+            findings: [],
+          }
+        : reviewBehavior === "inconclusive"
+          ? {
+              recommendation: "inconclusive",
+              summary: `${summary} Inconclusive: the pinned evidence was not enough to decide.`,
+              limitations: [
+                "Tests not run: inspection mode does not execute repository code.",
+                "Missing evidence: the comparison does not show runtime behavior.",
+              ],
+              findings: [],
+            }
+          : {
+              recommendation: "request_changes",
+              summary,
+              limitations: ["Tests not run: inspection mode does not execute repository code."],
+              findings: [
+                {
+                  id: "stub-finding",
+                  severity: "minor",
+                  evidence:
+                    "The pinned comparison deserves a human check for the exact risk summarized here.",
+                  suggestedAction:
+                    "Confirm this finding against the pinned head before sending back.",
+                  path: "feature.txt",
+                  line: 1,
+                },
+              ],
+            };
     send({
       jsonrpc: "2.0",
       method: "session/update",

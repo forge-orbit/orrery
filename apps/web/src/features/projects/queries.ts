@@ -177,6 +177,10 @@ export const issueReviewContextQuery = (issueId: string) =>
       getJson(`/api/issues/${encodeURIComponent(issueId)}/review-context`, (value) =>
         IssueReviewContext.parse(value),
       ),
+    // #415: an async Runner attempt can start or end after the initial load;
+    // callers enable this only while the issue is in Review, so keep the
+    // interruption/visit warning fresh.
+    refetchInterval: 4_000,
   });
 
 export const issueBlockedByQuery = (issueId: string) =>

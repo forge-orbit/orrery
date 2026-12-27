@@ -181,9 +181,14 @@ Requirements and limits:
   implementation commands carry no `review` block and keep their existing behavior.
 - The server rollout guard is `ORRERY_REVIEW_INSPECTION=true` (default `false`). It must be
   set on every serving instance before the issue UI can delegate review; without it review
-  stays `409 review_unavailable`. The prompt asks the Harness for one JSON review report in a
-  fenced block; the Runner validates it, reports progress, publishes with the reviewer
-  credential and reconciles a lost reply through the authenticated runner status route.
+  stays `409 review_unavailable`. Every instance reports `reviewRelease` on `/healthz`; use
+  `node scripts/check-review-release.mjs --protocol-only --instance <url>...` to refuse a
+  mixed-version fleet before opt-in, then `node scripts/check-review-release.mjs --instance
+  <url>...` to prove every serving instance has the gate enabled. See
+  [the rollout and recovery runbook](https://github.com/forge-orbit/orrery/blob/main/docs/guides/delegated-review-rollout.md).
+  The prompt asks the Harness for one JSON review report in a fenced block; the Runner
+  validates it, reports progress, publishes with the reviewer credential and reconciles a lost
+  reply through the authenticated runner status route.
 - A native Harness must declare the directories holding its own shared libraries in
   `readOnlyPaths`: only the Runner runtime's library closure is resolved automatically, so a
   dynamically linked binary that needs more is refused by its own start-up rather than run
