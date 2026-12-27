@@ -162,6 +162,7 @@ const readIssueRules: readonly RestRule[] = [
   },
   { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/review-reports$`) },
   { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/review-attempts$`) },
+  { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/review-status$`) },
 ];
 
 const readProjectRules: readonly RestRule[] = [

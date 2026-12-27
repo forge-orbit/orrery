@@ -39,6 +39,11 @@ export {
   recordReviewTermination,
   toReviewReport,
 } from "./review-reports.ts";
+export {
+  deriveReviewReportFreshness,
+  loadIssueReviewStatus,
+  type ReviewFreshnessContext,
+} from "./review-status.ts";
 
 export type SessionsFeatureDeps = SessionsDeps & {
   sessionReader: SessionReader;

@@ -6330,6 +6330,198 @@
           null
         ]
       },
+      "IssueReviewStatus": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string"
+          },
+          "currentRequirements": {
+            "$ref": "#/components/schemas/ReviewStatusRequirements"
+          },
+          "openVisit": {
+            "$ref": "#/components/schemas/ReviewStatusOpenVisit"
+          },
+          "currentComparison": {
+            "$ref": "#/components/schemas/ReviewStatusComparison"
+          },
+          "reports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewReportAssessment"
+            }
+          },
+          "latestAttempt": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReviewAttempt"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "reviewersDisagree": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "issueId",
+          "currentRequirements",
+          "openVisit",
+          "currentComparison",
+          "reports",
+          "latestAttempt",
+          "reviewersDisagree"
+        ]
+      },
+      "ReviewStatusRequirements": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ]
+      },
+      "ReviewStatusOpenVisit": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "requirementsRevisionId": {
+            "type": "string"
+          },
+          "discussionBoundary": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "sequence",
+          "requirementsRevisionId",
+          "discussionBoundary"
+        ]
+      },
+      "ReviewStatusComparison": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "baseSha": {
+            "$ref": "#/components/schemas/ReviewReportCommit"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/ReviewReportCommit"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ReviewComparisonSource"
+          }
+        },
+        "required": [
+          "baseSha",
+          "headSha",
+          "source"
+        ]
+      },
+      "ReviewComparisonSource": {
+        "type": "string",
+        "enum": [
+          "handoff",
+          "confirmation",
+          "attempt"
+        ]
+      },
+      "ReviewReportAssessment": {
+        "type": "object",
+        "properties": {
+          "report": {
+            "$ref": "#/components/schemas/ReviewReport"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/ReviewReportFreshness"
+          }
+        },
+        "required": [
+          "report",
+          "freshness"
+        ]
+      },
+      "ReviewReportFreshness": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/ReviewReportFreshnessState"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewFreshnessReason"
+            },
+            "maxItems": 3
+          },
+          "sameVisit": {
+            "type": "boolean"
+          },
+          "comparisonChanged": {
+            "type": "boolean"
+          },
+          "requirementsChanged": {
+            "type": "boolean"
+          },
+          "newerDiscussion": {
+            "type": "boolean"
+          },
+          "newerCommentCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "state",
+          "reasons",
+          "sameVisit",
+          "comparisonChanged",
+          "requirementsChanged",
+          "newerDiscussion",
+          "newerCommentCount"
+        ]
+      },
+      "ReviewReportFreshnessState": {
+        "type": "string",
+        "enum": [
+          "current",
+          "outdated",
+          "historical"
+        ]
+      },
+      "ReviewFreshnessReason": {
+        "type": "string",
+        "enum": [
+          "earlier_visit",
+          "comparison_changed",
+          "requirements_changed"
+        ]
+      },
       "ActiveWorkSessionsResponse": {
         "type": "array",
         "items": {
@@ -21178,6 +21370,76 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReviewAttemptsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The issue id is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the agent key is invalid or revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read access is required to read this issue",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue is in scope for the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/review-status": {
+      "get": {
+        "summary": "Explain review report freshness, disagreement and the latest attempt",
+        "description": "Read access to the issue's project. Returns the issue's latest requirements revision, any open Review visit, the currently selected comparison, every durable report with its derived freshness (`current`, `outdated` or `historical`), and the latest Review attempt separately. Requirements are compared with the latest revision, never the frozen visit entry snapshot; comments after a report's discussion cutoff set `newerDiscussion` without outdating the report; a changed selected comparison or requirements marks a same-visit report outdated; reports from earlier visits are historical. Opposing current recommendations both remain in the list and set `reviewersDisagree`. Local commit availability is not part of this read: missing objects affect reruns only. Trash hides this status with the issue; purge deletes it.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The issue's review history status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueReviewStatus"
                 }
               }
             }

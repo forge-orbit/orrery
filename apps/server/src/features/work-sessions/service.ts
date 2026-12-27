@@ -12,6 +12,7 @@ import {
   type ExpectedReview,
   type FieldError,
   type Issue,
+  type IssueReviewStatus,
   type ReadyWorkFilter,
   type ReviewConflict,
   type ReviewInterruption,
@@ -103,6 +104,7 @@ import {
   recordReviewTermination,
   toReviewReport,
 } from "./review-reports.ts";
+import { loadIssueReviewStatus } from "./review-status.ts";
 
 export type SessionsErrorKind =
   | "not_signed_in"
@@ -278,6 +280,8 @@ export interface SessionsService {
   ): Promise<ReviewReport>;
   listReviewReports(actor: WorkActor | null, issueId: string): Promise<ReviewReport[]>;
   listReviewAttempts(actor: WorkActor | null, issueId: string): Promise<ReviewAttempt[]>;
+  /** Freshness, disagreement and grouped history for one issue (#413). */
+  getIssueReviewStatus(actor: WorkActor | null, issueId: string): Promise<IssueReviewStatus>;
 
   readyWork(
     actor: WorkActor | null,
@@ -2692,6 +2696,39 @@ export function createSessionsService({
             throw error;
           }
           return loadReviewAttempts(tx, issueId);
+        },
+        { accessMode: "read only" },
+      );
+    },
+
+    async getIssueReviewStatus(actorArg, issueId) {
+      const actor = requireActor(actorArg);
+      return db.transaction(
+        async (tx) => {
+          const requireAccess = requireAccessArgs(tx, projectAccessCeiling, projectAccessAtLeast);
+          const [issue] = await tx
+            .select({ projectId: issues.projectId })
+            .from(issues)
+            .innerJoin(projects, eq(issues.projectId, projects.id))
+            .where(
+              and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)),
+            )
+            .limit(1);
+          if (issue === undefined) throw new SessionsError("issue_not_found");
+          try {
+            await requireAccess(
+              actor,
+              issue.projectId,
+              ProjectAccessLevel.enum.read,
+              "issue_not_found",
+            );
+          } catch (error) {
+            if (error instanceof SessionsError && error.kind === "insufficient_access") {
+              throw new SessionsError("issue_not_found");
+            }
+            throw error;
+          }
+          return loadIssueReviewStatus(tx, issueId);
         },
         { accessMode: "read only" },
       );

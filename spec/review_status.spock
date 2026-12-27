@@ -1,0 +1,334 @@
+// Review history freshness, disagreement and the separate latest attempt
+// (#401, #413; M61). A report's currency is derived from the open Review visit,
+// the currently selected comparison and the issue's LATEST requirements
+// revision — never the frozen visit entry snapshot. Later comments set an
+// advisory newer-discussion flag without outdating the report; missing local
+// objects block reruns only and never rewrite report history. Opposing current
+// recommendations stay visible together with a disagreement flag, while the
+// latest attempt is represented separately from completed reports.
+
+const USE_LATEST_REQUIREMENTS: Bool;
+const DISTINGUISH_DISCUSSION: Bool;
+const REQUIRE_SAME_VISIT: Bool;
+const REQUIRE_SAME_COMPARISON: Bool;
+const KEEP_BOTH_RECOMMENDATIONS: Bool;
+const OBJECT_LOSS_RERUN_ONLY: Bool;
+const LATEST_ATTEMPT_SEPARATE: Bool;
+
+type Attempt =
+    | NoAttempt
+    | Running
+    | Reported
+    | Failed
+
+struct State {
+    visit_matches: Bool,
+    comparison_matches: Bool,
+    requirements_matches: Bool,
+    newer_discussion: Bool,
+    object_available: Bool,
+    rerun_available: Bool,
+    object_loss_outdated: Bool,
+    report_present: Bool,
+    approval_present: Bool,
+    changes_present: Bool,
+    approval_current: Bool,
+    changes_current: Bool,
+    approval_visible: Bool,
+    changes_visible: Bool,
+    disagreement: Bool,
+    latest_attempt: Attempt,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            visit_matches: true,
+            comparison_matches: true,
+            requirements_matches: true,
+            newer_discussion: false,
+            object_available: true,
+            rerun_available: true,
+            object_loss_outdated: false,
+            report_present: false,
+            approval_present: false,
+            changes_present: false,
+            approval_current: false,
+            changes_current: false,
+            approval_visible: false,
+            changes_visible: false,
+            disagreement: false,
+            latest_attempt: NoAttempt,
+        }
+    }
+
+    action publish_approval(self) -> State {
+        require !self.report_present;
+        require self.visit_matches;
+        require self.comparison_matches;
+        require self.requirements_matches;
+        Self {
+            ..self,
+            report_present: true,
+            approval_present: true,
+            approval_current: true,
+            approval_visible: true,
+            latest_attempt: Attempt::Reported,
+        }
+    }
+
+    action publish_changes(self) -> State {
+        require self.approval_present;
+        require !self.changes_present;
+        require self.approval_current;
+        let visible = if KEEP_BOTH_RECOMMENDATIONS { true } else { false };
+        Self {
+            ..self,
+            report_present: true,
+            changes_present: true,
+            changes_current: true,
+            changes_visible: visible,
+            disagreement: visible,
+            latest_attempt: Attempt::Reported,
+        }
+    }
+
+    // Later comments are advisory: they never outdate a report on their own.
+    action post_comment(self) -> State {
+        require self.report_present;
+        require !self.newer_discussion;
+        let currents_kept = if DISTINGUISH_DISCUSSION { true } else { false };
+        let approval_next = if currents_kept { self.approval_current } else { false };
+        let changes_next = if currents_kept { self.changes_current } else { false };
+        let disagreement_next = if currents_kept { self.disagreement } else { false };
+        Self {
+            ..self,
+            newer_discussion: true,
+            approval_current: approval_next,
+            changes_current: changes_next,
+            disagreement: disagreement_next,
+        }
+    }
+
+    // The latest requirements revision (not the visit entry snapshot) decides.
+    action edit_requirements(self) -> State {
+        require self.report_present;
+        require self.requirements_matches;
+        let currents_kept = if USE_LATEST_REQUIREMENTS { false } else { true };
+        let approval_next = if currents_kept { self.approval_current } else { false };
+        let changes_next = if currents_kept { self.changes_current } else { false };
+        let disagreement_next = if currents_kept { self.disagreement } else { false };
+        Self {
+            ..self,
+            requirements_matches: false,
+            approval_current: approval_next,
+            changes_current: changes_next,
+            disagreement: disagreement_next,
+        }
+    }
+
+    // Selecting another comparison in the same visit outdates same-visit reports.
+    action select_other_comparison(self) -> State {
+        require self.report_present;
+        require self.comparison_matches;
+        let currents_kept = if REQUIRE_SAME_COMPARISON { false } else { true };
+        let approval_next = if currents_kept { self.approval_current } else { false };
+        let changes_next = if currents_kept { self.changes_current } else { false };
+        let disagreement_next = if currents_kept { self.disagreement } else { false };
+        Self {
+            ..self,
+            comparison_matches: false,
+            approval_current: approval_next,
+            changes_current: changes_next,
+            disagreement: disagreement_next,
+            latest_attempt: Attempt::Running,
+        }
+    }
+
+    // A new Review visit makes every earlier report historical.
+    action new_visit(self) -> State {
+        require self.report_present;
+        require self.visit_matches;
+        let currents_kept = if REQUIRE_SAME_VISIT { false } else { true };
+        let approval_next = if currents_kept { self.approval_current } else { false };
+        let changes_next = if currents_kept { self.changes_current } else { false };
+        let disagreement_next = if currents_kept { self.disagreement } else { false };
+        Self {
+            ..self,
+            visit_matches: false,
+            approval_current: approval_next,
+            changes_current: changes_next,
+            disagreement: disagreement_next,
+        }
+    }
+
+    // A newer failed attempt stays separate from completed reports.
+    action fail_latest_attempt(self) -> State {
+        require self.report_present;
+        require self.latest_attempt == Attempt::Reported;
+        let currents_kept = if LATEST_ATTEMPT_SEPARATE { true } else { false };
+        let approval_next = if currents_kept { self.approval_current } else { false };
+        let changes_next = if currents_kept { self.changes_current } else { false };
+        let disagreement_next = if currents_kept { self.disagreement } else { false };
+        Self {
+            ..self,
+            approval_current: approval_next,
+            changes_current: changes_next,
+            disagreement: disagreement_next,
+            latest_attempt: Attempt::Failed,
+        }
+    }
+
+    // Missing local objects block reruns only: report history stays unchanged.
+    action lose_objects(self) -> State {
+        require self.report_present;
+        require self.object_available;
+        let history_kept = if OBJECT_LOSS_RERUN_ONLY { true } else { false };
+        let outdated = if history_kept { false } else { true };
+        let approval_next = if history_kept { self.approval_current } else { false };
+        let changes_next = if history_kept { self.changes_current } else { false };
+        let disagreement_next = if history_kept { self.disagreement } else { false };
+        Self {
+            ..self,
+            object_available: false,
+            rerun_available: false,
+            object_loss_outdated: outdated,
+            approval_current: approval_next,
+            changes_current: changes_next,
+            disagreement: disagreement_next,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.publish_approval(),
+            self.publish_changes(),
+            self.post_comment(),
+            self.edit_requirements(),
+            self.select_other_comparison(),
+            self.new_visit(),
+            self.fail_latest_attempt(),
+            self.lose_objects(),
+        }
+    }
+
+    fn requirements_change_outdates(self) -> Bool {
+        (self.report_present && !self.requirements_matches && self.visit_matches)
+        ==> (!self.approval_current && (!self.changes_present || !self.changes_current))
+    }
+
+    fn comparison_change_outdates(self) -> Bool {
+        (self.report_present && !self.comparison_matches && self.visit_matches)
+        ==> (!self.approval_current && (!self.changes_present || !self.changes_current))
+    }
+
+    fn earlier_visit_is_historical(self) -> Bool {
+        (self.report_present && !self.visit_matches)
+        ==> (!self.approval_current && (!self.changes_present || !self.changes_current))
+    }
+
+    fn newer_discussion_is_advisory(self) -> Bool {
+        (
+            self.newer_discussion
+            && self.visit_matches
+            && self.comparison_matches
+            && self.requirements_matches
+            && self.approval_present
+        )
+        ==> self.approval_current
+    }
+
+    fn opposing_current_reports_stay_visible(self) -> Bool {
+        (self.approval_current && self.changes_current)
+        ==> (self.approval_visible && self.changes_visible && self.disagreement)
+    }
+
+    fn object_loss_affects_reruns_only(self) -> Bool {
+        (!self.object_available) ==> (!self.rerun_available && !self.object_loss_outdated)
+    }
+
+    fn latest_attempt_stays_separate(self) -> Bool {
+        (
+            self.report_present
+            && self.latest_attempt == Attempt::Failed
+            && self.visit_matches
+            && self.comparison_matches
+            && self.requirements_matches
+        )
+        ==> self.approval_current
+    }
+}
+
+model safe {
+    const USE_LATEST_REQUIREMENTS = true;
+    const DISTINGUISH_DISCUSSION = true;
+    const REQUIRE_SAME_VISIT = true;
+    const REQUIRE_SAME_COMPARISON = true;
+    const KEEP_BOTH_RECOMMENDATIONS = true;
+    const OBJECT_LOSS_RERUN_ONLY = true;
+    const LATEST_ATTEMPT_SEPARATE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::requirements_change_outdates,
+        State::comparison_change_outdates,
+        State::earlier_visit_is_historical,
+        State::newer_discussion_is_advisory,
+        State::opposing_current_reports_stay_visible,
+        State::object_loss_affects_reruns_only,
+        State::latest_attempt_stays_separate,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity: requirements currency is read from the frozen visit entry
+// snapshot instead of the issue's latest requirements revision.
+model bug_visit_entry_revision {
+    ..safe;
+    const USE_LATEST_REQUIREMENTS = false;
+    expect = invariant(State::requirements_change_outdates);
+}
+
+// Sensitivity: a later comment is treated as outdated requirements.
+model bug_discussion_outdates {
+    ..safe;
+    const DISTINGUISH_DISCUSSION = false;
+    expect = invariant(State::newer_discussion_is_advisory);
+}
+
+// Sensitivity: a report from an earlier Review visit stays current.
+model bug_earlier_visit_current {
+    ..safe;
+    const REQUIRE_SAME_VISIT = false;
+    expect = invariant(State::earlier_visit_is_historical);
+}
+
+// Sensitivity: selecting another comparison leaves earlier reports current.
+model bug_comparison_change_ignored {
+    ..safe;
+    const REQUIRE_SAME_COMPARISON = false;
+    expect = invariant(State::comparison_change_outdates);
+}
+
+// Sensitivity: opposing current recommendations disagree silently or one hides.
+model bug_disagreement_hidden {
+    ..safe;
+    const KEEP_BOTH_RECOMMENDATIONS = false;
+    expect = invariant(State::opposing_current_reports_stay_visible);
+}
+
+// Sensitivity: a missing local commit outdates report history instead of only
+// blocking reruns.
+model bug_object_loss_outdates_reports {
+    ..safe;
+    const OBJECT_LOSS_RERUN_ONLY = false;
+    expect = invariant(State::object_loss_affects_reruns_only);
+}
+
+// Sensitivity: a newer failed attempt hides current completed reports.
+model bug_latest_attempt_hides_reports {
+    ..safe;
+    const LATEST_ATTEMPT_SEPARATE = false;
+    expect = invariant(State::latest_attempt_stays_separate);
+}

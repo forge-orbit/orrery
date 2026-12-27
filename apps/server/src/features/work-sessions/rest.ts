@@ -13,6 +13,7 @@ import {
   RequestStopWorkSessionInput,
   ResumeWorkSessionInput,
   ResumeWorkSessionResult,
+  IssueReviewStatus,
   ReviewAttemptsResponse,
   ReviewReport,
   ReviewReportsResponse,
@@ -419,6 +420,25 @@ const reviewAttempts = createRoute({
   },
 });
 
+const reviewStatus = createRoute({
+  method: "get",
+  path: "/api/issues/{issueId}/review-status",
+  summary: "Explain review report freshness, disagreement and the latest attempt",
+  description:
+    "Read access to the issue's project. Returns the issue's latest requirements revision, any open Review visit, the currently selected comparison, every durable report with its derived freshness (`current`, `outdated` or `historical`), and the latest Review attempt separately. Requirements are compared with the latest revision, never the frozen visit entry snapshot; comments after a report's discussion cutoff set `newerDiscussion` without outdating the report; a changed selected comparison or requirements marks a same-visit report outdated; reports from earlier visits are historical. Opposing current recommendations both remain in the list and set `reviewersDisagree`. Local commit availability is not part of this read: missing objects affect reruns only. Trash hides this status with the issue; purge deletes it.",
+  request: { params: IssueParams },
+  responses: {
+    200: {
+      description: "The issue's review history status",
+      content: { "application/json": { schema: IssueReviewStatus } },
+    },
+    400: problem("The issue id is invalid"),
+    401: problem("Not signed in, or the agent key is invalid or revoked"),
+    403: problem("Read access is required to read this issue"),
+    404: problem("No such issue is in scope for the caller"),
+  },
+});
+
 export const routes = [
   claim,
   renew,
@@ -434,6 +454,7 @@ export const routes = [
   submitReport,
   reviewReports,
   reviewAttempts,
+  reviewStatus,
   activeSessions,
   readyWork,
 ];
@@ -805,6 +826,17 @@ export function createSessionsRest(
     try {
       return c.json(
         await service.listReviewAttempts(await workActor(c), c.req.valid("param").issueId),
+        200,
+      );
+    } catch (error) {
+      return failure(c, error, listKinds);
+    }
+  });
+
+  app.openapi(reviewStatus, async (c) => {
+    try {
+      return c.json(
+        await service.getIssueReviewStatus(await workActor(c), c.req.valid("param").issueId),
         200,
       );
     } catch (error) {

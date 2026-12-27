@@ -77,6 +77,10 @@ import {
   updateIssue,
 } from "../features/projects/index.ts";
 import { DelegateToRunner, ReviewPreflightCard } from "../features/runners/index.ts";
+import {
+  issueReviewStatusQueryKey,
+  ReviewHistorySection,
+} from "../features/review-reports/index.ts";
 import { workspaceRunsQuery } from "../features/runs/index.ts";
 import {
   activeSessionsQuery,
@@ -480,6 +484,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         queryClient.invalidateQueries({ queryKey: issuesQuery(issue.projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(issue.projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
+        queryClient.invalidateQueries({ queryKey: issueReviewStatusQueryKey(issue.id) }),
         invalidateProjectReadyWork(queryClient, issue.projectId),
         invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
       ]);
@@ -491,6 +496,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           queryClient.invalidateQueries({
             queryKey: issueReviewContextQuery(issue.id).queryKey,
           }),
+          queryClient.invalidateQueries({ queryKey: issueReviewStatusQueryKey(issue.id) }),
           invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
         ]);
       }
@@ -778,6 +784,9 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                     queryClient.invalidateQueries({
                       queryKey: issueActivityQuery(issue.id).queryKey,
                     }),
+                    queryClient.invalidateQueries({
+                      queryKey: issueReviewStatusQueryKey(issue.id),
+                    }),
                     invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
                   ]);
                   closeEditor();
@@ -838,6 +847,8 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           hasCapturedHandoff={reviewVisit?.handoff?.state === "captured"}
         />
       )}
+
+      <ReviewHistorySection issueId={issue.id} isInReview={issue.status === "review"} />
 
       <Card padding={4}>
         <Stack gap={4}>
@@ -1484,6 +1495,7 @@ function CommentForm({
         queryClient.invalidateQueries({ queryKey: issueCommentsQuery(issueId).queryKey }),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: issueActivityQuery(issueId).queryKey }),
+        queryClient.invalidateQueries({ queryKey: issueReviewStatusQueryKey(issueId) }),
       ]);
       onBodyChange("");
       toast({ body: "Comment added." });

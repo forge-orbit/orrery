@@ -1,4 +1,6 @@
 export { ReviewReportView, type ReviewReportViewProps } from "./ReviewReportView.tsx";
+export { ReviewHistorySection, ReviewHistoryView } from "./ReviewHistory.tsx";
+export { issueReviewStatusQuery, issueReviewStatusQueryKey } from "./queries.ts";
 export {
   REVIEW_CHECK_STATUS_LABELS,
   REVIEW_MODE_LABELS,
