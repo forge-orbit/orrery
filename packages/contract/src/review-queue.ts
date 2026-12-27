@@ -41,6 +41,10 @@ export const ReviewQueueEvidence = z
   .meta({ id: "ReviewQueueEvidence" });
 export type ReviewQueueEvidence = z.infer<typeof ReviewQueueEvidence>;
 
+export function emptyReviewQueueEvidence(): ReviewQueueEvidence {
+  return { latestAttempt: null, currentRecommendations: [], reviewersDisagree: false };
+}
+
 export const ReviewQueueItem = z
   .object({
     id: z.string(),

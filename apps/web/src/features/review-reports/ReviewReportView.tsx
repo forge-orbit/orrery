@@ -11,6 +11,7 @@ import {
   type ReviewCheckOutcome,
   type ReviewReport,
 } from "@orrery/contract";
+import { useCallback } from "react";
 import { formatFullDateTime } from "../../lib/time.ts";
 import { scrollReviewHashTarget } from "./hash-scroll.ts";
 import {
@@ -53,6 +54,10 @@ const findingLocation = (finding: ReviewReport["findings"][number]): string | nu
 export function ReviewReportView({ report }: ReviewReportViewProps) {
   const modeLabel = REVIEW_MODE_LABELS[report.mode];
   const anchorId = reviewReportAnchor(report.id);
+  const anchorRef = useCallback(
+    (node: HTMLElement | null) => scrollReviewHashTarget(node, anchorId),
+    [anchorId],
+  );
   const checksLabel = report.testsNotRun
     ? "Tests not run"
     : report.observedChecks.length === 0
@@ -62,7 +67,7 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
   return (
     <Card padding={4}>
       <Stack
-        ref={(node) => scrollReviewHashTarget(node, anchorId)}
+        ref={anchorRef}
         id={anchorId}
         gap={4}
         data-review-report={report.id}

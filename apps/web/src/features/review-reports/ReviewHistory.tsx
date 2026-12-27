@@ -12,6 +12,7 @@ import {
   type ReviewReportFreshnessState,
 } from "@orrery/contract";
 import { useQuery } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { problemMessage } from "../../lib/api.ts";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { formatFullDateTime } from "../../lib/time.ts";
@@ -223,10 +224,14 @@ function ReportGroup({
 export function ReviewHistoryView({ status }: { status: IssueReviewStatus }) {
   const grouped = groupReviewReportAssessments(status.reports);
   const hasReports = status.reports.length > 0;
+  const historyRef = useCallback(
+    (node: HTMLElement | null) => scrollReviewHashTarget(node, "review-history"),
+    [],
+  );
 
   return (
     <Stack
-      ref={(node) => scrollReviewHashTarget(node, "review-history")}
+      ref={historyRef}
       id="review-history"
       gap={4}
       data-review-history={status.issueId}

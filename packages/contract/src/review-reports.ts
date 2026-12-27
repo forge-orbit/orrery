@@ -103,11 +103,6 @@ export function reviewReportAnchor(reportId: string): string {
   return `review-report-${reportId}`;
 }
 
-/** Stable link to one report within the issue's review history. */
-export function reviewReportLink(reportId: string): string {
-  return `#${reviewReportAnchor(reportId)}`;
-}
-
 /** Stored finding with its stable report-local anchor link. */
 export const ReviewFinding = z
   .object({

@@ -18,6 +18,7 @@ import {
   type AcceptReviewQueueRequest,
   type AcceptReviewQueueResponse,
   type CreateIssueCommentRequest,
+  emptyReviewQueueEvidence,
   type CreateIssueLinkRequest,
   type CreateIssueRequest,
   type CreateKnowledgeEntryRequest,
@@ -2635,12 +2636,7 @@ export function createProjectsService({
     _tx: DbTransaction,
     issueIds: readonly string[],
   ): Promise<Map<string, ReviewQueueEvidence>> =>
-    new Map(
-      issueIds.map((issueId) => [
-        issueId,
-        { latestAttempt: null, currentRecommendations: [], reviewersDisagree: false },
-      ]),
-    ),
+    new Map(issueIds.map((issueId) => [issueId, emptyReviewQueueEvidence()])),
   cancelReviewAttempts = async () => [],
   cancelReviewAttemptsForProjectHuman = async () => [],
   evaluateQuestionDeadline,

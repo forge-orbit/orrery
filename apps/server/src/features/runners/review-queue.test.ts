@@ -169,10 +169,10 @@ const TRACE_ATTEMPT_LABELS: Record<NonNullable<ReviewQueueItem["latestAttempt"]>
   {
     queued: "Queued",
     running: "Running",
-    uncertain: "Running",
+    uncertain: "Uncertain",
     failed: "Failed",
     cancelled: "Cancelled",
-    expired: "Failed",
+    expired: "Expired",
     reported: "Reported",
   };
 
@@ -620,6 +620,61 @@ describe("Review queue evidence (#414)", () => {
     trace.step("queue_latest", await observeQueueTrace(issueId));
 
     await expect(trace).toConformTo("spec/review_queue.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+
+    // Running -> cancelled: stopping a live review keeps the issue in Review
+    // and clears the interruption warning.
+    const runningIssue = await reviewIssue("queue-trace-running");
+    const runningTrace = createTrace(await observeQueueTrace(runningIssue));
+    await world.seedReviewAttempt(runningIssue, runnerId, { baseSha, headSha });
+    runningTrace.step("start_latest", await observeQueueTrace(runningIssue));
+    const stopped = await world.api(`/api/issues/${runningIssue}/work-sessions/stop-request`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { reason: "Trace running cancel" },
+    });
+    expect(stopped.status).toBe(200);
+    runningTrace.step("cancel_latest", await observeQueueTrace(runningIssue));
+    await expect(runningTrace).toConformTo("spec/review_queue.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+
+    // Running -> uncertain: the unresolved dispatch remains visible and warns.
+    const uncertainIssue = await reviewIssue("queue-trace-uncertain");
+    const uncertainTrace = createTrace(await observeQueueTrace(uncertainIssue));
+    const uncertainAttempt = await world.seedReviewAttempt(uncertainIssue, runnerId, {
+      baseSha,
+      headSha,
+    });
+    uncertainTrace.step("start_latest", await observeQueueTrace(uncertainIssue));
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, uncertainAttempt.dispatchId));
+    uncertainTrace.step("mark_uncertain", await observeQueueTrace(uncertainIssue));
+    await expect(uncertainTrace).toConformTo("spec/review_queue.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+
+    // Running -> expired: a lapsed lease is distinct from a failed or cancelled review.
+    const expiredIssue = await reviewIssue("queue-trace-expired");
+    const expiredTrace = createTrace(await observeQueueTrace(expiredIssue));
+    const expiredAttempt = await world.seedReviewAttempt(expiredIssue, runnerId, {
+      baseSha,
+      headSha,
+    });
+    expiredTrace.step("start_latest", await observeQueueTrace(expiredIssue));
+    await world.database.sql`
+      update work_sessions set lease_expires_at = statement_timestamp() - interval '1 minute'
+      where id = ${expiredAttempt.sessionId}
+    `;
+    await world.sweepSessions();
+    expiredTrace.step("expire_latest", await observeQueueTrace(expiredIssue));
+    await expect(expiredTrace).toConformTo("spec/review_queue.spock", {
       model: "safe",
       requireAllFields: true,
     });

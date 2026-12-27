@@ -3,8 +3,8 @@
 // disagreement flag. Only current reports are listed; outdated and historical
 // reports disappear from the queue while remaining available in issue history.
 // The latest attempt stays separate from completed reports, opposing current
-// recommendations stay visible together, and an open queued/running attempt
-// carries the cancellation warning.
+// recommendations stay visible together, and an open queued/running/uncertain
+// attempt carries the cancellation warning.
 
 const FILTER_CURRENT: Bool;
 const SEPARATE_LATEST: Bool;
@@ -15,7 +15,9 @@ type Attempt =
     | NoAttempt
     | Queued
     | Running
+    | Uncertain
     | Cancelled
+    | Expired
     | Failed
     | Reported
 
@@ -134,6 +136,7 @@ impl State {
 
     action queue_latest(self) -> State {
         require self.latest_attempt != Queued && self.latest_attempt != Running;
+        require self.latest_attempt != Uncertain;
         let approval_listed_next = if SEPARATE_LATEST { self.approval_listed } else { false };
         let changes_listed_next = if SEPARATE_LATEST { self.changes_listed } else { false };
         let disagreement_next = if SEPARATE_LATEST { self.disagreement } else { false };
@@ -149,19 +152,60 @@ impl State {
     }
 
     action start_latest(self) -> State {
-        require self.latest_attempt == Queued;
+        require self.latest_attempt != Running && self.latest_attempt != Uncertain;
+        let approval_listed_next = if SEPARATE_LATEST { self.approval_listed } else { false };
+        let changes_listed_next = if SEPARATE_LATEST { self.changes_listed } else { false };
+        let disagreement_next = if SEPARATE_LATEST { self.disagreement } else { false };
         let warning_next = if WARN_OPEN { true } else { false };
         Self {
             ..self,
+            approval_listed: approval_listed_next,
+            changes_listed: changes_listed_next,
+            disagreement: disagreement_next,
             latest_attempt: Running,
             warning: warning_next,
         }
     }
 
-    action cancel_latest(self) -> State {
-        require self.latest_attempt == Queued || self.latest_attempt == Running;
+    action mark_uncertain(self) -> State {
+        require self.latest_attempt == Running;
+        let warning_next = if WARN_OPEN { true } else { false };
         Self {
             ..self,
+            latest_attempt: Uncertain,
+            warning: warning_next,
+        }
+    }
+
+    action expire_latest(self) -> State {
+        require self.latest_attempt == Running
+        || self.latest_attempt == Queued
+        || self.latest_attempt == Uncertain;
+        let approval_listed_next = if SEPARATE_LATEST { self.approval_listed } else { false };
+        let changes_listed_next = if SEPARATE_LATEST { self.changes_listed } else { false };
+        let disagreement_next = if SEPARATE_LATEST { self.disagreement } else { false };
+        Self {
+            ..self,
+            approval_listed: approval_listed_next,
+            changes_listed: changes_listed_next,
+            disagreement: disagreement_next,
+            latest_attempt: Expired,
+            warning: false,
+        }
+    }
+
+    action cancel_latest(self) -> State {
+        require self.latest_attempt == Queued
+        || self.latest_attempt == Running
+        || self.latest_attempt == Uncertain;
+        let approval_listed_next = if SEPARATE_LATEST { self.approval_listed } else { false };
+        let changes_listed_next = if SEPARATE_LATEST { self.changes_listed } else { false };
+        let disagreement_next = if SEPARATE_LATEST { self.disagreement } else { false };
+        Self {
+            ..self,
+            approval_listed: approval_listed_next,
+            changes_listed: changes_listed_next,
+            disagreement: disagreement_next,
             latest_attempt: Cancelled,
             warning: false,
         }
@@ -176,6 +220,8 @@ impl State {
             self.new_visit(),
             self.queue_latest(),
             self.start_latest(),
+            self.mark_uncertain(),
+            self.expire_latest(),
             self.cancel_latest(),
         }
     }
@@ -201,11 +247,19 @@ impl State {
     }
 
     fn open_attempt_warns(self) -> Bool {
-        (self.latest_attempt == Queued || self.latest_attempt == Running) ==> self.warning
+        (
+            self.latest_attempt == Queued || self.latest_attempt == Running
+            || self.latest_attempt == Uncertain
+        )
+        ==> self.warning
     }
 
     fn warning_requires_open_attempt(self) -> Bool {
-        self.warning ==> (self.latest_attempt == Queued || self.latest_attempt == Running)
+        self.warning
+        ==> (
+            self.latest_attempt == Queued || self.latest_attempt == Running
+            || self.latest_attempt == Uncertain
+        )
     }
 }
 
@@ -249,7 +303,7 @@ model bug_disagreement_hidden {
     expect = invariant(State::opposing_reports_stay_visible);
 }
 
-// Sensitivity: an open queued/running attempt carries no interruption warning.
+// Sensitivity: an open queued/running/uncertain attempt carries no interruption warning.
 model bug_open_attempt_no_warning {
     ..safe;
     const WARN_OPEN = false;

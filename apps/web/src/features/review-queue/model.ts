@@ -1,11 +1,10 @@
-import {
-  reviewRecommendationLabel,
-  type ReviewAttempt,
-  type ReviewQueueItem,
+import type {
+  IssueComment,
+  IssueLinkKind,
+  ReviewQueueItem,
+  ReviewQueueResponse,
 } from "@orrery/contract";
-import type { IssueComment, IssueLinkKind, ReviewQueueResponse } from "@orrery/contract";
 import { ApiProblemError } from "../../lib/api.ts";
-import { REVIEW_TERMINATION_LABELS, reviewAttemptStateLabel } from "../review-reports/index.ts";
 
 export type ReviewQueueGroupKey = "waiting" | "others";
 
@@ -147,18 +146,6 @@ export function formatReviewFileSize(bytes: number): string {
   const kb = Math.round(bytes / 1024);
   if (kb < 1024) return `${kb} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/** Compact latest-attempt wording shared by queue rows and the inspector. */
-export function formatLatestAttemptSummary(attempt: ReviewAttempt): string {
-  const state = reviewAttemptStateLabel(attempt.state);
-  if (attempt.recommendation !== null) {
-    return `${state} · ${reviewRecommendationLabel(attempt.recommendation)}`;
-  }
-  if (attempt.terminationReason !== null) {
-    return `${state} · ${REVIEW_TERMINATION_LABELS[attempt.terminationReason]}`;
-  }
-  return state;
 }
 
 /** Selected queue items whose open attempt would be cancelled by a bulk action. */

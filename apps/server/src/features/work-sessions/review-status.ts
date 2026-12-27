@@ -1,4 +1,5 @@
 import {
+  emptyReviewQueueEvidence,
   hasOpposingReviewRecommendations,
   type IssueReviewStatus,
   type ReviewFreshnessReason,
@@ -287,10 +288,6 @@ export async function loadIssueReviewStatus(
   };
 }
 
-function emptyQueueEvidence(): ReviewQueueEvidence {
-  return { latestAttempt: null, currentRecommendations: [], reviewersDisagree: false };
-}
-
 interface QueueReportFacts {
   reportId: string;
   recommendation: ReviewQueueRecommendation["recommendation"];
@@ -310,7 +307,7 @@ export async function loadReviewQueueEvidence(
 ): Promise<Map<string, ReviewQueueEvidence>> {
   const ids = [...new Set(issueIds)].toSorted();
   const result = new Map<string, ReviewQueueEvidence>(
-    ids.map((issueId) => [issueId, emptyQueueEvidence()]),
+    ids.map((issueId) => [issueId, emptyReviewQueueEvidence()]),
   );
   if (ids.length === 0) return result;
 

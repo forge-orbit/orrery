@@ -18,7 +18,6 @@ import {
   canInspectShortcutTarget,
   formatBulkAcceptLabel,
   formatEveryoneElseHeading,
-  formatLatestAttemptSummary,
   formatReviewFileSize,
   formatReviewInspectorAcceptLabel,
   formatReviewPosition,
@@ -930,12 +929,6 @@ describe("ReviewQueueView rendering", () => {
     expect(getSelectedInterruptedItems([queuedItem, plainItem], new Set(["issue-plain"]))).toEqual(
       [],
     );
-    expect(
-      formatLatestAttemptSummary(
-        makeAttempt({ state: "failed", terminationReason: "failed", recommendation: null }),
-      ),
-    ).toBe("Failed · Failed without a report");
-    expect(formatLatestAttemptSummary(queuedItem.latestAttempt!)).toBe("Queued");
 
     const html = renderToStaticMarkup(
       <ReviewQueueBulkInterruptionWarning items={[queuedItem, plainItem]} />,

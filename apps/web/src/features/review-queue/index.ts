@@ -22,7 +22,6 @@ export {
   formatBulkAcceptLabel,
   formatEveryoneElseHeading,
   formatReviewFileSize,
-  formatLatestAttemptSummary,
   formatReviewInspectorAcceptLabel,
   formatReviewPosition,
   formatReviewQueueProblem,

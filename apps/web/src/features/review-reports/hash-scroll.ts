@@ -1,10 +1,20 @@
 /**
+ * Structural anchor target accepted by the scroll helper; real elements and
+ * small unit-test fakes both satisfy it without DOM casts.
+ */
+export interface ScrollableReviewAnchor {
+  readonly dataset: DOMStringMap;
+  readonly isConnected: boolean;
+  scrollIntoView(options?: boolean | ScrollIntoViewOptions): void;
+}
+
+/**
  * Scroll an asynchronously rendered review anchor into view when the URL hash
  * targets it. Issue review history loads after route mount, so TanStack
  * Router's initial hash scroll cannot find the report card or history
  * container yet; the ref callback runs when the node finally mounts (#414).
  */
-export function scrollReviewHashTarget(node: HTMLElement | null, id: string): void {
+export function scrollReviewHashTarget(node: ScrollableReviewAnchor | null, id: string): void {
   if (node === null || typeof window === "undefined") return;
   if (window.location.hash !== `#${id}`) return;
   const key = `${window.location.pathname}${window.location.hash}`;
