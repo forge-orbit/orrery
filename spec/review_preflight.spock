@@ -1,0 +1,354 @@
+// Review comparison preflight and confirmation (#407;
+// docs/design/delegated-review.md). A human asks one eligible Runner to resolve
+// one explicit local base/head pair; the Server issues a durable command only
+// when the rollout gate is open, the human/issue eligibility holds and the
+// Runner advertises target resolution; a confirmation binds the exact pair,
+// Runner, Review visit and requirements revision, and becomes unusable when
+// any of those changes. No raw checkout path is part of the protocol.
+
+const HONOR_GATE: Bool;
+const HONOR_ELIGIBILITY: Bool;
+const HONOR_CAPABILITY: Bool;
+const REQUIRE_RESOLVED: Bool;
+const HONOR_BINDING: Bool;
+const HONOR_STALENESS: Bool;
+const HONOR_CONFIRM_GATE: Bool;
+const HONOR_CONFIRM_ELIGIBILITY: Bool;
+
+type Preflight =
+    | NoPreflight
+    | Pending
+    | Resolved
+    | Failed
+
+type Confirmation =
+    | NoConfirmation
+    | Confirmed
+
+type RunnerKind =
+    | Capable
+    | OldRunner
+
+type IssuePlace =
+    | InReview
+    | LeftReview
+
+type VisitAge =
+    | SameVisit
+    | VisitChanged
+
+type RequirementsAge =
+    | SameRevision
+    | RevisionChanged
+
+struct State {
+    preflight: Preflight,
+    confirmation: Confirmation,
+    runner_support: RunnerKind,
+    gate_open: Bool,
+    eligible: Bool,
+    pair_matches: Bool,
+    issue_place: IssuePlace,
+    visit_age: VisitAge,
+    requirements_age: RequirementsAge,
+    command_queued: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            preflight: NoPreflight,
+            confirmation: NoConfirmation,
+            runner_support: Capable,
+            gate_open: true,
+            eligible: true,
+            pair_matches: true,
+            issue_place: InReview,
+            visit_age: SameVisit,
+            requirements_age: SameRevision,
+            command_queued: false,
+        }
+    }
+
+    action request_preview(self) -> State {
+        require self.preflight == NoPreflight;
+        require self.gate_open || !HONOR_GATE;
+        require self.eligible || !HONOR_ELIGIBILITY;
+        require self.runner_support == Capable || !HONOR_CAPABILITY;
+        Self {
+            ..self,
+            preflight: Pending,
+            command_queued: true,
+        }
+    }
+
+    action settle_resolved(self) -> State {
+        require self.preflight == Pending;
+        Self {
+            ..self,
+            preflight: Resolved,
+            command_queued: false,
+        }
+    }
+
+    action settle_failed(self) -> State {
+        require self.preflight == Pending;
+        Self {
+            ..self,
+            preflight: Failed,
+            command_queued: false,
+        }
+    }
+
+    action confirm(self) -> State {
+        require self.preflight == Resolved || !REQUIRE_RESOLVED;
+        require self.gate_open || !HONOR_CONFIRM_GATE;
+        require self.eligible || !HONOR_CONFIRM_ELIGIBILITY;
+        require self.runner_support == Capable || !HONOR_CAPABILITY;
+        require self.pair_matches || !HONOR_BINDING;
+        require (
+            self.issue_place == InReview && self.visit_age == SameVisit
+            && self.requirements_age == SameRevision
+        )
+        || !HONOR_STALENESS;
+        Self {
+            ..self,
+            confirmation: Confirmed,
+        }
+    }
+
+    // Environment changes below invalidate a confirmation when the matching
+    // guard is honored; the sensitivity models keep it visible instead.
+
+    action mismatch_pair(self) -> State {
+        require self.pair_matches;
+        require !self.command_queued;
+        let confirmation = if HONOR_BINDING {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            pair_matches: false,
+            confirmation: confirmation,
+        }
+    }
+
+    action change_requirements(self) -> State {
+        require self.requirements_age == SameRevision;
+        require !self.command_queued;
+        let confirmation = if HONOR_STALENESS {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            requirements_age: RevisionChanged,
+            confirmation: confirmation,
+        }
+    }
+
+    action change_visit(self) -> State {
+        require self.visit_age == SameVisit;
+        require !self.command_queued;
+        let confirmation = if HONOR_STALENESS {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            visit_age: VisitChanged,
+            confirmation: confirmation,
+        }
+    }
+
+    action leave_review(self) -> State {
+        require self.issue_place == InReview;
+        require !self.command_queued;
+        let confirmation = if HONOR_STALENESS {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            issue_place: LeftReview,
+            confirmation: confirmation,
+        }
+    }
+
+    action lose_eligibility(self) -> State {
+        require self.eligible;
+        require !self.command_queued;
+        let confirmation = if HONOR_CONFIRM_ELIGIBILITY {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            eligible: false,
+            confirmation: confirmation,
+        }
+    }
+
+    action close_gate(self) -> State {
+        require self.gate_open;
+        require !self.command_queued;
+        let confirmation = if HONOR_CONFIRM_GATE {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            gate_open: false,
+            confirmation: confirmation,
+        }
+    }
+
+    action use_old_runner(self) -> State {
+        require self.runner_support == Capable;
+        require !self.command_queued;
+        let confirmation = if HONOR_CAPABILITY {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            runner_support: OldRunner,
+            confirmation: confirmation,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.request_preview(),
+            self.settle_resolved(),
+            self.settle_failed(),
+            self.confirm(),
+            self.mismatch_pair(),
+            self.change_requirements(),
+            self.change_visit(),
+            self.leave_review(),
+            self.lose_eligibility(),
+            self.close_gate(),
+            self.use_old_runner(),
+        }
+    }
+
+    fn command_requires_eligible_preview(self) -> Bool {
+        self.command_queued
+        ==> (
+            self.preflight == Pending && self.gate_open && self.eligible
+            && self.runner_support == Capable
+        )
+    }
+
+    fn confirmation_binds_current_pair(self) -> Bool {
+        (self.confirmation == Confirmed)
+        ==> (
+            self.preflight == Resolved
+            && self.pair_matches
+            && self.gate_open
+            && self.eligible
+            && self.runner_support == Capable
+            && self.issue_place == InReview
+            && self.visit_age == SameVisit
+            && self.requirements_age == SameRevision
+        )
+    }
+}
+
+model safe {
+    const HONOR_GATE = true;
+    const HONOR_ELIGIBILITY = true;
+    const HONOR_CAPABILITY = true;
+    const REQUIRE_RESOLVED = true;
+    const HONOR_BINDING = true;
+    const HONOR_STALENESS = true;
+    const HONOR_CONFIRM_GATE = true;
+    const HONOR_CONFIRM_ELIGIBILITY = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::command_requires_eligible_preview,
+        State::confirmation_binds_current_pair,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+// Sensitivity: a closed rollout gate still queues a resolve command.
+model bug_preview_without_gate {
+    ..safe;
+    const HONOR_GATE = false;
+    expect = invariant(State::command_requires_eligible_preview);
+}
+
+// Sensitivity: an ineligible human still queues a resolve command.
+model bug_preview_without_eligibility {
+    ..safe;
+    const HONOR_ELIGIBILITY = false;
+    expect = invariant(State::command_requires_eligible_preview);
+}
+
+// Sensitivity: an old Runner without target-resolution support receives a command.
+model bug_preview_without_capability {
+    ..safe;
+    const HONOR_CAPABILITY = false;
+    expect = invariant(State::command_requires_eligible_preview);
+}
+
+// Sensitivity: a pending or failed preflight can be confirmed as if resolved.
+model bug_confirm_unresolved {
+    ..safe;
+    const REQUIRE_RESOLVED = false;
+    expect = invariant(State::confirmation_binds_current_pair);
+}
+
+// Sensitivity: a confirmation accepts a pair that differs from the preflight.
+model bug_confirm_wrong_pair {
+    ..safe;
+    const HONOR_BINDING = false;
+    expect = invariant(State::confirmation_binds_current_pair);
+}
+
+// Sensitivity: a confirmation survives a new Review visit.
+model bug_confirm_stale_visit {
+    ..safe;
+    const HONOR_STALENESS = false;
+    expect = invariant(State::confirmation_binds_current_pair);
+}
+
+// Sensitivity: a confirmation survives edited issue requirements.
+model bug_confirm_stale_requirements {
+    ..safe;
+    const HONOR_STALENESS = false;
+    expect = invariant(State::confirmation_binds_current_pair);
+}
+
+// Sensitivity: a confirmation survives the issue leaving Review.
+model bug_confirm_after_leave {
+    ..safe;
+    const HONOR_STALENESS = false;
+    expect = invariant(State::confirmation_binds_current_pair);
+}
+
+// Sensitivity: a confirmation is still visible after eligibility is lost.
+model bug_expose_confirmation_ineligible {
+    ..safe;
+    const HONOR_CONFIRM_ELIGIBILITY = false;
+    expect = invariant(State::confirmation_binds_current_pair);
+}
+
+// Sensitivity: a confirmation is still visible after the rollout gate closes.
+model bug_expose_confirmation_gate_closed {
+    ..safe;
+    const HONOR_CONFIRM_GATE = false;
+    expect = invariant(State::confirmation_binds_current_pair);
+}

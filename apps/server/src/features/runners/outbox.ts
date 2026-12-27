@@ -5,6 +5,7 @@ import type {
   InputResolvedCommandPayload,
   ProbeCatalogCommandPayload,
   ProbeModelCommandPayload,
+  ResolveReviewTargetCommandPayload,
 } from "@orrery/contract";
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { runnerCommands, runnerDispatches, runners } from "../../db/schema.ts";
@@ -51,8 +52,18 @@ export type EnqueueRunnerCommandInput = EnqueueCommon &
       }
     | {
         dispatch?: undefined;
-        kind: "probe_model" | "probe_catalog";
-        payload: ProbeModelCommandPayload | ProbeCatalogCommandPayload;
+        kind: "probe_model";
+        payload: ProbeModelCommandPayload;
+      }
+    | {
+        dispatch?: undefined;
+        kind: "probe_catalog";
+        payload: ProbeCatalogCommandPayload;
+      }
+    | {
+        dispatch?: undefined;
+        kind: "resolve_review_target";
+        payload: ResolveReviewTargetCommandPayload;
       }
   );
 

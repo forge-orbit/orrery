@@ -10,6 +10,7 @@ import { delay } from "./delay.ts";
 import { loadUserHarnesses, resolveDefaultHarness, validateExplicitHarness } from "./harnesses.ts";
 import { resolveCredentialedOrigin } from "./origin.ts";
 import { resolveWorkAgent } from "./resolution.ts";
+import { resolveReviewPreflight } from "./review-preflight.ts";
 import { detectReviewSupport, withReviewSupport } from "./review-support.ts";
 import { SlotPool, type SlotController, type SupervisionOutcome } from "./slots.ts";
 import { sweepOrphanedSpools } from "./spool.ts";
@@ -232,6 +233,27 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
                 `Input resolved for ${command.dispatchId} (${command.payload.resolution}); waking parked slot.`,
               );
               activeController?.requestResumeInput(command.payload);
+            }
+          } else if (command.kind === "resolve_review_target") {
+            // One-shot Runners advertise the same capabilities, so they must
+            // answer a preflight command instead of silently eating it.
+            const result = await resolveReviewPreflight(
+              options.repoPath ?? process.cwd(),
+              command.payload,
+            );
+            try {
+              await pollClient.reportReviewPreflightResult(
+                runner.id,
+                command.payload.preflightId,
+                result,
+              );
+            } catch (error) {
+              if (error instanceof RunnerRequestError && error.status === 401) {
+                activeController?.requestCancel("revoked");
+                sessionAbort.abort();
+                return;
+              }
+              write(`One-shot review preflight report failed: ${String(error)}`);
             }
           }
           ackTarget = command.seq;

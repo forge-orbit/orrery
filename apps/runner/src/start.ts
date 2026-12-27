@@ -29,6 +29,7 @@ import { acquireCheckoutLock } from "./lock.ts";
 import { resolveCredentialedOrigin } from "./origin.ts";
 import { findBinding, readReposFile, saveBinding } from "./repos.ts";
 import { loadReviewChecksConfig, reclaimAbandonedReviewChecks } from "./review-checks.ts";
+import { resolveReviewPreflight } from "./review-preflight.ts";
 import {
   detectReviewSupport,
   withReviewSupport,
@@ -413,6 +414,8 @@ export async function start(options: StartOptions): Promise<void> {
       // A replayed probe command must never run a second ACP session while the
       // first one is still switching the Harness's CLI default (#242).
       const activeProbes = new Set<string>();
+      // A preflight resolution is cheap but must report before it is acked.
+      const activeReviewPreflights = new Set<string>();
       while (!controller.signal.aborted) {
         let batch: Awaited<ReturnType<OrreryClient["pollCommands"]>>;
         try {
@@ -441,6 +444,59 @@ export async function start(options: StartOptions): Promise<void> {
           if (command.seq <= afterSeq || replayed.has(command.seq)) continue;
           if (Date.parse(command.expiresAt) <= Date.now()) {
             replayed.add(command.seq);
+            continue;
+          }
+          if (command.kind === "resolve_review_target") {
+            // Never needs a work slot and never acks before reporting: a
+            // crash during resolution leaves the command in the outbox so a
+            // restarted Runner can settle the preflight from durable state.
+            const preflightId = command.payload.preflightId;
+            if (activeReviewPreflights.has(preflightId)) {
+              blockedSeq = Math.min(blockedSeq ?? command.seq, command.seq);
+              continue;
+            }
+            activeReviewPreflights.add(preflightId);
+            const task = (async () => {
+              const result = await resolveReviewPreflight(
+                options.repoPath ?? process.cwd(),
+                command.payload,
+              );
+              for (;;) {
+                if (controller.signal.aborted) return;
+                try {
+                  await client.reportReviewPreflightResult(runner.id, preflightId, result);
+                  write(
+                    `Review preflight ${preflightId}: ${result.state}${result.state === "failed" ? ` (${result.reason})` : ""}.`,
+                  );
+                  replayed.add(command.seq);
+                  return;
+                } catch (error) {
+                  if (controller.signal.aborted) return;
+                  if (error instanceof RunnerRequestError && error.status === 401) {
+                    revoke(
+                      "Review preflight result rejected (401). Stopping local operation immediately.",
+                    );
+                    return;
+                  }
+                  if (
+                    error instanceof RunnerRequestError &&
+                    error.status >= 400 &&
+                    error.status < 500
+                  ) {
+                    write(`Review preflight ${preflightId} result rejected: ${String(error)}`);
+                    replayed.add(command.seq);
+                    return;
+                  }
+                  write(`Review preflight result report failed; retrying: ${String(error)}`);
+                  await delay(1000, controller.signal, "Runner stopped.").catch(() => {});
+                }
+              }
+            })();
+            pending.add(task);
+            void task.finally(() => {
+              activeReviewPreflights.delete(preflightId);
+              pending.delete(task);
+            });
             continue;
           }
           if (command.kind === "probe_model" || command.kind === "probe_catalog") {

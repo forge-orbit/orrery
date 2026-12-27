@@ -277,6 +277,11 @@ export interface ReviewTargetInput {
   head: string;
   /** Defaults to `REVIEW_MAX_DIFF_BYTES`. */
   maxDiffBytes?: number;
+  /**
+   * A preflight (#407) only needs the exact pair and bounded file summary, so
+   * it skips generating the unified diff entirely.
+   */
+  includeDiff?: boolean;
 }
 
 function statusOf(letter: string): ReviewFileStatus {
@@ -420,25 +425,29 @@ export async function resolveReviewTarget(
     });
   }
 
-  const patch = await runGit(
-    repoPath,
-    [
-      "diff-tree",
-      "-r",
-      "-p",
-      "--no-commit-id",
-      "--no-color",
-      "--no-ext-diff",
-      "--no-textconv",
-      "-M",
-      base,
-      head,
-    ],
-    Math.max(1, maxDiffBytes),
-  );
-  const diffBytes = Buffer.from(patch.stdout, "utf8");
-  const diffTruncated = patch.overflow || diffBytes.length > maxDiffBytes;
-  const diff = diffTruncated ? diffBytes.subarray(0, maxDiffBytes).toString("utf8") : patch.stdout;
+  let diff = "";
+  let diffTruncated = false;
+  if (input.includeDiff !== false) {
+    const patch = await runGit(
+      repoPath,
+      [
+        "diff-tree",
+        "-r",
+        "-p",
+        "--no-commit-id",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        base,
+        head,
+      ],
+      Math.max(1, maxDiffBytes),
+    );
+    const diffBytes = Buffer.from(patch.stdout, "utf8");
+    diffTruncated = patch.overflow || diffBytes.length > maxDiffBytes;
+    diff = diffTruncated ? diffBytes.subarray(0, maxDiffBytes).toString("utf8") : patch.stdout;
+  }
 
   return {
     base: { ref: input.base.trim(), commit: base },

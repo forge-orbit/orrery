@@ -96,6 +96,20 @@ describe("resolveReviewTarget", () => {
     expect(target.diffTruncated).toBe(false);
   });
 
+  it("skips the unified diff for a preflight that only needs the summary", async () => {
+    const { dir } = makeRepo();
+    const base = git(dir, ["rev-parse", "HEAD"]);
+    writeFileSync(join(dir, "preflight.txt"), "summary only\\n");
+    const head = commitAll(dir, "preflight change");
+
+    const target = await resolveReviewTarget(dir, { base, head, includeDiff: false });
+
+    expect(target.fileCount).toBe(1);
+    expect(target.files.map((file) => file.path)).toEqual(["preflight.txt"]);
+    expect(target.diff).toBe("");
+    expect(target.diffTruncated).toBe(false);
+  });
+
   it("accepts exact local branch names for both sides", async () => {
     const { dir } = makeRepo();
     git(dir, ["checkout", "-q", "-b", "feature/one"]);
