@@ -442,6 +442,27 @@ describe.skipIf(!confined)("real check isolation", () => {
     expect(() => resolveCheckRuntimePath("Check toolchain path", "/etc")).toThrow(
       /too broad or sensitive/,
     );
+    expect(() => resolveCheckRuntimePath("Check toolchain path", "/etc/passwd")).toThrow(
+      /too broad or sensitive/,
+    );
+    expect(() => resolveCheckRuntimePath("Check toolchain path", "/var/log")).toThrow(
+      /too broad or sensitive/,
+    );
+    const root = mkdtempSync("/tmp/orrery-review-checks-command-");
+    roots.push(root);
+    const executable = join(root, "tool");
+    writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    expect(() =>
+      buildCheckConfinementPlan({
+        backend: requireBackend(),
+        command: executable,
+        args: [],
+        workDir: join(root, "missing"),
+        wrapperPath: join(root, "missing-wrapper"),
+        workBytes: 16 * 1024 * 1024,
+        tmpBytes: 8 * 1024 * 1024,
+      }),
+    ).toThrow(/sensitive host location/);
   });
 
   it("mounts only sized tmpfs for writable storage and keeps the host export read-only", async () => {

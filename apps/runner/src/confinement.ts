@@ -180,7 +180,7 @@ function isForbiddenReadOnlyPath(real: string): boolean {
 }
 
 /** Extra environment a plan may carry; anything runner-scoped is refused. */
-const ENV_KEY = /^[A-Z][A-Z0-9_]{0,63}$/;
+export const CHECK_ENV_KEY = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 function realExistingPath(label: string, value: string): string {
   if (!isAbsolute(value)) {
@@ -363,7 +363,7 @@ export function buildConfinementPlan(input: ConfinementPlanInput): ConfinementPl
   }
   const env: Record<string, string> = { ...input.env };
   for (const [key, value] of Object.entries(env)) {
-    if (!ENV_KEY.test(key) || key.startsWith("ORRERY_")) {
+    if (!CHECK_ENV_KEY.test(key) || key.startsWith("ORRERY_")) {
       throw new ConfinementError(
         "environment_rejected",
         `The confined environment may not carry '${key}'.`,
@@ -507,7 +507,7 @@ export function resolveCheckRuntimePath(
   denyRoots: readonly string[] = [],
 ): string {
   const real = realExistingPath(label, value);
-  if (CHECK_FORBIDDEN_ROOTS.has(real) || real.startsWith(`${sep}home${sep}`)) {
+  if (CHECK_FORBIDDEN_ROOTS.has(real) || insideRoot("/home", real) || isSensitiveCheckPath(real)) {
     throw new ConfinementError(
       "invalid_path",
       `${label} '${real}' is too broad or sensitive to expose to a check sandbox; declare a specific toolchain file or directory.`,
@@ -565,7 +565,8 @@ const CHECK_EXPORT_DIR = "/export";
 const CHECK_HOME_DIR = "/tmp/home";
 const CHECK_WRAPPER_TARGET = "/runner/check-wrapper.mjs";
 
-const CHECK_RESERVED_ENV: ReadonlySet<string> = new Set([
+/** Base environment keys a check may not override; shared with config validation. */
+export const CHECK_RESERVED_ENV: ReadonlySet<string> = new Set([
   "PATH",
   "HOME",
   "TMPDIR",
@@ -574,6 +575,38 @@ const CHECK_RESERVED_ENV: ReadonlySet<string> = new Set([
   "LOGNAME",
   "LD_PRELOAD",
 ]);
+
+/** Credential, configuration and runtime-state trees a check must never bind into. */
+const CHECK_SENSITIVE_ROOTS = [
+  "/etc",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/run",
+  "/var",
+  "/boot",
+  "/root",
+  "/tmp",
+] as const;
+
+const CHECK_SENSITIVE_SEGMENTS: ReadonlySet<string> = new Set([
+  ".git",
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".docker",
+  "credentials",
+]);
+
+function isSensitiveCheckPath(real: string): boolean {
+  return (
+    CHECK_SENSITIVE_ROOTS.some((root) => insideRoot(root, real)) ||
+    real
+      .split(sep)
+      .filter((segment) => segment !== "")
+      .some((segment) => CHECK_SENSITIVE_SEGMENTS.has(segment.toLowerCase()))
+  );
+}
 
 /**
  * Build the check executor's sandbox (#416): the fresh export is bound
@@ -591,6 +624,12 @@ export function buildCheckConfinementPlan(input: CheckConfinementPlanInput): Con
     );
   }
   const executable = resolveExecutable(input.command);
+  if (isSensitiveCheckPath(executable)) {
+    throw new ConfinementError(
+      "invalid_path",
+      `The check executable '${executable}' is inside a sensitive host location and cannot be bound.`,
+    );
+  }
   if (input.args.length > 64) {
     throw new ConfinementError("unsafe_target", "A check may not take more than 64 arguments.");
   }
@@ -649,7 +688,7 @@ export function buildCheckConfinementPlan(input: CheckConfinementPlanInput): Con
   }
   const env: Record<string, string> = { ...input.env };
   for (const [key, value] of Object.entries(env)) {
-    if (!ENV_KEY.test(key) || key.startsWith("ORRERY_") || CHECK_RESERVED_ENV.has(key)) {
+    if (!CHECK_ENV_KEY.test(key) || key.startsWith("ORRERY_") || CHECK_RESERVED_ENV.has(key)) {
       throw new ConfinementError(
         "environment_rejected",
         `The check environment may not carry '${key}'.`,

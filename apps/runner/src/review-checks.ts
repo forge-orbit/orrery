@@ -23,6 +23,8 @@ import { z } from "zod";
 import {
   applyCheckResourceLimits,
   buildCheckConfinementPlan,
+  CHECK_ENV_KEY,
+  CHECK_RESERVED_ENV,
   ConfinementError,
   detectConfinementBackend,
   resolveExecutable,
@@ -145,22 +147,11 @@ export class ReviewCheckRefusalError extends Error {
   }
 }
 
-const CheckEnvKey = z.string().regex(/^[A-Z_][A-Z0-9_]{0,63}$/);
-const CHECK_BASE_ENV_KEYS = new Set([
-  "PATH",
-  "HOME",
-  "TMPDIR",
-  "LANG",
-  "USER",
-  "LOGNAME",
-  "LD_PRELOAD",
-]);
-
 const CheckEnv = z
-  .record(CheckEnvKey, z.string().max(4096))
+  .record(z.string().regex(CHECK_ENV_KEY), z.string().max(4096))
   .refine(
     (env) =>
-      Object.keys(env).every((key) => !key.startsWith("ORRERY_") && !CHECK_BASE_ENV_KEYS.has(key)),
+      Object.keys(env).every((key) => !key.startsWith("ORRERY_") && !CHECK_RESERVED_ENV.has(key)),
     "may not set Runner environment variables or override PATH, HOME, TMPDIR, USER or the loader",
   );
 

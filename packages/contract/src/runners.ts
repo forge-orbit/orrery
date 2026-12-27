@@ -231,7 +231,7 @@ export type ReviewCheckLimits = z.infer<typeof ReviewCheckLimits>;
  * A Harness's verification support: a separate executor runs the declared
  * checks against a fresh export of the pinned head. `supported` is only true
  * when the check sandbox's denial self-test passed on this host; `checks` is
- * the complete, fixed local allowlist (empty when unsupported).
+ * the complete, fixed local allowlist (empty only when none are configured).
  */
 export const ReviewVerificationSupport = z
   .object({
