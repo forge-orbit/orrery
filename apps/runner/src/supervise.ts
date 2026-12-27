@@ -586,59 +586,89 @@ export async function superviseDispatch(options: SupervisionOptions): Promise<Sl
         ? await acp.forceExit(config.cancelGraceMs)
         : await acp.cancelAndKill(config.cancelGraceMs);
     const normal = outcome.kind === "prompt" && !revoked && (exit.code === 0 || exit.code === null);
+    const earlyExit = outcome.kind === "exit";
     const reason =
       outcome.kind === "cancel"
         ? outcome.reason
         : outcome.kind === "error"
           ? "acp_crashed"
-          : "turn_finished";
+          : outcome.kind === "exit"
+            ? "acp_exited_before_prompt"
+            : revoked
+              ? "revoked"
+              : normal
+                ? "turn_finished"
+                : "acp_exit_nonzero";
     write(`ACP exited (code ${exit.code ?? "null"}, signal ${exit.signal ?? "none"}); ${reason}.`);
 
-    // Capture the handoff comparison while the claim (and token) are still
-    // live, before teardown can prune or delete anything (#405). A failed
-    // inspection preserves the worktree and still records manual selection
-    // instead of releasing the claim.
+    // Inspect the worktree while the claim (and token) are still live, before
+    // teardown can prune or delete anything (#405). Only a normal completed
+    // turn captures a Review handoff; early exits, crashes, cancellations, and
+    // non-zero exits release the claim (returning the issue to Todo) while
+    // preserving dirty, unpushed, paused, or uninspectable local work. A
+    // failed inspection on a normal completion preserves the worktree and
+    // still records manual revision selection instead of releasing the claim.
     let state: WorktreeState | undefined;
     let handoff: ReviewHandoffCapture = { state: "manual", reason: "capture_failed" };
+    let captureFailed = false;
     try {
       state = await inspectWorktree(worktree);
-      handoff = await captureReviewHandoff(worktree, state);
+      if (normal) {
+        handoff = await captureReviewHandoff(worktree, state);
+        captureFailed = handoff.state === "manual" && handoff.reason === "capture_failed";
+      }
     } catch (error) {
+      captureFailed = true;
       write(`Could not inspect worktree before teardown: ${String(error)}`);
     }
+    const preserved = state === undefined || state.dirty || state.unpushed || pausedByDeadline;
     let pruned = false;
-    if (state !== undefined) {
-      try {
-        const summary =
-          state.dirty || state.unpushed || pausedByDeadline
+    try {
+      const worktreeSummary =
+        state === undefined
+          ? `Worktree preserved: ${worktree.branch} (inspection failed; state unknown, paused=${pausedByDeadline})`
+          : preserved
             ? `Worktree preserved: ${worktree.branch} (dirty=${state.dirty}, unpushed=${state.unpushed}, paused=${pausedByDeadline})`
             : `Worktree clean and pushed: ${worktree.branch}`;
-        await mcp.callTool("log_session_activity", {
-          issueId,
-          kind: "status",
-          summary,
-          sessionId,
-          detail: {
-            worktree: {
-              branch: worktree.branch,
-              directory: worktree.path.split("/").pop() ?? worktree.path,
-              dirty: state.dirty,
-              unpushed: state.unpushed,
-              ahead: state.ahead,
-              preserved: state.dirty || state.unpushed || pausedByDeadline,
-            },
+      const guidance =
+        earlyExit && captureFailed
+          ? `ACP exited before prompt resolved (code ${exit.code ?? "null"}, ${reason}) and worktree inspection failed (capture_failed). Worktree preserved locally; inspect and commit locally before manual revision selection on a later Review.`
+          : earlyExit
+            ? `ACP exited before prompt resolved (code ${exit.code ?? "null"}, ${reason}). ${preserved ? "Local work is preserved; commit locally if needed and use manual revision selection on a later Review." : "No uncommitted or unpushed work remains; use manual revision selection on a later Review if needed."}`
+            : captureFailed
+              ? `Handoff capture failed (capture_failed). ${preserved ? "Worktree preserved locally; inspect and commit locally before manual revision selection on a later Review." : "Use manual revision selection on a later Review."}`
+              : undefined;
+      const summary = guidance === undefined ? worktreeSummary : `${worktreeSummary}. ${guidance}`;
+      await mcp.callTool("log_session_activity", {
+        issueId,
+        kind: "status",
+        summary,
+        sessionId,
+        detail: {
+          exitReason: reason,
+          exitCode: exit.code,
+          signal: exit.signal,
+          earlyExit,
+          captureFailed,
+          worktree: {
+            branch: worktree.branch,
+            directory: worktree.path.split("/").pop() ?? worktree.path,
+            dirty: state?.dirty ?? null,
+            unpushed: state?.unpushed ?? null,
+            ahead: state?.ahead ?? null,
+            preserved,
           },
-        });
-      } catch (error) {
-        const offline =
-          error instanceof McpAuthError ||
-          (error instanceof RunnerRequestError && error.status === 401);
-        write(
-          offline
-            ? "Session already ended or token revoked; skipped worktree report."
-            : `Could not report worktree state to Orrery: ${String(error)}`,
-        );
-      }
+        },
+      });
+    } catch (error) {
+      const offline =
+        error instanceof McpAuthError ||
+        (error instanceof RunnerRequestError && error.status === 401);
+      write(
+        offline
+          ? "Session already ended or token revoked; skipped worktree report."
+          : `Could not report worktree state to Orrery: ${String(error)}`,
+      );
     }
 
     // A require_human deadline released the claim and told us to stop: keep
