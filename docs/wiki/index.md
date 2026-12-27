@@ -13,6 +13,11 @@ The pages live in `docs/wiki/` and are published with the rest of the documentat
   lessons from #401 and its sixteen implementation slices for advisory review runs that leave an
   issue in Review.
 
+## Parallel integration
+
+- [Integrating parallel branches](./parallel-integration.md) — On 2026-12-27, the pinning,
+  single-merger and migration-regeneration lessons from integrating #403 and #404.
+
 ## Related drafts
 
 These are proposals, not wiki pages. They were added on 2026-12-27 alongside the review decisions
