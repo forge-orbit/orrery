@@ -5369,6 +5369,12 @@ def extract_code_facts() -> dict[str, Any]:
         "async listReviewReports(actorArg, issueId)",
         "async readyWork(actorArg",
     )
+    m58_read_helper = slice_between(
+        sess_src,
+        "async function requireIssueReadAccess(",
+        "async function requireActivityReadAccess(",
+    )
+    m58_read_fn = m58_list_fn + m58_read_helper
     m58_stop_fn = slice_between(sess_src, "async stop(actor, issueId", "async logActivity(actor, input)")
     m58_release_fn = slice_between(
         sess_src,
@@ -5556,11 +5562,11 @@ def extract_code_facts() -> dict[str, Any]:
         and "SubmitReviewReportBody.parse({" in m58_mcp
         and "async listReviewReports(actorArg, issueId)" in m58_list_fn
         and "async listReviewAttempts(actorArg, issueId)" in m58_list_fn
-        and "isNull(issues.deletedAt)" in m58_list_fn
-        and "isNull(projects.deletedAt)" in m58_list_fn
-        and 'error.kind === "insufficient_access"' in m58_list_fn
-        and 'throw new SessionsError("issue_not_found")' in m58_list_fn
-        and "ProjectAccessLevel.enum.read" in m58_list_fn
+        and "isNull(issues.deletedAt)" in m58_read_fn
+        and "isNull(projects.deletedAt)" in m58_read_fn
+        and 'error.kind === "insufficient_access"' in m58_read_fn
+        and 'throw new SessionsError("issue_not_found")' in m58_read_fn
+        and "ProjectAccessLevel.enum.read" in m58_read_fn
         and "loadReviewReports(tx, issueId)" in m58_list_fn
         and "loadReviewAttempts(tx, issueId)" in m58_list_fn
     )

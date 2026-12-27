@@ -1303,6 +1303,30 @@ async function requireHumanStopAccess(
   return issue;
 }
 
+async function requireIssueReadAccess(
+  tx: DbTransaction,
+  deps: Pick<SessionsDeps, "projectAccessCeiling" | "projectAccessAtLeast">,
+  actor: WorkActor,
+  issueId: string,
+): Promise<void> {
+  const requireAccess = requireAccessArgs(tx, deps.projectAccessCeiling, deps.projectAccessAtLeast);
+  const [issue] = await tx
+    .select({ projectId: issues.projectId })
+    .from(issues)
+    .innerJoin(projects, eq(issues.projectId, projects.id))
+    .where(and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)))
+    .limit(1);
+  if (issue === undefined) throw new SessionsError("issue_not_found");
+  try {
+    await requireAccess(actor, issue.projectId, ProjectAccessLevel.enum.read, "issue_not_found");
+  } catch (error) {
+    if (error instanceof SessionsError && error.kind === "insufficient_access") {
+      throw new SessionsError("issue_not_found");
+    }
+    throw error;
+  }
+}
+
 async function requireActivityReadAccess(
   tx: DbTransaction,
   deps: Pick<SessionsDeps, "projectAccessCeiling" | "projectAccessAtLeast">,
@@ -2639,29 +2663,12 @@ export function createSessionsService({
       const actor = requireActor(actorArg);
       return db.transaction(
         async (tx) => {
-          const requireAccess = requireAccessArgs(tx, projectAccessCeiling, projectAccessAtLeast);
-          const [issue] = await tx
-            .select({ projectId: issues.projectId })
-            .from(issues)
-            .innerJoin(projects, eq(issues.projectId, projects.id))
-            .where(
-              and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)),
-            )
-            .limit(1);
-          if (issue === undefined) throw new SessionsError("issue_not_found");
-          try {
-            await requireAccess(
-              actor,
-              issue.projectId,
-              ProjectAccessLevel.enum.read,
-              "issue_not_found",
-            );
-          } catch (error) {
-            if (error instanceof SessionsError && error.kind === "insufficient_access") {
-              throw new SessionsError("issue_not_found");
-            }
-            throw error;
-          }
+          await requireIssueReadAccess(
+            tx,
+            { projectAccessCeiling, projectAccessAtLeast },
+            actor,
+            issueId,
+          );
           return loadReviewReports(tx, issueId);
         },
         { accessMode: "read only" },
@@ -2672,29 +2679,12 @@ export function createSessionsService({
       const actor = requireActor(actorArg);
       return db.transaction(
         async (tx) => {
-          const requireAccess = requireAccessArgs(tx, projectAccessCeiling, projectAccessAtLeast);
-          const [issue] = await tx
-            .select({ projectId: issues.projectId })
-            .from(issues)
-            .innerJoin(projects, eq(issues.projectId, projects.id))
-            .where(
-              and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)),
-            )
-            .limit(1);
-          if (issue === undefined) throw new SessionsError("issue_not_found");
-          try {
-            await requireAccess(
-              actor,
-              issue.projectId,
-              ProjectAccessLevel.enum.read,
-              "issue_not_found",
-            );
-          } catch (error) {
-            if (error instanceof SessionsError && error.kind === "insufficient_access") {
-              throw new SessionsError("issue_not_found");
-            }
-            throw error;
-          }
+          await requireIssueReadAccess(
+            tx,
+            { projectAccessCeiling, projectAccessAtLeast },
+            actor,
+            issueId,
+          );
           return loadReviewAttempts(tx, issueId);
         },
         { accessMode: "read only" },
@@ -2705,29 +2695,12 @@ export function createSessionsService({
       const actor = requireActor(actorArg);
       return db.transaction(
         async (tx) => {
-          const requireAccess = requireAccessArgs(tx, projectAccessCeiling, projectAccessAtLeast);
-          const [issue] = await tx
-            .select({ projectId: issues.projectId })
-            .from(issues)
-            .innerJoin(projects, eq(issues.projectId, projects.id))
-            .where(
-              and(eq(issues.id, issueId), isNull(issues.deletedAt), isNull(projects.deletedAt)),
-            )
-            .limit(1);
-          if (issue === undefined) throw new SessionsError("issue_not_found");
-          try {
-            await requireAccess(
-              actor,
-              issue.projectId,
-              ProjectAccessLevel.enum.read,
-              "issue_not_found",
-            );
-          } catch (error) {
-            if (error instanceof SessionsError && error.kind === "insufficient_access") {
-              throw new SessionsError("issue_not_found");
-            }
-            throw error;
-          }
+          await requireIssueReadAccess(
+            tx,
+            { projectAccessCeiling, projectAccessAtLeast },
+            actor,
+            issueId,
+          );
           return loadIssueReviewStatus(tx, issueId);
         },
         { accessMode: "read only" },

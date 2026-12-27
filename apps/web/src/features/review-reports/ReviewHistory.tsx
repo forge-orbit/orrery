@@ -94,7 +94,7 @@ function LatestAttemptSummary({ attempt }: { attempt: ReviewAttempt }) {
         )}
       </Stack>
       <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
-        {`Agent ${attempt.agentId} · ${timeline}`}
+        {`Review attempt · ${timeline}`}
       </Text>
       {attempt.terminationReason !== null && (
         <Text as="p" display="block" type="supporting" size="xsm" color="secondary">
@@ -246,13 +246,13 @@ export function ReviewHistoryView({ status }: { status: IssueReviewStatus }) {
   const hasReports = status.reports.length > 0;
 
   return (
-    <Card padding={4}>
-      <Stack
-        gap={4}
-        data-review-history={status.issueId}
-        data-review-disagreement={String(status.reviewersDisagree)}
-      >
-        <Stack gap={2}>
+    <Stack
+      gap={4}
+      data-review-history={status.issueId}
+      data-review-disagreement={String(status.reviewersDisagree)}
+    >
+      <Card padding={4}>
+        <Stack gap={3}>
           <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
             <Heading level={2} color="inherit">
               Review history
@@ -304,44 +304,44 @@ export function ReviewHistoryView({ status }: { status: IssueReviewStatus }) {
               neither recommendation hides the other.
             </Text>
           )}
+          {status.latestAttempt !== null && <LatestAttemptSummary attempt={status.latestAttempt} />}
+          {!hasReports && (
+            <Text
+              as="p"
+              display="block"
+              type="supporting"
+              color="secondary"
+              data-review-history-empty=""
+            >
+              No review reports yet.
+            </Text>
+          )}
         </Stack>
+      </Card>
 
-        {status.latestAttempt !== null && <LatestAttemptSummary attempt={status.latestAttempt} />}
-
-        {hasReports ? (
-          <Stack gap={4}>
-            <ReportGroup
-              heading="Current reports"
-              group="current"
-              items={grouped.current}
-              status={status}
-            />
-            <ReportGroup
-              heading="Outdated reports"
-              group="outdated"
-              items={grouped.outdated}
-              status={status}
-            />
-            <ReportGroup
-              heading="Historical reports"
-              group="historical"
-              items={grouped.historical}
-              status={status}
-            />
-          </Stack>
-        ) : (
-          <Text
-            as="p"
-            display="block"
-            type="supporting"
-            color="secondary"
-            data-review-history-empty=""
-          >
-            No review reports yet.
-          </Text>
-        )}
-      </Stack>
-    </Card>
+      {hasReports && (
+        <Stack gap={4}>
+          <ReportGroup
+            heading="Current reports"
+            group="current"
+            items={grouped.current}
+            status={status}
+          />
+          <ReportGroup
+            heading="Outdated reports"
+            group="outdated"
+            items={grouped.outdated}
+            status={status}
+          />
+          <ReportGroup
+            heading="Historical reports"
+            group="historical"
+            items={grouped.historical}
+            status={status}
+          />
+        </Stack>
+      )}
+    </Stack>
   );
 }
 
