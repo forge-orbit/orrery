@@ -918,11 +918,6 @@ export async function claimInTransaction(
   input: { issueId: string; runId: string; purpose: WorkSessionPurpose },
   deps: ClaimInTransactionDeps,
 ): Promise<WorkSession> {
-  // Review claims remain closed until every serving instance enforces their
-  // lifecycle and authorization rules (#403 rollout guard).
-  if (input.purpose !== WorkSessionPurpose.enum.implementation) {
-    throw new SessionsError("review_unavailable");
-  }
   await lockAgentWorkspaceAccess(tx, identity);
   const requireAccess = requireAccessArgs(tx, deps.projectAccessCeiling, deps.projectAccessAtLeast);
   const issue = await lockIssue(tx, input.issueId);
@@ -943,6 +938,14 @@ export async function claimInTransaction(
 
   await requireRun(tx, identity, input.runId);
   assertClaimAssignee(issue.assigneeHumanId, identity.humanId);
+
+  // Review claims remain closed until every serving instance enforces their
+  // lifecycle and authorization rules (#403 rollout guard). Check after the
+  // ordinary access, run and assignee boundaries so a refused review never
+  // hides a 404/403 or becomes a feature-state oracle.
+  if (input.purpose !== WorkSessionPurpose.enum.implementation) {
+    throw new SessionsError("review_unavailable");
+  }
 
   const existing = await findActive(tx, issue.id);
   if (existing !== undefined) {
@@ -1588,7 +1591,7 @@ export function createSessionsService({
         if (prior !== undefined && prior.purpose !== WorkSessionPurpose.enum.implementation) {
           // Reacquisition belongs to implementation work; review attempts are a
           // fresh manual request and never revive an earlier review lease.
-          throw new SessionsError("session_required");
+          throw new SessionsError("review_unavailable");
         }
         const decision = decideReacquire(
           prior?.status,
