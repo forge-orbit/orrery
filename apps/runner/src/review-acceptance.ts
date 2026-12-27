@@ -17,6 +17,7 @@ import {
   loadReviewChecksConfig,
   proveCheckIsolation,
   resolvePrlimit,
+  reviewChecksCatalogRevision,
   type ReviewCheckIsolationOptions,
   type ReviewCheckIsolationProof,
   type ReviewChecksConfig,
@@ -95,6 +96,8 @@ function refusalReason(error: ReviewCapabilityError): ReviewDispatchRefusalReaso
       return "review_verification_mode_unsupported";
     case "review_check_not_allowed":
       return "review_check_not_allowed";
+    case "review_catalog_changed":
+      return "review_catalog_changed";
     case "review_support_missing":
       return "review_support_missing";
     case "review_support_version_unsupported":
@@ -108,8 +111,8 @@ function refusalReason(error: ReviewCapabilityError): ReviewDispatchRefusalReaso
 
 function loadCurrentChecks(
   options: ReviewAcceptanceCheckOptions,
-  support: HarnessReviewSupport | undefined,
   checkIds: readonly string[],
+  expectedCatalogRevision: string | null,
 ): ReviewChecksConfig {
   let checks: ReviewChecksConfig | undefined;
   try {
@@ -132,16 +135,16 @@ function loadCurrentChecks(
   if (unknown.length > 0) {
     throw new ReviewAcceptanceError("review_check_not_allowed", unknownReviewChecksDetail(unknown));
   }
-  const advertised = new Map(
-    (support?.verification?.checks ?? []).map((check) => [check.id, check.label]),
-  );
-  const changed = checkIds.filter((id) => advertised.get(id) !== declarations.get(id));
-  if (changed.length > 0) {
+  if (expectedCatalogRevision === null) {
     throw new ReviewAcceptanceError(
-      "review_check_not_allowed",
-      `The locally approved check catalog changed for ${changed
-        .map((id) => `'${id}'`)
-        .join(", ")}; select the checks again before review.`,
+      "review_catalog_changed",
+      "A verification Dispatch must carry the owner-approved catalog revision; select the checks again.",
+    );
+  }
+  if (reviewChecksCatalogRevision(checks) !== expectedCatalogRevision) {
+    throw new ReviewAcceptanceError(
+      "review_catalog_changed",
+      "The locally approved check declarations or limits changed since verification was confirmed; select the checks again.",
     );
   }
   return checks;
@@ -217,13 +220,20 @@ export async function verifyReviewDispatchBeforeClaim(
   let checksConfig: ReviewChecksConfig | undefined;
   try {
     if (pinned.mode === "verify") {
+      if (pinned.catalogRevision === null) {
+        throw new ReviewAcceptanceError(
+          "review_catalog_changed",
+          "A verification Dispatch must carry the owner-approved catalog revision; select the checks again.",
+        );
+      }
       eligibility = assertCheckVerification(
         support,
         harness.id,
         "isolated_checks",
         pinned.checkIds,
+        pinned.catalogRevision,
       );
-      checksConfig = loadCurrentChecks(options, support, pinned.checkIds);
+      checksConfig = loadCurrentChecks(options, pinned.checkIds, pinned.catalogRevision);
     } else {
       eligibility = assertConfinedInspection(support, harness.id, "tool_only");
     }

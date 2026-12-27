@@ -13,6 +13,7 @@ export interface ReviewHarnessVerification {
   available: boolean;
   checks: ReviewVerificationCheckOption[];
   backend: string | null;
+  catalogRevision: string | null;
   detail: string | null;
 }
 
@@ -26,7 +27,13 @@ export function reviewHarnessVerification(
 ): ReviewHarnessVerification {
   const eligibility = reviewVerificationEligibility(support, "isolated_checks");
   if (!eligibility.supported) {
-    return { available: false, checks: [], backend: null, detail: eligibility.detail };
+    return {
+      available: false,
+      checks: [],
+      backend: null,
+      catalogRevision: null,
+      detail: eligibility.detail,
+    };
   }
   const checks = (support?.verification?.checks ?? []).map((check) => ({
     id: check.id,
@@ -36,6 +43,7 @@ export function reviewHarnessVerification(
     available: true,
     checks,
     backend: eligibility.backend,
+    catalogRevision: eligibility.catalogRevision,
     detail: null,
   };
 }
@@ -74,5 +82,10 @@ export function reviewVerificationModeAvailable(
   verificationEnabled: boolean,
   harness: ReviewHarnessVerification,
 ): boolean {
-  return verificationEnabled && harness.available && harness.checks.length > 0;
+  return (
+    verificationEnabled &&
+    harness.available &&
+    harness.checks.length > 0 &&
+    harness.catalogRevision !== null
+  );
 }

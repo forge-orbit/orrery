@@ -40,6 +40,8 @@ const recordOf = (value: unknown): Record<string, unknown> | undefined =>
 const modelId = "verify-model";
 const baseSha = "1".repeat(40);
 const headSha = "2".repeat(40);
+const catalogRevisionA = "a".repeat(64);
+const catalogRevisionB = "b".repeat(64);
 
 const limits: ReviewCheckLimits = {
   timeoutMs: 60_000,
@@ -58,7 +60,9 @@ function verificationSupport(
   options: {
     supported?: boolean;
     denialVerified?: boolean;
+    checkIds?: string[];
     checks?: Array<{ id: string; label: string }>;
+    catalogRevision?: string;
   } = {},
 ) {
   return {
@@ -73,6 +77,7 @@ function verificationSupport(
       { id: "services", label: "Service tests" },
     ],
     limits,
+    catalogRevision: options.catalogRevision ?? catalogRevisionA,
   };
 }
 
@@ -194,6 +199,7 @@ async function createDispatch(
       model: modelId,
       mode: "verify",
       checkIds: ["unit"],
+      catalogRevision: catalogRevisionA,
       ...overrides,
     },
   });
@@ -261,6 +267,20 @@ async function observeVerificationTrace(issueId: string) {
     .from(reviewReports)
     .where(eq(reviewReports.issueId, issueId))
     .limit(1);
+  const [runnerRow] = await world.database.db
+    .select({ harnessCatalog: runners.harnessCatalog })
+    .from(runners)
+    .where(eq(runners.id, runnerId))
+    .limit(1);
+  const harnessEntry = runnerRow?.harnessCatalog?.harnesses.find((entry) => entry.id === harnessId);
+  const verification = harnessEntry?.reviewSupport?.verification;
+  const capability =
+    verification !== undefined && verification.supported && verification.denialVerified
+      ? "Ready"
+      : "Unavailable";
+  const catalog_changed =
+    context?.mode === "verify" &&
+    context.catalogRevision !== (verification?.catalogRevision ?? null);
   const requested_mode = context?.mode === "verify" ? "Verify" : "Inspect";
   const selected = (context?.checkIds.length ?? 0) > 0;
   const selection_frozen = context?.mode === "verify";
@@ -280,8 +300,8 @@ async function observeVerificationTrace(issueId: string) {
   const verifyLive = requested_mode === "Verify" && attempt !== "Idle";
   return {
     gate: "Open",
-    capability: "Ready",
-    catalog_changed: false,
+    capability,
+    catalog_changed,
     requested_mode,
     selected,
     selection_frozen,
@@ -368,6 +388,18 @@ describe("review verification wiring (#417)", () => {
     const empty = await createDispatch(issueId, confirmation.id, { checkIds: [] });
     expect(empty.status).toBe(409);
     expect(field(empty.body, "code")).toBe("review_check_required");
+    const missingRevision = await createDispatch(issueId, confirmation.id, {
+      checkIds: ["unit"],
+      catalogRevision: undefined,
+    });
+    expect(missingRevision.status).toBe(409);
+    expect(field(missingRevision.body, "code")).toBe("review_catalog_changed");
+    const wrongRevision = await createDispatch(issueId, confirmation.id, {
+      checkIds: ["unit"],
+      catalogRevision: catalogRevisionB,
+    });
+    expect(wrongRevision.status).toBe(409);
+    expect(field(wrongRevision.body, "code")).toBe("review_catalog_changed");
     const unknown = await createDispatch(issueId, confirmation.id, {
       checkIds: ["unit", "not-approved"],
     });
@@ -397,6 +429,7 @@ describe("review verification wiring (#417)", () => {
     const acceptance = DispatchAcceptance.parse(accepted.body);
     expect(acceptance.review?.context.mode).toBe("verify");
     expect(acceptance.review?.context.checkIds).toEqual(["unit", "services"]);
+    expect(acceptance.review?.context.catalogRevision).toBe(catalogRevisionA);
 
     const attempts = await world.api(`/api/issues/${issueId}/review-attempts`, {
       cookie: world.cookie,
@@ -408,6 +441,7 @@ describe("review verification wiring (#417)", () => {
     expect(attempt).toBeDefined();
     expect(field(attempt, "mode")).toBe("verify");
     expect(field(attempt, "checkIds")).toEqual(["unit", "services"]);
+    expect(field(attempt, "catalogRevision")).toBe(catalogRevisionA);
   });
 
   it("refuses capability changes at dispatch and rechecks again at acceptance without downgrade", async () => {
@@ -456,6 +490,45 @@ describe("review verification wiring (#417)", () => {
     expect(field(attempt, "state")).toBe("failed");
   });
 
+  it("refuses a same-id same-label catalog revision change before claim and traces M63 refusal", async () => {
+    await setCatalog(reviewCatalog({ catalogRevision: catalogRevisionA }));
+    const issueId = await newReviewIssue();
+    const trace = createTrace(await observeVerificationTrace(issueId));
+    const confirmation = await confirmPair(issueId);
+    const created = await createDispatch(issueId, confirmation.id, { checkIds: ["unit"] });
+    expect(created.status).toBe(201);
+    const dispatchId = str(field(created.body, "id"));
+    trace.step("dispatch_verify", await observeVerificationTrace(issueId));
+
+    // Same check id and label, new opaque revision: the server must refuse
+    // rather than run different command/args/limits or downgrade to inspect.
+    await setCatalog(reviewCatalog({ catalogRevision: catalogRevisionB }));
+    trace.step("change_catalog", await observeVerificationTrace(issueId));
+
+    const refused = await acceptDispatch(dispatchId);
+    expect(refused.status).toBe(409);
+    expect(field(refused.body, "code")).toBe("review_catalog_changed");
+    const [dispatch] = await world.database.db
+      .select()
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, dispatchId));
+    expect(dispatch?.state).toBe("ended");
+    expect(dispatch?.workSessionId).toBeNull();
+    const attempts = await world.api(`/api/issues/${issueId}/review-attempts`, {
+      cookie: world.cookie,
+    });
+    const attempt = list(attempts.body).find((entry) => field(entry, "dispatchId") === dispatchId);
+    expect(field(attempt, "state")).toBe("failed");
+    expect(field(attempt, "mode")).toBe("verify");
+    expect(field(attempt, "checkIds")).toEqual(["unit"]);
+    expect(field(attempt, "catalogRevision")).toBe(catalogRevisionA);
+    trace.step("refuse_at_claim", await observeVerificationTrace(issueId));
+    await expect(trace).toConformTo("spec/review_verification.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
   it("records bounded trusted check-run metadata separately from reviewer text", async () => {
     await setCatalog(reviewCatalog());
     const issueId = await newReviewIssue();
@@ -476,6 +549,7 @@ describe("review verification wiring (#417)", () => {
       network: "isolated",
       limits,
       exported: { files: 3, bytes: 1234 },
+      catalogRevision: catalogRevisionA,
     };
     const checks = [
       checkOutcome(),
@@ -499,6 +573,13 @@ describe("review verification wiring (#417)", () => {
     });
     expect(changedRun.status).toBe(409);
     expect(field(changedRun.body, "code")).toBe("review_evidence_conflict");
+
+    const wrongRunRevision = await hostChecks(dispatchId, {
+      checks,
+      run: { ...run, catalogRevision: catalogRevisionB },
+    });
+    expect(wrongRunRevision.status).toBe(409);
+    expect(field(wrongRunRevision.body, "code")).toBe("review_evidence_not_allowed");
 
     const submitted = await world.api(`/api/issues/${issueId}/work-sessions/report`, {
       method: "POST",
@@ -550,6 +631,7 @@ describe("review verification wiring (#417)", () => {
       network: "isolated",
       limits,
       exported: { files: 2, bytes: 256 },
+      catalogRevision: catalogRevisionA,
     };
     const recorded = await hostChecks(dispatchId, { checks: [checkOutcome()], run });
     expect(recorded.status).toBe(200);

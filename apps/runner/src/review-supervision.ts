@@ -10,6 +10,7 @@ import { OrreryClient, RunnerRequestError } from "./client.ts";
 import {
   loadReviewChecksConfig,
   ReviewCheckRefusalError,
+  reviewChecksCatalogRevision,
   runReviewChecks,
   type ReviewCheckRunResult,
   type ReviewChecksConfig,
@@ -281,14 +282,18 @@ export async function superviseReviewDispatch(
       pinned.baseSha !== review.context.baseSha ||
       pinned.headSha !== review.context.headSha ||
       pinned.mode !== review.context.mode ||
+      pinned.catalogRevision !== review.context.catalogRevision ||
       !sameCheckSelection(pinned.checkIds, review.context.checkIds)
     ) {
       throw new Error(
-        "The accepted review comparison or check selection does not match the command's pinned values.",
+        "The accepted review comparison, check selection or catalog revision does not match the command's pinned values.",
       );
     }
     if (review.context.mode === "inspect" && review.context.checkIds.length > 0) {
       throw new Error("Inspection attempts must not select checks.");
+    }
+    if (review.context.mode === "inspect" && review.context.catalogRevision !== null) {
+      throw new Error("Inspection attempts must not bind a check catalog revision.");
     }
     if (review.context.mode === "verify" && review.context.checkIds.length === 0) {
       throw new Error("Verification requires at least one explicitly selected approved check.");
@@ -313,9 +318,22 @@ export async function superviseReviewDispatch(
     // check: the queue-time advertisement is not a promise about this moment,
     // and a changed capability/catalog refuses instead of silently downgrading.
     let checksConfig: ReviewChecksConfig | undefined;
+    let verifiedCatalogRevision: string | null = null;
     if (review.context.mode === "verify") {
+      const catalogRevision = review.context.catalogRevision;
+      if (catalogRevision === null) {
+        throw new Error(
+          "Verification refused before execution: the dispatch has no confirmed catalog revision.",
+        );
+      }
       try {
-        assertCheckVerification(support, harness.id, "isolated_checks", review.context.checkIds);
+        assertCheckVerification(
+          support,
+          harness.id,
+          "isolated_checks",
+          review.context.checkIds,
+          catalogRevision,
+        );
       } catch (error) {
         const detail =
           error instanceof ReviewCapabilityError
@@ -345,19 +363,12 @@ export async function superviseReviewDispatch(
           `Verification refused before execution: ${unknownReviewChecksDetail(unknown)}`,
         );
       }
-      const advertised = new Map(
-        (support?.verification?.checks ?? []).map((check) => [check.id, check.label]),
-      );
-      const changed = review.context.checkIds.filter(
-        (id) => advertised.get(id) !== declarations.get(id),
-      );
-      if (changed.length > 0) {
+      if (reviewChecksCatalogRevision(checksConfig) !== catalogRevision) {
         throw new Error(
-          `Verification refused before execution: the locally approved check catalog changed for ${changed
-            .map((id) => `'${id}'`)
-            .join(", ")}.`,
+          "Verification refused before execution: the locally approved check declarations or limits changed since confirmation.",
         );
       }
+      verifiedCatalogRevision = catalogRevision;
     }
 
     watchdog = setInterval(() => {
@@ -394,7 +405,11 @@ export async function superviseReviewDispatch(
     if (cancelledAlready) throw new Error("review cancelled before inspection start");
 
     let checkResult: ReviewCheckRunResult | undefined;
-    if (review.context.mode === "verify" && checksConfig !== undefined) {
+    if (
+      review.context.mode === "verify" &&
+      checksConfig !== undefined &&
+      verifiedCatalogRevision !== null
+    ) {
       const labels = new Map(checksConfig.checks.map((check) => [check.id, check.label]));
       try {
         checkResult = await (options.checkExecutor ?? runReviewChecks)({
@@ -402,6 +417,7 @@ export async function superviseReviewDispatch(
           head: review.context.headSha,
           checkIds: review.context.checkIds,
           config: checksConfig,
+          expectedCatalogRevision: verifiedCatalogRevision,
           ...(options.checkBackend === undefined ? {} : { backend: options.checkBackend }),
           ...(options.prlimitPath === undefined ? {} : { prlimitPath: options.prlimitPath }),
           signal: dispatchAbort.signal,
@@ -431,6 +447,9 @@ export async function superviseReviewDispatch(
       if (review.context.mode === "verify" && checkResult.head !== review.context.headSha) {
         throw new Error("Verification checks ran against a different head commit.");
       }
+      if (checkResult.catalogRevision !== verifiedCatalogRevision) {
+        throw new Error("Verification checks ran against a different approved catalog revision.");
+      }
       await progress("Reporting trusted check observations.");
       const reportRequest = {
         checks: checkResult.checks.map((outcome) => ({ ...outcome })),
@@ -439,6 +458,7 @@ export async function superviseReviewDispatch(
           network: checkResult.network,
           limits: checkResult.limits,
           exported: checkResult.exported,
+          catalogRevision: checkResult.catalogRevision,
         },
       };
       try {

@@ -173,6 +173,7 @@ export async function loadReviewInstructionContext(
     headSha: context.headSha,
     mode: context.mode,
     checkIds: context.checkIds,
+    catalogRevision: context.catalogRevision,
     handoff:
       handoff === undefined
         ? null

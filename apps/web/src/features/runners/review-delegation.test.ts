@@ -40,6 +40,7 @@ const verified: HarnessReviewSupport = {
       maxProcesses: 64,
       maxRunMs: 120_000,
     },
+    catalogRevision: "a".repeat(64),
   },
 };
 
@@ -48,8 +49,15 @@ describe("review delegation verification helpers (#417)", () => {
     const state = reviewHarnessVerification(verified);
     expect(state.available).toBe(true);
     expect(state.checks.map((check) => check.id)).toEqual(["unit", "integration"]);
+    expect(state.catalogRevision).toBe("a".repeat(64));
     expect(reviewVerificationModeAvailable(true, state)).toBe(true);
     expect(reviewVerificationModeAvailable(false, state)).toBe(false);
+    const withoutRevision = reviewHarnessVerification({
+      ...verified,
+      verification: { ...verified.verification!, catalogRevision: undefined },
+    });
+    expect(withoutRevision.available).toBe(false);
+    expect(reviewVerificationModeAvailable(true, withoutRevision)).toBe(false);
   });
 
   it("refuses an unverified or absent verification capability without downgrade", () => {

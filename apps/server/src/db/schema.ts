@@ -2157,6 +2157,8 @@ export const reviewAttemptContexts = pgTable(
       .$type<ReviewCheckId[]>()
       .notNull()
       .default(sql`'{}'::text[]`),
+    /** Opaque owner-approved catalog revision confirmed for verify (#417). */
+    catalogRevision: text("catalog_revision").$type<string>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -2181,6 +2183,13 @@ export const reviewAttemptContexts = pgTable(
             and array_to_string(${t.checkIds}, ',') ~ '^[a-z0-9][a-z0-9_-]{0,63}(,[a-z0-9][a-z0-9_-]{0,63})*$'
           )
         )`,
+    ),
+    check(
+      "review_attempt_contexts_catalog_revision",
+      sql`(
+        (${t.mode} = 'inspect' and ${t.catalogRevision} is null)
+        or (${t.mode} = 'verify' and ${t.catalogRevision} ~ '^[0-9a-f]{64}$')
+      )`,
     ),
     index("review_attempt_contexts_issue_created").on(t.issueId, t.createdAt),
   ],

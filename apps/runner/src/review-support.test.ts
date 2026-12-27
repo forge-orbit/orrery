@@ -19,7 +19,11 @@ import {
   ReviewCapabilityError,
   withReviewSupport,
 } from "./review-support.ts";
-import { parseReviewChecksConfig, type ReviewCheckIsolationProof } from "./review-checks.ts";
+import {
+  parseReviewChecksConfig,
+  reviewChecksCatalogRevision,
+  type ReviewCheckIsolationProof,
+} from "./review-checks.ts";
 import { catalogWithProbedModel } from "./catalog.ts";
 
 const roots: string[] = [];
@@ -347,6 +351,7 @@ describe("verification capability (#416)", () => {
     ],
     "test-checks.json",
   );
+  const catalogRevision = reviewChecksCatalogRevision(checks);
 
   it("advertises verification per runner and harness only after the check proof passed", async () => {
     const repo = makeRepo();
@@ -389,6 +394,7 @@ describe("verification capability (#416)", () => {
       backend: "bubblewrap",
       network: "isolated",
       checkIds: ["unit", "lint"],
+      catalogRevision,
     });
     expect(
       assertCheckVerification(support.harnesses.opencode, "opencode", "isolated_checks", ["lint"]),
@@ -397,6 +403,7 @@ describe("verification capability (#416)", () => {
       backend: "bubblewrap",
       network: "isolated",
       checkIds: ["lint"],
+      catalogRevision,
     });
   });
 
@@ -450,6 +457,7 @@ describe("verification capability (#416)", () => {
       reason: "review_verification_unsupported",
     });
 
+    const modernRevision = "c".repeat(64);
     const modern = {
       ...older,
       verification: {
@@ -460,11 +468,19 @@ describe("verification capability (#416)", () => {
         network: "isolated" as const,
         denialVerified: true,
         checks: [{ id: "unit", label: "Unit tests" }],
+        catalogRevision: modernRevision,
       },
     };
     expect(reviewVerificationEligibility(modern, "isolated_checks", ["unit"])).toMatchObject({
       supported: true,
       checkIds: ["unit"],
+      catalogRevision: modernRevision,
+    });
+    expect(
+      reviewVerificationEligibility(modern, "isolated_checks", ["unit"], "d".repeat(64)),
+    ).toMatchObject({
+      supported: false,
+      reason: "review_catalog_changed",
     });
     expect(reviewVerificationEligibility(modern, "isolated_checks", ["other"])).toMatchObject({
       supported: false,

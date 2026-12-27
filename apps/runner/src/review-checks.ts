@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import {
@@ -141,6 +141,7 @@ export type ReviewCheckRefusalReason = Extract<
   | "review_verification_unverified"
   | "review_target_resolution_unsupported"
   | "review_check_not_allowed"
+  | "review_catalog_changed"
 >;
 
 export class ReviewCheckRefusalError extends Error {
@@ -314,6 +315,47 @@ export function loadReviewChecksConfig(
 
 export function checkDeclarations(config: ReviewChecksConfig): ReviewCheckDeclaration[] {
   return config.checks.map((check) => ({ id: check.id, label: check.label }));
+}
+
+/**
+ * Nonsecret opaque digest of the owner-approved check declarations (#417).
+ *
+ * The digest covers every execution-relevant field: command, args, env, timeout,
+ * required services, runtime paths and limits. Only this hex digest is published
+ * to the server/browser; raw command strings and paths stay on the Runner. A
+ * same-id same-label declaration change produces a different revision.
+ */
+export function reviewChecksCatalogRevision(config: ReviewChecksConfig): string {
+  const payload = {
+    schema: "orrery.review-checks.catalog.v1",
+    runtimePaths: [...config.runtimePaths],
+    path: config.path === undefined ? null : [...config.path],
+    limits: {
+      timeoutMs: config.limits.timeoutMs,
+      maxOutputBytes: config.limits.maxOutputBytes,
+      maxCpuSeconds: config.limits.maxCpuSeconds,
+      maxAddressSpaceBytes: config.limits.maxAddressSpaceBytes,
+      maxFileSizeBytes: config.limits.maxFileSizeBytes,
+      maxOpenFiles: config.limits.maxOpenFiles,
+      maxWorkBytes: config.limits.maxWorkBytes,
+      maxTmpBytes: config.limits.maxTmpBytes,
+      maxProcesses: config.limits.maxProcesses,
+      maxRunMs: config.limits.maxRunMs,
+    },
+    checks: config.checks.map((check) => ({
+      id: check.id,
+      label: check.label,
+      command: check.command,
+      args: [...check.args],
+      env: Object.fromEntries(
+        Object.entries(check.env).toSorted(([left], [right]) => left.localeCompare(right)),
+      ),
+      timeoutMs: check.timeoutMs ?? null,
+      requiresNetwork: check.requiresNetwork,
+      requiredServices: [...check.requiredServices].toSorted(),
+    })),
+  };
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 
 /** Resolve `prlimit`; without it the executor cannot enforce inherited rlimits. */
@@ -640,6 +682,8 @@ export interface ReviewCheckRunOptions {
   head: string;
   /** A subset of the local allowlist; empty means every approved check. */
   checkIds?: readonly string[];
+  /** When set, refuse unless the config's opaque catalog revision matches this confirmation. */
+  expectedCatalogRevision?: string;
   config?: ReviewChecksConfig;
   backend?: ConfinementBackend;
   prlimitPath?: string;
@@ -668,6 +712,8 @@ export interface ReviewCheckRunResult {
   backend: ConfinementBackend["name"];
   network: "isolated";
   limits: ReviewCheckLimits;
+  /** Opaque digest of the exact approved declarations this run used. */
+  catalogRevision: string;
   checks: ReviewCheckOutcome[];
   /** Owner-only evidence; never copy this into a review report. */
   logs: ReviewCheckLog[];
@@ -777,6 +823,16 @@ export async function runReviewChecks(
       "No approved checks are configured locally, so verification cannot run.",
     );
   }
+  const catalogRevision = reviewChecksCatalogRevision(config);
+  if (
+    options.expectedCatalogRevision !== undefined &&
+    options.expectedCatalogRevision !== catalogRevision
+  ) {
+    throw new ReviewCheckRefusalError(
+      "review_catalog_changed",
+      "The locally approved check declarations changed since verification was confirmed; select the checks again.",
+    );
+  }
   if (!FULL_COMMIT_ID.test(options.head)) {
     throw new ReviewCheckRefusalError(
       "review_target_resolution_unsupported",
@@ -820,6 +876,7 @@ export async function runReviewChecks(
       backend: backend.name,
       network: "isolated",
       limits,
+      catalogRevision,
       checks: selected.map((check) =>
         unrunOutcome(check, "cancelled", "The review was cancelled before checks started."),
       ),
@@ -1057,6 +1114,7 @@ export async function runReviewChecks(
       backend: backend.name,
       network: "isolated",
       limits,
+      catalogRevision,
       checks: outcomes,
       logs,
       exported: { files: exported.files, bytes: exported.bytes },
@@ -1180,11 +1238,13 @@ export function verificationSupportFor(
   },
 ): ReviewVerificationSupport {
   const checks = config === undefined ? [] : checkDeclarations(config);
+  const catalogRevision = config === undefined ? undefined : reviewChecksCatalogRevision(config);
   const unsupported = (reason: string): ReviewVerificationSupport => ({
     version: REVIEW_SUPPORT_VERSION,
     supported: false,
     denialVerified: false,
     checks,
+    ...(catalogRevision === undefined ? {} : { catalogRevision }),
     reason,
   });
   if (config === undefined || config.checks.length === 0) {
@@ -1193,6 +1253,7 @@ export function verificationSupportFor(
       supported: false,
       denialVerified: false,
       checks,
+      ...(catalogRevision === undefined ? {} : { catalogRevision }),
       reason: "No approved checks are configured locally (checks.json).",
     };
   }
@@ -1220,6 +1281,7 @@ export function verificationSupportFor(
     denialVerified: true,
     checks,
     limits: config.limits,
+    catalogRevision,
   };
 }
 

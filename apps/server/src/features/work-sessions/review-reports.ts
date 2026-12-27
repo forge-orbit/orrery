@@ -128,6 +128,7 @@ type AttemptRow = {
   requirementsRevisionId: string | null;
   mode: string | null;
   checkIds: string[] | null;
+  catalogRevision: string | null;
 };
 
 function toReviewAttempt(row: AttemptRow): ReviewAttempt {
@@ -175,6 +176,7 @@ function toReviewAttempt(row: AttemptRow): ReviewAttempt {
     requirementsRevisionId: row.requirementsRevisionId,
     mode: row.mode === null ? null : ReviewMode.parse(row.mode),
     checkIds: row.checkIds ?? [],
+    catalogRevision: row.catalogRevision,
     queuedAt: row.queuedAt.toISOString(),
     acceptedAt: row.acceptedAt?.toISOString() ?? null,
     endedAt: row.endedAt?.toISOString() ?? null,
@@ -204,6 +206,7 @@ const attemptColumns = {
   requirementsRevisionId: reviewAttemptContexts.requirementsRevisionId,
   mode: reviewAttemptContexts.mode,
   checkIds: reviewAttemptContexts.checkIds,
+  catalogRevision: reviewAttemptContexts.catalogRevision,
 };
 
 function selectAttempts(tx: DbTransaction) {

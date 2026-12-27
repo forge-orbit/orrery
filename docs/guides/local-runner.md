@@ -454,14 +454,17 @@ model and the server never supply a command, argument or environment.
   is `failed` with `timedOut: true`. Nothing that did not exit 0 is reported `passed`.
 - The typed capability is published as `reviewSupport.verification` per Runner and Harness:
   mode `isolated_checks`, backend `bubblewrap`, network `isolated`, the complete check list,
-  effective limits and `denialVerified`. It is only `supported` after a real denial probe
-  passes; an unconfigured or unverified Runner keeps inspection available and refuses
-  verification instead of downgrading it.
+  effective limits, an opaque `catalogRevision` (SHA-256 of the full declarations: command,
+  args, env, required services, runtime paths and limits) and `denialVerified`. It is only
+  `supported` after a real denial probe passes; an unconfigured or unverified Runner keeps
+  inspection available and refuses verification instead of downgrading it.
 - The explicit `Verify with tests` UI mode is available only when the separate server gate
   `ORRERY_REVIEW_VERIFICATION=true` is open and the selected Harness advertises verified
-  checks; the human must tick the exact approved checks and confirm the selection. If the
-  catalog/capability changes before claim or execution, the attempt is refused rather than
-  downgraded. Trusted Runner check outcomes are shown separately from the reviewer's text and
+  checks; the human must tick the exact approved checks and confirm the selection and its
+  opaque catalog revision. If the catalog/capability or declaration (even same id/label with
+  changed command, args or limits) changes before claim or execution, the attempt is refused
+  (`review_catalog_changed`) rather than downgraded. Raw command strings and paths stay on the
+  Runner. Trusted Runner check outcomes are shown separately from the reviewer's text and
   missing/skipped checks are disclosed.
 
 > Verification runs repository code from the pinned head. Treat the approved checks and the

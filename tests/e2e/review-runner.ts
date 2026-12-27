@@ -96,6 +96,7 @@ export interface ReviewRunnerFixture {
   readonly configDir: string;
   readonly checks: readonly ReviewCheckFixture[];
   readonly verificationSupported: boolean;
+  readonly catalogRevision: string;
   stop(): Promise<void>;
   cleanup(): Promise<void>;
 }
@@ -373,6 +374,7 @@ export async function startReviewRunnerFixture(
       modelLabel: "",
       checks: [] as ReviewCheckFixture[],
       verificationSupported: false,
+      catalogRevision: "",
     };
     while (catalog.modelId === "") {
       if (runningChild.exitCode !== null || runningChild.signalCode !== null) {
@@ -404,6 +406,7 @@ export async function startReviewRunnerFixture(
             id: stringOr(field(entry, "id")),
             label: stringOr(field(entry, "label")),
           }));
+          const catalogRevision = stringOr(field(verification, "catalogRevision"));
           const models = list(field(harness, "models"));
           const defaultModelId = stringOr(field(harness, "defaultModel"));
           const modelEntry = recordOf(
@@ -418,6 +421,7 @@ export async function startReviewRunnerFixture(
             field(verification, "denialVerified") === true &&
             field(verification, "backend") === "bubblewrap" &&
             field(verification, "network") === "isolated" &&
+            /^[0-9a-f]{64}$/.test(catalogRevision) &&
             verificationChecks.length > 0;
           if (
             field(target, "supported") === true &&
@@ -432,6 +436,7 @@ export async function startReviewRunnerFixture(
               modelLabel,
               checks: verificationChecks,
               verificationSupported: verificationReady,
+              catalogRevision,
             };
             break;
           }
@@ -459,6 +464,7 @@ export async function startReviewRunnerFixture(
       configDir,
       checks: catalog.checks,
       verificationSupported: catalog.verificationSupported,
+      catalogRevision: catalog.catalogRevision,
       async stop() {
         await terminateChild(runningChild);
       },

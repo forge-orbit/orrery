@@ -390,6 +390,7 @@ export interface LiveReviewAttempt {
   readonly headSha: string;
   readonly mode: ReviewMode;
   readonly checkIds: string[];
+  readonly catalogRevision: string | null;
 }
 
 export interface LivePendingReviewAttempt {
@@ -815,7 +816,13 @@ export class LiveRunnerWorld {
   async seedReviewAttempt(
     issueId: string,
     runnerId: string,
-    target: { baseSha: string; headSha: string; mode?: ReviewMode; checkIds?: string[] },
+    target: {
+      baseSha: string;
+      headSha: string;
+      mode?: ReviewMode;
+      checkIds?: string[];
+      catalogRevision?: string;
+    },
   ): Promise<LiveReviewAttempt> {
     const runners = this.features.find(
       (feature): feature is RunnersFeature => feature.name === "runners",
@@ -828,6 +835,7 @@ export class LiveRunnerWorld {
       headSha: target.headSha,
       ...(target.mode === undefined ? {} : { mode: target.mode }),
       ...(target.checkIds === undefined ? {} : { checkIds: target.checkIds }),
+      ...(target.catalogRevision === undefined ? {} : { catalogRevision: target.catalogRevision }),
     });
     return {
       dispatchId: seeded.dispatch.id,
@@ -843,6 +851,7 @@ export class LiveRunnerWorld {
       headSha: seeded.context.headSha,
       mode: seeded.context.mode,
       checkIds: seeded.context.checkIds,
+      catalogRevision: seeded.context.catalogRevision,
     };
   }
 

@@ -30,6 +30,7 @@ import {
   issueDispatchesQueryKey,
   reviewPreflightStateQuery,
   workspaceRunnersQuery,
+  workspaceRunnersQueryKey,
 } from "./queries.ts";
 import { reviewPreflightIsCurrent } from "./review-preflight.ts";
 import {
@@ -111,6 +112,7 @@ export function ReviewDelegationCard({
     <ReviewDelegationForm
       key={`${issueId}:${stateQuery.data.openVisit?.id ?? "no-visit"}`}
       issueId={issueId}
+      workspaceId={workspaceId}
       state={stateQuery.data}
       fleetData={fleetQuery.data}
       fleetLoaded={fleetQuery.isSuccess}
@@ -123,6 +125,7 @@ export function ReviewDelegationCard({
 
 export interface ReviewDelegationFormProps {
   issueId: string;
+  workspaceId?: string | undefined;
   state: ReviewPreflightStateResponse;
   fleetData: WorkspaceRunnersFleet | undefined;
   fleetLoaded: boolean;
@@ -134,6 +137,7 @@ export interface ReviewDelegationFormProps {
 /** The loaded review delegation form, exported for deterministic component tests. */
 export function ReviewDelegationForm({
   issueId,
+  workspaceId,
   state,
   fleetData,
   fleetLoaded,
@@ -324,6 +328,11 @@ export function ReviewDelegationForm({
       ) {
         throw new Error("The review selection is incomplete.");
       }
+      if (modeChoice === "verify" && harnessVerification.catalogRevision === null) {
+        throw new Error(
+          "The approved check catalog revision is unavailable; choose the checks again.",
+        );
+      }
       return createDispatch(issueId, {
         runnerId: selectedPreflight.runnerId,
         purpose: "review",
@@ -332,13 +341,27 @@ export function ReviewDelegationForm({
         ...(modelChoice === "" ? {} : { model: modelChoice }),
         ...(effectiveEffort === "" ? {} : { effort: effectiveEffort }),
         mode: modeChoice,
-        ...(modeChoice === "verify" ? { checkIds: selectedCheckIds } : {}),
+        ...(modeChoice === "verify"
+          ? {
+              checkIds: selectedCheckIds,
+              catalogRevision: harnessVerification.catalogRevision ?? undefined,
+            }
+          : {}),
       });
     },
     onError: async () => {
-      // A stale confirmation or conflict must immediately refresh the pair,
-      // visit and requirements state behind the selection.
-      await invalidateIssueReviewQueries(queryClient, issueId);
+      // A stale confirmation, changed catalog or conflict must immediately refresh
+      // the pair, visit, requirements and Runner catalog behind the selection.
+      await Promise.all([
+        invalidateIssueReviewQueries(queryClient, issueId),
+        ...(workspaceId === undefined
+          ? []
+          : [
+              queryClient.invalidateQueries({
+                queryKey: workspaceRunnersQueryKey(workspaceId),
+              }),
+            ]),
+      ]);
     },
     onSuccess: async (dispatch) => {
       toast({
@@ -605,6 +628,20 @@ export function ReviewDelegationForm({
                     <Text as="p" display="block" type="supporting" size="sm" color="secondary">
                       Approved checks (choose exactly what the isolated Runner will execute)
                     </Text>
+                    {harnessVerification.catalogRevision !== null && (
+                      <Text
+                        as="p"
+                        display="block"
+                        type="supporting"
+                        size="xsm"
+                        color="secondary"
+                        data-review-delegation-catalog-revision={
+                          harnessVerification.catalogRevision
+                        }
+                      >
+                        {`Catalog revision ${harnessVerification.catalogRevision.slice(0, 12)}…`}
+                      </Text>
+                    )}
                     {harnessVerification.checks.map((check) => (
                       <Stack key={check.id} data-review-delegation-check={check.id}>
                         <CheckboxInput
@@ -767,6 +804,20 @@ export function ReviewDelegationForm({
                           >
                             {`Isolated checks selected (${selectedCheckIds.length}):`}
                           </Text>
+                          {harnessVerification.catalogRevision !== null && (
+                            <Text
+                              as="p"
+                              display="block"
+                              type="supporting"
+                              size="sm"
+                              color="secondary"
+                              data-review-delegation-dialog-catalog-revision={
+                                harnessVerification.catalogRevision
+                              }
+                            >
+                              {`Catalog revision ${harnessVerification.catalogRevision.slice(0, 12)}… (${harnessVerification.catalogRevision})`}
+                            </Text>
+                          )}
                           {harnessVerification.checks
                             .filter((check) => selectedCheckIds.includes(check.id))
                             .map((check) => (

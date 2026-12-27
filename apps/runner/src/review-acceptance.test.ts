@@ -12,6 +12,7 @@ import type { SupervisionConfig } from "./config.ts";
 import type { ConfinementBackend, ConfinementProof } from "./confinement.ts";
 import type { HarnessDefinition } from "./harnesses.ts";
 import type { ReviewChecksConfig } from "./review-checks.ts";
+import { reviewChecksCatalogRevision } from "./review-checks.ts";
 import { ReviewAcceptanceError, verifyReviewDispatchBeforeClaim } from "./review-acceptance.ts";
 
 const roots: string[] = [];
@@ -88,20 +89,6 @@ const verificationLimits = {
   maxRunMs: 120_000,
 };
 
-const hiddenVerification: HarnessReviewSupport = {
-  ...hiddenInspection,
-  verification: {
-    version: 1,
-    supported: true,
-    mode: "isolated_checks",
-    backend: "bubblewrap",
-    network: "isolated",
-    denialVerified: true,
-    checks: [{ id: "unit", label: "Unit tests" }],
-    limits: verificationLimits,
-  },
-};
-
 const checksConfig: ReviewChecksConfig = {
   checks: [
     {
@@ -118,6 +105,23 @@ const checksConfig: ReviewChecksConfig = {
   runtimePaths: [],
   path: undefined,
   limits: verificationLimits,
+};
+
+const checksRevision = reviewChecksCatalogRevision(checksConfig);
+
+const hiddenVerification: HarnessReviewSupport = {
+  ...hiddenInspection,
+  verification: {
+    version: 1,
+    supported: true,
+    mode: "isolated_checks",
+    backend: "bubblewrap",
+    network: "isolated",
+    denialVerified: true,
+    checks: [{ id: "unit", label: "Unit tests" }],
+    limits: verificationLimits,
+    catalogRevision: checksRevision,
+  },
 };
 
 const checkProof = {
@@ -263,7 +267,13 @@ describe("verifyReviewDispatchBeforeClaim", () => {
       verifyReviewDispatchBeforeClaim({
         ...optionsFor(repo),
         command: commandFor(repo.base, repo.head, {
-          review: { baseSha: repo.base, headSha: repo.head, mode: "verify", checkIds: [] },
+          review: {
+            baseSha: repo.base,
+            headSha: repo.head,
+            mode: "verify",
+            checkIds: [],
+            catalogRevision: checksRevision,
+          },
         }),
       }),
     );
@@ -272,7 +282,13 @@ describe("verifyReviewDispatchBeforeClaim", () => {
       verifyReviewDispatchBeforeClaim({
         ...optionsFor(repo),
         command: commandFor(repo.base, repo.head, {
-          review: { baseSha: repo.base, headSha: repo.head, mode: "verify", checkIds: ["unit"] },
+          review: {
+            baseSha: repo.base,
+            headSha: repo.head,
+            mode: "verify",
+            checkIds: ["unit"],
+            catalogRevision: checksRevision,
+          },
         }),
       }),
     );
@@ -350,7 +366,13 @@ describe("verifyReviewDispatchBeforeClaim", () => {
       verifyReviewDispatchBeforeClaim({
         ...optionsFor(repo),
         command: commandFor(repo.base, repo.head, {
-          review: { baseSha: repo.base, headSha: repo.head, mode: "verify", checkIds: ["unit"] },
+          review: {
+            baseSha: repo.base,
+            headSha: repo.head,
+            mode: "verify",
+            checkIds: ["unit"],
+            catalogRevision: checksRevision,
+          },
         }),
         reviewSupport: { "review-stub": hiddenVerification },
         reviewChecks: checksConfig,
@@ -378,7 +400,13 @@ describe("verifyReviewDispatchBeforeClaim", () => {
   it("refuses verify when the local catalog or check-isolation proof changed", async () => {
     const repo = makeRepo();
     const verifyCommand = commandFor(repo.base, repo.head, {
-      review: { baseSha: repo.base, headSha: repo.head, mode: "verify", checkIds: ["unit"] },
+      review: {
+        baseSha: repo.base,
+        headSha: repo.head,
+        mode: "verify",
+        checkIds: ["unit"],
+        catalogRevision: checksRevision,
+      },
     });
     const base = {
       ...optionsFor(repo),
@@ -400,7 +428,39 @@ describe("verifyReviewDispatchBeforeClaim", () => {
         },
       }),
     );
-    expect(changed.reason).toBe("review_check_not_allowed");
+    expect(changed.reason).toBe("review_catalog_changed");
+    const changedArgsSameIdLabel = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...base,
+        reviewChecks: {
+          ...checksConfig,
+          checks: [{ ...checksConfig.checks[0]!, args: ["--changed-command"] }],
+        },
+      }),
+    );
+    expect(changedArgsSameIdLabel.reason).toBe("review_catalog_changed");
+    const changedLimitsSameIdLabel = await refusalOf(() =>
+      verifyReviewDispatchBeforeClaim({
+        ...base,
+        reviewChecks: {
+          ...checksConfig,
+          limits: { ...checksConfig.limits, maxProcesses: checksConfig.limits.maxProcesses - 1 },
+        },
+      }),
+    );
+    expect(changedLimitsSameIdLabel.reason).toBe("review_catalog_changed");
+    expect(
+      reviewChecksCatalogRevision({
+        ...checksConfig,
+        checks: [{ ...checksConfig.checks[0]!, args: ["--changed-command"] }],
+      }),
+    ).not.toBe(checksRevision);
+    expect(
+      reviewChecksCatalogRevision({
+        ...checksConfig,
+        limits: { ...checksConfig.limits, maxProcesses: checksConfig.limits.maxProcesses - 1 },
+      }),
+    ).not.toBe(checksRevision);
     const failedProof = await refusalOf(() =>
       verifyReviewDispatchBeforeClaim({
         ...base,

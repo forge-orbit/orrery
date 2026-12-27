@@ -94,6 +94,7 @@ const makeAttempt = (overrides: Partial<ReviewAttempt> = {}): ReviewAttempt => (
   requirementsRevisionId: "rev-1",
   mode: "inspect",
   checkIds: [],
+  catalogRevision: null,
   queuedAt: submittedAt,
   acceptedAt: submittedAt,
   endedAt: submittedAt,

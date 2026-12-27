@@ -1,8 +1,10 @@
 // Delegated Review isolated verification (#417; M63). A separate rollout gate
 // and proven per-harness capability must hold at dispatch, claim and
-// execution. The human's exact owner-approved check selection is frozen on
-// the attempt; catalog or capability changes refuse instead of silently
-// downgrading to inspection or another check set. Trusted Runner check
+// execution. The human's exact owner-approved check selection and opaque
+// catalog revision (covering command, args, env, limits and runtime paths) is
+// frozen on the attempt; any catalog declaration change—including same-id,
+// same-label command/args/limits drift—or capability change refuses instead of
+// silently downgrading to inspection or another check set. Trusted Runner check
 // observations stay separate from the reviewer's text; terminal attempts clean
 // up their temporary check sandboxes.
 
@@ -157,6 +159,8 @@ impl State {
         }
     }
 
+    // The opaque catalog revision covers the full approved declaration,
+    // including same-id/same-label command, args, env and limits changes.
     action change_catalog(self) -> State {
         require !self.catalog_changed;
         Self {

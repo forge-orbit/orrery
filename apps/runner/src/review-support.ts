@@ -378,13 +378,20 @@ export function assertCheckVerification(
   harnessId: string,
   requestedMode: ReviewVerificationMode = "isolated_checks",
   requestedCheckIds: readonly string[] = [],
+  requestedCatalogRevision?: string,
 ): {
   mode: ReviewVerificationMode;
   backend: ReviewConfinementBackend;
   network: ReviewInspectionNetwork;
   checkIds: string[];
+  catalogRevision: string;
 } {
-  const eligibility = reviewVerificationEligibility(support, requestedMode, requestedCheckIds);
+  const eligibility = reviewVerificationEligibility(
+    support,
+    requestedMode,
+    requestedCheckIds,
+    requestedCatalogRevision,
+  );
   if (!eligibility.supported) {
     throw new ReviewCapabilityError(
       eligibility.reason,
@@ -396,5 +403,6 @@ export function assertCheckVerification(
     backend: eligibility.backend,
     network: eligibility.network,
     checkIds: eligibility.checkIds,
+    catalogRevision: eligibility.catalogRevision,
   };
 }

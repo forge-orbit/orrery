@@ -108,10 +108,14 @@ opening it:
    additive health field `verificationEnabled` distinguishes older servers (`false` default).
    The new UI offers `Verify with tests` only when the installation gate is open, the selected
    Harness advertises proven isolated checks and at least one check is explicitly selected.
-   The server rechecks capability/catalog on dispatch and acceptance; the Runner rechecks
-   catalog, selection and isolation proof before claim and immediately before execution.
-   Any change refuses the attempt instead of silently running inspection or a different check
-   set.
+   The server rechecks capability, catalog revision and selection on dispatch and acceptance;
+   the Runner rechecks catalog revision, selection and isolation proof before claim and
+   immediately before execution, and recomputes the local declaration revision so a same-id,
+   same-label change to a check's command, args or limits is a different catalog. The UI
+   displays and submits the opaque catalog revision shown at confirmation; the server and
+   Runner never receive raw command strings or toolchain paths. Any change refuses the
+   attempt (`review_catalog_changed`) instead of silently running inspection or a different
+   check set.
 3. **Enable the gate on every serving instance at once.** Set
    `ORRERY_REVIEW_VERIFICATION=true` alongside `ORRERY_REVIEW_INSPECTION=true`, recreate all
    instances, then verify both gates:
@@ -126,9 +130,12 @@ opening it:
    `verificationEnabled: true` on every listed instance. A disabled instance reports an
    `all-instance gate` failure naming that URL. The command exits non-zero on any failure.
 4. **Confirm the exact check selection as a human.** The delegate dialog lists the selected
-   check ids, labels, isolation backend and network policy; the confirmation sends that exact
-   list. The frozen selection is stored on the attempt and immutable; check outcomes come
-   from the Runner host credential and are shown separately from the reviewer's assessment.
+   check ids, labels, isolation backend, network policy and opaque catalog revision; the
+   confirmation sends that exact list plus the revision digest. The frozen selection and
+   revision are stored on the attempt and immutable; check outcomes come from the Runner host
+   credential and are shown separately from the reviewer's assessment. Any edit to
+   `checks.json` (even keeping the same check id and label) changes the revision, so the
+   in-flight attempt or a new dispatch is refused and the human must select the checks again.
    A check needing network or services is reported `skipped` with a reason, never silently
    passed or run unconfined.
 

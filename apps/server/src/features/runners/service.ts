@@ -66,6 +66,7 @@ import {
   ReviewRunnerCheckReportRequest,
   RunnerCommand,
   SessionDiagnostic,
+  Sha256Hex,
   StreamChunk,
   WorkSessionPurpose,
   WorkSessionStatus,
@@ -258,6 +259,7 @@ export type RunnersErrorKind =
   | "review_verification_mode_unsupported"
   | "review_check_required"
   | "review_check_not_allowed"
+  | "review_catalog_changed"
   | "review_target_unavailable"
   | "review_preflight_not_found"
   | "review_preflight_pending"
@@ -328,6 +330,8 @@ const messages: Record<RunnersErrorKind, string> = {
   review_check_required: "Choose at least one approved check before delegating verification.",
   review_check_not_allowed:
     "The selected Runner does not have every chosen check in its approved set.",
+  review_catalog_changed:
+    "The Runner's owner-approved check declarations or limits changed since you confirmed them; select the exact checks again.",
   review_target_unavailable:
     "No captured handoff comparison is available for this Review visit; choose two revisions manually.",
   review_preflight_not_found: "No such review comparison preflight is accessible.",
@@ -2254,6 +2258,8 @@ interface ReviewAttemptCreationContext {
   mode: ReviewMode;
   /** Canonical declared-order selection confirmed by the human (#417). */
   checkIds: ReviewCheckId[];
+  /** Opaque owner-approved catalog revision confirmed by the human (#417); null for inspect. */
+  catalogRevision: string | null;
 }
 
 interface DispatchCreationInput extends DispatchOptions {
@@ -2280,6 +2286,7 @@ function assertReviewHarnessCapability(
   mode: ReviewMode,
   requestedCheckIds: readonly string[],
   verificationEnabled: boolean,
+  catalogRevision?: string | null,
 ): asserts harness is string {
   if (harness === undefined) {
     throw new RunnersError(
@@ -2313,6 +2320,13 @@ function assertReviewHarnessCapability(
         "Inspection runs no checks; leave check ids empty or choose Verify with tests.",
       );
     }
+    if (catalogRevision !== undefined && catalogRevision !== null) {
+      throw new RunnersError(
+        "review_check_not_allowed",
+        undefined,
+        "Inspection runs no checks; leave the check catalog revision unset or choose Verify with tests.",
+      );
+    }
     const eligibility = reviewInspectionEligibility(entry.reviewSupport);
     if (!eligibility.supported) {
       throw new RunnersError("review_capability_unsupported", undefined, eligibility.detail);
@@ -2333,8 +2347,12 @@ function assertReviewHarnessCapability(
       entry.reviewSupport,
       "isolated_checks",
       requestedCheckIds,
+      catalogRevision ?? undefined,
     );
     if (!eligibility.supported) {
+      if (eligibility.reason === "review_catalog_changed") {
+        throw new RunnersError("review_catalog_changed", undefined, eligibility.detail);
+      }
       if (eligibility.reason === "review_verification_unverified") {
         throw new RunnersError("review_verification_unverified", undefined, eligibility.detail);
       }
@@ -2352,6 +2370,24 @@ function assertReviewHarnessCapability(
         throw new RunnersError("review_verification_unsupported", undefined, eligibility.detail);
       }
       throw new RunnersError("review_capability_unsupported", undefined, eligibility.detail);
+    }
+    if (
+      catalogRevision === undefined ||
+      catalogRevision === null ||
+      !Sha256Hex.safeParse(catalogRevision).success
+    ) {
+      throw new RunnersError(
+        "review_catalog_changed",
+        undefined,
+        "Verification requires the exact opaque owner-approved catalog revision you confirmed.",
+      );
+    }
+    if (eligibility.catalogRevision !== catalogRevision) {
+      throw new RunnersError(
+        "review_catalog_changed",
+        undefined,
+        "The Runner's owner-approved check catalog changed since confirmation; confirm the exact checks again.",
+      );
     }
   }
   if (entry.models.length > 0) {
@@ -2386,7 +2422,8 @@ function reviewSelectionForCapability(
   mode: ReviewMode,
   requestedCheckIds: readonly string[],
   verificationEnabled: boolean,
-): ReviewCheckId[] {
+  catalogRevision?: string | null,
+): { checkIds: ReviewCheckId[]; catalogRevision: string | null } {
   assertReviewHarnessCapability(
     catalog,
     harness,
@@ -2394,18 +2431,20 @@ function reviewSelectionForCapability(
     mode,
     requestedCheckIds,
     verificationEnabled,
+    catalogRevision,
   );
-  if (mode === "inspect") return [];
+  if (mode === "inspect") return { checkIds: [], catalogRevision: null };
   const entry = catalog?.harnesses.find((candidate) => candidate.id === harness);
   const eligibility = reviewVerificationEligibility(
     entry?.reviewSupport,
     "isolated_checks",
     requestedCheckIds,
+    catalogRevision ?? undefined,
   );
   if (!eligibility.supported) {
     throw new RunnersError("review_verification_unsupported", undefined, eligibility.detail);
   }
-  return eligibility.checkIds;
+  return { checkIds: eligibility.checkIds, catalogRevision: eligibility.catalogRevision };
 }
 
 function sameObservedChecks(
@@ -2452,6 +2491,7 @@ function sameObservedCheckRun(
   return (
     a.backend === b.backend &&
     a.network === b.network &&
+    a.catalogRevision === b.catalogRevision &&
     a.exported.files === b.exported.files &&
     a.exported.bytes === b.exported.bytes &&
     a.limits.timeoutMs === b.limits.timeoutMs &&
@@ -2477,6 +2517,8 @@ export interface ReviewAttemptSeedInput {
   mode?: ReviewMode | undefined;
   /** Exact selected check ids for verify seeds (#417). */
   checkIds?: string[] | undefined;
+  /** Opaque approved catalog revision for verify seeds; defaults to a fixture digest. */
+  catalogRevision?: string | undefined;
 }
 
 export interface ReviewAttemptSeed {
@@ -2494,6 +2536,7 @@ export interface ReviewAttemptSeed {
     headSha: string;
     mode: ReviewMode;
     checkIds: ReviewCheckId[];
+    catalogRevision: string | null;
   };
 }
 
@@ -2695,6 +2738,7 @@ async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput
       headSha: input.reviewContext.headSha,
       mode: input.reviewContext.mode,
       checkIds: input.reviewContext.checkIds,
+      catalogRevision: input.reviewContext.catalogRevision,
       createdAt: sql`statement_timestamp()`,
     });
   }
@@ -2719,6 +2763,7 @@ async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput
             headSha: input.reviewContext.headSha,
             mode: input.reviewContext.mode,
             checkIds: input.reviewContext.checkIds,
+            catalogRevision: input.reviewContext.catalogRevision,
           },
         }),
   };
@@ -3755,7 +3800,9 @@ export function createRunnersService(deps: RunnersDeps) {
         // and ownership checks as implementation; the rollout gate must not
         // turn a 404/403 into a feature-state oracle.
         if (isReview && !reviewGateEnabled()) throw new RunnersError("review_unavailable");
-        let reviewCheckIds: ReviewCheckId[] = [];
+        let reviewSelection:
+          | { checkIds: ReviewCheckId[]; catalogRevision: string | null }
+          | undefined;
         if (isReview) {
           if (input.agentId !== undefined && input.agentId !== joined.runner.agentId) {
             throw new RunnersError(
@@ -3767,13 +3814,14 @@ export function createRunnersService(deps: RunnersDeps) {
           if (input.reviewConfirmationId === undefined) {
             throw new RunnersError("review_confirmation_required");
           }
-          reviewCheckIds = reviewSelectionForCapability(
+          reviewSelection = reviewSelectionForCapability(
             joined.runner.harnessCatalog,
             input.harness,
             input.model,
             input.mode ?? "inspect",
             input.checkIds ?? [],
             reviewVerificationGateEnabled(),
+            input.catalogRevision ?? null,
           );
         }
         // Lock the project row first, then the issue row (global lock order:
@@ -3872,7 +3920,8 @@ export function createRunnersService(deps: RunnersDeps) {
             baseSha: validation.confirmation.baseCommit,
             headSha: validation.confirmation.headCommit,
             mode: input.mode ?? "inspect",
-            checkIds: reviewCheckIds,
+            checkIds: reviewSelection?.checkIds ?? [],
+            catalogRevision: reviewSelection?.catalogRevision ?? null,
           };
         } else {
           // Validate with Orrery's claim rules, without mutating issues.assignee.
@@ -4849,13 +4898,14 @@ export function createRunnersService(deps: RunnersDeps) {
           if (input.reviewConfirmationId === undefined) {
             throw new RunnersError("review_confirmation_required");
           }
-          const reviewCheckIds = reviewSelectionForCapability(
+          const reviewSelection = reviewSelectionForCapability(
             runner.harnessCatalog,
             input.harness,
             input.model,
             input.mode ?? "inspect",
             input.checkIds ?? [],
             reviewVerificationGateEnabled(),
+            input.catalogRevision ?? null,
           );
           await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId), {
             notifyActivity: deps.notifyActivity,
@@ -4883,7 +4933,8 @@ export function createRunnersService(deps: RunnersDeps) {
             baseSha: validation.confirmation.baseCommit,
             headSha: validation.confirmation.headCommit,
             mode: input.mode ?? "inspect",
-            checkIds: reviewCheckIds,
+            checkIds: reviewSelection.checkIds,
+            catalogRevision: reviewSelection.catalogRevision,
           };
         } else {
           await assertIssueStillDispatchable(tx, issueId, host.humanId, "all", [], {
@@ -5494,6 +5545,7 @@ export function createRunnersService(deps: RunnersDeps) {
                     retryContext.mode,
                     retryContext.checkIds,
                     reviewVerificationGateEnabled(),
+                    retryContext.catalogRevision,
                   );
                   const retryValidation = await validateReviewConfirmation(tx, deps, {
                     confirmationId: retryContext.preflightConfirmationId,
@@ -5613,6 +5665,7 @@ export function createRunnersService(deps: RunnersDeps) {
                 contextRow.mode,
                 contextRow.checkIds,
                 reviewVerificationGateEnabled(),
+                contextRow.catalogRevision,
               );
               chosenReviewHarness = requestedHarness;
             } catch (error) {
@@ -5815,6 +5868,13 @@ export function createRunnersService(deps: RunnersDeps) {
           "Inspection seeds run no checks; leave check ids empty.",
         );
       }
+      if (mode === "inspect" && input.catalogRevision !== undefined) {
+        throw new RunnersError(
+          "review_check_not_allowed",
+          undefined,
+          "Inspection seeds bind no check catalog revision.",
+        );
+      }
       if (mode === "verify" && requestedCheckIds.length === 0) {
         throw new RunnersError("review_check_required");
       }
@@ -5826,6 +5886,8 @@ export function createRunnersService(deps: RunnersDeps) {
         );
       }
       const checkIds = requestedCheckIds.map((id) => ReviewCheckId.parse(id));
+      const catalogRevision =
+        mode === "verify" ? Sha256Hex.parse(input.catalogRevision ?? "0".repeat(64)) : null;
       return db.transaction(async (tx) => {
         const [joined] = await tx
           .select({
@@ -6052,6 +6114,7 @@ export function createRunnersService(deps: RunnersDeps) {
           headSha: input.headSha,
           mode,
           checkIds,
+          catalogRevision,
           createdAt: sql`statement_timestamp()`,
         });
 
@@ -6129,6 +6192,7 @@ export function createRunnersService(deps: RunnersDeps) {
             headSha: input.headSha,
             mode,
             checkIds,
+            catalogRevision,
           },
         };
       });
@@ -6188,12 +6252,23 @@ export function createRunnersService(deps: RunnersDeps) {
           .select({
             mode: reviewAttemptContexts.mode,
             checkIds: reviewAttemptContexts.checkIds,
+            catalogRevision: reviewAttemptContexts.catalogRevision,
           })
           .from(reviewAttemptContexts)
           .where(eq(reviewAttemptContexts.dispatchId, dispatchId))
           .limit(1);
         if (context === undefined || context.mode !== "verify") {
           throw new RunnersError("review_evidence_not_allowed");
+        }
+        if (
+          parsed.run?.catalogRevision !== undefined &&
+          parsed.run.catalogRevision !== context.catalogRevision
+        ) {
+          throw new RunnersError(
+            "review_evidence_not_allowed",
+            undefined,
+            "The reported check run catalog revision does not match the confirmed attempt selection.",
+          );
         }
         const [session] = await lockRows(
           tx,
@@ -6616,6 +6691,7 @@ export function createRunnersService(deps: RunnersDeps) {
               headSha: input.headSha,
               mode: "inspect",
               checkIds: [],
+              catalogRevision: null,
             },
           },
           dispatch: { id: dispatchId, dispatchAttemptId },

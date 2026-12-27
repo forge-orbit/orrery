@@ -174,7 +174,11 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
               data-review-report-check-run=""
               data-review-report-check-backend={report.observedCheckRun.backend}
             >
-              {`Trusted isolated run: backend ${report.observedCheckRun.backend} · network ${report.observedCheckRun.network} · ${report.observedCheckRun.exported.files} exported file(s), ${report.observedCheckRun.exported.bytes} bytes`}
+              {`Trusted isolated run: backend ${report.observedCheckRun.backend} · network ${report.observedCheckRun.network} · ${report.observedCheckRun.exported.files} exported file(s), ${report.observedCheckRun.exported.bytes} bytes${
+                report.observedCheckRun.catalogRevision === undefined
+                  ? ""
+                  : ` · catalog revision ${report.observedCheckRun.catalogRevision.slice(0, 12)}…`
+              }`}
             </Text>
           )}
           {!report.testsNotRun && (

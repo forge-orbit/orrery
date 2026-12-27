@@ -31,6 +31,7 @@ const context: ReviewInstructionContext = {
   headSha: "b".repeat(40),
   mode: "inspect",
   checkIds: [],
+  catalogRevision: null,
   handoff: {
     state: "captured",
     reason: null,

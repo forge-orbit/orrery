@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { Timestamp } from "./common.ts";
 import { ReviewMode } from "./review.ts";
-import { ReviewCheckId, ReviewCheckOutcome, ReviewCheckRunSummary } from "./runners.ts";
+import {
+  ReviewCheckId,
+  ReviewCheckOutcome,
+  ReviewCheckRunSummary,
+  Sha256Hex,
+} from "./runners.ts";
 
 /**
  * Durable delegated-review reports (#401, #410).
@@ -295,6 +300,8 @@ export const ReviewAttempt = z
     mode: ReviewMode.nullable(),
     /** Exact selected check ids for a verify attempt; empty for inspection (#417). */
     checkIds: z.array(ReviewCheckId).max(MAX_REVIEW_CHECKS).default([]),
+    /** Opaque approved catalog revision frozen for a verify attempt (#417). */
+    catalogRevision: Sha256Hex.nullable().default(null),
     queuedAt: Timestamp,
     acceptedAt: Timestamp.nullable(),
     endedAt: Timestamp.nullable(),

@@ -8582,6 +8582,9 @@
             },
             "exported": {
               "$ref": "#/$defs/ReviewCheckExportSummary"
+            },
+            "catalogRevision": {
+              "$ref": "#/$defs/Sha256Hex"
             }
           },
           "required": [
@@ -8691,6 +8694,10 @@
             "bytes"
           ],
           "additionalProperties": false
+        },
+        "Sha256Hex": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     }

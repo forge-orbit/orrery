@@ -27,6 +27,7 @@ import {
   proveCheckIsolation,
   reclaimAbandonedReviewChecks,
   resolvePrlimit,
+  reviewChecksCatalogRevision,
   ReviewCheckRefusalError,
   runReviewChecks,
   type ReviewCheckIsolationProof,
@@ -255,6 +256,31 @@ describe.skipIf(!confined)("real check isolation", () => {
     for (const id of allowed) {
       expect(outcomes.get(id)).toBe("allowed");
     }
+  });
+
+  it("refuses a changed approved declaration before proving or running any check", async () => {
+    const { repo, head } = makeRepo();
+    const original = config([check("pass", ["pass.mjs"])]);
+    const changedSameIdLabel = config([check("pass", ["slow.mjs"])]);
+    expect(reviewChecksCatalogRevision(changedSameIdLabel)).not.toBe(
+      reviewChecksCatalogRevision(original),
+    );
+    let proved = false;
+    await expect(
+      runReviewChecks({
+        repoPath: repo,
+        head,
+        config: changedSameIdLabel,
+        expectedCatalogRevision: reviewChecksCatalogRevision(original),
+        backend: { name: "bubblewrap", executable: "/definitely/not/bwrap" },
+        prlimitPath: "/definitely/not/prlimit",
+        prove: async () => {
+          proved = true;
+          throw new Error("proof must not run after a catalog revision mismatch");
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "review_catalog_changed" });
+    expect(proved).toBe(false);
   });
 
   it("runs approved checks against a fresh export with no shared Git state and honest skips", async () => {

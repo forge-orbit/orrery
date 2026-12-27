@@ -826,6 +826,7 @@ const statusFor = {
   review_verification_mode_unsupported: 409,
   review_check_required: 409,
   review_check_not_allowed: 409,
+  review_catalog_changed: 409,
   review_target_unavailable: 409,
   review_preflight_not_found: 404,
   review_preflight_pending: 409,

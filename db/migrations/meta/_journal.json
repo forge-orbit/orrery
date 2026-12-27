@@ -673,6 +673,20 @@
       "when": 1798391477593,
       "tag": "0095_review_verification_wiring",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1798393265848,
+      "tag": "0096_flashy_raider",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1798393275499,
+      "tag": "0097_review_catalog_revision_trigger",
+      "breakpoints": true
     }
   ]
 }

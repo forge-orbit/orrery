@@ -233,7 +233,7 @@ export const ReviewCheckLimits = z
   .meta({ id: "ReviewCheckLimits" });
 export type ReviewCheckLimits = z.infer<typeof ReviewCheckLimits>;
 
-/** Bounded, report-safe metadata for one isolated check execution (#416/#417). */
+/** Bound metadata for one isolated check execution (#416/#417). */
 export const ReviewCheckRunSummary = z
   .object({
     backend: ReviewConfinementBackend,
@@ -245,6 +245,8 @@ export const ReviewCheckRunSummary = z
         bytes: z.int().nonnegative(),
       })
       .meta({ id: "ReviewCheckExportSummary" }),
+    /** Opaque owner-approved catalog revision executed, when reported (#417). */
+    catalogRevision: Sha256Hex.optional(),
   })
   .meta({ id: "ReviewCheckRunSummary" });
 export type ReviewCheckRunSummary = z.infer<typeof ReviewCheckRunSummary>;
@@ -270,6 +272,10 @@ export const ReviewVerificationSupport = z
     denialVerified: z.boolean(),
     checks: z.array(ReviewCheckDeclaration).max(32),
     limits: ReviewCheckLimits.optional(),
+    /** Nonsecret opaque digest of the full owner-approved declarations,
+     * including command, args, env, limits and runtime paths (#417). Raw paths
+     * and command strings are never sent to the server or browser. */
+    catalogRevision: Sha256Hex.optional(),
     reason: z.string().trim().min(1).max(500).optional(),
   })
   .meta({ id: "ReviewVerificationSupport" });
@@ -288,6 +294,7 @@ export const ReviewCapabilityRefusal = z
     "review_verification_unverified",
     "review_verification_mode_unsupported",
     "review_check_not_allowed",
+    "review_catalog_changed",
   ])
   .meta({ id: "ReviewCapabilityRefusal" });
 export type ReviewCapabilityRefusal = z.infer<typeof ReviewCapabilityRefusal>;
@@ -481,18 +488,22 @@ export function unknownReviewChecksDetail(unknown: readonly string[]): string {
  *
  * `requestedCheckIds` selects from the fixed local allowlist. An empty request
  * means every declared check, in declared order; unknown ids are refused before
- * anything is queued or executed.
+ * anything is queued or executed. `requestedCatalogRevision` binds the human's
+ * confirmed opaque catalog digest to the Runner's advertised declaration; the
+ * same id/label with different command, args, env or limits is a new revision.
  */
 export function reviewVerificationEligibility(
   support: HarnessReviewSupport | undefined | null,
   requestedMode: ReviewVerificationMode = "isolated_checks",
   requestedCheckIds: readonly string[] = [],
+  requestedCatalogRevision?: string,
 ): {
   supported: true;
   mode: ReviewVerificationMode;
   backend: ReviewConfinementBackend;
   network: ReviewInspectionNetwork;
   checkIds: string[];
+  catalogRevision: string;
 } | {
   supported: false;
   reason: ReviewCapabilityRefusal;
@@ -566,6 +577,23 @@ export function reviewVerificationEligibility(
       detail: "Verification must advertise an isolated network policy.",
     };
   }
+  const catalogRevision = verification.catalogRevision;
+  if (catalogRevision === undefined || !Sha256Hex.safeParse(catalogRevision).success) {
+    return {
+      supported: false,
+      reason: "review_catalog_changed",
+      detail:
+        "This Runner did not advertise a valid opaque approved-check catalog revision; select the checks again.",
+    };
+  }
+  if (requestedCatalogRevision !== undefined && requestedCatalogRevision !== catalogRevision) {
+    return {
+      supported: false,
+      reason: "review_catalog_changed",
+      detail:
+        "The Runner's owner-approved check catalog changed since confirmation; confirm the exact checks again.",
+    };
+  }
   const declared = verification.checks.map((check) => check.id);
   if (requestedCheckIds.length === 0) {
     if (declared.length === 0) {
@@ -595,6 +623,7 @@ export function reviewVerificationEligibility(
     backend: verification.backend,
     network: verification.network,
     checkIds: selected,
+    catalogRevision,
   };
 }
 
@@ -953,6 +982,8 @@ export const ReviewInstructionContext = z
     mode: ReviewMode,
     /** Exact selected check ids for verify; empty for inspection. */
     checkIds: z.array(ReviewCheckId).max(32).default([]),
+    /** Opaque approved catalog revision confirmed for verify; null for inspection. */
+    catalogRevision: Sha256Hex.nullable().default(null),
     handoff: ReviewContextHandoff.nullable(),
     implementation: ReviewImplementationSummary.nullable(),
   })
@@ -1325,6 +1356,8 @@ export const CreateDispatchRequest = z
     mode: ReviewMode.optional(),
     /** Exact owner-approved checks selected for a verify Dispatch (#417). */
     checkIds: z.array(ReviewCheckId).max(32).optional(),
+    /** Opaque approved check catalog revision the human confirmed (#417). */
+    catalogRevision: Sha256Hex.optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "CreateDispatchRequest" });
@@ -1387,6 +1420,8 @@ export const RunnerDispatchRequest = z
     mode: ReviewMode.optional(),
     /** Exact owner-approved checks selected for a verify Dispatch (#417). */
     checkIds: z.array(ReviewCheckId).max(32).optional(),
+    /** Opaque approved check catalog revision the human confirmed (#417). */
+    catalogRevision: Sha256Hex.optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "RunnerDispatchRequest" });
@@ -1496,6 +1531,7 @@ export const ReviewDispatchRefusalReason = z
     "review_verification_unverified",
     "review_verification_mode_unsupported",
     "review_check_not_allowed",
+    "review_catalog_changed",
   ])
   .meta({ id: "ReviewDispatchRefusalReason" });
 export type ReviewDispatchRefusalReason = z.infer<typeof ReviewDispatchRefusalReason>;
@@ -1567,6 +1603,8 @@ export const ReviewDispatchCommand = z
     mode: ReviewMode,
     /** Exact selected check ids for verify; empty for inspection. */
     checkIds: z.array(ReviewCheckId).max(32).default([]),
+    /** Opaque approved catalog revision confirmed for verify; null for inspection. */
+    catalogRevision: Sha256Hex.nullable().default(null),
   })
   .meta({ id: "ReviewDispatchCommand" });
 export type ReviewDispatchCommand = z.infer<typeof ReviewDispatchCommand>;

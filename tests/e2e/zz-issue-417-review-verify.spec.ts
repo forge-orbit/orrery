@@ -2,7 +2,7 @@
 // CLI, real server/Postgres, owner-approved checks.json and disposable Git
 // checkouts. Requires ORRERY_REVIEW_VERIFICATION=true and bubblewrap/prlimit.
 import { randomUUID } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, request, test, type APIRequestContext, type Page } from "@playwright/test";
 import { ADMIN_EMAIL, ADMIN_PASSWORD, recordSecret } from "./admin.ts";
@@ -163,6 +163,9 @@ test("a real Runner executes exactly the confirmed approved checks and keeps tru
     await expect(dialog).toContainText(
       "Mode Verify with tests: Unit tests, Service integration tests",
     );
+    await expect(
+      dialog.locator("[data-review-delegation-dialog-catalog-revision]"),
+    ).toHaveAttribute("data-review-delegation-dialog-catalog-revision", current.catalogRevision);
     await expect(dialog.locator('[data-review-delegation-dialog-check="unit"]')).toContainText(
       "network isolated",
     );
@@ -216,10 +219,14 @@ test("a real Runner executes exactly the confirmed approved checks and keeps tru
       network: "isolated",
     });
     expect(field(recordOf(report.observedCheckRun), "exported")).toBeDefined();
+    expect(field(recordOf(report.observedCheckRun), "catalogRevision")).toBe(
+      current.catalogRevision,
+    );
     const attempts = await attemptsOf(issueId);
     expect(attempts[0]).toMatchObject({
       mode: "verify",
       checkIds: ["unit", "services"],
+      catalogRevision: current.catalogRevision,
       state: "reported",
     });
     await expect.poll(() => readCheckRoot(current)).toEqual([]);
@@ -269,6 +276,71 @@ test("interrupting verification during an isolated check cancels it, cleans up a
     expect(await reportsOf(issueId)).toHaveLength(0);
     await expect.poll(() => readCheckRoot(current), { timeout: 15_000 }).toEqual([]);
   } finally {
+    await context.close();
+  }
+});
+
+test("a changed declaration with the same id and label is refused without downgrade", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  const current = await ensureFixture();
+  const issueId = await createReviewIssue(current, `Changed catalog ${randomUUID().slice(0, 6)}`);
+  const checksPath = join(current.configDir, "checks.json");
+  const originalChecks = await readFile(checksPath, "utf8");
+  const context = await browser.newContext({ baseURL: baseUrl });
+  const page = await context.newPage();
+  try {
+    await signIn(page);
+    await previewAndConfirm(page, current, issueId);
+    await ensureReviewerSelection(page, current);
+    await page.getByRole("radio", { name: "Verify with tests" }).click();
+    await page.getByRole("checkbox", { name: "Unit tests", exact: true }).click();
+    await expect(page.locator("[data-review-delegation]")).toHaveAttribute(
+      "data-review-delegation",
+      "ready",
+    );
+    await page.locator("[data-review-delegation-trigger]").click();
+    const dialog = page.locator("[data-review-delegation-dialog]");
+    await expect(dialog).toContainText("Catalog revision");
+
+    // Same id and label, changed args: the Runner's local approved declaration
+    // revision no longer matches what the human confirmed.
+    const parsed: unknown = JSON.parse(originalChecks);
+    if (typeof parsed !== "object" || parsed === null) {
+      throw new Error("checks.json fixture is not an object");
+    }
+    const checksValue = Reflect.get(parsed, "checks");
+    if (!Array.isArray(checksValue)) throw new Error("checks.json fixture has no checks array");
+    const unit = checksValue.find((entry) => field(entry, "id") === "unit");
+    if (typeof unit !== "object" || unit === null) throw new Error("missing unit check fixture");
+    expect(field(unit, "label")).toBe("Unit tests");
+    Reflect.set(unit, "args", ["review-check-slow.mjs"]);
+    await writeFile(checksPath, `${JSON.stringify(parsed, null, 2)}\n`);
+
+    const dispatchResponse = page.waitForResponse(
+      (response) =>
+        response.url().includes(`/api/issues/${issueId}/dispatches`) &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Confirm and delegate review", exact: true }).click();
+    expect((await dispatchResponse).status()).toBe(201);
+    await expect(dialog).toBeHidden();
+
+    await expect
+      .poll(async () => (await attemptsOf(issueId))[0]?.state, { timeout: 30_000 })
+      .toBe("failed");
+    const attempts = await attemptsOf(issueId);
+    expect(attempts[0]).toMatchObject({
+      mode: "verify",
+      checkIds: ["unit"],
+      catalogRevision: current.catalogRevision,
+      state: "failed",
+    });
+    expect(await reportsOf(issueId)).toHaveLength(0);
+    await expect.poll(() => readCheckRoot(current)).toEqual([]);
+  } finally {
+    await writeFile(checksPath, originalChecks);
     await context.close();
   }
 });
