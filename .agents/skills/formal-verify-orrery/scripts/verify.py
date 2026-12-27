@@ -5190,6 +5190,9 @@ def extract_code_facts() -> dict[str, Any]:
         and "withoutReviewSupport(value)" in m54_catalog_src
         and "withoutReviewSupport(options.initial)" in m54_catalog_src
         and "delete copy.reviewSupport;" in m54_review_support_src
+        and "const priorCatalog = stripHarnessCatalogReviewSupport(existing.harnessCatalog);"
+        in runners_src
+        and "mergeHarnessCatalog(priorCatalog, input.harnessCatalog)" in runners_src
     )
     m54_check_proof_deny_roots_guard = (
         "function reviewCheckDenyRoots(repoPath: string): string[]" in m54_review_checks_src

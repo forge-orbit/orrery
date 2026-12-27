@@ -1009,6 +1009,25 @@ export const EMPTY_HARNESS_CATALOG: HarnessCatalog = {
 const laterTimestamp = (a: string, b: string): string => (Date.parse(a) >= Date.parse(b) ? a : b);
 
 /**
+ * Strip review capability advertisements from a catalog while preserving
+ * ordinary Harness discovery data (harnesses, models, known efforts,
+ * timestamps). Used across process restarts so a Runner never inherits a
+ * previous process's denial proofs.
+ */
+export function stripHarnessCatalogReviewSupport(catalog: HarnessCatalog): HarnessCatalog {
+  const stripped: HarnessCatalog = {
+    ...catalog,
+    harnesses: catalog.harnesses.map((entry) => {
+      const copy = { ...entry };
+      delete copy.reviewSupport;
+      return copy;
+    }),
+  };
+  delete stripped.reviewSupport;
+  return stripped;
+}
+
+/**
  * Fold a slower/stale catalog refresh into the last published one. A model whose
  * effort levels were discovered once must never regress to `unknown` just because
  * a later probe only saw its default model (or a delayed refresh arrives late).

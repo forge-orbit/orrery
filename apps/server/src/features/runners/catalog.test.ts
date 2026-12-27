@@ -442,6 +442,95 @@ describe("runner harness catalog API", () => {
     expect(merged.harnesses[0]?.reviewSupport).toEqual(inspection);
   });
 
+  it("strips stale review support on re-register with omitted, empty or model-only catalog while keeping known efforts", async () => {
+    const { human, cookie } = await insertHuman();
+    const { workspace, project } = await insertWorkspaceAndProject(human.id);
+    const credential = await enrollHost(cookie);
+    const reviewSupport = {
+      version: 1,
+      targetResolution: { version: 1, supported: true },
+    };
+    const inspection = {
+      version: 1,
+      inspection: {
+        version: 1,
+        supported: true,
+        mode: "tool_only" as const,
+        backend: "bubblewrap" as const,
+        network: "isolated" as const,
+        denialVerified: true,
+      },
+    };
+    const live: HarnessCatalog = {
+      ...catalog("2026-05-01T00:00:00.000Z", {
+        ...entry("opencode", [knownModel("gpt-5")], "2026-05-01T00:00:00.000Z"),
+        reviewSupport: inspection,
+      }),
+      reviewSupport,
+    };
+
+    const created = await register(credential, workspace.id, project.id, live);
+    expect(created.harnessCatalog.reviewSupport).toEqual(reviewSupport);
+    expect(created.harnessCatalog.harnesses[0]?.reviewSupport).toEqual(inspection);
+
+    // 1. Omitted catalog: strip proofs, keep harnesses and known efforts.
+    const omitted = await register(credential, workspace.id, project.id);
+    expect(omitted.id).toBe(created.id);
+    expect(omitted.harnessCatalog.reviewSupport).toBeUndefined();
+    expect(omitted.harnessCatalog.harnesses[0]?.reviewSupport).toBeUndefined();
+    expect(omitted.harnessCatalog.harnesses[0]?.models[0]).toMatchObject({
+      id: "gpt-5",
+      reasoningDiscovery: "known",
+      supportedEfforts: ["low", "high"],
+    });
+    const [afterOmitted] = await database.db
+      .select()
+      .from(runners)
+      .where(eq(runners.id, created.id));
+    expect(afterOmitted!.harnessCatalog.reviewSupport).toBeUndefined();
+    expect(afterOmitted!.harnessCatalog.harnesses[0]?.reviewSupport).toBeUndefined();
+
+    // Re-seed proved reviewSupport for the empty-catalog case.
+    const reseeded = await register(credential, workspace.id, project.id, live);
+    expect(reseeded.harnessCatalog.reviewSupport).toEqual(reviewSupport);
+
+    // 2. Empty catalog: strip proofs, keep harnesses and known efforts.
+    const emptied = await register(credential, workspace.id, project.id, EMPTY_HARNESS_CATALOG);
+    expect(emptied.id).toBe(created.id);
+    expect(emptied.harnessCatalog.reviewSupport).toBeUndefined();
+    expect(emptied.harnessCatalog.harnesses[0]?.reviewSupport).toBeUndefined();
+    expect(emptied.harnessCatalog.harnesses[0]?.models[0]).toMatchObject({
+      id: "gpt-5",
+      reasoningDiscovery: "known",
+      supportedEfforts: ["low", "high"],
+    });
+
+    // Re-seed proved reviewSupport for the model-only merge case.
+    await register(credential, workspace.id, project.id, live);
+
+    // 3. Non-empty catalog without reviewSupport (old runner or stripped cache):
+    //    strip previous process's proofs while merging known efforts forward.
+    const modelOnly = catalog(
+      "2026-05-02T00:00:00.000Z",
+      entry("opencode", [{ id: "gpt-5", reasoningDiscovery: "unknown" }]),
+    );
+    const merged = await register(credential, workspace.id, project.id, modelOnly);
+    expect(merged.id).toBe(created.id);
+    expect(merged.harnessCatalog.reviewSupport).toBeUndefined();
+    expect(merged.harnessCatalog.harnesses[0]?.reviewSupport).toBeUndefined();
+    expect(merged.harnessCatalog.harnesses[0]?.models[0]).toMatchObject({
+      id: "gpt-5",
+      reasoningDiscovery: "known",
+      supportedEfforts: ["low", "high"],
+    });
+    const [afterMerged] = await database.db
+      .select()
+      .from(runners)
+      .where(eq(runners.id, created.id));
+    expect(afterMerged!.harnessCatalog.reviewSupport).toBeUndefined();
+    expect(afterMerged!.harnessCatalog.harnesses[0]?.reviewSupport).toBeUndefined();
+  });
+
   it("keeps a refused inspection advertisement visible as a typed refusal", async () => {
     const { human, cookie } = await insertHuman();
     const { workspace, project } = await insertWorkspaceAndProject(human.id);
