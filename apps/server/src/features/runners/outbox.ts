@@ -89,11 +89,10 @@ export async function lockDispatchRows(tx: DbTransaction, dispatchIds: readonly 
 }
 
 /**
- * Lock every target runner row once, ascending by id (the global lock order),
- * then derive each runner's next command sequence under that lock. Concurrent
- * writers for the same runner therefore cannot collide on (runner_id, seq).
+ * Derive each runner's next command sequence when the caller already holds
+ * `FOR UPDATE` locks on every target runner row in canonical lock order.
  */
-export async function allocateCommandSeqs(
+export async function readCommandSeqs(
   tx: DbTransaction,
   runnerIds: readonly string[],
 ): Promise<SeqAllocator> {
@@ -101,12 +100,6 @@ export async function allocateCommandSeqs(
   const next = new Map<string, number>(ordered.map((id) => [id, 1]));
   if (ordered.length === 0) return { next: (runnerId) => next.get(runnerId) ?? 1 };
 
-  await lockRows(
-    tx,
-    tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, ordered)),
-    runners,
-    { strength: "update" },
-  );
   const rows = await tx
     .select({
       runnerId: runnerCommands.runnerId,
@@ -123,6 +116,27 @@ export async function allocateCommandSeqs(
       return value;
     },
   };
+}
+
+/**
+ * Lock every target runner row once, ascending by id (the global lock order),
+ * then derive each runner's next command sequence under that lock. Concurrent
+ * writers for the same runner therefore cannot collide on (runner_id, seq).
+ */
+export async function allocateCommandSeqs(
+  tx: DbTransaction,
+  runnerIds: readonly string[],
+): Promise<SeqAllocator> {
+  const ordered = sortedLockIds(runnerIds);
+  if (ordered.length === 0) return readCommandSeqs(tx, ordered);
+
+  await lockRows(
+    tx,
+    tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, ordered)),
+    runners,
+    { strength: "update" },
+  );
+  return readCommandSeqs(tx, ordered);
 }
 
 /** Insert one command, advance the dispatch's down cursor, and ring the doorbell. */

@@ -319,7 +319,8 @@ export function createDeactivationService({
         await releaseOwnedAgentWorkSessions(tx, humanId, {
           notifyActivity,
           onActivity,
-          onCancelReviewDispatch: (commandTx, input) => enqueueCancelForDispatch(commandTx, input),
+          onCancelReviewDispatch: (commandTx, input, cancelOptions) =>
+            enqueueCancelForDispatch(commandTx, input, cancelOptions),
           cancelReason: "human_deactivated",
           locksHeld: true,
         });

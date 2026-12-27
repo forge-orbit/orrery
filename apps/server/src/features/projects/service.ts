@@ -4827,6 +4827,18 @@ export function createProjectsService({
 
     async purgeExpiredTrash() {
       return db.transaction(async (tx) => {
+        const noOpenUncertainIssueDispatch = sql`not exists (
+          select 1 from ${runnerDispatches} rd
+          where rd.issue_id = ${issues.id}
+            and rd.state = 'uncertain'
+            and rd.ended_at is null
+        )`;
+        const noOpenUncertainProjectDispatch = sql`not exists (
+          select 1 from ${runnerDispatches} rd
+          where rd.project_id = ${projects.id}
+            and rd.state = 'uncertain'
+            and rd.ended_at is null
+        )`;
         const expiredProjects = await lockRows(
           tx,
           tx
@@ -4842,6 +4854,7 @@ export function createProjectsService({
                 isNotNull(projects.deletedAt),
                 isNull(projects.purgedAt),
                 sql`${projects.deletedAt} <= ${THIRTY_DAYS_AGO}`,
+                noOpenUncertainProjectDispatch,
               ),
             ),
           projects,
@@ -4852,6 +4865,7 @@ export function createProjectsService({
           isNotNull(issues.deletedAt),
           isNull(issues.purgedAt),
           sql`${issues.deletedAt} <= ${THIRTY_DAYS_AGO}`,
+          noOpenUncertainIssueDispatch,
         );
         const lockedIssues = await lockRows(
           tx,
@@ -4865,7 +4879,10 @@ export function createProjectsService({
             .from(issues)
             .where(
               expiredProjectIds.length > 0
-                ? or(inArray(issues.projectId, expiredProjectIds), expiredIssueClause)
+                ? or(
+                    and(inArray(issues.projectId, expiredProjectIds), noOpenUncertainIssueDispatch),
+                    expiredIssueClause,
+                  )
                 : expiredIssueClause,
             ),
           issues,

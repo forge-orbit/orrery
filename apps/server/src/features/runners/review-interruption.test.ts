@@ -26,13 +26,16 @@ import {
   issues,
   notifications,
   projectActivity,
+  projects,
   reviewAttemptTerminations,
   reviewReports,
   runnerCommands,
   runnerDispatches,
+  runners,
   workSessions,
   workspaceMemberships,
 } from "../../db/schema.ts";
+import { createProjectsService } from "../projects/index.ts";
 import { tokenHash } from "../../platform/tokens.ts";
 import {
   field,
@@ -1344,5 +1347,255 @@ describe("review interruption across human paths (#409)", () => {
       model: "safe",
       requireAllFields: true,
     });
+  });
+
+  it("protects expired trashed issues and parent projects with open uncertain reviews during purgeExpiredTrash", async () => {
+    const projectsService = createProjectsService({
+      db: world.database.db,
+      sessionGate: async () => true,
+    });
+
+    // 1. Standalone expired trashed issue holding an open uncertain dispatch.
+    const liveScope = await createSharedProject();
+    const liveRunnerId = await world.registerRunner(enrollment.credential, {
+      workspaceId: liveScope.workspaceId,
+      projectId: liveScope.projectId,
+    });
+    const standaloneIssueId = await createSharedReviewIssue(liveScope.projectId);
+    const standaloneAttempt = await world.seedReviewAttempt(standaloneIssueId, liveRunnerId, {
+      baseSha,
+      headSha,
+    });
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, standaloneAttempt.dispatchId));
+    await world.database.sql`
+      update work_sessions set lease_expires_at = statement_timestamp() - interval '1 minute'
+      where id = ${standaloneAttempt.sessionId}
+    `;
+    const trashedStandalone = await world.api(`/api/issues/${standaloneIssueId}`, {
+      method: "DELETE",
+      cookie: world.cookie,
+    });
+    expect(trashedStandalone.status).toBe(204);
+    await world.database.sql`
+      update issues set deleted_at = statement_timestamp() - interval '31 days'
+      where id = ${standaloneIssueId}
+    `;
+
+    // 2. Expired trashed parent project holding an open uncertain dispatch.
+    const parentScope = await createSharedProject();
+    const parentRunnerId = await world.registerRunner(enrollment.credential, {
+      workspaceId: parentScope.workspaceId,
+      projectId: parentScope.projectId,
+    });
+    const parentIssueId = await createSharedReviewIssue(parentScope.projectId);
+    const parentAttempt = await world.seedReviewAttempt(parentIssueId, parentRunnerId, {
+      baseSha,
+      headSha,
+    });
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, parentAttempt.dispatchId));
+    await world.database.sql`
+      update work_sessions set lease_expires_at = statement_timestamp() - interval '1 minute'
+      where id = ${parentAttempt.sessionId}
+    `;
+    await world.database.sql`
+      update projects
+      set deleted_at = statement_timestamp() - interval '31 days',
+          deleted_by_human_id = ${world.adminHumanId}
+      where id = ${parentScope.projectId}
+    `;
+    await world.database.sql`
+      update issues
+      set deleted_at = statement_timestamp() - interval '31 days',
+          deleted_by_human_id = ${world.adminHumanId}
+      where id = ${parentIssueId}
+    `;
+
+    const firstSweep = await projectsService.purgeExpiredTrash();
+    expect(firstSweep).toBe(0);
+
+    const [standaloneAfter] = await world.database.db
+      .select({ purgedAt: issues.purgedAt })
+      .from(issues)
+      .where(eq(issues.id, standaloneIssueId));
+    expect(standaloneAfter?.purgedAt).toBeNull();
+    const [parentAfter] = await world.database.db
+      .select({ purgedAt: projects.purgedAt })
+      .from(projects)
+      .where(eq(projects.id, parentScope.projectId));
+    expect(parentAfter?.purgedAt).toBeNull();
+    const [parentIssueAfter] = await world.database.db
+      .select({ purgedAt: issues.purgedAt })
+      .from(issues)
+      .where(eq(issues.id, parentIssueId));
+    expect(parentIssueAfter?.purgedAt).toBeNull();
+
+    // The standalone uncertain dispatch remains resolvable through the API.
+    const resolvedStandalone = await world.api(
+      `/api/runners/dispatches/${standaloneAttempt.dispatchId}/resolve`,
+      {
+        method: "POST",
+        cookie: world.cookie,
+        body: { outcome: "released" },
+      },
+    );
+    expect(resolvedStandalone.status).toBe(200);
+
+    // Once resolved, the next sweep purges the standalone issue while still
+    // protecting the parent project whose uncertain dispatch is open.
+    const secondSweep = await projectsService.purgeExpiredTrash();
+    expect(secondSweep).toBe(1);
+    const [standalonePurged] = await world.database.db
+      .select({ purgedAt: issues.purgedAt })
+      .from(issues)
+      .where(eq(issues.id, standaloneIssueId));
+    expect(standalonePurged?.purgedAt).not.toBeNull();
+    const [parentStillProtected] = await world.database.db
+      .select({ purgedAt: projects.purgedAt })
+      .from(projects)
+      .where(eq(projects.id, parentScope.projectId));
+    expect(parentStillProtected?.purgedAt).toBeNull();
+  });
+
+  it("deactivates a human with two active review sessions without lock-order errors", async () => {
+    const { workspaceId, projectId } = await createSharedProject();
+    const member = await addSharedMemberWithRunner(workspaceId, projectId);
+    const issueA = await createSharedReviewIssue(projectId);
+    const issueB = await createSharedReviewIssue(projectId);
+    const attemptA = await world.seedReviewAttempt(issueA, member.runnerId, { baseSha, headSha });
+    const attemptB = await world.seedReviewAttempt(issueB, member.runnerId, { baseSha, headSha });
+
+    const deactivated = await world.api(`/api/admin/accounts/${member.humanId}/deactivate`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: {},
+    });
+    expect(deactivated.status).toBe(200);
+    await assertReviewAttemptCancelled(issueA, attemptA, "human_deactivated");
+    await assertReviewAttemptCancelled(issueB, attemptB, "human_deactivated");
+  });
+
+  it("serializes concurrent registerRunner against member removal without LockOrderError", async () => {
+    const { workspaceId, projectId } = await createSharedProject();
+    const member = await addSharedMemberWithRunner(workspaceId, projectId);
+    // Remove the helper's pre-registered runner so member removal starts with 0 runners.
+    await world.database.db.delete(runners).where(eq(runners.id, member.runnerId));
+    const createdTodo = await world.api(`/api/projects/${projectId}/issues`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { title: "concurrent-register", status: "todo" },
+    });
+    expect(createdTodo.status).toBe(201);
+    const todoIssue = str(field(createdTodo.body, "id"));
+    const runId = randomUUID();
+    const sessionId = randomUUID();
+    await world.database.sql`
+      insert into runs (id, agent_id, workspace_id, native_session_id, harness)
+      values (${runId}, ${member.agentId}, ${workspaceId}, ${`race-sess-${runId}`}, 'opencode')
+    `;
+    await world.database.sql`
+      insert into work_sessions (
+        id, agent_id, run_id, workspace_id, issue_id, status, purpose,
+        lease_expires_at, updated_at
+      )
+      values (
+        ${sessionId}, ${member.agentId}, ${runId}, ${workspaceId}, ${todoIssue}, 'active',
+        'implementation', statement_timestamp() + interval '5 minutes',
+        statement_timestamp()
+      )
+    `;
+
+    const fingerprint = tokenHash(`fp-race-${randomUUID()}`);
+    const [removed, registered] = await Promise.all([
+      world.api(`/api/workspaces/${workspaceId}/members/${member.humanId}`, {
+        method: "DELETE",
+        cookie: world.cookie,
+      }),
+      world.api("/api/runners/register", {
+        method: "POST",
+        token: member.host.credential,
+        body: {
+          workspaceId,
+          projectId,
+          agentId: member.agentId,
+          repoFingerprint: fingerprint,
+          displayName: "race-runner",
+          capabilities: ["acp"],
+        },
+      }),
+    ]);
+    expect(removed.status).toBe(204);
+    expect([200, 201, 404]).toContain(registered.status);
+    const registeredRow =
+      registered.status === 200 || registered.status === 201
+        ? (
+            await world.database.db
+              .select({ revokedAt: runners.revokedAt })
+              .from(runners)
+              .where(eq(runners.id, str(field(registered.body, "id"))))
+          )[0]
+        : null;
+    expect(registeredRow === null || registeredRow?.revokedAt !== null).toBe(true);
+  });
+
+  it("rejects acceptDispatch when review support is stripped after the pre-lock read", async () => {
+    const { workspaceId, projectId } = await createSharedProject();
+    const targetRunnerId = await world.registerRunner(enrollment.credential, {
+      workspaceId,
+      projectId,
+    });
+    const issueId = await createSharedReviewIssue(projectId);
+    const attempt = await world.seedPendingReviewAttempt(issueId, targetRunnerId, {
+      baseSha,
+      headSha,
+    });
+
+    const blocker = await world.database.sql.reserve();
+    try {
+      await blocker`begin`;
+      await blocker`select id from issues where id = ${issueId} for update`;
+
+      const acceptPromise = world.api(
+        `/api/runners/${targetRunnerId}/dispatches/${attempt.dispatchId}/accept`,
+        {
+          method: "POST",
+          token: enrollment.credential,
+          body: {},
+        },
+      );
+
+      // Wait for acceptDispatch to read pre-lock `joined` and block on `issues`.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      // Re-register with no catalog: strips reviewSupport on the runner row while
+      // acceptDispatch is blocked on `issues`.
+      const rereg = await world.api("/api/runners/register", {
+        method: "POST",
+        token: enrollment.credential,
+        body: {
+          workspaceId,
+          projectId,
+          agentId: world.agentId,
+          repoFingerprint: tokenHash("live-runner-fixture"),
+          displayName: "stripped",
+          capabilities: [],
+        },
+      });
+      expect([200, 201]).toContain(rereg.status);
+
+      await blocker`commit`;
+      const accepted = await acceptPromise;
+      expect(accepted.status).toBe(409);
+      const row = await dispatchRow(attempt.dispatchId);
+      expect(row?.state).toBe("ended");
+    } finally {
+      await blocker`rollback`.catch(() => undefined);
+      blocker.release();
+    }
   });
 });

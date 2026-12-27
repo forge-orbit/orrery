@@ -474,15 +474,17 @@ export function LiveStudio({
         >
           {canResolveUncertain && (
             <Stack direction="horizontal" gap={2} wrap="wrap">
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                label="Resolve as completed"
-                isDisabled={resolve.isPending}
-                data-resolve-dispatch="completed"
-                onClick={() => resolve.mutate("completed")}
-              />
+              {dispatch.purpose !== "review" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  label="Resolve as completed"
+                  isDisabled={resolve.isPending}
+                  data-resolve-dispatch="completed"
+                  onClick={() => resolve.mutate("completed")}
+                />
+              )}
               <Button
                 type="button"
                 size="sm"

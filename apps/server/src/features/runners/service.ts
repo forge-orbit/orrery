@@ -178,6 +178,7 @@ import {
   enqueueRunnerCommand,
   insertRunnerCommand,
   lockDispatchRows,
+  readCommandSeqs,
   type SeqAllocator,
 } from "./outbox.ts";
 import { endReviewSessionsForProject, endReviewSessionsForRunners } from "./review-interruption.ts";
@@ -3452,6 +3453,22 @@ export function createRunnersService(deps: RunnersDeps) {
       const attempt = () =>
         db.transaction(async (tx) => {
           const host = await readHostByCredential(tx, credential);
+          // Hold FOR SHARE on the host owner's humans row (conflicts with
+          // deactivation's FOR NO KEY UPDATE on deactivated_at) so a concurrent
+          // deactivation cannot miss a newly inserted runner.
+          const [owner] = await lockRows(
+            tx,
+            tx
+              .select({ id: humans.id, deactivatedAt: humans.deactivatedAt })
+              .from(humans)
+              .where(eq(humans.id, host.humanId))
+              .limit(1),
+            humans,
+            { strength: "share" },
+          );
+          if (owner === undefined || owner.deactivatedAt !== null) {
+            throw new RunnersError("invalid_credential");
+          }
           // Workspace first: never reveal whether a project id exists in a workspace
           // the host owner cannot see.
           if (!(await canSeeWorkspace(tx, input.workspaceId, host.humanId))) {
@@ -3504,6 +3521,38 @@ export function createRunnersService(deps: RunnersDeps) {
               throw new RunnersError("agent_not_found");
             }
             agentId = ownedAgent.id;
+          }
+
+          // Hold FOR SHARE on a shared-workspace membership through runner
+          // insertion so a concurrent member removal or deactivation (which
+          // takes FOR UPDATE) cannot miss a newly inserted runner.
+          const [workspace] = await tx
+            .select({ kind: workspaces.kind })
+            .from(workspaces)
+            .where(eq(workspaces.id, input.workspaceId))
+            .limit(1);
+          if (workspace?.kind === "shared") {
+            const [membership] = await lockRows(
+              tx,
+              tx
+                .select({
+                  id: workspaceMemberships.id,
+                  suspendedAt: workspaceMemberships.suspendedAt,
+                })
+                .from(workspaceMemberships)
+                .where(
+                  and(
+                    eq(workspaceMemberships.workspaceId, input.workspaceId),
+                    eq(workspaceMemberships.humanId, host.humanId),
+                  ),
+                )
+                .limit(1),
+              workspaceMemberships,
+              { strength: "share" },
+            );
+            if (membership === undefined || membership.suspendedAt !== null) {
+              throw new RunnersError("workspace_not_found");
+            }
           }
 
           // The runner sends an opaque digest of its checkout, never a local path.
@@ -5627,7 +5676,7 @@ export function createRunnersService(deps: RunnersDeps) {
           const [lockedRunner] = await lockRows(
             tx,
             tx
-              .select({ id: runners.id })
+              .select({ id: runners.id, harnessCatalog: runners.harnessCatalog })
               .from(runners)
               .where(and(eq(runners.id, runnerId), isNull(runners.revokedAt)))
               .limit(1),
@@ -5755,7 +5804,7 @@ export function createRunnersService(deps: RunnersDeps) {
                   }
                   try {
                     assertReviewHarnessCapability(
-                      joined.runner.harnessCatalog,
+                      lockedRunner.harnessCatalog,
                       dispatch.harness ?? undefined,
                       dispatch.model ?? undefined,
                       retryContext.mode,
@@ -5888,7 +5937,7 @@ export function createRunnersService(deps: RunnersDeps) {
             try {
               const requestedHarness = dispatch.harness ?? undefined;
               assertReviewHarnessCapability(
-                joined.runner.harnessCatalog,
+                lockedRunner.harnessCatalog,
                 requestedHarness,
                 dispatch.model ?? undefined,
                 contextRow.mode,
@@ -7227,7 +7276,7 @@ export async function revokeRunnerHostsForHuman(
   let seqs: SeqAllocator;
   if (options.locksHeld === true) {
     // The deactivation cascade already locked these runner and host rows in order.
-    seqs = await allocateCommandSeqs(tx, runnerIds);
+    seqs = await readCommandSeqs(tx, runnerIds);
   } else {
     const sets = await collectRunnerRevocationRows(tx, { runnerIds });
     seqs = await lockRunnerRevocationRows(tx, { ...sets, runnerHostIds: hostIds });
@@ -7267,7 +7316,7 @@ export async function revokeWorkspaceRunnersForMember(
   let seqs: SeqAllocator;
   if (options.locksHeld === true) {
     // The member-removal cascade already locked these runner rows in order.
-    seqs = await allocateCommandSeqs(tx, activeIds);
+    seqs = await readCommandSeqs(tx, activeIds);
   } else {
     const sets = await collectRunnerRevocationRows(tx, { runnerIds: activeIds });
     seqs = await lockRunnerRevocationRows(tx, sets);

@@ -3632,7 +3632,10 @@ def extract_code_facts() -> dict[str, Any]:
     outbox_schema_src = read_text("apps/server/src/db/schema.ts")
     outbox_migration = read_text("db/migrations/0052_kind_chamber.sql")
     m44_lock_fn = slice_between(
-        outbox_src, "export async function lockDispatchRows(", "export async function allocateCommandSeqs("
+        outbox_src, "export async function lockDispatchRows(", "export async function readCommandSeqs("
+    )
+    m44_read_seqs_fn = slice_between(
+        outbox_src, "export async function readCommandSeqs(", "export async function allocateCommandSeqs("
     )
     m44_alloc_fn = slice_between(
         outbox_src, "export async function allocateCommandSeqs(", "export async function insertRunnerCommand("
@@ -3653,7 +3656,8 @@ def extract_code_facts() -> dict[str, Any]:
     m44_seq_lock = (
         has_lock(m44_alloc_fn, "runners", "update", ordered_by_id=True)
         and "sortedLockIds(runnerIds)" in m44_alloc_fn
-        and "max(${runnerCommands.seq})" in m44_alloc_fn
+        and "return readCommandSeqs(tx, ordered);" in m44_alloc_fn
+        and "max(${runnerCommands.seq})" in m44_read_seqs_fn
     )
     m44_seq_unique = (
         "one_runner_command_seq_per_runner" in outbox_schema_src
