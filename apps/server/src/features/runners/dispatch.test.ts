@@ -1470,6 +1470,50 @@ describe("delegated review purpose (#403)", () => {
     const runner = await registerRunner(host.credential);
     const issue = await createIssue(`purpose-refusal-${randomUUID()}`);
 
+    // The gate must not replace the non-enumeration and ownership errors.
+    const teammate = await insertHuman(`purpose-teammate-${randomUUID()}@example.com`);
+    await database.db.insert(workspaceMemberships).values({
+      id: randomUUID(),
+      workspaceId,
+      humanId: teammate.id,
+      isOwner: false,
+    });
+    await database.db.insert(projectAccessGrants).values({
+      id: randomUUID(),
+      projectId,
+      humanId: teammate.id,
+      level: "contribute",
+      grantedByHumanId: adminHumanId,
+    });
+    await expectProblem(
+      await request(`/api/issues/${issue.id}/dispatches`, {
+        method: "POST",
+        body: { runnerId: runner.id, purpose: "review" },
+        cookie: await browserCookie(teammate.id),
+      }),
+      403,
+      "runner_forbidden",
+    );
+    const outsider = await insertHuman(`purpose-outsider-${randomUUID()}@example.com`);
+    await expectProblem(
+      await request(`/api/issues/${issue.id}/dispatches`, {
+        method: "POST",
+        body: { runnerId: runner.id, purpose: "review" },
+        cookie: await browserCookie(outsider.id),
+      }),
+      404,
+      "issue_not_found",
+    );
+    await expectProblem(
+      await request(`/api/runners/${runner.id}/dispatches`, {
+        method: "POST",
+        body: { issueId: issue.id, purpose: "review" },
+        token: "orr_rh_invalid",
+      }),
+      401,
+      "invalid_credential",
+    );
+
     await expectProblem(
       await request(`/api/issues/${issue.id}/dispatches`, {
         method: "POST",
