@@ -670,13 +670,16 @@ export const AcceptReviewQueueResponse = z
   .meta({ id: "AcceptReviewQueueResponse" });
 export type AcceptReviewQueueResponse = z.infer<typeof AcceptReviewQueueResponse>;
 
+/** Maximum length of the editable Send back feedback body (#310/#412). */
+export const MAX_SEND_BACK_BODY_LENGTH = 20_000;
+
 export const SendBackIssueRequest = z
   .object({
     body: z
       .string()
       .trim()
       .min(1, "Write a comment explaining what should change.")
-      .max(20_000),
+      .max(MAX_SEND_BACK_BODY_LENGTH),
     expectedReview: ExpectedReview.optional(),
   })
   .meta({ id: "SendBackIssueRequest" });

@@ -1,6 +1,16 @@
 export { ReviewReportView, type ReviewReportViewProps } from "./ReviewReportView.tsx";
 export { ReviewHistorySection, ReviewHistoryView } from "./ReviewHistory.tsx";
 export { issueReviewStatusQuery, issueReviewStatusQueryKey } from "./queries.ts";
+export { ReviewFindingPicker, type ReviewFindingPickerProps } from "./ReviewFindingPicker.tsx";
+export {
+  appendReviewFindingQuote,
+  formatReviewFindingQuote,
+  removeReviewFindingQuote,
+  reviewFindingLocation,
+  reviewFindingQuoteFits,
+  reviewFindingSelectionKey,
+  toggleReviewFindingQuote,
+} from "./review-findings.ts";
 export {
   REVIEW_CHECK_STATUS_LABELS,
   REVIEW_MODE_LABELS,

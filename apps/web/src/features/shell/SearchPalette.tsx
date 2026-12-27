@@ -11,6 +11,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
 import {
+  expectedReviewFor,
   type Issue,
   type IssueDetail,
   IssuePriority,
@@ -57,7 +58,9 @@ import {
   issueActivityQuery,
   issueQuery,
   issuesQuery,
+  issueReviewContextQuery,
   issueStatusLabels,
+  latestReviewVisit,
   PRIORITY_LABELS,
   projectActivityQuery,
   projectQuery,
@@ -739,7 +742,7 @@ export function SearchPalette({
   const [actionError, setActionError] = useState<string>();
   const [sendBackTarget, setSendBackTarget] = useState<Pick<
     Issue,
-    "id" | "projectId" | "identifier"
+    "id" | "projectId" | "identifier" | "status"
   > | null>(null);
 
   const debounceTimerRef = useRef<number | undefined>(undefined);
@@ -772,6 +775,18 @@ export function SearchPalette({
     ...issuesQuery(activeIssue?.projectId ?? ""),
     enabled: isOpen && activeIssue !== null && canContributeToProject(activeProject),
   });
+  const sendBackReviewContext = useQuery({
+    ...issueReviewContextQuery(sendBackTarget?.id ?? ""),
+    enabled: sendBackTarget !== null && sendBackTarget.status === "review",
+  });
+  const sendBackReviewVisit =
+    sendBackReviewContext.data === undefined
+      ? null
+      : latestReviewVisit(sendBackReviewContext.data.visits);
+  const sendBackExpectedReview =
+    sendBackTarget?.status === "review" && sendBackReviewContext.data !== undefined
+      ? expectedReviewFor(sendBackReviewVisit?.id ?? null, sendBackReviewContext.data.interruption)
+      : undefined;
 
   const quickCreateProject = pickQuickCreateProject(projects, activeProject);
 
@@ -1019,6 +1034,7 @@ export function SearchPalette({
           id: activeIssue.id,
           projectId: activeIssue.projectId,
           identifier: activeIssue.identifier,
+          status: activeIssue.status,
         });
         return;
       case "issue-copy-link":
@@ -1383,6 +1399,8 @@ export function SearchPalette({
             if (!open) setSendBackTarget(null);
           }}
           issue={sendBackTarget}
+          expectedReview={sendBackExpectedReview}
+          interruption={sendBackReviewContext.data?.interruption}
         />
       )}
     </>

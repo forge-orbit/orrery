@@ -1215,6 +1215,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             issue={issue}
             agentName={activeRun?.agentName}
             expectedReview={expectedReview}
+            interruption={issue.status === "review" ? reviewContext.data?.interruption : undefined}
           />
           <AlertDialog
             isOpen={confirmTrashOpen}
