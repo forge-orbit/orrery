@@ -17,14 +17,13 @@ import {
   issueReviewVisits,
   issues,
   reviewAttemptContexts,
-  runnerCommands,
   runnerDispatches,
   workSessions,
 } from "../../db/schema.ts";
 import type { NotifyActivity } from "../notifications/index.ts";
 import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
-import { recordReviewAttemptOutcome } from "../work-sessions/index.ts";
-import { allocateCommandSeqs, insertRunnerCommand, lockDispatchRows } from "./outbox.ts";
+import { reviewTerminationReasonForSession, settleReviewAttempt } from "../work-sessions/index.ts";
+import { allocateCommandSeqs, enqueueCancelForDispatch, lockDispatchRows } from "./outbox.ts";
 
 const openStates = ["pending", "active", "uncertain"] as const;
 type OpenReviewState = (typeof openStates)[number];
@@ -110,18 +109,20 @@ export async function readReviewInterruptions(
   for (const row of dispatches) {
     const current = result.get(row.issueId);
     if (current === undefined || current.attempt !== null) continue;
+    const visitId = row.reviewVisitId ?? current.visitId;
+    if (visitId === null) continue;
     const state = attemptState(openStateOf(row.state));
     const attempt: ReviewAttemptSummary = {
       dispatchId: row.id,
       dispatchAttemptId: row.dispatchAttemptId,
       state,
-      visitId: row.reviewVisitId ?? current.visitId ?? "",
+      visitId,
       requestedByHumanId: row.requestedByHumanId,
       target: targetOf(row),
     };
     result.set(row.issueId, {
       issueId: row.issueId,
-      visitId: current.visitId ?? row.reviewVisitId ?? null,
+      visitId,
       attempt,
       warning: warningFor(state),
     });
@@ -255,18 +256,22 @@ function cancellationFor(
   context: { reviewVisitId: string; baseSha: string; headSha: string } | undefined,
   openVisitId: string | null,
 ): ReviewCancellation {
+  const visitId = context?.reviewVisitId ?? openVisitId;
+  if (visitId === null) {
+    throw new Error(`review Dispatch ${row.id} has no Review visit`);
+  }
   const state = attemptState(priorState);
   const attempt: ReviewAttemptSummary = {
     dispatchId: row.id,
     dispatchAttemptId: row.dispatchAttemptId,
     state,
-    visitId: context?.reviewVisitId ?? openVisitId ?? "",
+    visitId,
     requestedByHumanId: row.requestedByHumanId,
     target: context === undefined ? null : targetOf(context),
   };
   return {
     issueId: row.issueId,
-    visitId: context?.reviewVisitId ?? openVisitId ?? null,
+    visitId,
     attempt,
     reason,
   };
@@ -288,14 +293,12 @@ async function cancelLockedDispatches(
   rows: readonly OpenReviewDispatch[],
   reason: string,
   deps: CancelReviewDeps = {},
+  options: { preserveUncertain?: boolean | undefined } = {},
 ): Promise<ReviewCancellation[]> {
   if (rows.length === 0) return [];
   const dispatchIds = rows.map((row) => row.id).toSorted();
   // Lock runners in ascending id order before dispatch rows and commands.
-  const seqs = await allocateCommandSeqs(
-    tx,
-    [...new Set(rows.map((row) => row.runnerId))].toSorted(),
-  );
+  await allocateCommandSeqs(tx, [...new Set(rows.map((row) => row.runnerId))].toSorted());
   await lockDispatchRows(tx, dispatchIds);
   const lockedRaw = await tx
     .select(openDispatchColumns)
@@ -313,6 +316,9 @@ async function cancelLockedDispatches(
   if (locked.length === 0) return [];
 
   const ids = locked.map((row) => row.id);
+  const normalRows = locked.filter(
+    (row) => !(options.preserveUncertain === true && row.state === "uncertain"),
+  );
   const contexts = await tx
     .select({
       dispatchId: reviewAttemptContexts.dispatchId,
@@ -330,53 +336,44 @@ async function cancelLockedDispatches(
     .where(and(inArray(issueReviewVisits.issueId, issueIds), isNull(issueReviewVisits.exitedAt)));
   const openVisitByIssue = new Map(visits.map((row) => [row.issueId, row.id]));
 
-  // Cancel commands are queued for an active runner (active or uncertain
-  // attempts) in the same transaction as the Dispatch settlement. A queued
-  // (pending) attempt never had a runner process; its queued dispatch command
-  // is retired below instead.
-  for (const row of locked) {
-    if (row.state === "pending") continue;
-    const [pendingCancel] = await tx
-      .select({ id: runnerCommands.id })
-      .from(runnerCommands)
-      .where(
-        and(
-          eq(runnerCommands.dispatchAttemptId, row.dispatchAttemptId),
-          eq(runnerCommands.kind, "cancel"),
-          isNull(runnerCommands.ackedAt),
-          gt(runnerCommands.expiresAt, sql`statement_timestamp()`),
-        ),
-      )
-      .limit(1);
-    if (pendingCancel !== undefined) continue;
-    await insertRunnerCommand(tx, {
-      runnerId: row.runnerId,
-      dispatch: { id: row.id, dispatchAttemptId: row.dispatchAttemptId },
-      seq: seqs.next(row.runnerId),
-      kind: "cancel",
-      payload: {
-        dispatchId: row.id,
-        dispatchAttemptId: row.dispatchAttemptId,
-        issueId: row.issueId,
-        reason,
-      },
-      dispatchLocked: true,
-    });
-  }
+  const sessionIds = locked
+    .map((row) => row.workSessionId)
+    .filter((workSessionId): workSessionId is string => workSessionId !== null);
+  const sessionFacts =
+    sessionIds.length === 0
+      ? []
+      : await tx
+          .select({
+            id: workSessions.id,
+            status: workSessions.status,
+            live: sql<boolean>`${workSessions.leaseExpiresAt} > statement_timestamp()`,
+          })
+          .from(workSessions)
+          .where(inArray(workSessions.id, sessionIds));
+  const sessionById = new Map(sessionFacts.map((row) => [row.id, row]));
 
-  const pendingIds = locked.filter((row) => row.state === "pending").map((row) => row.id);
-  if (pendingIds.length > 0) {
-    // A queued Dispatch command must not reach a runner after cancellation.
-    await tx
-      .update(runnerCommands)
-      .set({ ackedAt: sql`statement_timestamp()` })
-      .where(
-        and(
-          inArray(runnerCommands.dispatchId, pendingIds),
-          eq(runnerCommands.kind, "dispatch"),
-          isNull(runnerCommands.ackedAt),
-        ),
-      );
+  // Settle before ending the Dispatch row: the helper's cancel policy inspects
+  // the live Dispatch state (queued retire vs active/uncertain cancel command).
+  for (const row of normalRows) {
+    const facts = row.workSessionId === null ? null : (sessionById.get(row.workSessionId) ?? null);
+    await settleReviewAttempt(tx, {
+      dispatchId: row.id,
+      issueId: row.issueId,
+      workSessionId: row.workSessionId,
+      agentId: row.agentId,
+      reason: reviewTerminationReasonForSession(
+        facts === null ? null : { status: facts.status, live: facts.live },
+      ),
+      priorState: row.state,
+      cancel: {
+        runnerId: row.runnerId,
+        dispatchAttemptId: row.dispatchAttemptId,
+        reason,
+        enqueueCancel: enqueueCancelForDispatch,
+      },
+      notify: deps.notifyActivity,
+      onActivity: deps.onActivity,
+    });
   }
 
   await tx
@@ -384,45 +381,30 @@ async function cancelLockedDispatches(
     .set({ revokedAt: sql`statement_timestamp()` })
     .where(and(inArray(dispatchTokens.dispatchId, ids), isNull(dispatchTokens.revokedAt)));
 
-  await tx
-    .update(runnerDispatches)
-    .set({
-      state: "ended",
-      endedAt: sql`statement_timestamp()`,
-      needsHumanResolution: false,
-    })
-    .where(
-      and(inArray(runnerDispatches.id, ids), inArray(runnerDispatches.state, [...openStates])),
-    );
+  if (normalRows.length > 0) {
+    const normalIds = normalRows.map((row) => row.id);
+    await tx
+      .update(runnerDispatches)
+      .set({
+        state: "ended",
+        endedAt: sql`statement_timestamp()`,
+        needsHumanResolution: false,
+      })
+      .where(
+        and(
+          inArray(runnerDispatches.id, normalIds),
+          inArray(runnerDispatches.state, [...openStates]),
+        ),
+      );
+  }
 
-  const endedSessions = await endReviewWorkSessions(
+  await endReviewWorkSessions(
     tx,
     locked.map((row) => row.workSessionId),
   );
 
-  // #410: cancellation is durable termination history, never just a vanished
-  // session. A queued attempt records a null-session cancellation; a leased
-  // live session records cancelled, a lapsed lease records expired (and is the
-  // only cancellation path allowed to notify, matching automatic expiry).
-  for (const row of locked) {
-    const terminationReason =
-      row.workSessionId !== null && endedSessions.expired.has(row.workSessionId)
-        ? "expired"
-        : "cancelled";
-    await recordReviewAttemptOutcome(tx, {
-      dispatchId: row.id,
-      issueId: row.issueId,
-      workSessionId: row.workSessionId,
-      agentId: row.agentId,
-      reason: terminationReason,
-      notify: deps.notifyActivity,
-      onActivity: deps.onActivity,
-      notifyResult: terminationReason === "expired",
-    });
-  }
-
   const cancellations: ReviewCancellation[] = [];
-  for (const row of locked) {
+  for (const row of normalRows) {
     cancellations.push(
       cancellationFor(
         row,
@@ -448,6 +430,7 @@ export async function cancelReviewAttempts(
     issueIds: readonly string[];
     reason: string;
     keepRequestedByHumanId?: string | null | undefined;
+    onlyPending?: boolean | undefined;
     notifyActivity?: NotifyActivity | undefined;
     onActivity?: EnqueueWebhookActivity | undefined;
   },
@@ -460,10 +443,12 @@ export async function cancelReviewAttempts(
     issues,
     { strength: "update" },
   );
-  const rows = (await openReviewDispatchesForIssues(tx, issueIds)).filter((row) =>
-    input.keepRequestedByHumanId === undefined || input.keepRequestedByHumanId === null
-      ? true
-      : row.requestedByHumanId !== input.keepRequestedByHumanId,
+  const rows = (await openReviewDispatchesForIssues(tx, issueIds)).filter(
+    (row) =>
+      (input.keepRequestedByHumanId === undefined || input.keepRequestedByHumanId === null
+        ? true
+        : row.requestedByHumanId !== input.keepRequestedByHumanId) &&
+      (input.onlyPending !== true || row.state === "pending"),
   );
   return cancelLockedDispatches(tx, rows, input.reason, {
     notifyActivity: input.notifyActivity,
@@ -517,10 +502,18 @@ export async function cancelReviewAttemptsForProjectHuman(
     )
     .orderBy(asc(runnerDispatches.id));
   const rows = rowsRaw.map(toOpenReviewDispatch);
-  return cancelLockedDispatches(tx, rows, input.reason, {
-    notifyActivity: input.notifyActivity,
-    onActivity: input.onActivity,
-  });
+  // Access loss fences the attempt and preserves `uncertain` for explicit
+  // human resolution; #401 requires a human decision, not a silent cancel.
+  return cancelLockedDispatches(
+    tx,
+    rows,
+    input.reason,
+    {
+      notifyActivity: input.notifyActivity,
+      onActivity: input.onActivity,
+    },
+    { preserveUncertain: true },
+  );
 }
 
 /** End any live review Work session linked to these runners' dispatches. */

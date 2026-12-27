@@ -259,6 +259,43 @@ describe("private review acceptance path (#408)", () => {
     });
   });
 
+  it("seeds a queued review attempt on edited requirements with the latest revision", async () => {
+    const issueId = await reviewIssue();
+    const [visit] = await world.database.db
+      .select()
+      .from(issueReviewVisits)
+      .where(and(eq(issueReviewVisits.issueId, issueId), isNull(issueReviewVisits.exitedAt)));
+    const edited = await world.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { title: `pending-edited-${randomUUID()}` },
+    });
+    expect(edited.status).toBe(200);
+    const [latest] = await world.database.db
+      .select()
+      .from(issueRequirementsRevisions)
+      .where(eq(issueRequirementsRevisions.issueId, issueId))
+      .orderBy(desc(issueRequirementsRevisions.revision))
+      .limit(1);
+    expect(latest?.id).not.toBe(visit!.requirementsRevisionId);
+
+    const pending = await world.seedPendingReviewAttempt(issueId, runnerId, {
+      baseSha,
+      headSha,
+    });
+    expect(pending.reviewVisitId).toBe(visit!.id);
+    expect(pending.requirementsRevisionId).toBe(latest!.id);
+    const [context] = await world.database.db
+      .select()
+      .from(reviewAttemptContexts)
+      .where(eq(reviewAttemptContexts.dispatchId, pending.dispatchId));
+    expect(context).toMatchObject({
+      issueId,
+      reviewVisitId: visit!.id,
+      requirementsRevisionId: latest!.id,
+    });
+  });
+
   it("rejects a stale visit-snapshot revision while accepting the latest revision at insert", async () => {
     const issueId = await reviewIssue();
     const [visit] = await world.database.db

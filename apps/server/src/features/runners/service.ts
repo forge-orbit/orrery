@@ -135,8 +135,8 @@ import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
 import {
   issueCarriesLabel,
   loadReviewReportStatus,
-  recordResolvedReviewAttempt,
-  recordReviewAttemptOutcome,
+  reviewTerminationReasonForSession,
+  settleReviewAttempt,
   SessionsError,
   toSession,
   wantedLabels,
@@ -163,8 +163,10 @@ import {
 import {
   allocateCommandSeqs,
   cancelDispatchesForRunners,
+  enqueueCancelForDispatch,
   enqueueRunnerCommand,
   insertRunnerCommand,
+  lockDispatchRows,
 } from "./outbox.ts";
 import { endReviewSessionsForProject, endReviewSessionsForRunners } from "./review-interruption.ts";
 import {
@@ -672,6 +674,29 @@ const readDispatch = async (tx: DbTransaction, dispatchId: string) => {
   return row;
 };
 
+export interface EndDispatchesOptions {
+  notifyActivity?: NotifyActivity | undefined;
+  onActivity?: EnqueueWebhookActivity | undefined;
+}
+
+const openDispatchStates = ["pending", "active", "uncertain"] as const;
+
+/** Shared predicate for a Dispatch that lazily settles without a live session. */
+function dispatchWithoutLiveSessionCondition(): SQL {
+  const condition = or(
+    and(
+      eq(runnerDispatches.state, "active"),
+      sql`not exists (select 1 from ${workSessions} ws where ws.id = ${runnerDispatches.workSessionId} and ws.status = 'active' and ws.lease_expires_at > statement_timestamp())`,
+    ),
+    and(
+      eq(runnerDispatches.state, "pending"),
+      sql`exists (select 1 from ${runnerCommands} rc where rc.dispatch_id = ${runnerDispatches.id} and rc.kind = 'dispatch' and rc.expires_at <= statement_timestamp())`,
+    ),
+  );
+  if (condition === undefined) throw new Error("dispatch due condition is empty");
+  return condition;
+}
+
 /**
  * A dispatch whose work session is no longer live is no longer "Running" in
  * the UI, even if no explicit end command arrived: derive the settled state
@@ -682,29 +707,120 @@ const readDispatch = async (tx: DbTransaction, dispatchId: string) => {
 async function endDispatchesWithoutLiveSession(
   tx: DbTransaction,
   where: SQL | undefined,
+  options: EndDispatchesOptions = {},
 ): Promise<void> {
-  const ended = await tx
+  const dueCondition = dispatchWithoutLiveSessionCondition();
+  const candidates = await tx
+    .select({
+      id: runnerDispatches.id,
+      issueId: runnerDispatches.issueId,
+      runnerId: runnerDispatches.runnerId,
+      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
+      purpose: runnerDispatches.purpose,
+      state: runnerDispatches.state,
+      workSessionId: runnerDispatches.workSessionId,
+      agentId: runnerDispatches.agentId,
+      sessionStatus: workSessions.status,
+      sessionLive: sql<
+        boolean | null
+      >`${workSessions.id} is not null and ${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
+    })
+    .from(runnerDispatches)
+    .leftJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
+    .where(and(where, dueCondition))
+    .orderBy(asc(runnerDispatches.id));
+  if (candidates.length === 0) return;
+
+  // Lock affected review issues ascending before dispatch/token mutation so a
+  // concurrent report, stop or revocation serializes on the issue row.
+  const reviewIssueIds = sortedLockIds([
+    ...new Set(
+      candidates
+        .filter((row) => row.purpose === WorkSessionPurpose.enum.review)
+        .map((row) => row.issueId),
+    ),
+  ]);
+  if (reviewIssueIds.length > 0) {
+    await lockRows(
+      tx,
+      tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, reviewIssueIds)),
+      issues,
+      { strength: "update" },
+    );
+  }
+  await lockDispatchRows(
+    tx,
+    candidates.map((row) => row.id),
+  );
+
+  // Re-read under the dispatch locks: only settle attempts still due.
+  const due = await tx
+    .select({
+      id: runnerDispatches.id,
+      issueId: runnerDispatches.issueId,
+      runnerId: runnerDispatches.runnerId,
+      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
+      purpose: runnerDispatches.purpose,
+      state: runnerDispatches.state,
+      workSessionId: runnerDispatches.workSessionId,
+      agentId: runnerDispatches.agentId,
+      sessionStatus: workSessions.status,
+      sessionLive: sql<
+        boolean | null
+      >`${workSessions.id} is not null and ${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
+    })
+    .from(runnerDispatches)
+    .leftJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
+    .where(
+      and(
+        inArray(
+          runnerDispatches.id,
+          candidates.map((row) => row.id),
+        ),
+        dueCondition,
+      ),
+    )
+    .orderBy(asc(runnerDispatches.id));
+  if (due.length === 0) return;
+
+  for (const row of due) {
+    if (row.purpose !== WorkSessionPurpose.enum.review) continue;
+    const reason = reviewTerminationReasonForSession(
+      row.sessionStatus === null
+        ? null
+        : { status: row.sessionStatus, live: row.sessionLive === true },
+    );
+    await settleReviewAttempt(tx, {
+      dispatchId: row.id,
+      issueId: row.issueId,
+      workSessionId: row.workSessionId,
+      agentId: row.agentId,
+      reason,
+      priorState: row.state,
+      cancel:
+        row.state === "pending"
+          ? {
+              runnerId: row.runnerId,
+              dispatchAttemptId: row.dispatchAttemptId,
+              reason: "dispatch_expired",
+            }
+          : undefined,
+      notify: options.notifyActivity,
+      onActivity: options.onActivity,
+    });
+  }
+  await tx
     .update(runnerDispatches)
     .set({ state: "ended", endedAt: sql`statement_timestamp()` })
     .where(
       and(
-        where,
-        // An uncertain attempt is NEVER settled by a lapsed lease: only an
-        // explicit human resolution (or a live-lease reconnect) may clear it.
-        or(
-          and(
-            eq(runnerDispatches.state, "active"),
-            sql`not exists (select 1 from ${workSessions} ws where ws.id = ${runnerDispatches.workSessionId} and ws.status = 'active' and ws.lease_expires_at > statement_timestamp())`,
-          ),
-          and(
-            eq(runnerDispatches.state, "pending"),
-            sql`exists (select 1 from ${runnerCommands} rc where rc.dispatch_id = ${runnerDispatches.id} and rc.kind = 'dispatch' and rc.expires_at <= statement_timestamp())`,
-          ),
+        inArray(
+          runnerDispatches.id,
+          due.map((row) => row.id),
         ),
+        inArray(runnerDispatches.state, ["pending", "active"]),
       ),
-    )
-    .returning({ id: runnerDispatches.id });
-  if (ended.length === 0) return;
+    );
   // Settling an accepted attempt must also fence its credential: a dispatch
   // token is live only while its dispatch is open, so an ended dispatch must
   // never keep an unrevoked secret that a hash-only consumer could accept.
@@ -715,7 +831,7 @@ async function endDispatchesWithoutLiveSession(
       and(
         inArray(
           dispatchTokens.dispatchId,
-          ended.map((row) => row.id),
+          due.map((row) => row.id),
         ),
         isNull(dispatchTokens.revokedAt),
       ),
@@ -727,10 +843,14 @@ async function endDispatchesWithoutLiveSession(
  * eligibility. Review leases leave the issue in Review; only dispatches
  * without a live session are ended, never an uncertain attempt.
  */
-async function retireExpiredWorkForIssue(tx: DbTransaction, issueId: string): Promise<void> {
+async function retireExpiredWorkForIssue(
+  tx: DbTransaction,
+  issueId: string,
+  options: EndDispatchesOptions = {},
+): Promise<void> {
   // End dispatches and revoke their tokens first: runner_dispatches and
   // dispatch_tokens precede work_sessions in the canonical lock order.
-  await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId));
+  await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId), options);
   const expired = await lockRows(
     tx,
     tx
@@ -872,19 +992,78 @@ export interface RevokeRunnerOptions {
   onActivity?: EnqueueWebhookActivity | undefined;
 }
 
+/** Lock every issue touched by a runner's open dispatches/tokens ascending. */
+async function lockIssuesForRunners(
+  tx: DbTransaction,
+  runnerIds: readonly string[],
+): Promise<void> {
+  const ids = sortedLockIds(runnerIds);
+  if (ids.length === 0) return;
+  const openIssues = await tx
+    .selectDistinct({ issueId: runnerDispatches.issueId })
+    .from(runnerDispatches)
+    .where(
+      and(
+        inArray(runnerDispatches.runnerId, ids),
+        inArray(runnerDispatches.state, [...openDispatchStates]),
+      ),
+    );
+  const tokenIssues = await tx
+    .selectDistinct({ issueId: dispatchTokens.issueId })
+    .from(dispatchTokens)
+    .where(and(inArray(dispatchTokens.runnerId, ids), isNull(dispatchTokens.revokedAt)));
+  const issueIds = sortedLockIds([
+    ...new Set([...openIssues, ...tokenIssues].map((row) => row.issueId)),
+  ]);
+  if (issueIds.length === 0) return;
+  await lockRows(
+    tx,
+    tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
+    issues,
+    { strength: "update" },
+  );
+}
+
 async function revokeDispatchTokensForRunners(
   tx: DbTransaction,
   runnerIds: readonly string[],
   reason: string,
   options: RevokeRunnerOptions = {},
 ): Promise<void> {
-  if (runnerIds.length === 0) return;
-  // #409/#410 overlap: capture the open review attempts before settling the
-  // Dispatches so each still receives durable termination history below.
+  const ids = sortedLockIds(runnerIds);
+  if (ids.length === 0) return;
+  // Canonical order (#409/#410): lock affected issues ascending, then runners,
+  // then dispatch rows, and only then mutate dispatches/tokens.
+  await lockIssuesForRunners(tx, ids);
+  await allocateCommandSeqs(tx, ids);
+  const candidates = await tx
+    .select({ id: runnerDispatches.id })
+    .from(runnerDispatches)
+    .where(
+      and(
+        inArray(runnerDispatches.runnerId, ids),
+        or(
+          and(
+            inArray(runnerDispatches.state, [...openDispatchStates]),
+            isNull(runnerDispatches.endedAt),
+          ),
+          sql`exists (select 1 from ${dispatchTokens} dt where dt.dispatch_id = ${runnerDispatches.id} and dt.revoked_at is null)`,
+        ),
+      ),
+    )
+    .orderBy(asc(runnerDispatches.id));
+  await lockDispatchRows(
+    tx,
+    candidates.map((row) => row.id),
+  );
+  // Capture the open review attempts under the locks so each still receives
+  // durable termination history; an uncertain attempt awaits human resolution.
   const openReview = await tx
     .select({
       dispatchId: runnerDispatches.id,
       issueId: runnerDispatches.issueId,
+      runnerId: runnerDispatches.runnerId,
+      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
       workSessionId: runnerDispatches.workSessionId,
       agentId: runnerDispatches.agentId,
       state: runnerDispatches.state,
@@ -897,42 +1076,47 @@ async function revokeDispatchTokensForRunners(
     .leftJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
     .where(
       and(
-        inArray(runnerDispatches.runnerId, [...runnerIds]),
+        inArray(runnerDispatches.runnerId, ids),
         eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
-        inArray(runnerDispatches.state, ["pending", "active", "uncertain"]),
+        inArray(runnerDispatches.state, [...openDispatchStates]),
         isNull(runnerDispatches.endedAt),
       ),
-    );
-  await tx
-    .update(dispatchTokens)
-    .set({ revokedAt: sql`statement_timestamp()` })
-    .where(and(inArray(dispatchTokens.runnerId, [...runnerIds]), isNull(dispatchTokens.revokedAt)));
-  // Cancel commands and dispatch settlement share this transaction with the
-  // host/member/human revocation that called us.
-  await cancelDispatchesForRunners(tx, runnerIds, reason);
-  // #409: a cancelled review attempt also ends its live Work session in the
-  // same transaction; the issue stays in Review.
-  await endReviewSessionsForRunners(tx, runnerIds);
+    )
+    .orderBy(asc(runnerDispatches.id));
   for (const row of openReview) {
-    // An uncertain review attempt still awaits explicit human resolution.
     if (row.state === "uncertain") continue;
-    const terminationReason =
-      row.state === "pending" || row.workSessionId === null || row.sessionStatus !== "active"
-        ? "cancelled"
-        : row.sessionLive === true
-          ? "cancelled"
-          : "expired";
-    await recordReviewAttemptOutcome(tx, {
+    const terminationReason = reviewTerminationReasonForSession(
+      row.sessionStatus === null
+        ? null
+        : { status: row.sessionStatus, live: row.sessionLive === true },
+    );
+    await settleReviewAttempt(tx, {
       dispatchId: row.dispatchId,
       issueId: row.issueId,
       workSessionId: row.workSessionId,
       agentId: row.agentId,
       reason: terminationReason,
+      priorState: row.state,
+      cancel: {
+        runnerId: row.runnerId,
+        dispatchAttemptId: row.dispatchAttemptId,
+        reason,
+        enqueueCancel: enqueueCancelForDispatch,
+      },
       notify: options.notifyActivity,
       onActivity: options.onActivity,
-      notifyResult: terminationReason === "expired",
     });
   }
+  // Cancel commands and dispatch settlement share this transaction with the
+  // host/member/human revocation that called us.
+  await cancelDispatchesForRunners(tx, ids, reason);
+  // #409: a cancelled review attempt also ends its live Work session in the
+  // same transaction; the issue stays in Review.
+  await endReviewSessionsForRunners(tx, ids);
+  await tx
+    .update(dispatchTokens)
+    .set({ revokedAt: sql`statement_timestamp()` })
+    .where(and(inArray(dispatchTokens.runnerId, ids), isNull(dispatchTokens.revokedAt)));
 }
 
 /** One ack write shared by implicit cursor advance and the explicit ack route. */
@@ -1887,10 +2071,14 @@ function createStreamHelpers(deps: RunnersDeps) {
       let reviewExpiredSession = false;
       if (dispatch.workSessionId !== null) {
         sessionToRollUp = dispatch.workSessionId;
-        await lockRows(
+        const [sessionBefore] = await lockRows(
           tx,
           tx
-            .select({ id: workSessions.id })
+            .select({
+              id: workSessions.id,
+              status: workSessions.status,
+              live: sql<boolean>`${workSessions.leaseExpiresAt} > statement_timestamp()`,
+            })
             .from(workSessions)
             .where(eq(workSessions.id, dispatch.workSessionId))
             .limit(1),
@@ -1933,19 +2121,25 @@ function createStreamHelpers(deps: RunnersDeps) {
             .set({ status: "todo", updatedAt: sql`statement_timestamp()` })
             .where(and(eq(issues.id, dispatch.issueId), eq(issues.status, "in_progress")));
         }
-        reviewExpiredSession = expiredThisSession.length > 0;
+        reviewExpiredSession =
+          expiredThisSession.length > 0 ||
+          (sessionBefore !== undefined &&
+            (sessionBefore.status === WorkSessionStatus.enum.expired ||
+              (sessionBefore.status === WorkSessionStatus.enum.active && !sessionBefore.live)));
       }
       if (isReview) {
         // An uncertain attempt may already have had its session ended by a
-        // deactivation/release before the human resolves the Dispatch; still
-        // record durable termination history (deduplicated by the helper).
-        await recordResolvedReviewAttempt(tx, {
+        // deactivation/release or the expiry sweep before the human resolves
+        // the Dispatch; still record durable termination history (deduplicated
+        // by the helper) and notify for expiry exactly like other expiry paths.
+        await settleReviewAttempt(tx, {
           dispatchId,
           issueId: dispatch.issueId,
           workSessionId: dispatch.workSessionId,
           agentId: dispatch.agentId,
           reason: reviewExpiredSession ? "expired" : "cancelled",
-          notifyActivity: deps.notifyActivity,
+          priorState: "uncertain",
+          notify: deps.notifyActivity,
           onActivity: deps.onActivity,
         });
       }
@@ -2157,6 +2351,7 @@ async function assertIssueStillDispatchable(
   ownerHumanId: string,
   filter: ReadyWorkFilter,
   labels: readonly string[] = [],
+  options: EndDispatchesOptions = {},
 ): Promise<void> {
   const [issue] = await tx
     .select({
@@ -2212,7 +2407,7 @@ async function assertIssueStillDispatchable(
     .limit(1);
   if (blocker !== undefined) throw new RunnersError("issue_not_claimable");
 
-  await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId));
+  await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId), options);
   const [dispatch] = await tx
     .select({ id: runnerDispatches.id })
     .from(runnerDispatches)
@@ -3369,7 +3564,10 @@ export function createRunnersService(deps: RunnersDeps) {
           )
           .limit(1);
         if (uncertain !== undefined) throw new RunnersError("dispatch_uncertain");
-        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId));
+        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId), {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
         const [inFlight] = await tx
           .select({ id: runnerDispatches.id })
           .from(runnerDispatches)
@@ -3667,7 +3865,10 @@ export function createRunnersService(deps: RunnersDeps) {
         if (issue === null) throw new RunnersError("issue_not_found");
         const runner = await loadReviewRunner(tx, input.runnerId);
         if (runner === undefined) throw new RunnersError("runner_unavailable");
-        await retireExpiredWorkForIssue(tx, issueId);
+        await retireExpiredWorkForIssue(tx, issueId, {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
         const issueAssessment = await assessReviewIssueEligibility(tx, deps, human.humanId, issue, {
           gateEnabled: true,
         });
@@ -3849,7 +4050,10 @@ export function createRunnersService(deps: RunnersDeps) {
         if (issue === null) throw new RunnersError("issue_not_found");
         const runner = await loadReviewRunner(tx, input.runnerId);
         if (runner === undefined) throw new RunnersError("runner_unavailable");
-        await retireExpiredWorkForIssue(tx, issueId);
+        await retireExpiredWorkForIssue(tx, issueId, {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
 
         if (
           issue.status !== "review" ||
@@ -4154,12 +4358,32 @@ export function createRunnersService(deps: RunnersDeps) {
         );
         if (activeProject === undefined) return { dispatch: null };
 
+        // Include issues with due review retirements so the cleanup below never
+        // locks an issue after the runner lock (canonical issues -> runners).
+        const dueReviewIssues = await tx
+          .selectDistinct({ issueId: runnerDispatches.issueId })
+          .from(runnerDispatches)
+          .where(
+            and(
+              eq(runnerDispatches.runnerId, runnerId),
+              eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+              dispatchWithoutLiveSessionCondition(),
+            ),
+          );
         const locked = await lockRows(
           tx,
           tx
             .select({ id: issues.id })
             .from(issues)
-            .where(inArray(issues.id, sortedLockIds(candidates.map((row) => row.id)))),
+            .where(
+              inArray(
+                issues.id,
+                sortedLockIds([
+                  ...candidates.map((row) => row.id),
+                  ...dueReviewIssues.map((row) => row.issueId),
+                ]),
+              ),
+            ),
           issues,
           { strength: "update" },
         );
@@ -4176,7 +4400,10 @@ export function createRunnersService(deps: RunnersDeps) {
           "contribute",
         );
         if (runner.agentId !== scannedAgentId) return { dispatch: null };
-        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.runnerId, runnerId));
+        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.runnerId, runnerId), {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
 
         const [active] = await tx
           .select({ count: sql<number>`count(*)::int` })
@@ -4205,7 +4432,10 @@ export function createRunnersService(deps: RunnersDeps) {
         for (const candidate of candidates) {
           if (!held.has(candidate.id)) continue;
           try {
-            await assertIssueStillDispatchable(tx, candidate.id, host.humanId, filter, wanted);
+            await assertIssueStillDispatchable(tx, candidate.id, host.humanId, filter, wanted, {
+              notifyActivity: deps.notifyActivity,
+              onActivity: deps.onActivity,
+            });
             const dispatch = await insertDispatchLocked(tx, {
               runnerId,
               issueId: candidate.id,
@@ -4314,7 +4544,10 @@ export function createRunnersService(deps: RunnersDeps) {
         // Same order as the manual path: authenticate and resolve the target
         // before revealing that review is closed.
         assertReviewAvailable(purpose);
-        await assertIssueStillDispatchable(tx, issueId, host.humanId, "all");
+        await assertIssueStillDispatchable(tx, issueId, host.humanId, "all", [], {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
         return await insertDispatchLocked(tx, {
           runnerId,
           issueId,
@@ -4419,8 +4652,24 @@ export function createRunnersService(deps: RunnersDeps) {
     ): Promise<{ runnerId: string; revokedRunners: number }> {
       return db.transaction(async (tx) => {
         const host = await readHostByCredential(tx, credential);
-        // Lock the runner first, then settle its dispatches (global order:
-        // runners -> runner_dispatches); this path holds no issue lock.
+        // Read first for validation/idempotence; lock order below is issues ->
+        // runners -> runner_dispatches so this path serializes with reports.
+        const [peek] = await tx.select().from(runners).where(eq(runners.id, runnerId)).limit(1);
+        if (peek === undefined || peek.hostId !== host.host.id) {
+          throw new RunnersError("runner_not_found");
+        }
+        if (!(await canSeeWorkspace(tx, peek.workspaceId, host.humanId))) {
+          throw new RunnersError("runner_revoked");
+        }
+        const peekCeiling = await deps.projectAccessCeiling(tx, peek.workspaceId, host.humanId, [
+          peek.projectId,
+        ]);
+        if (!hasAccess(peekCeiling.get(peek.projectId), "read", deps.projectAccessAtLeast)) {
+          throw new RunnersError("runner_revoked");
+        }
+        if (peek.revokedAt !== null) return { runnerId, revokedRunners: 0 };
+
+        await lockIssuesForRunners(tx, [runnerId]);
         const [runner] = await lockRows(
           tx,
           tx.select().from(runners).where(eq(runners.id, runnerId)).limit(1),
@@ -4430,29 +4679,20 @@ export function createRunnersService(deps: RunnersDeps) {
         if (runner === undefined || runner.hostId !== host.host.id) {
           throw new RunnersError("runner_not_found");
         }
-        if (!(await canSeeWorkspace(tx, runner.workspaceId, host.humanId))) {
-          throw new RunnersError("runner_revoked");
-        }
-        const ceiling = await deps.projectAccessCeiling(tx, runner.workspaceId, host.humanId, [
-          runner.projectId,
-        ]);
-        if (!hasAccess(ceiling.get(runner.projectId), "read", deps.projectAccessAtLeast)) {
-          throw new RunnersError("runner_revoked");
-        }
         // Idempotent teardown: a retry (e.g. after a SIGTERM race) is a clean
         // no-op, never a 401 that would leave an orphaned Runner behind.
         if (runner.revokedAt !== null) return { runnerId, revokedRunners: 0 };
 
-        await tx
-          .update(runners)
-          .set({ revokedAt: sql`statement_timestamp()`, activeSlotCount: 0 })
-          .where(and(eq(runners.id, runnerId), isNull(runners.revokedAt)));
         // Revokes every token AND enqueues cancel/settles any stranded
         // pending/active/uncertain dispatch in this same transaction.
         await revokeDispatchTokensForRunners(tx, [runnerId], "runner_offline", {
           notifyActivity: deps.notifyActivity,
           onActivity: deps.onActivity,
         });
+        await tx
+          .update(runners)
+          .set({ revokedAt: sql`statement_timestamp()`, activeSlotCount: 0 })
+          .where(and(eq(runners.id, runnerId), isNull(runners.revokedAt)));
         return { runnerId, revokedRunners: 1 };
       });
     },
@@ -4488,7 +4728,10 @@ export function createRunnersService(deps: RunnersDeps) {
         if (!hasAccess(ceiling.get(issue.projectId), "read", projectAccessAtLeast)) {
           throw new RunnersError("issue_not_found");
         }
-        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId));
+        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId), {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
         const rows = await tx
           .select(dispatchFields)
           .from(runnerDispatches)
@@ -5087,7 +5330,10 @@ export function createRunnersService(deps: RunnersDeps) {
         if (lockedRunner === undefined) throw new RunnersError("runner_revoked");
         // Retire leases/dispatches in canonical runner_dispatches -> runs ->
         // work_sessions lock order; a review lease lapsing leaves Review.
-        await retireExpiredWorkForIssue(tx, input.issueId);
+        await retireExpiredWorkForIssue(tx, input.issueId, {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
 
         const [fresh] = await tx
           .select({
@@ -5422,22 +5668,27 @@ export function createRunnersService(deps: RunnersDeps) {
         );
       if (host === undefined) throw new RunnersError("host_not_found");
       return db.transaction(async (tx) => {
-        const revoked = await tx
-          .update(runners)
-          .set({ revokedAt: sql`statement_timestamp()` })
-          .where(and(eq(runners.hostId, hostId), isNull(runners.revokedAt)))
-          .returning({ id: runners.id });
+        const activeRunners = await tx
+          .select({ id: runners.id })
+          .from(runners)
+          .where(and(eq(runners.hostId, hostId), isNull(runners.revokedAt)));
+        const runnerIds = sortedLockIds(activeRunners.map((row) => row.id));
+        if (runnerIds.length > 0) {
+          await lockIssuesForRunners(tx, runnerIds);
+          await revokeDispatchTokensForRunners(tx, runnerIds, "host_revoked", {
+            notifyActivity: deps.notifyActivity,
+            onActivity: deps.onActivity,
+          });
+          await tx
+            .update(runners)
+            .set({ revokedAt: sql`statement_timestamp()` })
+            .where(inArray(runners.id, runnerIds));
+        }
         await tx
           .update(runnerHosts)
           .set({ revokedAt: sql`statement_timestamp()` })
           .where(eq(runnerHosts.id, hostId));
-        await revokeDispatchTokensForRunners(
-          tx,
-          revoked.map((row) => row.id),
-          "host_revoked",
-          { notifyActivity: deps.notifyActivity, onActivity: deps.onActivity },
-        );
-        return { hostId, revokedRunners: revoked.length };
+        return { hostId, revokedRunners: runnerIds.length };
       });
     },
 
@@ -5576,6 +5827,17 @@ export function createRunnersService(deps: RunnersDeps) {
         ) {
           throw new RunnersError("issue_not_found");
         }
+        const [lockedRunner] = await lockRows(
+          tx,
+          tx
+            .select({ id: runners.id })
+            .from(runners)
+            .where(and(eq(runners.id, input.runnerId), isNull(runners.revokedAt)))
+            .limit(1),
+          runners,
+          { strength: "update" },
+        );
+        if (lockedRunner === undefined) throw new RunnersError("runner_revoked");
         await tx
           .update(workSessions)
           .set({
@@ -5590,18 +5852,10 @@ export function createRunnersService(deps: RunnersDeps) {
               lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
             ),
           );
-        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, input.issueId));
-        const [lockedRunner] = await lockRows(
-          tx,
-          tx
-            .select({ id: runners.id })
-            .from(runners)
-            .where(and(eq(runners.id, input.runnerId), isNull(runners.revokedAt)))
-            .limit(1),
-          runners,
-          { strength: "update" },
-        );
-        if (lockedRunner === undefined) throw new RunnersError("runner_revoked");
+        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, input.issueId), {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
         const [fresh] = await tx
           .select({
             status: issues.status,
@@ -5637,7 +5891,6 @@ export function createRunnersService(deps: RunnersDeps) {
         const [visit] = await tx
           .select({
             id: issueReviewVisits.id,
-            requirementsRevisionId: issueReviewVisits.requirementsRevisionId,
             discussionBoundaryAt: issueReviewVisits.discussionBoundaryAt,
           })
           .from(issueReviewVisits)
@@ -5646,6 +5899,13 @@ export function createRunnersService(deps: RunnersDeps) {
           )
           .limit(1);
         if (visit === undefined) throw new RunnersError("issue_not_dispatchable");
+        const [currentRevision] = await tx
+          .select({ id: issueRequirementsRevisions.id })
+          .from(issueRequirementsRevisions)
+          .where(eq(issueRequirementsRevisions.issueId, input.issueId))
+          .orderBy(desc(issueRequirementsRevisions.revision))
+          .limit(1);
+        if (currentRevision === undefined) throw new RunnersError("issue_not_dispatchable");
 
         const dispatchId = randomUUID();
         const dispatchAttemptId = randomUUID();
@@ -5671,7 +5931,7 @@ export function createRunnersService(deps: RunnersDeps) {
           dispatchId,
           issueId: input.issueId,
           reviewVisitId: visit.id,
-          requirementsRevisionId: visit.requirementsRevisionId,
+          requirementsRevisionId: currentRevision.id,
           discussionCutoffAt: visit.discussionBoundaryAt,
           baseSha: input.baseSha,
           headSha: input.headSha,
@@ -5695,7 +5955,7 @@ export function createRunnersService(deps: RunnersDeps) {
           dispatch: toDispatch({ ...created, hostId: joined.runner.hostId }),
           context: {
             reviewVisitId: visit.id,
-            requirementsRevisionId: visit.requirementsRevisionId,
+            requirementsRevisionId: currentRevision.id,
             discussionCutoffAt: visit.discussionBoundaryAt.toISOString(),
             baseSha: input.baseSha,
             headSha: input.headSha,
@@ -5887,18 +6147,17 @@ export async function revokeRunnerHostsForHuman(
   if (active.length === 0) return 0;
   const ids = active.map((row) => row.id);
   const revokedAt = sql`statement_timestamp()`;
-  const revoked = await tx
-    .update(runners)
-    .set({ revokedAt })
-    .where(and(inArray(runners.hostId, ids), isNull(runners.revokedAt)))
-    .returning({ id: runners.id });
+  const runnerRows = await tx
+    .select({ id: runners.id })
+    .from(runners)
+    .where(and(inArray(runners.hostId, ids), isNull(runners.revokedAt)));
+  const runnerIds = sortedLockIds(runnerRows.map((row) => row.id));
+  if (runnerIds.length > 0) {
+    await lockIssuesForRunners(tx, runnerIds);
+    await revokeDispatchTokensForRunners(tx, runnerIds, "human_deactivated", options);
+    await tx.update(runners).set({ revokedAt }).where(inArray(runners.id, runnerIds));
+  }
   await tx.update(runnerHosts).set({ revokedAt }).where(inArray(runnerHosts.id, ids));
-  await revokeDispatchTokensForRunners(
-    tx,
-    revoked.map((row) => row.id),
-    "human_deactivated",
-    options,
-  );
   return ids.length;
 }
 
@@ -5925,21 +6184,13 @@ export async function revokeWorkspaceRunnersForMember(
       ),
     );
   if (active.length === 0) return 0;
+  const activeIds = active.map((row) => row.id);
+  await lockIssuesForRunners(tx, activeIds);
+  await revokeDispatchTokensForRunners(tx, activeIds, "member_removed", options);
   await tx
     .update(runners)
     .set({ revokedAt: sql`statement_timestamp()` })
-    .where(
-      inArray(
-        runners.id,
-        active.map((row) => row.id),
-      ),
-    );
-  await revokeDispatchTokensForRunners(
-    tx,
-    active.map((row) => row.id),
-    "member_removed",
-    options,
-  );
+    .where(inArray(runners.id, activeIds));
   return active.length;
 }
 
@@ -5964,13 +6215,121 @@ export async function revokeProjectRunners(
         isNull(runners.revokedAt),
       ),
     );
-  if (active.length > 0) {
-    const activeIds = active.map((row) => row.id);
+  const activeIds = active.map((row) => row.id);
+  const candidateDispatches = await tx
+    .select({
+      id: runnerDispatches.id,
+      issueId: runnerDispatches.issueId,
+      runnerId: runnerDispatches.runnerId,
+    })
+    .from(runnerDispatches)
+    .where(
+      and(
+        eq(runnerDispatches.workspaceId, workspaceId),
+        eq(runnerDispatches.projectId, projectId),
+        or(
+          and(
+            inArray(runnerDispatches.state, [...openDispatchStates]),
+            isNull(runnerDispatches.endedAt),
+          ),
+          sql`exists (select 1 from ${dispatchTokens} dt where dt.dispatch_id = ${runnerDispatches.id} and dt.revoked_at is null)`,
+        ),
+      ),
+    )
+    .orderBy(asc(runnerDispatches.id));
+  const tokenRows = await tx
+    .select({ issueId: dispatchTokens.issueId })
+    .from(dispatchTokens)
+    .where(
+      and(
+        eq(dispatchTokens.workspaceId, workspaceId),
+        eq(dispatchTokens.projectId, projectId),
+        isNull(dispatchTokens.revokedAt),
+      ),
+    );
+  const issueIds = sortedLockIds([
+    ...new Set([
+      ...candidateDispatches.map((row) => row.issueId),
+      ...tokenRows.map((row) => row.issueId),
+    ]),
+  ]);
+  if (issueIds.length > 0) {
+    await lockRows(
+      tx,
+      tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
+      issues,
+      { strength: "update" },
+    );
+  }
+  const runnerIds = sortedLockIds([
+    ...new Set([...activeIds, ...candidateDispatches.map((row) => row.runnerId)]),
+  ]);
+  if (runnerIds.length > 0) await allocateCommandSeqs(tx, runnerIds);
+  await lockDispatchRows(
+    tx,
+    candidateDispatches.map((row) => row.id),
+  );
+  // Settle every open review attempt (including uncertain) through the shared
+  // helper before the transfer cascade ends Dispatches: history is recorded,
+  // never silently dropped, while the transfer still leaves no open attempt.
+  const openReview = await tx
+    .select({
+      dispatchId: runnerDispatches.id,
+      issueId: runnerDispatches.issueId,
+      runnerId: runnerDispatches.runnerId,
+      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
+      workSessionId: runnerDispatches.workSessionId,
+      agentId: runnerDispatches.agentId,
+      state: runnerDispatches.state,
+      sessionStatus: workSessions.status,
+      sessionLive: sql<
+        boolean | null
+      >`${workSessions.id} is not null and ${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
+    })
+    .from(runnerDispatches)
+    .leftJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
+    .where(
+      and(
+        eq(runnerDispatches.workspaceId, workspaceId),
+        eq(runnerDispatches.projectId, projectId),
+        eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+        inArray(runnerDispatches.state, [...openDispatchStates]),
+        isNull(runnerDispatches.endedAt),
+      ),
+    )
+    .orderBy(asc(runnerDispatches.id));
+  for (const row of openReview) {
+    const terminationReason = reviewTerminationReasonForSession(
+      row.sessionStatus === null
+        ? null
+        : { status: row.sessionStatus, live: row.sessionLive === true },
+    );
+    await settleReviewAttempt(tx, {
+      dispatchId: row.dispatchId,
+      issueId: row.issueId,
+      workSessionId: row.workSessionId,
+      agentId: row.agentId,
+      reason: terminationReason,
+      priorState: row.state,
+      cancel:
+        row.state === "uncertain"
+          ? undefined
+          : {
+              runnerId: row.runnerId,
+              dispatchAttemptId: row.dispatchAttemptId,
+              reason: "project_transferred",
+              enqueueCancel: enqueueCancelForDispatch,
+            },
+      notify: options.notifyActivity,
+      onActivity: options.onActivity,
+    });
+  }
+  if (activeIds.length > 0) {
+    await revokeDispatchTokensForRunners(tx, activeIds, "project_transferred", options);
     await tx
       .update(runners)
       .set({ revokedAt: sql`statement_timestamp()` })
       .where(inArray(runners.id, activeIds));
-    await revokeDispatchTokensForRunners(tx, activeIds, "project_transferred", options);
   }
   await tx
     .update(dispatchTokens)
@@ -5993,7 +6352,7 @@ export async function revokeProjectRunners(
       and(
         eq(runnerDispatches.workspaceId, workspaceId),
         eq(runnerDispatches.projectId, projectId),
-        inArray(runnerDispatches.state, ["pending", "active", "uncertain"]),
+        inArray(runnerDispatches.state, [...openDispatchStates]),
       ),
     );
   await endReviewSessionsForProject(tx, projectId);

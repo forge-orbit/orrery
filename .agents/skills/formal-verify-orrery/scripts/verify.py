@@ -3607,7 +3607,7 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m43_state_ended = (
         "endDispatchesWithoutLiveSession" in runners_src
-        and "await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId))"
+        and "await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId), {"
         in list_dispatch_fn
     )
     m43_contract_surface = (
@@ -3677,7 +3677,7 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m44_cascade_reasons = (
         all(reason in runners_src for reason in ("host_revoked", "human_deactivated", "member_removed"))
-        and "await cancelDispatchesForRunners(tx, runnerIds, reason);" in runners_src
+        and "await cancelDispatchesForRunners(tx, ids, reason);" in runners_src
     )
     m44_shared_notifier = (
         "const notifier = deps.sql === undefined ? undefined : createCommandNotifier(deps.sql);" in runners_src
@@ -3756,6 +3756,11 @@ def extract_code_facts() -> dict[str, Any]:
         "async function endDispatchesWithoutLiveSession(",
         "/** The existing claim rules",
     )
+    m45_due_fn = slice_between(
+        runners_src,
+        "function dispatchWithoutLiveSessionCondition(",
+        "async function endDispatchesWithoutLiveSession(",
+    )
     m45_rollup_sweep_fn = slice_between(runners_src, "async function rollUp(limit", "  return {")
     m45_migration = read_text("db/migrations/0053_early_tyrannus.sql")
 
@@ -3788,8 +3793,9 @@ def extract_code_facts() -> dict[str, Any]:
         and "lastUpSeq: sql`greatest(" not in m45_reconnect_fn
     )
     m45_no_auto_settle = (
-        'eq(runnerDispatches.state, "active")' in m45_settle_fn
-        and 'inArray(runnerDispatches.state, ["active", "uncertain"])' not in m45_settle_fn
+        'eq(runnerDispatches.state, "active")' in m45_due_fn
+        and 'inArray(runnerDispatches.state, ["active", "uncertain"])' not in m45_due_fn
+        and "dispatchWithoutLiveSessionCondition()" in m45_settle_fn
         and 'if (dispatch.state !== "uncertain")' in m45_resolve_fn
         and m45_resolve_fn.find("dispatch_not_found") < m45_resolve_fn.find("dispatch_not_uncertain")
     )
@@ -3933,7 +3939,7 @@ def extract_code_facts() -> dict[str, Any]:
     m46_offline_idempotent = (
         "if (runner.revokedAt !== null) return { runnerId, revokedRunners: 0 };" in m46_offline_fn
         and 'revokeDispatchTokensForRunners(tx, [runnerId], "runner_offline"' in m46_offline_fn
-        and "cancelDispatchesForRunners(tx, runnerIds, reason)" in m46_revoke_fn
+        and "cancelDispatchesForRunners(tx, ids, reason)" in m46_revoke_fn
     )
     m46_answer_in_tx = (
         "db.transaction(async (tx) =>" in m46_answer_fn
@@ -5382,7 +5388,7 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m58_end_fn = slice_between(
         sess_src,
-        "async function recordReviewAttemptOutcome(",
+        "export async function settleReviewAttempt(",
         "async function expireStale(",
     )
     m58_expire_fn = slice_between(
@@ -5513,17 +5519,20 @@ def extract_code_facts() -> dict[str, Any]:
         and 'state = "cancelled"' in m58_review_mod
         and 'state = "failed"' in m58_review_mod
         and "terminationReason = ReviewTerminationReason.parse(row.terminationReason)" in m58_review_mod
-        and "recordReviewAttemptOutcome(" in m58_expire_fn
+        and "settleReviewAttempt(tx," in m58_expire_fn
         and 'reason: "expired"' in m58_expire_fn
-        and 'notifyResult: true' in m58_expire_fn
+        and "notify," in m58_expire_fn
+        and "onActivity," in m58_expire_fn
         and "endReviewDispatch(tx, row.dispatchId)" in m58_expire_fn
         and 'row.dispatchState === "uncertain"' in m58_expire_fn
-        and "recordReviewAttemptOutcome(" in m58_stop_fn
+        and "settleReviewAttempt(tx," in m58_stop_fn
         and "endReviewDispatch(tx, reviewDispatchId)" in m58_stop_fn
         and 'session.stopRequestedAt !== null ? "cancelled" : "failed"' in m58_stop_fn
-        and 'notifyResult: reason === "failed"' in m58_stop_fn
-        and "recordReviewTermination(tx," in m58_release_fn
-        and 'session.live ? "cancelled" : "expired"' in m58_release_fn
+        and "notify: notifyActivity" in m58_stop_fn
+        and "recordReviewTermination(tx," in m58_end_fn
+        and 'const notifyResult = input.reason !== "cancelled";' in m58_end_fn
+        and "settleReviewAttempt(tx," in m58_release_fn
+        and "reviewTerminationReasonForSession(" in m58_release_fn
         and "endReviewDispatch(tx, session.dispatchId)" in m58_release_fn
         and "update(runnerDispatches)" in m58_dispatch_fn
         and 'state: "ended"' in m58_dispatch_fn
@@ -5534,7 +5543,8 @@ def extract_code_facts() -> dict[str, Any]:
         and "ProjectActivityType.enum.issue_review_failed" in m58_end_fn
         and "failed without a report — no reviewer assessment was produced." in m58_end_fn
         and "expired without a report — no reviewer assessment was produced." in m58_end_fn
-        and "recordResolvedReviewAttempt(tx" in runners_src
+        and 'reason: reviewExpiredSession ? "expired" : "cancelled"' in runners_src
+        and "settleReviewAttempt(tx," in runners_src
         and 'throw new RunnersError("review_completion_forbidden")' in runners_src
         and "releaseOwnedAgentWorkSessions" in sess_src
     )

@@ -245,6 +245,9 @@ export async function cancelDispatchesForRunners(
   const openDispatches = dispatches.filter((row) => openStateById.has(row.id));
   if (openDispatches.length === 0) return 0;
   for (const row of openDispatches) {
+    // #409/#410: the Review settlement helper owns the cancel policy for review
+    // attempts (queued retirement or one deduplicated cancel command).
+    if (row.purpose === "review") continue;
     if (openStateById.get(row.id) === "pending") {
       await tx
         .update(runnerCommands)

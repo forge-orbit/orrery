@@ -57,7 +57,7 @@ import { alias, type PgInsertValue } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DbTransaction } from "../../platform/db.ts";
 import type { Logger } from "../../platform/log.ts";
-import { lockRows } from "../../platform/locks.ts";
+import { lockRows, sortedLockIds } from "../../platform/locks.ts";
 import {
   agents,
   dispatchTokens,
@@ -72,7 +72,9 @@ import {
   projectLabels,
   projects,
   reviewAttemptContexts,
+  reviewAttemptTerminations,
   reviewReports,
+  runnerCommands,
   runnerDispatches,
   runnerHosts,
   runners,
@@ -569,7 +571,39 @@ export async function releaseOwnedAgentWorkSessions(
     );
   if (claims.length === 0) return;
 
-  const issueIds = [...new Set(claims.map((claim) => claim.issueId))].toSorted();
+  const runnerIssueIds = await tx
+    .selectDistinct({ issueId: runnerDispatches.issueId })
+    .from(runnerDispatches)
+    .innerJoin(runners, eq(runners.id, runnerDispatches.runnerId))
+    .innerJoin(runnerHosts, eq(runnerHosts.id, runners.hostId))
+    .where(
+      and(
+        eq(runnerHosts.humanId, humanId),
+        ...(options.workspaceId === undefined
+          ? []
+          : [eq(runners.workspaceId, options.workspaceId)]),
+        inArray(runnerDispatches.state, ["pending", "active", "uncertain"]),
+      ),
+    );
+  const runnerTokenIssueIds = await tx
+    .selectDistinct({ issueId: dispatchTokens.issueId })
+    .from(dispatchTokens)
+    .innerJoin(runners, eq(runners.id, dispatchTokens.runnerId))
+    .innerJoin(runnerHosts, eq(runnerHosts.id, runners.hostId))
+    .where(
+      and(
+        eq(runnerHosts.humanId, humanId),
+        ...(options.workspaceId === undefined
+          ? []
+          : [eq(runners.workspaceId, options.workspaceId)]),
+        isNull(dispatchTokens.revokedAt),
+      ),
+    );
+  const issueIds = sortedLockIds([
+    ...claims.map((claim) => claim.issueId),
+    ...runnerIssueIds.map((row) => row.issueId),
+    ...runnerTokenIssueIds.map((row) => row.issueId),
+  ]);
   await lockRows(
     tx,
     tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
@@ -578,38 +612,82 @@ export async function releaseOwnedAgentWorkSessions(
   );
 
   const reviewClaims = claims.filter((claim) => claim.purpose === WorkSessionPurpose.enum.review);
-  const reviewSources = await tx
-    .select({
-      sessionId: workSessions.id,
-      dispatchId: runnerDispatches.id,
-      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
-      issueId: runnerDispatches.issueId,
-      runnerId: runnerDispatches.runnerId,
-      state: runnerDispatches.state,
-    })
-    .from(runnerDispatches)
-    .innerJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
-    .where(
-      and(
-        inArray(
-          runnerDispatches.workSessionId,
-          reviewClaims.length === 0 ? [randomUUID()] : reviewClaims.map((claim) => claim.id),
-        ),
-        eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
-      ),
+  const reviewSources =
+    reviewClaims.length === 0
+      ? []
+      : await tx
+          .select({
+            sessionId: workSessions.id,
+            dispatchId: runnerDispatches.id,
+            dispatchAttemptId: runnerDispatches.dispatchAttemptId,
+            issueId: runnerDispatches.issueId,
+            runnerId: runnerDispatches.runnerId,
+            agentId: runnerDispatches.agentId,
+            state: runnerDispatches.state,
+            sessionStatus: workSessions.status,
+            sessionLive: sql<boolean>`${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
+          })
+          .from(runnerDispatches)
+          .innerJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
+          .where(
+            and(
+              inArray(
+                runnerDispatches.workSessionId,
+                reviewClaims.map((claim) => claim.id),
+              ),
+              eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+            ),
+          );
+  const cancelReason = options.cancelReason ?? "member_removed";
+  // End review Dispatches before mutating work sessions (canonical order); an
+  // uncertain Dispatch still awaits explicit human resolution. Order by runner
+  // id so any cancel-command runner locks are taken ascending.
+  const orderedReviewSources = reviewSources.toSorted(
+    (left, right) =>
+      left.runnerId.localeCompare(right.runnerId) ||
+      left.dispatchId.localeCompare(right.dispatchId),
+  );
+  const cancelRunnerIds = sortedLockIds([
+    ...new Set(
+      orderedReviewSources
+        .filter((source) => source.state !== "ended")
+        .map((source) => source.runnerId),
+    ),
+  ]);
+  if (cancelRunnerIds.length > 0 && options.onCancelReviewDispatch !== undefined) {
+    await lockRows(
+      tx,
+      tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, cancelRunnerIds)),
+      runners,
+      { strength: "update" },
     );
-  // End review Dispatches before mutating work sessions (canonical order);
-  // an uncertain Dispatch still awaits explicit human resolution.
-  for (const source of reviewSources) {
-    if (source.state === "uncertain" || source.state === "ended") continue;
-    await options.onCancelReviewDispatch?.(tx, {
-      runnerId: source.runnerId,
-      dispatchId: source.dispatchId,
-      dispatchAttemptId: source.dispatchAttemptId,
-      issueId: source.issueId,
-      reason: options.cancelReason ?? "member_removed",
+  }
+  for (const source of orderedReviewSources) {
+    if (source.state === "uncertain") continue;
+    const reason = reviewTerminationReasonForSession({
+      status: source.sessionStatus,
+      live: source.sessionLive,
     });
-    await endReviewDispatch(tx, source.dispatchId);
+    await settleReviewAttempt(tx, {
+      dispatchId: source.dispatchId,
+      issueId: source.issueId,
+      workSessionId: source.sessionId,
+      agentId: source.agentId,
+      reason,
+      priorState: source.state,
+      cancel:
+        source.state === "ended" || options.onCancelReviewDispatch === undefined
+          ? undefined
+          : {
+              runnerId: source.runnerId,
+              dispatchAttemptId: source.dispatchAttemptId,
+              reason: cancelReason,
+              enqueueCancel: options.onCancelReviewDispatch,
+            },
+      notify: options.notifyActivity,
+      onActivity: options.onActivity,
+    });
+    if (source.state !== "ended") await endReviewDispatch(tx, source.dispatchId);
   }
 
   const claimIds = claims.map((claim) => claim.id);
@@ -648,25 +726,6 @@ export async function releaseOwnedAgentWorkSessions(
     )
     .returning({ id: workSessions.id, issueId: workSessions.issueId });
 
-  const expiredIds = new Set(expiredRows.map((row) => row.id));
-  const endedIds = new Set([...expiredRows, ...releasedRows].map((row) => row.id));
-  for (const claim of reviewClaims) {
-    if (!endedIds.has(claim.id)) continue;
-    const source = reviewSources.find((item) => item.sessionId === claim.id);
-    if (source === undefined || source.state === "uncertain") continue;
-    const reason: ReviewTerminationReason = expiredIds.has(claim.id) ? "expired" : "cancelled";
-    await recordReviewAttemptOutcome(tx, {
-      dispatchId: source.dispatchId,
-      issueId: claim.issueId,
-      workSessionId: claim.id,
-      agentId: claim.agentId,
-      reason,
-      notify: options.notifyActivity ?? noopNotifyActivity,
-      onActivity: options.onActivity ?? noopEnqueueActivity,
-      notifyResult: reason === "expired",
-    });
-  }
-
   // Only revert issues whose work session was actually ended by this
   // transaction: if a lapsed lease was already expired and reclaimed by
   // another member before we acquired the issue lock, leave their claim intact.
@@ -683,15 +742,28 @@ export async function releaseMemberWorkSessions(
   await releaseOwnedAgentWorkSessions(tx, humanId, { ...options, workspaceId });
 }
 
+export interface ReleaseIssueSessionsOptions {
+  notifyActivity?: NotifyActivity | undefined;
+  onActivity?: EnqueueWebhookActivity | undefined;
+  onCancelReviewDispatch?: ReleaseOwnedSessionsOptions["onCancelReviewDispatch"];
+  cancelReason?: string | undefined;
+}
+
 export async function releaseIssueWorkSessions(
   tx: DbTransaction,
   issueId: string,
   liveOutcome: "released" | "completed" = WorkSessionStatus.enum.released,
+  options: ReleaseIssueSessionsOptions = {},
 ): Promise<void> {
   const activeReviewSessions = await tx
     .select({
       sessionId: workSessions.id,
       dispatchId: runnerDispatches.id,
+      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
+      runnerId: runnerDispatches.runnerId,
+      agentId: workSessions.agentId,
+      state: runnerDispatches.state,
+      status: workSessions.status,
       live: sql<boolean>`${workSessions.leaseExpiresAt} > statement_timestamp()`,
     })
     .from(workSessions)
@@ -704,9 +776,53 @@ export async function releaseIssueWorkSessions(
       ),
     );
 
-  // End each review Dispatch before ending its work session: the canonical
+  // Settle each review Dispatch before ending its work session: the canonical
   // lock order is issue -> runner dispatch -> dispatch token -> work session.
-  for (const session of activeReviewSessions) await endReviewDispatch(tx, session.dispatchId);
+  const orderedSessions = activeReviewSessions.toSorted(
+    (left, right) =>
+      left.runnerId.localeCompare(right.runnerId) || left.sessionId.localeCompare(right.sessionId),
+  );
+  const cancelRunnerIds = sortedLockIds([
+    ...new Set(
+      orderedSessions
+        .filter((session) => session.state !== "ended")
+        .map((session) => session.runnerId),
+    ),
+  ]);
+  if (cancelRunnerIds.length > 0 && options.onCancelReviewDispatch !== undefined) {
+    await lockRows(
+      tx,
+      tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, cancelRunnerIds)),
+      runners,
+      { strength: "update" },
+    );
+  }
+  for (const session of orderedSessions) {
+    const reason = reviewTerminationReasonForSession({
+      status: session.status,
+      live: session.live,
+    });
+    await settleReviewAttempt(tx, {
+      dispatchId: session.dispatchId,
+      issueId,
+      workSessionId: session.sessionId,
+      agentId: session.agentId,
+      reason,
+      priorState: session.state,
+      cancel:
+        session.state === "ended" || options.onCancelReviewDispatch === undefined
+          ? undefined
+          : {
+              runnerId: session.runnerId,
+              dispatchAttemptId: session.dispatchAttemptId,
+              reason: options.cancelReason ?? "review_exited",
+              enqueueCancel: options.onCancelReviewDispatch,
+            },
+      notify: options.notifyActivity,
+      onActivity: options.onActivity,
+    });
+    if (session.state !== "ended") await endReviewDispatch(tx, session.dispatchId);
+  }
 
   workSessionMachine.assertTransition("active", WorkSessionStatus.enum.expired);
   await tx
@@ -777,17 +893,6 @@ export async function releaseIssueWorkSessions(
           eq(workSessions.purpose, WorkSessionPurpose.enum.implementation),
         ),
       );
-  }
-
-  // A review attempt ended by an issue decision leaves Review without a
-  // report; record its distinct reason so history never reads it as approval.
-  for (const session of activeReviewSessions) {
-    await recordReviewTermination(tx, {
-      dispatchId: session.dispatchId,
-      issueId,
-      workSessionId: session.sessionId,
-      reason: session.live ? "cancelled" : "expired",
-    });
   }
 }
 
@@ -875,31 +980,44 @@ export async function revertIssueToTodo(tx: DbTransaction, issueId: string): Pro
     .where(and(eq(issues.id, issueId), eq(issues.status, "in_progress")));
 }
 
-export async function recordResolvedReviewAttempt(
-  tx: DbTransaction,
-  input: {
-    dispatchId: string;
-    issueId: string;
-    workSessionId: string | null;
-    agentId: string;
-    reason: ReviewTerminationReason;
-    notifyActivity?: NotifyActivity | undefined;
-    onActivity?: EnqueueWebhookActivity | undefined;
-  },
-): Promise<boolean> {
-  return recordReviewAttemptOutcome(tx, {
-    dispatchId: input.dispatchId,
-    issueId: input.issueId,
-    workSessionId: input.workSessionId,
-    agentId: input.agentId,
-    reason: input.reason,
-    notify: input.notifyActivity,
-    onActivity: input.onActivity,
-    notifyResult: input.reason === "expired",
-  });
+export type ReviewCancelCommand = {
+  runnerId: string;
+  dispatchAttemptId: string;
+  reason: string;
+  /** Required when the Dispatch is active or uncertain; queued retirement is local. */
+  enqueueCancel?:
+    | ((
+        tx: DbTransaction,
+        input: {
+          runnerId: string;
+          dispatchId: string;
+          dispatchAttemptId: string;
+          issueId: string;
+          reason: string;
+        },
+      ) => Promise<void>)
+    | undefined;
+};
+
+export type ReviewSessionFacts = { status: string; live: boolean } | null;
+
+/** One terminal reason rule shared by lazy expiry, cancellation and human resolution. */
+export function reviewTerminationReasonForSession(
+  session: ReviewSessionFacts,
+): ReviewTerminationReason {
+  if (session === null) return "cancelled";
+  if (session.status === WorkSessionStatus.enum.expired) return "expired";
+  if (session.status === WorkSessionStatus.enum.active && !session.live) return "expired";
+  return "cancelled";
 }
 
-export async function recordReviewAttemptOutcome(
+/**
+ * The single Review-attempt settlement decision (#409/#410): one termination
+ * row, one activity/webhook, one deduplicated notification intent, and the
+ * cancellation-command policy (retire queued work, cancel active/uncertain).
+ * Every path that ends a Review attempt without a report routes here.
+ */
+export async function settleReviewAttempt(
   tx: DbTransaction,
   input: {
     dispatchId: string;
@@ -908,13 +1026,60 @@ export async function recordReviewAttemptOutcome(
     projectId?: string | undefined;
     agentId: string;
     reason: ReviewTerminationReason;
+    priorState?: "pending" | "active" | "uncertain" | "ended" | undefined;
+    cancel?: ReviewCancelCommand | undefined;
     notify?: NotifyActivity | undefined;
     onActivity?: EnqueueWebhookActivity | undefined;
-    notifyResult: boolean;
   },
 ): Promise<boolean> {
   const notify = input.notify ?? noopNotifyActivity;
   const onActivity = input.onActivity ?? noopEnqueueActivity;
+  // A report owns its outcome; never duplicate it as a termination.
+  if (input.workSessionId !== null) {
+    const [existingReport] = await tx
+      .select({ id: reviewReports.id })
+      .from(reviewReports)
+      .where(eq(reviewReports.workSessionId, input.workSessionId))
+      .limit(1);
+    if (existingReport !== undefined) return false;
+  }
+  const [existingTermination] = await tx
+    .select({ id: reviewAttemptTerminations.id })
+    .from(reviewAttemptTerminations)
+    .where(eq(reviewAttemptTerminations.dispatchId, input.dispatchId))
+    .limit(1);
+  if (existingTermination !== undefined) return false;
+
+  if (input.cancel !== undefined && input.priorState !== undefined) {
+    if (input.priorState === "pending") {
+      // The queued Dispatch command was never handed to a Runner: retire it
+      // instead of inventing a cancel for an attempt that does not exist yet.
+      await tx
+        .update(runnerCommands)
+        .set({ ackedAt: sql`statement_timestamp()` })
+        .where(
+          and(
+            eq(runnerCommands.dispatchId, input.dispatchId),
+            eq(runnerCommands.kind, "dispatch"),
+            isNull(runnerCommands.ackedAt),
+          ),
+        );
+    } else if (input.priorState === "active" || input.priorState === "uncertain") {
+      if (input.cancel.enqueueCancel === undefined) {
+        throw new Error(
+          `review settlement for ${input.priorState} dispatch ${input.dispatchId} has no cancel command seam`,
+        );
+      }
+      await input.cancel.enqueueCancel(tx, {
+        runnerId: input.cancel.runnerId,
+        dispatchId: input.dispatchId,
+        dispatchAttemptId: input.cancel.dispatchAttemptId,
+        issueId: input.issueId,
+        reason: input.cancel.reason,
+      });
+    }
+  }
+
   const recorded = await recordReviewTermination(tx, {
     dispatchId: input.dispatchId,
     issueId: input.issueId,
@@ -955,7 +1120,10 @@ export async function recordReviewAttemptOutcome(
     createdAt: sql`statement_timestamp()`,
   });
   await onActivity(tx, activityId);
-  if (!input.notifyResult) return true;
+  // Cancellation is an explicit human/access decision and sends no result
+  // notification; failed and expired attempts notify the eligible recipients.
+  const notifyResult = input.reason !== "cancelled";
+  if (!notifyResult) return true;
 
   const [dispatch] = await tx
     .select({ requestedByHumanId: runnerDispatches.requestedByHumanId })
@@ -1057,16 +1225,16 @@ async function expireStale(
   for (const row of reviewExpired) {
     const source = lapsedReview.find((item) => item.sessionId === row.id);
     if (source === undefined || source.dispatchState === "uncertain") continue;
-    await recordReviewAttemptOutcome(tx, {
+    await settleReviewAttempt(tx, {
       dispatchId: source.dispatchId,
       issueId,
       workSessionId: row.id,
       ...(projectId === undefined ? {} : { projectId }),
       agentId: row.agentId,
       reason: "expired",
+      priorState: source.dispatchState,
       notify,
       onActivity,
-      notifyResult: true,
     });
   }
   if (implementationExpired.length > 0 && projectId !== undefined) {
@@ -1769,15 +1937,15 @@ export function createSessionsService({
             // release is an attempt that exited without a report.
             const reason: ReviewTerminationReason =
               session.stopRequestedAt !== null ? "cancelled" : "failed";
-            await recordReviewAttemptOutcome(tx, {
+            await settleReviewAttempt(tx, {
               dispatchId: reviewDispatchId,
               issueId: issue.id,
               workSessionId: session.id,
               agentId: session.agentId,
               reason,
+              priorState: "active",
               notify: notifyActivity,
               onActivity,
-              notifyResult: reason === "failed",
             });
           }
 

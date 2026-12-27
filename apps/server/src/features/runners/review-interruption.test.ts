@@ -898,6 +898,199 @@ describe("review interruption across human paths (#409)", () => {
     expect(resolvedActivities).toHaveLength(1);
   });
 
+  it("preserves uncertain review attempts through project access downgrade and removal", async () => {
+    const { workspaceId, projectId } = await createSharedProject();
+    const member = await addSharedMemberWithRunner(workspaceId, projectId);
+    const assertPreserved = async (
+      issueId: string,
+      attempt: { dispatchId: string; sessionId: string },
+    ) => {
+      expect(await world.issueStatus(issueId)).toBe("review");
+      const row = await dispatchRow(attempt.dispatchId);
+      expect(row?.state).toBe("uncertain");
+      expect(row?.needsHumanResolution).toBe(true);
+      expect((await sessionRow(attempt.sessionId))?.status).not.toBe("active");
+      const tokens = await world.database.db
+        .select({ revokedAt: dispatchTokens.revokedAt })
+        .from(dispatchTokens)
+        .where(eq(dispatchTokens.dispatchId, attempt.dispatchId));
+      expect(tokens.length).toBeGreaterThan(0);
+      expect(tokens.every((token) => token.revokedAt !== null)).toBe(true);
+      expect(
+        await world.database.db
+          .select()
+          .from(reviewAttemptTerminations)
+          .where(eq(reviewAttemptTerminations.dispatchId, attempt.dispatchId)),
+      ).toHaveLength(0);
+      expect(
+        await world.database.db
+          .select({ id: projectActivity.id })
+          .from(projectActivity)
+          .where(
+            and(
+              eq(projectActivity.issueId, issueId),
+              eq(projectActivity.type, "issue_review_cancelled"),
+            ),
+          ),
+      ).toHaveLength(0);
+    };
+    const resolveUncertain = async (dispatchId: string) => {
+      const resolved = await world.api(`/api/runners/dispatches/${dispatchId}/resolve`, {
+        method: "POST",
+        cookie: world.cookie,
+        body: { outcome: "released" },
+      });
+      expect(resolved.status).toBe(200);
+    };
+
+    // Downgrade: member keeps read access; the uncertain attempt survives.
+    const downgradedIssue = await createSharedReviewIssue(projectId);
+    const downgradedAttempt = await world.seedReviewAttempt(downgradedIssue, member.runnerId, {
+      baseSha,
+      headSha,
+    });
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, downgradedAttempt.dispatchId));
+    const downgraded = await world.api(`/api/projects/${projectId}/access`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { email: member.email, level: "read" },
+    });
+    expect(downgraded.status).toBe(200);
+    await assertPreserved(downgradedIssue, downgradedAttempt);
+    await resolveUncertain(downgradedAttempt.dispatchId);
+    expect(
+      await world.database.db
+        .select()
+        .from(reviewAttemptTerminations)
+        .where(eq(reviewAttemptTerminations.dispatchId, downgradedAttempt.dispatchId)),
+    ).toMatchObject([{ reason: "cancelled" }]);
+
+    // Removal: same preservation, then the owner can still settle explicitly.
+    const restored = await world.api(`/api/projects/${projectId}/access`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { email: member.email, level: "contribute" },
+    });
+    expect(restored.status).toBe(200);
+    const removedIssue = await createSharedReviewIssue(projectId);
+    const removedAttempt = await world.seedReviewAttempt(removedIssue, member.runnerId, {
+      baseSha,
+      headSha,
+    });
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, removedAttempt.dispatchId));
+    const removed = await world.api(`/api/projects/${projectId}/access/${member.humanId}`, {
+      method: "DELETE",
+      cookie: world.cookie,
+    });
+    expect(removed.status).toBe(204);
+    await assertPreserved(removedIssue, removedAttempt);
+    await resolveUncertain(removedAttempt.dispatchId);
+    expect(
+      await world.database.db
+        .select()
+        .from(reviewAttemptTerminations)
+        .where(eq(reviewAttemptTerminations.dispatchId, removedAttempt.dispatchId)),
+    ).toMatchObject([{ reason: "cancelled" }]);
+  });
+
+  it("records termination history for review attempts settled by project transfer", async () => {
+    const { workspaceId, projectId } = await createSharedProject();
+    const transferRunnerId = await world.registerRunner(enrollment.credential, {
+      workspaceId,
+      projectId,
+    });
+    const uncertainIssue = await createSharedReviewIssue(projectId);
+    const uncertainAttempt = await world.seedReviewAttempt(uncertainIssue, transferRunnerId, {
+      baseSha,
+      headSha,
+    });
+    await world.database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, uncertainAttempt.dispatchId));
+    await world.database.sql`
+      update work_sessions set lease_expires_at = statement_timestamp() - interval '1 minute'
+      where id = ${uncertainAttempt.sessionId}
+    `;
+    const pendingIssue = await createSharedReviewIssue(projectId);
+    const pendingAttempt = await world.seedPendingReviewAttempt(pendingIssue, transferRunnerId, {
+      baseSha,
+      headSha,
+    });
+
+    const destination = await world.api("/api/workspaces", {
+      method: "POST",
+      cookie: world.cookie,
+      body: { name: `transfer-dest-${randomUUID().slice(0, 8)}` },
+    });
+    expect(destination.status).toBe(201);
+    const destinationWorkspaceId = str(field(destination.body, "id"));
+    const transferred = await world.api(`/api/projects/${projectId}/transfer/complete`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { destinationWorkspaceId },
+    });
+    expect(transferred.status).toBe(200);
+
+    const uncertainRow = await dispatchRow(uncertainAttempt.dispatchId);
+    expect(uncertainRow?.state).toBe("ended");
+    expect(uncertainRow?.needsHumanResolution).toBe(false);
+    const uncertainTerminations = await world.database.db
+      .select()
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, uncertainAttempt.dispatchId));
+    expect(uncertainTerminations).toHaveLength(1);
+    expect(uncertainTerminations[0]?.reason).toBe("expired");
+    expect(
+      await world.database.db
+        .select({ id: projectActivity.id })
+        .from(projectActivity)
+        .where(
+          and(
+            eq(projectActivity.issueId, uncertainIssue),
+            eq(projectActivity.type, "issue_review_expired"),
+          ),
+        ),
+    ).toHaveLength(1);
+    const uncertainNotifications = await world.database.db
+      .select()
+      .from(notifications)
+      .where(
+        and(
+          eq(notifications.humanId, world.adminHumanId),
+          eq(notifications.issueId, uncertainIssue),
+          eq(notifications.kind, "review_result"),
+        ),
+      );
+    expect(uncertainNotifications).toHaveLength(1);
+
+    const pendingRow = await dispatchRow(pendingAttempt.dispatchId);
+    expect(pendingRow?.state).toBe("ended");
+    const pendingTerminations = await world.database.db
+      .select()
+      .from(reviewAttemptTerminations)
+      .where(eq(reviewAttemptTerminations.dispatchId, pendingAttempt.dispatchId));
+    expect(pendingTerminations).toHaveLength(1);
+    expect(pendingTerminations[0]?.reason).toBe("cancelled");
+    expect(
+      await world.database.db
+        .select({ id: projectActivity.id })
+        .from(projectActivity)
+        .where(
+          and(
+            eq(projectActivity.issueId, pendingIssue),
+            eq(projectActivity.type, "issue_review_cancelled"),
+          ),
+        ),
+    ).toHaveLength(1);
+  });
+
   it("conforms interruption transitions to review_interruption.spock (spock trace)", async () => {
     // Live reviewer stopped by a human, then a late write rejected.
     const liveIssueId = await reviewIssue();
