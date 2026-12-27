@@ -108,8 +108,17 @@ async function agentIdentity(token: string): Promise<AgentIdentity> {
   return AgentIdentity.parse(await response.json());
 }
 
+/** Map a credential's server-reported dispatch role to the Spock writer. */
+async function writerOf(token: string): Promise<string> {
+  const role = (await agentIdentity(token)).dispatchRole;
+  if (role === "supervisor") return "Supervisor";
+  if (role === "reviewer") return "Reviewer";
+  return "GeneralKey";
+}
+
 /** Observed trace state for spec/delegated_review.spock (#408). */
-async function observeTrace(issueId: string, reviewWriter: string) {
+async function observeTrace(issueId: string, write: { action: string; writer?: string }) {
+  const reviewWriter = write.writer ?? "NoReviewWrite";
   const [issue] = await world.database.db
     .select({ status: issues.status })
     .from(issues)
@@ -142,6 +151,7 @@ async function observeTrace(issueId: string, reviewWriter: string) {
     session_active: live !== undefined,
     review_claimed: dispatch?.purpose === "review",
     review_writer: reviewWriter,
+    review_action: write.action,
   };
 }
 
@@ -360,6 +370,76 @@ describe("private review acceptance path (#408)", () => {
     expect(await world.issueStatus(issueId2)).toBe("review");
   });
 
+  it("binds the supervisor credential to its own attempt over MCP too", async () => {
+    const issueA = await reviewIssue();
+    const issueB = await reviewIssue();
+    const attemptA = await world.seedReviewAttempt(issueA, runnerId, { baseSha, headSha });
+    const attemptB = await world.seedReviewAttempt(issueB, runnerId, { baseSha, headSha });
+
+    // A supervisor token for attempt A cannot release attempt B over MCP, even
+    // though the same agent holds it and no session id is supplied.
+    const crossIssue = await mcpTool(attemptA.supervisorToken, "stop_session", {
+      issueId: issueB,
+      outcome: "released",
+    });
+    expect(crossIssue.isError).toBe(true);
+    expect(crossIssue.code).toBe("dispatch_forbidden");
+    const crossSession = await mcpTool(attemptA.supervisorToken, "stop_session", {
+      issueId: issueA,
+      sessionId: attemptB.sessionId,
+      outcome: "released",
+    });
+    expect(crossSession.isError).toBe(true);
+    expect(crossSession.code).toBe("dispatch_forbidden");
+    const [stillLive] = await world.database.db
+      .select({ status: workSessions.status })
+      .from(workSessions)
+      .where(eq(workSessions.id, attemptB.sessionId));
+    expect(stillLive?.status).toBe("active");
+
+    // Its own attempt's release is the one thing the supervisor may do.
+    const ownRelease = await mcpTool(attemptA.supervisorToken, "stop_session", {
+      issueId: issueA,
+      sessionId: attemptA.sessionId,
+      outcome: "released",
+    });
+    expect(ownRelease.isError).toBe(false);
+    expect(await world.issueStatus(issueA)).toBe("review");
+    expect(await world.issueStatus(issueB)).toBe("review");
+  });
+
+  it("ends a live review when the issue leaves Review", async () => {
+    const issueId = await reviewIssue();
+    const attempt = await world.seedReviewAttempt(issueId, runnerId, { baseSha, headSha });
+
+    // A human sends the issue back; the live review ends with the stay.
+    const moved = await world.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      cookie: world.cookie,
+      body: { status: "todo" },
+    });
+    expect(moved.status).toBe(200);
+    expect(await world.issueStatus(issueId)).toBe("todo");
+    const [session] = await world.database.db
+      .select({ status: workSessions.status })
+      .from(workSessions)
+      .where(eq(workSessions.id, attempt.sessionId));
+    expect(session?.status).toBe("released");
+
+    // No review can run outside Review: renewal is refused and no new review
+    // attempt can be accepted for a Todo issue.
+    const renew = await world.api(`/api/issues/${issueId}/work-sessions/renew`, {
+      method: "POST",
+      token: attempt.supervisorToken,
+      body: { sessionId: attempt.sessionId },
+    });
+    expect(renew.status).toBe(401);
+    expect(field(renew.body, "code")).toBe("dispatch_token_invalid");
+    await expect(
+      world.seedReviewAttempt(issueId, runnerId, { baseSha, headSha }),
+    ).rejects.toMatchObject({ kind: "issue_not_claimable" });
+  });
+
   it("denies a general API key of the same agent, with or without a session id", async () => {
     const issueId = await reviewIssue();
     const attempt = await world.seedReviewAttempt(issueId, runnerId, { baseSha, headSha });
@@ -398,6 +478,23 @@ describe("private review acceptance path (#408)", () => {
     const mcpRenew = await mcpTool(generalKey, "renew_claim", { issueId });
     expect(mcpRenew.isError).toBe(true);
     expect(mcpRenew.code).toBe("review_scope_forbidden");
+
+    // The same general key cannot open a Needs input question on the live
+    // review, and the issue stays in Review without Needs input.
+    const ask = await world.api("/api/questions", {
+      method: "POST",
+      token: generalKey,
+      body: {
+        issueId,
+        runId: attempt.runId,
+        question: "Can a general key ask on a review?",
+        proposedFallback: "No.",
+      },
+    });
+    expect(ask.status).toBe(409);
+    expect(field(ask.body, "code")).toBe("question_not_open");
+    expect(field(await world.issue(issueId), "needsInput")).toBe(false);
+    expect(await world.issueStatus(issueId)).toBe("review");
 
     // The general key keeps its own implementation authority: it may claim a
     // Todo issue, which is the only path that moves an issue In Progress.
@@ -556,7 +653,7 @@ describe("private review acceptance path (#408)", () => {
 
   it("conforms the review claim lifecycle to the delegated_review model (spock trace)", async () => {
     const issueId = await world.createIssue(`review-trace-${randomUUID()}`);
-    const trace = createTrace(await observeTrace(issueId, "NoReviewWrite"));
+    const trace = createTrace(await observeTrace(issueId, { action: "NoReviewAction" }));
 
     // Implementation claim and handoff reach Review through the real paths.
     const dispatchId = await world.dispatch(issueId, runnerId);
@@ -566,7 +663,7 @@ describe("private review acceptance path (#408)", () => {
     });
     expect(accepted.status).toBe(200);
     const acceptance = DispatchAcceptance.parse(accepted.body);
-    trace.step("claim_implementation", await observeTrace(issueId, "NoReviewWrite"));
+    trace.step("claim_implementation", await observeTrace(issueId, { action: "NoReviewAction" }));
 
     const stopped = await world.api(`/api/issues/${issueId}/work-sessions/stop`, {
       method: "POST",
@@ -574,11 +671,16 @@ describe("private review acceptance path (#408)", () => {
       body: { outcome: "review" },
     });
     expect(stopped.status).toBe(200);
-    trace.step("stop_implementation", await observeTrace(issueId, "NoReviewWrite"));
+    trace.step("stop_implementation", await observeTrace(issueId, { action: "NoReviewAction" }));
 
     // The private acceptance path claims Review atomically, in Review.
     const attempt = await world.seedReviewAttempt(issueId, runnerId, { baseSha, headSha });
-    trace.step("start_review", await observeTrace(issueId, "NoReviewWrite"));
+    // Read each credential's role from the server while both are still live.
+    const supervisorWriter = await writerOf(attempt.supervisorToken);
+    const reviewerWriter = await writerOf(attempt.reviewerToken);
+    expect(supervisorWriter).toBe("Supervisor");
+    expect(reviewerWriter).toBe("Reviewer");
+    trace.step("start_review", await observeTrace(issueId, { action: "NoReviewAction" }));
 
     // Renewal is the supervisor's; telemetry is the reviewer's; release ends it.
     const renewed = await world.api(`/api/issues/${issueId}/work-sessions/renew`, {
@@ -587,7 +689,10 @@ describe("private review acceptance path (#408)", () => {
       body: { sessionId: attempt.sessionId },
     });
     expect(renewed.status).toBe(200);
-    trace.step("renew_review", await observeTrace(issueId, "Supervisor"));
+    trace.step(
+      "renew_review",
+      await observeTrace(issueId, { action: "Renewed", writer: supervisorWriter }),
+    );
 
     const report = await world.api(`/api/issues/${issueId}/work-sessions/progress`, {
       method: "POST",
@@ -595,7 +700,10 @@ describe("private review acceptance path (#408)", () => {
       body: { summary: "Read the pinned pair", outputTokens: 3 },
     });
     expect(report.status).toBe(200);
-    trace.step("report_review", await observeTrace(issueId, "Reviewer"));
+    trace.step(
+      "report_review",
+      await observeTrace(issueId, { action: "Reported", writer: reviewerWriter }),
+    );
 
     const released = await world.api(`/api/issues/${issueId}/work-sessions/stop`, {
       method: "POST",
@@ -603,7 +711,10 @@ describe("private review acceptance path (#408)", () => {
       body: { sessionId: attempt.sessionId, outcome: "released" },
     });
     expect(released.status).toBe(200);
-    trace.step("release_review", await observeTrace(issueId, "Supervisor"));
+    trace.step(
+      "release_review",
+      await observeTrace(issueId, { action: "Released", writer: supervisorWriter }),
+    );
 
     await expect(trace).toConformTo("spec/delegated_review.spock", {
       model: "review_enabled",

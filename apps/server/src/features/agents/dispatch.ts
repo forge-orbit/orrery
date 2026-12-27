@@ -99,8 +99,6 @@ function checkTarget(identity: AgentIdentity, target: DispatchTarget): void {
   }
 }
 
-type CredentialSplit = DispatchCredentialSplit;
-
 /** MCP gate: called with the tool name and its parsed arguments. */
 export function assertDispatchToolAllowed(
   identity: AgentIdentity,
@@ -109,20 +107,18 @@ export function assertDispatchToolAllowed(
 ): void {
   if (identity.dispatchScope === undefined) return;
   const split = dispatchCredentialSplit(identity);
-  if (split.kind === "review-supervisor") {
-    // The supervisor keeps attempt-bound renewal and release; the REST stop
-    // route shares this tool check, so allow only an explicit release. Every
-    // other tool stays closed to supervisor credentials.
-    if (tool === "stop_session" && args.outcome === "released") return;
-    refuse();
-  }
+  // The supervisor keeps attempt-bound release and nothing else. The REST stop
+  // route shares this tool check, so both paths end in the target fence below.
+  const supervisorRelease =
+    split.kind === "review-supervisor" && tool === "stop_session" && args.outcome === "released";
   const allowed =
-    split.kind === "implementation-worker"
-      ? dispatchTools
+    supervisorRelease ||
+    (split.kind === "implementation-worker"
+      ? dispatchTools.has(tool)
       : split.kind === "review-reviewer"
-        ? reviewerTools
-        : undefined;
-  if (allowed === undefined || !allowed.has(tool)) refuse();
+        ? reviewerTools.has(tool)
+        : false);
+  if (!allowed) refuse();
   const str = (key: string) => (typeof args[key] === "string" ? args[key] : undefined);
   const target: DispatchTarget = {};
   const issueId = str("issueId");
@@ -212,7 +208,7 @@ const supervisorRestRules: readonly RestRule[] = [
   { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/work-sessions/stop$`) },
 ];
 
-function rulesFor(split: CredentialSplit): readonly RestRule[] | undefined {
+function rulesFor(split: DispatchCredentialSplit): readonly RestRule[] | undefined {
   switch (split.kind) {
     case "implementation-worker":
       return implementationRestRules;

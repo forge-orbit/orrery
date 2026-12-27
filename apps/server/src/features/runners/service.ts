@@ -299,6 +299,12 @@ export interface RunnersDeps {
   projectAccessCeiling: ProjectAccessCeiling;
   projectAccessAtLeast: ProjectAccessAtLeast;
   claimWorkSession: ClaimWorkSession;
+  /**
+   * #408: integration-only opt-in for the private Review acceptance path.
+   * Production never sets it, so public review delegation stays closed; the
+   * live-runner fixture is the only caller that enables it.
+   */
+  integrationReviewAttempts?: boolean | undefined;
 }
 
 const randomUserCode = () => {
@@ -1809,17 +1815,6 @@ function assertReviewAvailable(purpose: WorkSessionPurpose): void {
   if (purpose !== WorkSessionPurpose.enum.implementation) {
     throw new RunnersError("review_unavailable");
   }
-}
-
-/**
- * #408: the private server-side Review acceptance path exists so the claim
- * lifecycle can be exercised end to end before any public delegation is
- * enabled. It is not reachable over REST or MCP; the only caller is the
- * integration fixture, and outside a Vitest process it refuses. Public review
- * delegation keeps answering `review_unavailable` through `assertReviewAvailable`.
- */
-function assertIntegrationReviewSeed(): void {
-  if (process.env.VITEST !== "true") throw new RunnersError("review_unavailable");
 }
 
 export interface ReviewAttemptSeedInput {
@@ -3956,14 +3951,14 @@ export function createRunnersService(deps: RunnersDeps) {
 
     /**
      * #408: private acceptance of one Review attempt for the integration
-     * fixture. Not reachable over REST or MCP and refused outside Vitest.
-     * It follows acceptDispatch's lifecycle with review rules: the issue must
-     * be in Review with an open visit, holding the claim never moves the
-     * issue, and the attempt gets a reviewer credential plus an attempt-bound
-     * supervisor credential.
+     * fixture. Not reachable over REST or MCP; it refuses unless the feature
+     * was wired with the integration-only opt-in. It follows acceptDispatch's
+     * lifecycle with review rules: the issue must be in Review with an open
+     * visit, holding the claim never moves the issue, and the attempt gets a
+     * reviewer credential plus an attempt-bound supervisor credential.
      */
     async seedReviewAttempt(input: ReviewAttemptSeedInput): Promise<ReviewAttemptSeed> {
-      assertIntegrationReviewSeed();
+      if (deps.integrationReviewAttempts !== true) throw new RunnersError("review_unavailable");
       if (!fullCommitSha.test(input.baseSha) || !fullCommitSha.test(input.headSha)) {
         throw new RunnersError("issue_not_dispatchable");
       }
@@ -3998,7 +3993,11 @@ export function createRunnersService(deps: RunnersDeps) {
           joined.runner.projectId,
         ]);
         const hostLevel = hostCeiling.get(joined.runner.projectId);
-        if (!hasAccess(hostLevel, "contribute", projectAccessAtLeast)) {
+        if (
+          hostLevel === null ||
+          hostLevel === undefined ||
+          !hasAccess(hostLevel, "contribute", projectAccessAtLeast)
+        ) {
           throw new RunnersError("runner_revoked");
         }
 
@@ -4222,7 +4221,7 @@ export function createRunnersService(deps: RunnersDeps) {
             {
               projectId: joined.runner.projectId,
               projectName: joined.projectName,
-              level: hostLevel!,
+              level: hostLevel,
             },
           ],
         };

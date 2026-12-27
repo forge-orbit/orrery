@@ -32,6 +32,13 @@ type ReviewWriter =
     | Supervisor
     | GeneralKey
 
+// The kind of review write that produced the current writer.
+type ReviewAction =
+    | NoReviewAction
+    | Renewed
+    | Released
+    | Reported
+
 struct State {
     issue_status: IssueStatus,
     dispatch_purpose: Purpose,
@@ -39,6 +46,7 @@ struct State {
     session_active: Bool,
     review_claimed: Bool,
     review_writer: ReviewWriter,
+    review_action: ReviewAction,
 }
 
 impl State {
@@ -50,6 +58,7 @@ impl State {
             session_active: false,
             review_claimed: false,
             review_writer: NoReviewWrite,
+            review_action: NoReviewAction,
         }
     }
 
@@ -63,6 +72,7 @@ impl State {
             session_purpose: Implementation,
             session_active: true,
             review_writer: NoReviewWrite,
+            review_action: NoReviewAction,
         }
     }
 
@@ -94,6 +104,7 @@ impl State {
             session_purpose: purpose,
             session_active: true,
             review_writer: NoReviewWrite,
+            review_action: NoReviewAction,
         }
     }
 
@@ -117,6 +128,7 @@ impl State {
             session_active: true,
             review_claimed: true,
             review_writer: NoReviewWrite,
+            review_action: NoReviewAction,
         }
     }
 
@@ -134,6 +146,7 @@ impl State {
         Self {
             ..self,
             review_writer: writer,
+            review_action: Renewed,
         }
     }
 
@@ -150,6 +163,7 @@ impl State {
         Self {
             ..self,
             review_writer: writer,
+            review_action: Reported,
         }
     }
 
@@ -221,6 +235,7 @@ impl State {
             issue_status: Review,
             session_active: false,
             review_writer: writer,
+            review_action: Released,
         }
     }
 
@@ -279,6 +294,17 @@ impl State {
     fn review_writes_are_authorized(self) -> Bool {
         self.review_writer != GeneralKey
     }
+
+    // #408: renewal and release are the supervisor's; only the reviewer
+    // reports telemetry and the report.
+    fn review_lease_is_supervisor_work(self) -> Bool {
+        (self.review_action == Renewed || self.review_action == Released)
+        ==> self.review_writer == Supervisor
+    }
+
+    fn review_report_is_reviewer_work(self) -> Bool {
+        self.review_action == Reported ==> self.review_writer == Reviewer
+    }
 }
 
 model safe {
@@ -297,6 +323,8 @@ model safe {
         State::review_requires_gate,
         State::review_termination_stays_in_review,
         State::review_writes_are_authorized,
+        State::review_lease_is_supervisor_work,
+        State::review_report_is_reviewer_work,
     ];
     deadlock = false;
     expect = ok;

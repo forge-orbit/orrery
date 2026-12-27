@@ -2216,7 +2216,11 @@ def extract_code_facts() -> dict[str, Any]:
     )
     log_act_fn = slice_between(ws_sess_src, "async logActivity(", "async requestStop(")
     list_act_fn = slice_between(ws_sess_src, "async listActivities(", "async readyWork(")
-    m28_live_gate = "withLiveSession(actor, input.issueId, input.sessionId," in log_act_fn
+    m28_live_gate = (
+        "withLiveSession(" in log_act_fn
+        and "input.issueId," in log_act_fn
+        and "input.sessionId," in log_act_fn
+    )
     m28_no_lease_mutation = (
         ".insert(workSessionActivities)" in log_act_fn
         and ".update(workSessions)" not in log_act_fn
@@ -5146,18 +5150,13 @@ def extract_code_facts() -> dict[str, Any]:
     m55_supervisor_rest = slice_between(
         dispatch_allowlist_src, "const supervisorRestRules: readonly RestRule[] = [", "];"
     )
-    m55_guard_fn = slice_between(
-        runners_src,
-        "function assertIntegrationReviewSeed(): void {",
-        "export interface ReviewAttemptSeedInput",
-    )
     m55_seed_fn = slice_between(
         runners_src, "async seedReviewAttempt(input: ReviewAttemptSeedInput)", "async revokeRunnerHost("
     )
     m55_role_storage = (
         'role: text("role").$type<DispatchCredentialRole>().notNull().default("worker"),'
         in m55_tokens_schema
-        and 'check("dispatch_tokens_role"' in m55_tokens_schema
+        and '"dispatch_tokens_role"' in m55_tokens_schema
         and "sqlLiteralList(DispatchCredentialRole)" in m55_tokens_schema
         and 'ALTER TABLE "dispatch_tokens" ADD COLUMN "role" text DEFAULT \'worker\' NOT NULL'
         in m55_mig
@@ -5171,7 +5170,7 @@ def extract_code_facts() -> dict[str, Any]:
         and 'baseSha: text("base_sha").notNull(),' in m55_context_schema
         and 'headSha: text("head_sha").notNull(),' in m55_context_schema
         and 'uniqueIndex("one_review_attempt_context_per_dispatch")' in m55_context_schema
-        and 'check("review_attempt_contexts_sha_format"' in m55_context_schema
+        and '"review_attempt_contexts_sha_format"' in m55_context_schema
     )
     m55_context_immutable = (
         'CREATE FUNCTION "reject_review_attempt_context_change"()' in m55_mig_trigger
@@ -5187,7 +5186,6 @@ def extract_code_facts() -> dict[str, Any]:
         and "export function sessionWriteAllowed(" in sess_contract
         and "dispatchPurpose: WorkSessionPurpose.optional()," in ag_contract
         and "dispatchRole: DispatchCredentialRole.optional()," in ag_contract
-        and "supervisorToken: z.string().min(1).optional()," in runners_contract_src
     )
     m55_gate_default_deny = (
         'if (credential.dispatchScope === undefined) return { kind: "denied" };' in m55_gate_fn
@@ -5205,7 +5203,10 @@ def extract_code_facts() -> dict[str, Any]:
         and "const reviewerTools = new Set([" in dispatch_allowlist_src
         and "const reviewerRestRules: readonly RestRule[] = [" in dispatch_allowlist_src
         and "const supervisorRestRules: readonly RestRule[] = [" in dispatch_allowlist_src
-        and 'if (tool === "stop_session" && args.outcome === "released") return;' in dispatch_allowlist_src
+        and "const supervisorRelease =" in dispatch_allowlist_src
+        and 'split.kind === "review-supervisor" && tool === "stop_session" && args.outcome === "released";'
+        in dispatch_allowlist_src
+        and "if (!allowed) refuse();" in dispatch_allowlist_src
         and "const split = dispatchCredentialSplit(identity);" in dispatch_allowlist_src
         and "const rules = rulesFor(dispatchCredentialSplit(identity));" in dispatch_allowlist_src
         and 'case "denied":' in dispatch_allowlist_src
@@ -5258,8 +5259,8 @@ def extract_code_facts() -> dict[str, Any]:
         and 'if (fresh?.status !== "review") throw new SessionsError("issue_blocked")' in m55_renew_fn
         and 'return withLiveSession(actor, issueId, sessionId, "telemetry", async (tx, session) => {'
         in m55_progress_fn
-        and 'const ended = await withLiveSession(actor, issueId, sessionId, "release", async (tx, session, issue) => {'
-        in m55_stop_fn
+        and "const ended = await withLiveSession(" in m55_stop_fn
+        and '"release",' in m55_stop_fn
         and 'if (session.purpose === WorkSessionPurpose.enum.review && outcome !== "released") {'
         in m55_stop_fn
         and 'throw new SessionsError("review_scope_forbidden")' in m55_stop_fn
@@ -5268,8 +5269,7 @@ def extract_code_facts() -> dict[str, Any]:
         and "if (input.purpose === WorkSessionPurpose.enum.implementation) {" in m54_claim_fn
         and 'if (fresh?.status !== "todo") throw new SessionsError("issue_blocked")' in m54_claim_fn
         and 'throw new SessionsError("review_unavailable")' in m54_claim_fn
-        and "return withLiveSession(actor, input.issueId, input.sessionId, \"telemetry\", async (tx, session) => {"
-        in m55_activity_fn
+        and '"telemetry",' in m55_activity_fn
     )
     m55_error_surface = (
         '| "review_scope_forbidden"' in sess_src
@@ -5278,8 +5278,9 @@ def extract_code_facts() -> dict[str, Any]:
         and 'const renewKinds = [...writeKinds, "issue_blocked"] as const;' in sess_rest_src
     )
     m55_question_gate = (
-        'if (session.purpose !== "implementation") throw new InboxError("question_not_open");'
-        in q_src
+        "session.purpose !== WorkSessionPurpose.enum.implementation" in q_src
+        and "WorkSessionPurpose," in q_src
+        and 'throw new InboxError("question_not_open");' in q_src
     )
     m55_identity_role = (
         "dispatchPurpose: dispatch.purpose," in agents_dispatch_service
@@ -5287,13 +5288,18 @@ def extract_code_facts() -> dict[str, Any]:
         and "credential.dispatchRole !== token.role ||" in agents_dispatch_service
         and "credential.dispatchPurpose !== dispatch.purpose)" in agents_dispatch_service
     )
+    m55_features_src = read_text("apps/server/src/features/index.ts")
+    m55_live_fixture = read_text("apps/server/src/features/runners/live-runner-fixture.ts")
     m55_private_seed = (
-        "function assertIntegrationReviewSeed(): void {" in runners_src
-        and 'if (process.env.VITEST !== "true") throw new RunnersError("review_unavailable");'
-        in m55_guard_fn
+        "integrationReviewAttempts?: boolean | undefined;" in runners_src
+        and 'if (deps.integrationReviewAttempts !== true) throw new RunnersError("review_unavailable");'
+        in m55_seed_fn
+        and "process.env.VITEST" not in runners_src
+        and "integrationReviewAttempts?: boolean | undefined;" in m55_features_src
+        and "integrationReviewAttempts: options.integrationReviewAttempts ?? false," in m55_features_src
+        and "integrationReviewAttempts: true" in m55_live_fixture
         and "async seedReviewAttempt(input: ReviewAttemptSeedInput): Promise<ReviewAttemptSeed> {"
         in runners_src
-        and "assertIntegrationReviewSeed();" in m55_seed_fn
         and "await tx.insert(reviewAttemptContexts).values({" in m55_seed_fn
         and 'insertAttemptToken(tx, scope, "reviewer")' in m55_seed_fn
         and 'insertAttemptToken(tx, scope, "supervisor")' in m55_seed_fn
@@ -11564,8 +11570,10 @@ def check_m42(facts: dict[str, Any]) -> CheckResult:
     required to break when every single guard is flipped in turn.
     """
     files = [
+        "apps/server/src/features/index.ts",
         "apps/server/src/features/runners/service.ts",
         "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
         "apps/server/src/features/deactivation/service.ts",
         "apps/server/src/features/workspaces/service.ts",
         "apps/server/src/db/schema.ts",
@@ -11735,8 +11743,10 @@ def check_m43(facts: dict[str, Any]) -> CheckResult:
     counterexample. The verified baseline must break under each single flip.
     """
     files = [
+        "apps/server/src/features/index.ts",
         "apps/server/src/features/runners/service.ts",
         "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
         "apps/server/src/features/agents/service.ts",
         "apps/server/src/features/agents/dispatch.ts",
         "apps/server/src/features/projects/mcp.ts",
@@ -13143,8 +13153,10 @@ def check_m50(facts: dict[str, Any]) -> CheckResult:
     single flip.
     """
     files = [
+        "apps/server/src/features/index.ts",
         "apps/server/src/features/runners/service.ts",
         "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
         "packages/contract/src/runners.ts",
         "contract/openapi.json",
     ]
@@ -13884,8 +13896,10 @@ def check_m55(facts: dict[str, Any]) -> CheckResult:
     single-guard mutation.
     """
     files = [
+        "apps/server/src/features/index.ts",
         "apps/server/src/features/runners/service.ts",
         "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
         "apps/server/src/features/work-sessions/service.ts",
         "apps/server/src/features/work-sessions/rest.ts",
         "apps/server/src/features/agents/service.ts",

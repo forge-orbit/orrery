@@ -860,12 +860,6 @@ export const DispatchAcceptance = z
     run: Run,
     session: WorkSession,
     dispatchToken: z.string().min(1),
-    /**
-     * Present only for a Review attempt (#408). The supervisor secret renews
-     * and releases the attempt; it stays with the supervising Runner process
-     * and is never handed to the reviewer harness.
-     */
-    supervisorToken: z.string().min(1).optional(),
   })
   .meta({ id: "DispatchAcceptance" });
 export type DispatchAcceptance = z.infer<typeof DispatchAcceptance>;

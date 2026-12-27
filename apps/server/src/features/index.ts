@@ -52,11 +52,21 @@ import {
 } from "./work-sessions/index.ts";
 import { createWorkspacesFeature, workspacesRoutes } from "./workspaces/index.ts";
 
+export interface CreateFeaturesOptions {
+  /**
+   * #408: enables the private, integration-only Review acceptance path. The
+   * production server and every public entry point never set it, so review
+   * delegation stays closed until the rollout gate opens.
+   */
+  integrationReviewAttempts?: boolean | undefined;
+}
+
 export function createFeatures(
   database: Database,
   config: Config,
   log: Logger,
   storage: ObjectStore = createObjectStore(config),
+  options: CreateFeaturesOptions = {},
 ): Feature[] {
   const accounts = createAccountsFeature({
     db: database.db,
@@ -285,6 +295,7 @@ export function createFeatures(
     projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
       projects.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
     projectAccessAtLeast,
+    integrationReviewAttempts: options.integrationReviewAttempts ?? false,
     claimWorkSession: (tx, identity, input) =>
       claimInTransaction(tx, identity, input, {
         projectAccessCeiling: (t, wid, hid, pids) =>

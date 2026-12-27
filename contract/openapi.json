@@ -8015,10 +8015,6 @@
           "dispatchToken": {
             "type": "string",
             "minLength": 1
-          },
-          "supervisorToken": {
-            "type": "string",
-            "minLength": 1
           }
         },
         "required": [

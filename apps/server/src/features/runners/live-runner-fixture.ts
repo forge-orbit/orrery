@@ -437,7 +437,9 @@ export class LiveRunnerWorld {
       });
       database = createDb(config.DATABASE_URL);
       await migrate(database.sql, MIGRATIONS);
-      const features = createFeatures(database, config, createLogger("error"));
+      const features = createFeatures(database, config, createLogger("error"), undefined, {
+        integrationReviewAttempts: true,
+      });
       const app = createApp({ features, publicUrl: baseUrl, log: createLogger("error") });
       server = serve({ fetch: app.fetch, port: Number(new URL(baseUrl).port) });
       const world = new LiveRunnerWorld(root, baseUrl, database, pg, server, features);
