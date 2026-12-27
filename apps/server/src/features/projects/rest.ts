@@ -694,6 +694,7 @@ const emptyProjectTrash = createRoute({
     401: problem("Not signed in as a human"),
     403: problem("Only a Project manager can empty project Trash"),
     404: problem("No project with this id is accessible to the caller"),
+    409: problem("A trashed issue still has an unresolved uncertain dispatch"),
   },
 });
 
@@ -1493,11 +1494,13 @@ const issueRestoreKinds = [
   "insufficient_project_access",
   "issue_purged",
 ] as const;
+const issuePurgeKinds = [...issueRestoreKinds, "issue_active_session_exists"] as const;
 const trashListKinds = [
   "not_signed_in",
   "project_not_found",
   "insufficient_project_access",
 ] as const;
+const emptyTrashKinds = [...trashListKinds, "issue_active_session_exists"] as const;
 
 const issueCreateKinds = [
   ...projectWriteKinds,
@@ -1893,7 +1896,7 @@ export function createProjectsRest(
       const { issueId } = c.req.valid("param");
       return c.json(await service.purgeIssue(await workActor(c), issueId), 200);
     } catch (error) {
-      return failure(c, error, issueRestoreKinds);
+      return failure(c, error, issuePurgeKinds);
     }
   });
 
@@ -1914,7 +1917,7 @@ export function createProjectsRest(
         200,
       );
     } catch (error) {
-      return failure(c, error, trashListKinds);
+      return failure(c, error, emptyTrashKinds);
     }
   });
 

@@ -4715,6 +4715,18 @@ export function createProjectsService({
           effectiveTrashState(current.deletedAt !== null, current.purgedAt !== null),
           "purged",
         );
+        const [uncertain] = await tx
+          .select({ id: runnerDispatches.id })
+          .from(runnerDispatches)
+          .where(
+            and(
+              eq(runnerDispatches.issueId, current.id),
+              eq(runnerDispatches.state, "uncertain"),
+              isNull(runnerDispatches.endedAt),
+            ),
+          )
+          .limit(1);
+        if (uncertain !== undefined) throw new ProjectsError("issue_active_session_exists");
         return scrubPurgeTargets(
           tx,
           {
@@ -4788,6 +4800,23 @@ export function createProjectsService({
                 knowledgeEntries,
                 { strength: "update" },
               );
+        if (lockedIssues.length > 0) {
+          const [uncertain] = await tx
+            .select({ id: runnerDispatches.id })
+            .from(runnerDispatches)
+            .where(
+              and(
+                inArray(
+                  runnerDispatches.issueId,
+                  lockedIssues.map((row) => row.id),
+                ),
+                eq(runnerDispatches.state, "uncertain"),
+                isNull(runnerDispatches.endedAt),
+              ),
+            )
+            .limit(1);
+          if (uncertain !== undefined) throw new ProjectsError("issue_active_session_exists");
+        }
         return scrubPurgeTargets(
           tx,
           { projects: [], issues: lockedIssues, knowledge: lockedKnowledge },

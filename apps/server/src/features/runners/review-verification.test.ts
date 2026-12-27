@@ -19,10 +19,13 @@ import {
 } from "@orrery/contract";
 import { createTrace } from "vitest-spock";
 import {
+  notifications,
+  projectActivity,
   reviewAttemptContexts,
   reviewAttemptTerminations,
   reviewCheckReports,
   reviewReports,
+  runnerCommands,
   runnerDispatches,
   runners,
 } from "../../db/schema.ts";
@@ -232,6 +235,36 @@ async function dispatchCount(issueId: string): Promise<number> {
     .from(runnerDispatches)
     .where(eq(runnerDispatches.issueId, issueId));
   return rows.length;
+}
+
+async function expectRefusedPendingReviewSettled(
+  issueId: string,
+  dispatchId: string,
+): Promise<void> {
+  const terminations = await world.database.db
+    .select({ reason: reviewAttemptTerminations.reason })
+    .from(reviewAttemptTerminations)
+    .where(eq(reviewAttemptTerminations.dispatchId, dispatchId));
+  expect(terminations).toEqual([{ reason: "failed" }]);
+  const activities = await world.database.db
+    .select({ type: projectActivity.type })
+    .from(projectActivity)
+    .where(eq(projectActivity.issueId, issueId));
+  expect(activities.map((row) => row.type)).toContain("issue_review_failed");
+  const resultNotifications = (
+    await world.database.db
+      .select({ humanId: notifications.humanId, kind: notifications.kind })
+      .from(notifications)
+      .where(eq(notifications.issueId, issueId))
+  ).filter((row) => row.kind === "review_result");
+  expect(resultNotifications.map((row) => row.humanId)).toEqual([world.adminHumanId]);
+  const commands = await world.database.db
+    .select({ kind: runnerCommands.kind, ackedAt: runnerCommands.ackedAt })
+    .from(runnerCommands)
+    .where(eq(runnerCommands.dispatchId, dispatchId));
+  const dispatchCommands = commands.filter((row) => row.kind === "dispatch");
+  expect(dispatchCommands.length).toBeGreaterThan(0);
+  expect(dispatchCommands.every((row) => row.ackedAt !== null)).toBe(true);
 }
 
 const checkOutcome = (overrides: Record<string, unknown> = {}) => ({
@@ -521,6 +554,7 @@ describe("review verification wiring (#417)", () => {
       (entry) => field(entry, "dispatchId") === dispatchId,
     );
     expect(field(attempt, "state")).toBe("failed");
+    await expectRefusedPendingReviewSettled(issueId, dispatchId);
   });
 
   it("refuses a same-id same-label catalog revision change before claim and traces M63 refusal", async () => {
@@ -555,6 +589,7 @@ describe("review verification wiring (#417)", () => {
     expect(field(attempt, "mode")).toBe("verify");
     expect(field(attempt, "checkIds")).toEqual(["unit"]);
     expect(field(attempt, "catalogRevision")).toBe(catalogRevisionA);
+    await expectRefusedPendingReviewSettled(issueId, dispatchId);
     trace.step("refuse_at_claim", await observeVerificationTrace(issueId));
     await expect(trace).toConformTo("spec/review_verification.spock", {
       model: "safe",

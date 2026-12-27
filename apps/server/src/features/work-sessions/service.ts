@@ -1110,7 +1110,9 @@ export type ReviewSessionFacts = { status: string; live: boolean } | null;
 /** One terminal reason rule shared by lazy expiry, cancellation and human resolution. */
 export function reviewTerminationReasonForSession(
   session: ReviewSessionFacts,
+  options: { queuedCommandExpired?: boolean | undefined } = {},
 ): ReviewTerminationReason {
+  if (options.queuedCommandExpired === true) return "expired";
   if (session === null) return "cancelled";
   if (session.status === WorkSessionStatus.enum.expired) return "expired";
   if (session.status === WorkSessionStatus.enum.active && !session.live) return "expired";
@@ -1155,6 +1157,18 @@ export async function settleReviewAttempt(
     .where(eq(reviewAttemptTerminations.dispatchId, input.dispatchId))
     .limit(1);
   if (existingTermination !== undefined) return false;
+
+  const [issueRow] = await tx
+    .select({
+      projectId: issues.projectId,
+      assigneeHumanId: issues.assigneeHumanId,
+      purgedAt: issues.purgedAt,
+    })
+    .from(issues)
+    .where(eq(issues.id, input.issueId))
+    .limit(1);
+  // Purged issues never recreate termination history, activity or notifications.
+  if (issueRow === undefined || issueRow.purgedAt !== null) return false;
 
   if (input.cancel !== undefined && input.priorState !== undefined) {
     if (input.priorState === "pending") {
@@ -1202,15 +1216,6 @@ export async function settleReviewAttempt(
     reason: input.reason,
   });
   if (!recorded) return false;
-  const [issueRow] = await tx
-    .select({
-      projectId: issues.projectId,
-      assigneeHumanId: issues.assigneeHumanId,
-    })
-    .from(issues)
-    .where(eq(issues.id, input.issueId))
-    .limit(1);
-  if (issueRow === undefined) return true;
   const projectId = input.projectId ?? issueRow.projectId;
   const activityId = randomUUID();
   const activitySummary =
