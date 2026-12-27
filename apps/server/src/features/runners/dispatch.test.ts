@@ -1460,6 +1460,7 @@ describe("delegated review purpose (#403)", () => {
         session_purpose: session?.purpose === "review" ? "Review" : "Implementation",
         session_active: session?.status === "active",
         review_claimed: false,
+        review_writer: "NoReviewWrite",
       };
     };
     const trace = createTrace(await observe());
@@ -1527,6 +1528,7 @@ describe("delegated review purpose (#403)", () => {
         session_purpose: session?.purpose === "review" ? "Review" : "Implementation",
         session_active: session?.status === "active",
         review_claimed: false,
+        review_writer: "NoReviewWrite",
       };
     };
     const trace = createTrace(await observe());

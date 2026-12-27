@@ -3,6 +3,7 @@ import {
   AgentKeyEventType,
   AgentKeyValidity,
   AttachmentHolderType,
+  DispatchCredentialRole,
   DispatchState,
   FallbackPolicy,
   InvitationDelivery,
@@ -2075,16 +2076,67 @@ export const dispatchTokens = pgTable(
     workSessionId: text("work_session_id")
       .notNull()
       .references(() => workSessions.id, { onDelete: "cascade" }),
+    /**
+     * Which half of the attempt's authority this secret carries (#408). Rows
+     * written before that slice are implementation worker tokens, and the
+     * column default keeps an older insert on the same behavior.
+     */
+    role: text("role").$type<DispatchCredentialRole>().notNull().default("worker"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
   },
   (t) => [
     check("dispatch_tokens_token_hash_format", sql`${t.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check(
+      "dispatch_tokens_role",
+      sql`${t.role} in (${sql.raw(sqlLiteralList(DispatchCredentialRole))})`,
+    ),
     index("dispatch_tokens_hash_created").on(t.tokenHash),
     index("dispatch_tokens_dispatch_created").on(t.dispatchId, t.createdAt),
     index("dispatch_tokens_session_active")
       .on(t.workSessionId)
       .where(sql`${t.revokedAt} is null`),
+  ],
+);
+
+/**
+ * What one Review attempt was dispatched against (#408): the exact target
+ * object pair, the Review visit it belonged to, that visit's frozen
+ * requirements revision and its discussion cutoff. Captured once in the same
+ * transaction that opens the attempt, then immutable: report rendering and
+ * currency checks compare against this row instead of re-deriving it from a
+ * branch that can move. Implementation handoff context (#405) is a separate
+ * capture and is referenced, never rebuilt here.
+ */
+export const reviewAttemptContexts = pgTable(
+  "review_attempt_contexts",
+  {
+    id: text("id").primaryKey(),
+    dispatchId: text("dispatch_id")
+      .notNull()
+      .references(() => runnerDispatches.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    reviewVisitId: text("review_visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    discussionCutoffAt: timestamp("discussion_cutoff_at", { withTimezone: true }).notNull(),
+    /** Exact Git object ids of the comparison, rounded to full commits. */
+    baseSha: text("base_sha").notNull(),
+    headSha: text("head_sha").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_review_attempt_context_per_dispatch").on(t.dispatchId),
+    check(
+      "review_attempt_contexts_sha_format",
+      sql`${t.baseSha} ~ '^[0-9a-f]{40}$' and ${t.headSha} ~ '^[0-9a-f]{40}$'`,
+    ),
+    index("review_attempt_contexts_issue_created").on(t.issueId, t.createdAt),
   ],
 );
 

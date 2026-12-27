@@ -1,11 +1,29 @@
-import type { AgentIdentity } from "@orrery/contract";
+import {
+  dispatchCredentialSplit,
+  type AgentIdentity,
+  type DispatchCredentialSplit,
+} from "@orrery/contract";
 import { AgentsError } from "./service.ts";
 
 /**
- * A Dispatch token is a single-issue credential. This is the one allowlist
- * shared by every MCP tool and every agent-authenticated REST endpoint; the
- * white list is deliberate — a new tool or route is refused until it is
- * explicitly reviewed here.
+ * A Dispatch token is a single-issue credential. The allowlists below are the
+ * one gate shared by every MCP tool and every agent-authenticated REST
+ * endpoint; they are white lists on purpose — a new tool or route is refused
+ * until it is explicitly reviewed here.
+ *
+ * #408 splits the gate by the attempt's immutable purpose and the credential's
+ * role:
+ *
+ * - `worker` / implementation: the historical single-token agent authority.
+ * - `reviewer` / review: scoped context reads, own-session telemetry and (in
+ *   #409/#410) report submission. No issue edits, comments, links,
+ *   attachments, knowledge writes, questions, generic completion, lease
+ *   renewal or release.
+ * - `supervisor` / review: attempt-bound renewal and release, nothing else.
+ *   The secret stays with the supervising Runner process.
+ *
+ * The service layer re-checks the same split against the stored session, so a
+ * general API key of the same agent gets no review authority either.
  */
 const dispatchTools = new Set([
   // Reads scoped to the dispatched issue or its own project.
@@ -32,6 +50,24 @@ const dispatchTools = new Set([
   "report_progress",
   "ask_for_input",
   "stop_session",
+]);
+
+/** Default-deny for a review credential: reads and telemetry only. */
+const reviewerTools = new Set([
+  "get_project",
+  "get_issue",
+  "list_comments",
+  "list_blocked_by",
+  "list_blocking",
+  "list_knowledge",
+  "get_knowledge",
+  "list_labels",
+  "get_work_session",
+  "list_work_sessions",
+  "list_session_activities",
+  "list_issue_questions",
+  "log_session_activity",
+  "report_progress",
 ]);
 
 export interface DispatchTarget {
@@ -63,6 +99,8 @@ function checkTarget(identity: AgentIdentity, target: DispatchTarget): void {
   }
 }
 
+type CredentialSplit = DispatchCredentialSplit;
+
 /** MCP gate: called with the tool name and its parsed arguments. */
 export function assertDispatchToolAllowed(
   identity: AgentIdentity,
@@ -70,7 +108,21 @@ export function assertDispatchToolAllowed(
   args: Record<string, unknown>,
 ): void {
   if (identity.dispatchScope === undefined) return;
-  if (!dispatchTools.has(tool)) refuse();
+  const split = dispatchCredentialSplit(identity);
+  if (split.kind === "review-supervisor") {
+    // The supervisor keeps attempt-bound renewal and release; the REST stop
+    // route shares this tool check, so allow only an explicit release. Every
+    // other tool stays closed to supervisor credentials.
+    if (tool === "stop_session" && args.outcome === "released") return;
+    refuse();
+  }
+  const allowed =
+    split.kind === "implementation-worker"
+      ? dispatchTools
+      : split.kind === "review-reviewer"
+        ? reviewerTools
+        : undefined;
+  if (allowed === undefined || !allowed.has(tool)) refuse();
   const str = (key: string) => (typeof args[key] === "string" ? args[key] : undefined);
   const target: DispatchTarget = {};
   const issueId = str("issueId");
@@ -98,42 +150,81 @@ const issue = "(?<issueId>[^/]+)";
 const project = "(?<projectId>[^/]+)";
 const session = "(?<sessionId>[^/]+)";
 
-/** REST gate: only these exact method/path pairs are reachable with a token. */
-const dispatchRestRules: readonly RestRule[] = [
+const readIssueRules: readonly RestRule[] = [
   { method: "GET", pattern: new RegExp(`^/api/issues/${issue}$`) },
-  { method: "PATCH", pattern: new RegExp(`^/api/issues/${issue}$`) },
   { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/blocked-by$`) },
   { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/blocking$`) },
   { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/comments$`) },
-  { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/comments$`) },
   { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/links$`) },
-  { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/links$`) },
   { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/questions$`) },
   { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/work-sessions$`) },
   { method: "GET", pattern: new RegExp(`^/api/issues/${issue}/work-sessions/all$`) },
   {
-    method: "POST",
-    pattern: new RegExp(`^/api/issues/${issue}/work-sessions/activities$`),
-  },
-  {
     method: "GET",
     pattern: new RegExp(`^/api/issues/${issue}/work-sessions/${session}/activities$`),
+  },
+];
+
+const readProjectRules: readonly RestRule[] = [
+  { method: "GET", pattern: new RegExp(`^/api/projects/${project}$`) },
+  { method: "GET", pattern: new RegExp(`^/api/projects/${project}/knowledge$`) },
+  { method: "GET", pattern: new RegExp(`^/api/projects/${project}/labels$`) },
+  { method: "GET", pattern: new RegExp(`^/api/projects/${project}/attachments$`) },
+  { method: "GET", pattern: new RegExp(`^/api/projects/${project}/attachments/[^/]+$`) },
+  { method: "GET", pattern: /^\/api\/knowledge\/[^/]+$/ },
+];
+
+/** The historical single-token implementation authority. */
+const implementationRestRules: readonly RestRule[] = [
+  ...readIssueRules,
+  { method: "PATCH", pattern: new RegExp(`^/api/issues/${issue}$`) },
+  { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/comments$`) },
+  { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/links$`) },
+  {
+    method: "POST",
+    pattern: new RegExp(`^/api/issues/${issue}/work-sessions/activities$`),
   },
   { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/work-sessions/renew$`) },
   { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/work-sessions/progress$`) },
   { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/work-sessions/resume$`) },
   { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/work-sessions/stop$`) },
-  { method: "GET", pattern: new RegExp(`^/api/projects/${project}$`) },
-  { method: "GET", pattern: new RegExp(`^/api/projects/${project}/knowledge$`) },
+  ...readProjectRules,
   { method: "POST", pattern: new RegExp(`^/api/projects/${project}/knowledge$`) },
-  { method: "GET", pattern: new RegExp(`^/api/projects/${project}/labels$`) },
-  { method: "GET", pattern: new RegExp(`^/api/projects/${project}/attachments$`) },
   { method: "POST", pattern: new RegExp(`^/api/projects/${project}/attachments$`) },
-  { method: "GET", pattern: new RegExp(`^/api/projects/${project}/attachments/[^/]+$`) },
-  { method: "GET", pattern: /^\/api\/knowledge\/[^/]+$/ },
   { method: "PATCH", pattern: /^\/api\/knowledge\/[^/]+$/ },
   { method: "POST", pattern: /^\/api\/questions$/ },
 ];
+
+/** A reviewer reads scoped context and reports its own telemetry. */
+const reviewerRestRules: readonly RestRule[] = [
+  ...readIssueRules,
+  {
+    method: "POST",
+    pattern: new RegExp(`^/api/issues/${issue}/work-sessions/activities$`),
+  },
+  { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/work-sessions/progress$`) },
+  ...readProjectRules,
+];
+
+/** The supervisor keeps only attempt-bound renewal and release. */
+const supervisorRestRules: readonly RestRule[] = [
+  { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/work-sessions/renew$`) },
+  { method: "POST", pattern: new RegExp(`^/api/issues/${issue}/work-sessions/stop$`) },
+];
+
+function rulesFor(split: CredentialSplit): readonly RestRule[] | undefined {
+  switch (split.kind) {
+    case "implementation-worker":
+      return implementationRestRules;
+    case "review-reviewer":
+      return reviewerRestRules;
+    case "review-supervisor":
+      return supervisorRestRules;
+    case "denied":
+    default:
+      return undefined;
+  }
+}
 
 export function assertDispatchRestAllowed(
   identity: AgentIdentity,
@@ -141,7 +232,9 @@ export function assertDispatchRestAllowed(
   path: string,
 ): void {
   if (identity.dispatchScope === undefined) return;
-  for (const rule of dispatchRestRules) {
+  const rules = rulesFor(dispatchCredentialSplit(identity));
+  if (rules === undefined) refuse();
+  for (const rule of rules) {
     if (rule.method !== method.toUpperCase()) continue;
     // Rules without named groups still match an allowed route; an empty target
     // means "no id in the path to fence" (e.g. POST /api/questions).

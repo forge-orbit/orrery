@@ -52,6 +52,7 @@ import {
   StreamChunk,
   WorkSessionPurpose,
   WorkSessionStatus,
+  type DispatchCredentialRole,
 } from "@orrery/contract";
 import {
   and,
@@ -79,9 +80,11 @@ import {
   humans,
   issueDependencies,
   issueLabels,
+  issueReviewVisits,
   issues,
   projectLabels,
   projects,
+  reviewAttemptContexts,
   runnerCommands,
   runnerDeviceCodeAttempts,
   runnerDeviceCodes,
@@ -1806,6 +1809,73 @@ function assertReviewAvailable(purpose: WorkSessionPurpose): void {
   if (purpose !== WorkSessionPurpose.enum.implementation) {
     throw new RunnersError("review_unavailable");
   }
+}
+
+/**
+ * #408: the private server-side Review acceptance path exists so the claim
+ * lifecycle can be exercised end to end before any public delegation is
+ * enabled. It is not reachable over REST or MCP; the only caller is the
+ * integration fixture, and outside a Vitest process it refuses. Public review
+ * delegation keeps answering `review_unavailable` through `assertReviewAvailable`.
+ */
+function assertIntegrationReviewSeed(): void {
+  if (process.env.VITEST !== "true") throw new RunnersError("review_unavailable");
+}
+
+export interface ReviewAttemptSeedInput {
+  runnerId: string;
+  issueId: string;
+  /** Exact comparison commits the attempt is pinned to. */
+  baseSha: string;
+  headSha: string;
+}
+
+export interface ReviewAttemptSeed {
+  dispatch: Dispatch;
+  session: WorkSession;
+  /** Reviewer credential: scoped reads, own-session telemetry, report. */
+  reviewerToken: string;
+  /** Supervisor credential: attempt-bound renewal and release only. */
+  supervisorToken: string;
+  context: {
+    reviewVisitId: string;
+    requirementsRevisionId: string;
+    discussionCutoffAt: string;
+    baseSha: string;
+    headSha: string;
+  };
+}
+
+const fullCommitSha = /^[0-9a-f]{40}$/;
+
+/** Fields a Dispatch token is minted for; the role chooses which half of review authority it carries. */
+interface AttemptTokenScope {
+  runnerHostId: string;
+  runnerId: string;
+  dispatchId: string;
+  dispatchAttemptId: string;
+  agentId: string;
+  workspaceId: string;
+  projectId: string;
+  issueId: string;
+  runId: string;
+  workSessionId: string;
+}
+
+async function insertAttemptToken(
+  tx: DbTransaction,
+  scope: AttemptTokenScope,
+  role: DispatchCredentialRole,
+): Promise<string> {
+  const secret = newDispatchToken();
+  await tx.insert(dispatchTokens).values({
+    id: randomUUID(),
+    tokenHash: tokenHash(secret),
+    ...scope,
+    role,
+    createdAt: sql`statement_timestamp()`,
+  });
+  return secret;
 }
 
 /**
@@ -3882,6 +3952,324 @@ export function createRunnersService(deps: RunnersDeps) {
       );
       if ("error" in outcome) throw new RunnersError(outcome.error);
       return outcome;
+    },
+
+    /**
+     * #408: private acceptance of one Review attempt for the integration
+     * fixture. Not reachable over REST or MCP and refused outside Vitest.
+     * It follows acceptDispatch's lifecycle with review rules: the issue must
+     * be in Review with an open visit, holding the claim never moves the
+     * issue, and the attempt gets a reviewer credential plus an attempt-bound
+     * supervisor credential.
+     */
+    async seedReviewAttempt(input: ReviewAttemptSeedInput): Promise<ReviewAttemptSeed> {
+      assertIntegrationReviewSeed();
+      if (!fullCommitSha.test(input.baseSha) || !fullCommitSha.test(input.headSha)) {
+        throw new RunnersError("issue_not_dispatchable");
+      }
+      return db.transaction(async (tx) => {
+        const [joined] = await tx
+          .select({
+            runner: runnerFields,
+            hostRevokedAt: runnerHosts.revokedAt,
+            humanId: runnerHosts.humanId,
+            projectName: projects.name,
+            projectDeletedAt: projects.deletedAt,
+          })
+          .from(runners)
+          .innerJoin(runnerHosts, eq(runners.hostId, runnerHosts.id))
+          .innerJoin(humans, eq(runnerHosts.humanId, humans.id))
+          .innerJoin(projects, eq(runners.projectId, projects.id))
+          .where(eq(runners.id, input.runnerId))
+          .limit(1);
+        if (joined === undefined) throw new RunnersError("runner_not_found");
+        if (
+          joined.runner.revokedAt !== null ||
+          joined.hostRevokedAt !== null ||
+          joined.projectDeletedAt !== null
+        ) {
+          throw new RunnersError("runner_revoked");
+        }
+        const hostHumanId = joined.humanId;
+        if (!(await canSeeWorkspace(tx, joined.runner.workspaceId, hostHumanId))) {
+          throw new RunnersError("runner_revoked");
+        }
+        const hostCeiling = await projectAccessCeiling(tx, joined.runner.workspaceId, hostHumanId, [
+          joined.runner.projectId,
+        ]);
+        const hostLevel = hostCeiling.get(joined.runner.projectId);
+        if (!hasAccess(hostLevel, "contribute", projectAccessAtLeast)) {
+          throw new RunnersError("runner_revoked");
+        }
+
+        // Global lock order, same chain as acceptDispatch:
+        // humans/agents/workspace_memberships -> projects -> issues -> runners.
+        const [activeOwner] = await lockRows(
+          tx,
+          tx
+            .select({ id: humans.id })
+            .from(humans)
+            .where(and(eq(humans.id, hostHumanId), isNull(humans.deactivatedAt))),
+          humans,
+          { strength: "key share" },
+        );
+        if (activeOwner === undefined) throw new RunnersError("runner_revoked");
+        const [agent] = await tx
+          .select({ id: agents.id, name: agents.name, deletedAt: agents.deletedAt })
+          .from(agents)
+          .where(and(eq(agents.id, joined.runner.agentId), eq(agents.humanId, hostHumanId)))
+          .limit(1);
+        if (agent === undefined || agent.deletedAt !== null) {
+          throw new RunnersError("agent_not_found");
+        }
+        await lockRows(
+          tx,
+          tx.select({ id: agents.id }).from(agents).where(eq(agents.id, agent.id)),
+          agents,
+          { strength: "key share" },
+        );
+        const [ws] = await tx
+          .select({ personalOwnerHumanId: workspaces.personalOwnerHumanId })
+          .from(workspaces)
+          .where(eq(workspaces.id, joined.runner.workspaceId))
+          .limit(1);
+        if (ws === undefined) throw new RunnersError("runner_revoked");
+        if (ws.personalOwnerHumanId !== hostHumanId) {
+          const [membership] = await lockRows(
+            tx,
+            tx
+              .select({ id: workspaceMemberships.id })
+              .from(workspaceMemberships)
+              .where(
+                and(
+                  eq(workspaceMemberships.workspaceId, joined.runner.workspaceId),
+                  eq(workspaceMemberships.humanId, hostHumanId),
+                  isNull(workspaceMemberships.suspendedAt),
+                ),
+              ),
+            workspaceMemberships,
+            { strength: "key share" },
+          );
+          if (membership === undefined) throw new RunnersError("runner_revoked");
+        }
+        const [activeProject] = await lockRows(
+          tx,
+          tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.id, joined.runner.projectId),
+                eq(projects.workspaceId, joined.runner.workspaceId),
+                isNull(projects.deletedAt),
+              ),
+            )
+            .limit(1),
+          projects,
+          { strength: "no key update" },
+        );
+        if (activeProject === undefined) throw new RunnersError("runner_revoked");
+        const [issue] = await lockRows(
+          tx,
+          tx
+            .select({
+              status: issues.status,
+              needsInput: issues.needsInput,
+              assigneeHumanId: issues.assigneeHumanId,
+              deletedAt: issues.deletedAt,
+              projectId: issues.projectId,
+            })
+            .from(issues)
+            .where(eq(issues.id, input.issueId))
+            .limit(1),
+          issues,
+          { strength: "update" },
+        );
+        if (
+          issue === undefined ||
+          issue.deletedAt !== null ||
+          issue.projectId !== joined.runner.projectId
+        ) {
+          throw new RunnersError("issue_not_found");
+        }
+        // Retire a lease that lapsed in database time. A review lease lapsing
+        // leaves the issue in Review; only an in-progress issue reverts.
+        await tx
+          .update(workSessions)
+          .set({
+            status: WorkSessionStatus.enum.expired,
+            endedAt: sql`statement_timestamp()`,
+            updatedAt: sql`statement_timestamp()`,
+          })
+          .where(
+            and(
+              eq(workSessions.issueId, input.issueId),
+              eq(workSessions.status, WorkSessionStatus.enum.active),
+              lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+            ),
+          );
+        // Retire dispatches whose attempt has no live session left; an
+        // uncertain dispatch stays for a human to resolve, never for a lease.
+        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, input.issueId));
+        const [lockedRunner] = await lockRows(
+          tx,
+          tx
+            .select({ id: runners.id })
+            .from(runners)
+            .where(and(eq(runners.id, input.runnerId), isNull(runners.revokedAt)))
+            .limit(1),
+          runners,
+          { strength: "update" },
+        );
+        if (lockedRunner === undefined) throw new RunnersError("runner_revoked");
+
+        const [fresh] = await tx
+          .select({
+            status: issues.status,
+            needsInput: issues.needsInput,
+            assigneeHumanId: issues.assigneeHumanId,
+          })
+          .from(issues)
+          .where(eq(issues.id, input.issueId))
+          .limit(1);
+        if (fresh === undefined) throw new RunnersError("issue_not_found");
+        if (
+          fresh.status !== "review" ||
+          fresh.needsInput ||
+          (fresh.assigneeHumanId !== null && fresh.assigneeHumanId !== hostHumanId)
+        ) {
+          throw new RunnersError("issue_not_claimable");
+        }
+        const [blocking] = await tx
+          .select({ id: runnerDispatches.id, state: runnerDispatches.state })
+          .from(runnerDispatches)
+          .where(
+            and(
+              eq(runnerDispatches.issueId, input.issueId),
+              inArray(runnerDispatches.state, ["pending", "active", "uncertain"]),
+            ),
+          )
+          .limit(1);
+        if (blocking !== undefined) {
+          throw new RunnersError(
+            blocking.state === "uncertain" ? "dispatch_uncertain" : "issue_not_dispatchable",
+          );
+        }
+        const [visit] = await tx
+          .select({
+            id: issueReviewVisits.id,
+            requirementsRevisionId: issueReviewVisits.requirementsRevisionId,
+            discussionBoundaryAt: issueReviewVisits.discussionBoundaryAt,
+          })
+          .from(issueReviewVisits)
+          .where(
+            and(eq(issueReviewVisits.issueId, input.issueId), isNull(issueReviewVisits.exitedAt)),
+          )
+          .limit(1);
+        if (visit === undefined) throw new RunnersError("issue_not_dispatchable");
+
+        const dispatchId = randomUUID();
+        const dispatchAttemptId = randomUUID();
+        await tx.insert(runnerDispatches).values({
+          id: dispatchId,
+          runnerId: input.runnerId,
+          workspaceId: joined.runner.workspaceId,
+          projectId: joined.runner.projectId,
+          issueId: input.issueId,
+          requestedByHumanId: hostHumanId,
+          agentId: agent.id,
+          dispatchAttemptId,
+          purpose: WorkSessionPurpose.enum.review,
+          state: "pending",
+          createdAt: sql`statement_timestamp()`,
+        });
+        await tx.insert(reviewAttemptContexts).values({
+          id: randomUUID(),
+          dispatchId,
+          issueId: input.issueId,
+          reviewVisitId: visit.id,
+          requirementsRevisionId: visit.requirementsRevisionId,
+          discussionCutoffAt: visit.discussionBoundaryAt,
+          baseSha: input.baseSha,
+          headSha: input.headSha,
+          createdAt: sql`statement_timestamp()`,
+        });
+
+        const harness = joined.runner.capabilities[0] ?? "opencode";
+        const runId = randomUUID();
+        const [runRow] = await tx
+          .insert(runs)
+          .values({
+            id: runId,
+            agentId: agent.id,
+            workspaceId: joined.runner.workspaceId,
+            harness,
+            nativeSessionId: dispatchAttemptId,
+            createdAt: sql`statement_timestamp()`,
+            updatedAt: sql`statement_timestamp()`,
+          })
+          .returning();
+        if (runRow === undefined) throw new RunnersError("dispatch_not_found");
+
+        const claimIdentity: AgentIdentity = {
+          agentId: agent.id,
+          name: agent.name,
+          humanId: hostHumanId,
+          keyId: randomUUID(),
+          workspaceId: joined.runner.workspaceId,
+          validity: "never",
+          projects: [
+            {
+              projectId: joined.runner.projectId,
+              projectName: joined.projectName,
+              level: hostLevel!,
+            },
+          ],
+        };
+        const session = await claimWorkSession(tx, claimIdentity, {
+          issueId: input.issueId,
+          runId,
+          purpose: WorkSessionPurpose.enum.review,
+        });
+        const scope: AttemptTokenScope = {
+          runnerHostId: joined.runner.hostId,
+          runnerId: input.runnerId,
+          dispatchId,
+          dispatchAttemptId,
+          agentId: agent.id,
+          workspaceId: joined.runner.workspaceId,
+          projectId: joined.runner.projectId,
+          issueId: input.issueId,
+          runId,
+          workSessionId: session.id,
+        };
+        const reviewerToken = await insertAttemptToken(tx, scope, "reviewer");
+        const supervisorToken = await insertAttemptToken(tx, scope, "supervisor");
+        const [updated] = await tx
+          .update(runnerDispatches)
+          .set({
+            state: "active",
+            runId,
+            workSessionId: session.id,
+            acceptedAt: sql`statement_timestamp()`,
+          })
+          .where(eq(runnerDispatches.id, dispatchId))
+          .returning(dispatchBaseFields);
+        if (updated === undefined) throw new RunnersError("dispatch_not_found");
+        return {
+          dispatch: toDispatch({ ...updated, hostId: joined.runner.hostId }),
+          session,
+          reviewerToken,
+          supervisorToken,
+          context: {
+            reviewVisitId: visit.id,
+            requirementsRevisionId: visit.requirementsRevisionId,
+            discussionCutoffAt: visit.discussionBoundaryAt.toISOString(),
+            baseSha: input.baseSha,
+            headSha: input.headSha,
+          },
+        };
+      });
     },
 
     async revokeRunnerHost(account: SessionAccount | null, hostId: string) {

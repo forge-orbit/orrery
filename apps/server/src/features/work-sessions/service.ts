@@ -4,6 +4,7 @@ import {
   ProjectActivityType,
   WorkSessionStatus,
   WorkSessionPurpose,
+  sessionWriteAllowed,
   type ActiveWorkSession,
   type AgentIdentity,
   type Issue,
@@ -16,6 +17,7 @@ import {
   type PlanSteps,
   type SessionActivity,
   type SessionTelemetry,
+  type SessionWriteOperation,
   type StopOutcome,
   type WorkCompletionOutcome,
   type WorkSession,
@@ -85,6 +87,7 @@ export type SessionsErrorKind =
   | "session_not_active"
   | "session_not_found"
   | "review_unavailable"
+  | "review_scope_forbidden"
   | "issue_assigned_to_other_human";
 
 const messages: Record<SessionsErrorKind, string> = {
@@ -104,6 +107,8 @@ const messages: Record<SessionsErrorKind, string> = {
   session_not_found: "No such work session is in scope for the caller.",
   review_unavailable:
     "Review delegation is not enabled on this installation until every serving instance enforces it.",
+  review_scope_forbidden:
+    "This credential has no review authority for that write; renewal and release belong to the attempt's supervisor, and the reviewer only reads, reports telemetry and submits the report.",
   issue_assigned_to_other_human:
     "This issue is assigned to another human and cannot be claimed by this agent.",
 };
@@ -945,14 +950,6 @@ export async function claimInTransaction(
   await requireRun(tx, identity, input.runId);
   assertClaimAssignee(issue.assigneeHumanId, identity.humanId);
 
-  // Review claims remain closed until every serving instance enforces their
-  // lifecycle and authorization rules (#403 rollout guard). Check after the
-  // ordinary access, run and assignee boundaries so a refused review never
-  // hides a 404/403 or becomes a feature-state oracle.
-  if (input.purpose !== WorkSessionPurpose.enum.implementation) {
-    throw new SessionsError("review_unavailable");
-  }
-
   const existing = await findActive(tx, issue.id);
   if (existing !== undefined) {
     if (isSameRun(existing, identity, input.runId)) return toSession(existing);
@@ -960,7 +957,15 @@ export async function claimInTransaction(
   }
 
   if (fresh?.needsInput ?? false) throw new SessionsError("issue_needs_input");
-  if (fresh?.status !== "todo") throw new SessionsError("issue_blocked");
+  // #408: a review attempt holds the issue's single claim but never moves it.
+  // A live review requires Review; only implementation claims enter In Progress.
+  if (input.purpose === WorkSessionPurpose.enum.review) {
+    if (fresh?.status !== "review") throw new SessionsError("issue_blocked");
+  } else if (input.purpose === WorkSessionPurpose.enum.implementation) {
+    if (fresh?.status !== "todo") throw new SessionsError("issue_blocked");
+  } else {
+    throw new SessionsError("review_unavailable");
+  }
 
   const created = await insertFreshSession(
     tx,
@@ -981,10 +986,12 @@ export async function claimInTransaction(
     deps.onActivity,
   );
   if (created !== undefined) {
-    await tx
-      .update(issues)
-      .set({ status: "in_progress", updatedAt: sql`statement_timestamp()` })
-      .where(and(eq(issues.id, issue.id), eq(issues.status, "todo")));
+    if (input.purpose === WorkSessionPurpose.enum.implementation) {
+      await tx
+        .update(issues)
+        .set({ status: "in_progress", updatedAt: sql`statement_timestamp()` })
+        .where(and(eq(issues.id, issue.id), eq(issues.status, "todo")));
+    }
     return toSession(created);
   }
   throw new SessionsError("issue_claimed");
@@ -1103,6 +1110,7 @@ export function createSessionsService({
     actor: AgentActor | null,
     issueId: string,
     sessionId: string | undefined,
+    operation: SessionWriteOperation,
     write: (
       tx: DbTransaction,
       session: SessionView,
@@ -1142,6 +1150,12 @@ export function createSessionsService({
         .limit(1);
 
       if (session === undefined) throw new SessionsError("session_required");
+      // #408: purpose-sensitive authority, checked in the service even when the
+      // credential is a general key of the same agent or the transport allowed
+      // the route. An omitted session id never widens what a review allows.
+      if (!sessionWriteAllowed(session.purpose, identity, operation)) {
+        throw new SessionsError("review_scope_forbidden");
+      }
       const written = await write(tx, session, issue);
       if (written === undefined) throw new SessionsError("session_required");
       return written;
@@ -1172,7 +1186,17 @@ export function createSessionsService({
     },
 
     async renew(actor, issueId, sessionId, telemetry) {
-      return withLiveSession(actor, issueId, sessionId, async (tx, session, issue) => {
+      return withLiveSession(actor, issueId, sessionId, "renew", async (tx, session, issue) => {
+        // #408: a live review requires Review. Renewal is refused once the issue
+        // left Review; the supervisor can still release the stale attempt.
+        if (session.purpose === WorkSessionPurpose.enum.review) {
+          const [fresh] = await tx
+            .select({ status: issues.status })
+            .from(issues)
+            .where(eq(issues.id, issue.id))
+            .limit(1);
+          if (fresh?.status !== "review") throw new SessionsError("issue_blocked");
+        }
         const deadline = await leaseDeadline(tx, issue.id);
         const lease =
           deadline === null
@@ -1198,7 +1222,7 @@ export function createSessionsService({
     },
 
     async progress(actor, issueId, summary, sessionId, telemetry, planSteps) {
-      return withLiveSession(actor, issueId, sessionId, async (tx, session) => {
+      return withLiveSession(actor, issueId, sessionId, "telemetry", async (tx, session) => {
         const [updated] = await tx
           .update(workSessions)
           .set({
@@ -1226,84 +1250,95 @@ export function createSessionsService({
       const issueOutcome: WorkCompletionOutcome | null =
         outcome === "released" ? null : outcome === "done" ? "done" : "review";
       const nextStatus = workSessionMachine.assertTransition("active", sessionOutcome);
-      const ended = await withLiveSession(actor, issueId, sessionId, async (tx, session, issue) => {
-        if (issueOutcome !== null) {
-          const [fresh] = await tx
-            .select({ status: issues.status, needsInput: issues.needsInput })
-            .from(issues)
-            .where(eq(issues.id, issue.id))
-            .limit(1);
-          if (fresh?.needsInput ?? false) throw new SessionsError("issue_needs_input");
-          if (fresh?.status !== "in_progress") throw new SessionsError("issue_blocked");
-        }
+      const ended = await withLiveSession(
+        actor,
+        issueId,
+        sessionId,
+        "release",
+        async (tx, session, issue) => {
+          // #408: a review attempt can only be released, never completed: a
+          // reviewer cannot close an issue or hand it back to Review.
+          if (session.purpose === WorkSessionPurpose.enum.review && outcome !== "released") {
+            throw new SessionsError("review_scope_forbidden");
+          }
+          if (issueOutcome !== null) {
+            const [fresh] = await tx
+              .select({ status: issues.status, needsInput: issues.needsInput })
+              .from(issues)
+              .where(eq(issues.id, issue.id))
+              .limit(1);
+            if (fresh?.needsInput ?? false) throw new SessionsError("issue_needs_input");
+            if (fresh?.status !== "in_progress") throw new SessionsError("issue_blocked");
+          }
 
-        const [updated] = await tx
-          .update(workSessions)
-          .set({
-            status: nextStatus,
-            endedAt: sql`statement_timestamp()`,
-            updatedAt: sql`statement_timestamp()`,
-            ...telemetryUpdate(telemetry),
-          })
-          .where(
-            and(
-              eq(workSessions.id, session.id),
-              eq(workSessions.status, WorkSessionStatus.enum.active),
-              liveLease,
-            ),
-          )
-          .returning(sessionColumns);
-        if (updated === undefined) return undefined;
+          const [updated] = await tx
+            .update(workSessions)
+            .set({
+              status: nextStatus,
+              endedAt: sql`statement_timestamp()`,
+              updatedAt: sql`statement_timestamp()`,
+              ...telemetryUpdate(telemetry),
+            })
+            .where(
+              and(
+                eq(workSessions.id, session.id),
+                eq(workSessions.status, WorkSessionStatus.enum.active),
+                liveLease,
+              ),
+            )
+            .returning(sessionColumns);
+          if (updated === undefined) return undefined;
 
-        if (issueOutcome === null) {
-          await revertIssueToTodo(tx, issue.id);
-          return toSession(updated);
-        }
+          if (issueOutcome === null) {
+            await revertIssueToTodo(tx, issue.id);
+            return toSession(updated);
+          }
 
-        const done = issueOutcome === "done";
-        const issueStatus = issueWorkTarget(
-          "in_progress",
-          done ? "complete_done" : "handoff_review",
-        );
-        await tx
-          .update(issues)
-          .set({
-            status: issueStatus,
-            closedAt: done ? sql`statement_timestamp()` : null,
-            updatedAt: sql`statement_timestamp()`,
-          })
-          .where(eq(issues.id, issue.id));
-        if (!done) {
-          // A handoff opens the issue's next visit to Review; a later edit or
-          // comment must not move the requirements revision it froze (#404).
-          const reviewActor: ReviewActor = { humanId: null, agentId: session.agentId };
-          await recordReviewEntry(tx, issue.id, "handoff", reviewActor);
-        }
-        const activityId = randomUUID();
-        await tx.insert(projectActivity).values({
-          id: activityId,
-          projectId: issue.projectId,
-          issueId: issue.id,
-          type: done
-            ? ProjectActivityType.enum.issue_closed
-            : ProjectActivityType.enum.issue_review_handoff,
-          actorAgentId: session.agentId,
-          summary: done ? "Work completed and issue closed" : "Work handed off for review",
-          createdAt: sql`statement_timestamp()`,
-        });
-        await onActivity(tx, activityId);
-        if (!done) {
-          await notifyActivity(tx, {
-            activityId,
+          const done = issueOutcome === "done";
+          const issueStatus = issueWorkTarget(
+            "in_progress",
+            done ? "complete_done" : "handoff_review",
+          );
+          await tx
+            .update(issues)
+            .set({
+              status: issueStatus,
+              closedAt: done ? sql`statement_timestamp()` : null,
+              updatedAt: sql`statement_timestamp()`,
+            })
+            .where(eq(issues.id, issue.id));
+          if (!done) {
+            // A handoff opens the issue's next visit to Review; a later edit or
+            // comment must not move the requirements revision it froze (#404).
+            const reviewActor: ReviewActor = { humanId: null, agentId: session.agentId };
+            await recordReviewEntry(tx, issue.id, "handoff", reviewActor);
+          }
+          const activityId = randomUUID();
+          await tx.insert(projectActivity).values({
+            id: activityId,
             projectId: issue.projectId,
             issueId: issue.id,
-            kind: "handoff",
-            summary: "Work handed off for review",
+            type: done
+              ? ProjectActivityType.enum.issue_closed
+              : ProjectActivityType.enum.issue_review_handoff,
             actorAgentId: session.agentId,
+            summary: done ? "Work completed and issue closed" : "Work handed off for review",
+            createdAt: sql`statement_timestamp()`,
           });
-        }
-        return toSession(updated);
-      });
+          await onActivity(tx, activityId);
+          if (!done) {
+            await notifyActivity(tx, {
+              activityId,
+              projectId: issue.projectId,
+              issueId: issue.id,
+              kind: "handoff",
+              summary: "Work handed off for review",
+              actorAgentId: session.agentId,
+            });
+          }
+          return toSession(updated);
+        },
+      );
       // #199: roll the stream up immediately after the end commits; transient
       // ObjectStore failures fall back to the background safety-net sweep.
       try {
@@ -1315,21 +1350,27 @@ export function createSessionsService({
     },
 
     async logActivity(actor, input) {
-      return withLiveSession(actor, input.issueId, input.sessionId, async (tx, session) => {
-        const [row] = await tx
-          .insert(workSessionActivities)
-          .values({
-            id: randomUUID(),
-            workSessionId: session.id,
-            runId: session.runId,
-            kind: input.kind,
-            summary: input.summary,
-            detail: input.detail ?? null,
-            createdAt: sql`statement_timestamp()`,
-          })
-          .returning(activityColumns);
-        return row === undefined ? undefined : toActivity(row);
-      });
+      return withLiveSession(
+        actor,
+        input.issueId,
+        input.sessionId,
+        "telemetry",
+        async (tx, session) => {
+          const [row] = await tx
+            .insert(workSessionActivities)
+            .values({
+              id: randomUUID(),
+              workSessionId: session.id,
+              runId: session.runId,
+              kind: input.kind,
+              summary: input.summary,
+              detail: input.detail ?? null,
+              createdAt: sql`statement_timestamp()`,
+            })
+            .returning(activityColumns);
+          return row === undefined ? undefined : toActivity(row);
+        },
+      );
     },
 
     async requestStop(actor, issueId, reason) {
