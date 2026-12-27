@@ -277,10 +277,10 @@ test("a real Runner publishes a report; browser links, notification, editable se
     await row.getByRole("button", { name: "Send back" }).click();
     const draft = page.getByRole("dialog");
     await draft.getByRole("button", { name: /Insert stub-finding/ }).click();
-    await expect(draft.getByLabel("Feedback")).toHaveValue(/stub-finding/);
+    await expect(draft.getByRole("textbox", { name: /^Feedback/ })).toHaveValue(/stub-finding/);
     await page.keyboard.press("Escape");
     await draft.getByRole("button", { name: "Keep editing" }).click();
-    await expect(draft.getByLabel("Feedback")).toHaveValue(/stub-finding/);
+    await expect(draft.getByRole("textbox", { name: /^Feedback/ })).toHaveValue(/stub-finding/);
     await page.keyboard.press("Escape");
     await draft.getByRole("button", { name: "Discard", exact: true }).click();
     await row
@@ -314,7 +314,7 @@ test("a real Runner publishes a report; browser links, notification, editable se
     await expect(dialog).toBeVisible();
     await expect(dialog.locator("[data-review-finding-picker]")).toBeVisible();
     await dialog.getByRole("button", { name: /Insert stub-finding/ }).click();
-    const feedback = dialog.getByLabel("Feedback");
+    const feedback = dialog.getByRole("textbox", { name: /^Feedback/ });
     const quote = await feedback.inputValue();
     expect(quote).toContain(`#review-${reportId}-finding-stub-finding`);
     expect(quote).toContain("The pinned comparison deserves a human check");
@@ -443,7 +443,9 @@ test("interrupting a held real-runner attempt cancels it and leaves the issue in
     await expect(dialog).toBeVisible();
     await expect(dialog.locator('[data-review-interruption="running"]')).toBeVisible();
     await expect(dialog).toContainText("Acting now will cancel it");
-    await dialog.getByLabel("Feedback").fill("Stop the stalled review and keep working.");
+    await dialog
+      .getByRole("textbox", { name: /^Feedback/ })
+      .fill("Stop the stalled review and keep working.");
     await dialog.getByRole("button", { name: "Send back and cancel review", exact: true }).click();
     await expect(dialog).toBeHidden({ timeout: 15_000 });
     await expect(page.locator("[data-issue-status]")).toHaveAttribute("data-issue-status", "todo");
