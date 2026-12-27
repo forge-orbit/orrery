@@ -332,6 +332,35 @@ marks the attempt `uncertain` instead of auto-rerunning it:
 > privileges. If you need hard OS confinement, run `orrery-runner` inside a container, VM, or OS
 > sandbox wrapper (`bwrap`, `sandbox-exec`).
 
+### Tool-only review inspection
+
+Review inspection is a separate execution path from implementation dispatches. A declared
+tool-only Harness runs inside bubblewrap with no shell, no `env`, no Git, no package manager,
+no host config, no credentials, no sockets and no network; `PATH` points at a nonexistent
+directory, and only the Harness runtime's individually resolved shared-library files are
+mounted (never `/usr/lib`, which can contain command entry points). It reads the pinned base and head trees and the bounded patch only through a
+Runner-written stdio MCP server (`review_read_manifest`, `review_list_files`,
+`review_read_diff`, `review_read_file`), whose reads are confined to the export root by real
+paths and byte limits.
+
+- The typed capability is published with the live Harness catalog: `reviewSupport.inspection`
+  (mode `tool_only`, backend `bubblewrap`, network `isolated`, `denialVerified`) per Harness
+  and `reviewSupport.targetResolution` for the Runner. Unsupported or unverified
+  advertisements are refused; a Runner is never downgraded to an unconfined run.
+- Target resolution accepts a full commit id or an exact local branch name per side, requires
+  base-ancestor-of-head and a nonempty tree difference, and never uses an implicit merge base,
+  a network fetch or the current `HEAD`.
+- Before advertising, the Runner proves on this host that a confined process cannot execute a
+  shell, `env` or Git, reach a TCP or unix socket, read a host file or credential, or write
+  outside its private workspace — while still reading the pin and running its own runtime.
+- Only an explicitly declared Harness is eligible: set
+  `"review": { "integration": "tool-only", "readOnlyPaths": [...] }` in `harnesses.json`.
+  `readOnlyPaths` are the only extra host paths exposed (for example local model weights);
+  broad roots and home directories are refused. Because inspection has no network and no
+  secrets, the usable model path is a Harness that reaches its model without them (for
+  example an in-process local model). Provider-backed Harnesses are ineligible in this slice.
+- What remains trusted: the Harness executable and declared read-only paths (operator-approved),
+  the Runner-written context server, and bubblewrap/kernel isolation. Tests are not run.
 ### Revocation and offboarding
 
 - **Revoke a Runner host** in the Orrery UI to revoke the host credential and every Runner

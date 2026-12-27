@@ -56,8 +56,18 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Confined review inspection is proven by real denial tests, so this job
+      # installs bubblewrap and makes a missing backend a failure, never a skip.
+      - name: Install bubblewrap for the confinement tests
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Allow unprivileged user namespaces for bubblewrap
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
       # Testcontainers starts a real Postgres through the runner's Docker.
       - run: pnpm test
+        env:
+          ORRERY_REVIEW_CONFINEMENT_REQUIRED: "1"
 
   e2e:
     name: End-to-end against the Docker image

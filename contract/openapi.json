@@ -6990,6 +6990,9 @@
           },
           "probedAt": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "reviewSupport": {
+            "$ref": "#/components/schemas/ReviewSupport"
           }
         },
         "required": [
@@ -7027,6 +7030,9 @@
           },
           "probedAt": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "reviewSupport": {
+            "$ref": "#/components/schemas/HarnessReviewSupport"
           }
         },
         "required": [
@@ -7089,6 +7095,111 @@
         "enum": [
           "known",
           "unknown"
+        ]
+      },
+      "HarnessReviewSupport": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "inspection": {
+            "$ref": "#/components/schemas/ReviewInspectionSupport"
+          }
+        },
+        "required": [
+          "version",
+          "inspection"
+        ]
+      },
+      "ReviewInspectionSupport": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReviewInspectionMode"
+          },
+          "backend": {
+            "$ref": "#/components/schemas/ReviewConfinementBackend"
+          },
+          "network": {
+            "$ref": "#/components/schemas/ReviewInspectionNetwork"
+          },
+          "denialVerified": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "version",
+          "supported",
+          "denialVerified"
+        ]
+      },
+      "ReviewInspectionMode": {
+        "type": "string",
+        "enum": [
+          "tool_only"
+        ]
+      },
+      "ReviewConfinementBackend": {
+        "type": "string",
+        "enum": [
+          "bubblewrap"
+        ]
+      },
+      "ReviewInspectionNetwork": {
+        "type": "string",
+        "enum": [
+          "isolated"
+        ]
+      },
+      "ReviewSupport": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "targetResolution": {
+            "$ref": "#/components/schemas/ReviewTargetResolutionSupport"
+          }
+        },
+        "required": [
+          "version",
+          "targetResolution"
+        ]
+      },
+      "ReviewTargetResolutionSupport": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "version",
+          "supported"
         ]
       },
       "RunnerPresence": {

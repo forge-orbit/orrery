@@ -28,6 +28,11 @@ import {
 import { acquireCheckoutLock } from "./lock.ts";
 import { resolveCredentialedOrigin } from "./origin.ts";
 import { findBinding, readReposFile, saveBinding } from "./repos.ts";
+import {
+  detectReviewSupport,
+  withReviewSupport,
+  type ReviewSupportDetection,
+} from "./review-support.ts";
 import { mapRegistrationError, resolveTargets, type ChooseFn } from "./resolution.ts";
 import { SlotPool, type SlotController } from "./slots.ts";
 import { sweepOrphanedSpools } from "./spool.ts";
@@ -257,6 +262,31 @@ export async function start(options: StartOptions): Promise<void> {
       options.harnessDefinitions ??
       detectHarnesses(supervision.acpOverridden ? { acpOverride: supervision.acp } : {});
 
+    /**
+     * Typed review support (#406). The denial proof runs here, once per
+     * process, before the capability is advertised: a Runner must never claim
+     * bounded inspection it has not demonstrated on this host.
+     */
+    const reviewSupport: ReviewSupportDetection = await detectReviewSupport({
+      repoPath,
+      harnesses: localDefinitions(),
+      signal: controller.signal,
+    });
+
+    /** Publish the catalog with the typed capability attached, in one place. */
+    const publishCatalog = async (catalog: HarnessCatalog): Promise<void> => {
+      await publisher.publish(withReviewSupport(catalog, reviewSupport));
+    };
+
+    // Advertise the capability immediately, even when no Harness probe has
+    // completed yet (or every probe fails): a fresh runner must not look
+    // incapable merely because discovery is still in flight.
+    try {
+      await publishCatalog(publisher.current);
+    } catch (error) {
+      if (!controller.signal.aborted) write(`Could not publish review support: ${String(error)}`);
+    }
+
     /** One bounded discovery pass, shared by startup and manual `probe_catalog`. */
     const probeCatalogOnce = async (): Promise<void> => {
       try {
@@ -275,7 +305,7 @@ export async function start(options: StartOptions): Promise<void> {
               adapterFor(definition),
             ),
           publish: async (catalog) => {
-            await publisher.publish(catalog);
+            await publishCatalog(catalog);
             options.onCatalog?.(publisher.current);
           },
           previous: publisher.current,

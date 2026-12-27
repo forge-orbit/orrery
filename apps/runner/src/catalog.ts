@@ -488,6 +488,9 @@ export function catalogWithProbedModel(
     id: definition.id,
     displayName: definition.displayName,
     defaultModel: existing?.defaultModel ?? model.id,
+    // A model probe refreshes models only: never drop the typed review
+    // capability this Harness already advertised (#401, #406).
+    ...(existing?.reviewSupport === undefined ? {} : { reviewSupport: existing.reviewSupport }),
     models:
       existing === undefined
         ? [updated]
@@ -498,6 +501,8 @@ export function catalogWithProbedModel(
   };
   return {
     probedAt,
+    // A model refresh must not erase the Runner-level review capability either.
+    ...(catalog.reviewSupport === undefined ? {} : { reviewSupport: catalog.reviewSupport }),
     harnesses: [...catalog.harnesses.filter((item) => item.id !== definition.id), entry],
   };
 }

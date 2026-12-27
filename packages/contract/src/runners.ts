@@ -112,6 +112,100 @@ export type HarnessModel = z.infer<typeof HarnessModel>;
 export const HarnessSource = z.enum(["preset", "override", "user"]).meta({ id: "HarnessSource" });
 export type HarnessSource = z.infer<typeof HarnessSource>;
 
+/**
+ * Version of the typed review-capability advertisement (#401, #406). The
+ * capabilities travel with the live Harness catalog, but each half is
+ * versioned on its own so a consumer refuses a shape it does not understand
+ * instead of guessing at it.
+ */
+export const REVIEW_SUPPORT_VERSION = 1;
+
+/**
+ * How a Runner lets a reviewer model read the pinned trees. `tool_only` means
+ * the sandbox exposes no shell, interpreter command, repository code or
+ * network: the only way to read the pin is the Runner's trusted stdio MCP tool
+ * surface. A newer Runner advertising another mode is refused by the
+ * eligibility check rather than silently downgraded.
+ */
+export const ReviewInspectionMode = z.enum(["tool_only"]).meta({ id: "ReviewInspectionMode" });
+export type ReviewInspectionMode = z.infer<typeof ReviewInspectionMode>;
+
+/** Network policy enforced for a review inspection. Only isolation ships. */
+export const ReviewInspectionNetwork = z
+  .enum(["isolated"])
+  .meta({ id: "ReviewInspectionNetwork" });
+export type ReviewInspectionNetwork = z.infer<typeof ReviewInspectionNetwork>;
+
+/** The OS confinement backend that actually enforced an inspection. */
+export const ReviewConfinementBackend = z
+  .enum(["bubblewrap"])
+  .meta({ id: "ReviewConfinementBackend" });
+export type ReviewConfinementBackend = z.infer<typeof ReviewConfinementBackend>;
+
+/** Why a Runner cannot offer a typed review capability. Never a silent no. */
+export const ReviewCapabilityRefusal = z
+  .enum([
+    "review_support_missing",
+    "review_support_version_unsupported",
+    "review_target_resolution_unsupported",
+    "review_inspection_unsupported",
+    "review_inspection_unverified",
+    "review_inspection_mode_unsupported",
+  ])
+  .meta({ id: "ReviewCapabilityRefusal" });
+export type ReviewCapabilityRefusal = z.infer<typeof ReviewCapabilityRefusal>;
+
+/**
+ * One Harness's bounded inspection support. `supported` is only true when a
+ * real confinement backend is present AND its denial self-test passed
+ * (`denialVerified`); `reason` explains every refusal.
+ */
+export const ReviewInspectionSupport = z
+  .object({
+    version: z.int().positive(),
+    supported: z.boolean(),
+    /** Set only when `supported`; the mode a request may ask for. */
+    mode: ReviewInspectionMode.optional(),
+    /** Set only when `supported`; the enforced backend. */
+    backend: ReviewConfinementBackend.optional(),
+    /** Set only when `supported`; the enforced network policy. */
+    network: ReviewInspectionNetwork.optional(),
+    /** True only after this host proved host access, symlinks, commands,
+     * credentials and sockets are denied, not merely after a backend was found. */
+    denialVerified: z.boolean(),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .meta({ id: "ReviewInspectionSupport" });
+export type ReviewInspectionSupport = z.infer<typeof ReviewInspectionSupport>;
+
+/** Owner-only target resolution support: resolve a base/head pair locally. */
+export const ReviewTargetResolutionSupport = z
+  .object({
+    version: z.int().positive(),
+    supported: z.boolean(),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .meta({ id: "ReviewTargetResolutionSupport" });
+export type ReviewTargetResolutionSupport = z.infer<typeof ReviewTargetResolutionSupport>;
+
+/** Runner-level review capability, published with the Harness catalog. */
+export const ReviewSupport = z
+  .object({
+    version: z.int().positive(),
+    targetResolution: ReviewTargetResolutionSupport,
+  })
+  .meta({ id: "ReviewSupport" });
+export type ReviewSupport = z.infer<typeof ReviewSupport>;
+
+/** One Harness's review capability, attached to its catalog entry. */
+export const HarnessReviewSupport = z
+  .object({
+    version: z.int().positive(),
+    inspection: ReviewInspectionSupport,
+  })
+  .meta({ id: "HarnessReviewSupport" });
+export type HarnessReviewSupport = z.infer<typeof HarnessReviewSupport>;
+
 /** One ACP harness discovered on a Runner host, with its probed model list. */
 export const HarnessCatalogEntry = z
   .object({
@@ -121,18 +215,148 @@ export const HarnessCatalogEntry = z
     defaultModel: z.string().trim().min(1).max(200),
     models: z.array(HarnessModel).max(200),
     probedAt: Timestamp,
+    /** Typed review support for this Harness; absent on older Runners. */
+    reviewSupport: HarnessReviewSupport.optional(),
   })
   .meta({ id: "HarnessCatalogEntry" });
 export type HarnessCatalogEntry = z.infer<typeof HarnessCatalogEntry>;
 
-/** A live Runner's locally discovered harnesses, published separately from heartbeats. */
+/**
+ * A live Runner's locally discovered harnesses plus its typed review support,
+ * published separately from heartbeats. Additive fields stay optional so an
+ * older Runner's catalog still parses and an older server ignores them.
+ */
 export const HarnessCatalog = z
   .object({
     harnesses: z.array(HarnessCatalogEntry).max(64),
     probedAt: Timestamp,
+    /** Runner-level review support; absent on older Runners. */
+    reviewSupport: ReviewSupport.optional(),
   })
   .meta({ id: "HarnessCatalog" });
 export type HarnessCatalog = z.infer<typeof HarnessCatalog>;
+
+/**
+ * Read one Harness's typed inspection support. An unsupported or unverified
+ * advertisement is refused with a stable reason so the server can answer a
+ * typed Problem instead of queueing work the Runner cannot honour.
+ */
+export function reviewInspectionEligibility(
+  support: HarnessReviewSupport | undefined | null,
+  requestedMode: ReviewInspectionMode = "tool_only",
+): {
+  supported: true;
+  mode: ReviewInspectionMode;
+  backend: ReviewConfinementBackend;
+  network: ReviewInspectionNetwork;
+} | {
+  supported: false;
+  reason: ReviewCapabilityRefusal;
+  detail: string;
+} {
+  if (support === undefined || support === null) {
+    return {
+      supported: false,
+      reason: "review_support_missing",
+      detail: "This Runner has not advertised review inspection support.",
+    };
+  }
+  if (support.version !== REVIEW_SUPPORT_VERSION) {
+    return {
+      supported: false,
+      reason: "review_support_version_unsupported",
+      detail: `This server understands review support version ${REVIEW_SUPPORT_VERSION}, not ${support.version}.`,
+    };
+  }
+  const inspection = support.inspection;
+  if (inspection.version !== REVIEW_SUPPORT_VERSION) {
+    return {
+      supported: false,
+      reason: "review_support_version_unsupported",
+      detail: `This server understands review inspection version ${REVIEW_SUPPORT_VERSION}, not ${inspection.version}.`,
+    };
+  }
+  if (!inspection.supported) {
+    return {
+      supported: false,
+      reason: "review_inspection_unsupported",
+      detail: inspection.reason ?? "This Harness cannot be confined for inspection.",
+    };
+  }
+  if (!inspection.denialVerified) {
+    return {
+      supported: false,
+      reason: "review_inspection_unverified",
+      detail:
+        inspection.reason ??
+        "This host has not proved that inspection is confined, so inspection stays unavailable.",
+    };
+  }
+  if (inspection.mode !== requestedMode) {
+    return {
+      supported: false,
+      reason: "review_inspection_mode_unsupported",
+      detail: `Requested inspection mode '${requestedMode}' is not one this Harness advertises.`,
+    };
+  }
+  if (inspection.backend === undefined) {
+    return {
+      supported: false,
+      reason: "review_inspection_unverified",
+      detail: "This Harness advertised inspection without naming the confinement backend.",
+    };
+  }
+  if (inspection.network !== "isolated") {
+    return {
+      supported: false,
+      reason: "review_inspection_mode_unsupported",
+      detail: "Inspection must advertise an isolated network policy.",
+    };
+  }
+  return {
+    supported: true,
+    mode: inspection.mode,
+    backend: inspection.backend,
+    network: inspection.network,
+  };
+}
+
+/** Read the Runner's target-resolution support, independently of any Harness. */
+export function reviewTargetResolutionEligibility(
+  support: ReviewSupport | undefined | null,
+): { supported: true } | { supported: false; reason: ReviewCapabilityRefusal; detail: string } {
+  if (support === undefined || support === null) {
+    return {
+      supported: false,
+      reason: "review_support_missing",
+      detail: "This Runner has not advertised review support.",
+    };
+  }
+  if (support.version !== REVIEW_SUPPORT_VERSION) {
+    return {
+      supported: false,
+      reason: "review_support_version_unsupported",
+      detail: `This server understands review support version ${REVIEW_SUPPORT_VERSION}, not ${support.version}.`,
+    };
+  }
+  if (support.targetResolution.version !== REVIEW_SUPPORT_VERSION) {
+    return {
+      supported: false,
+      reason: "review_support_version_unsupported",
+      detail: `This server understands target resolution version ${REVIEW_SUPPORT_VERSION}, not ${support.targetResolution.version}.`,
+    };
+  }
+  if (!support.targetResolution.supported) {
+    return {
+      supported: false,
+      reason: "review_target_resolution_unsupported",
+      detail:
+        support.targetResolution.reason ??
+        "This Runner cannot resolve a local review target in its checkout.",
+    };
+  }
+  return { supported: true };
+}
 
 /** Newly registered Runners start with an empty catalog until their first probe. */
 export const EMPTY_HARNESS_CATALOG: HarnessCatalog = {
@@ -164,11 +388,20 @@ export function mergeHarnessCatalog(
   }
   return HarnessCatalog.parse({
     probedAt: laterTimestamp(stored.probedAt, incoming.probedAt),
+    // The live process is the only authority for its review capabilities: a
+    // cached/partial refresh without them must not erase what this Runner has
+    // already proved (and a fresh advertisement always wins).
+    ...(incoming.reviewSupport === undefined && stored.reviewSupport === undefined
+      ? {}
+      : { reviewSupport: incoming.reviewSupport ?? stored.reviewSupport }),
     harnesses: incoming.harnesses.map((harness) => {
       const previous = stored.harnesses.find((item) => item.id === harness.id);
       return {
         ...harness,
         ...(previous === undefined ? {} : { probedAt: laterTimestamp(previous.probedAt, harness.probedAt) }),
+        ...(harness.reviewSupport === undefined && previous?.reviewSupport !== undefined
+          ? { reviewSupport: previous.reviewSupport }
+          : {}),
         models: harness.models.map((model) => {
           const key = `${harness.id}\u0000${model.id}`;
           const prior = known.get(key);
