@@ -2717,6 +2717,12 @@ export function createSessionsService({
             .where(eq(runs.id, session.runId))
             .limit(1);
           const checkReport = await loadTrustedCheckReport(tx, dispatch.id);
+          if (context.mode === "verify" && checkReport === undefined) {
+            throw new SessionsError("review_report_not_allowed", {
+              detail:
+                "A verification report requires the trusted Runner check observations for the selected checks; no report was published.",
+            });
+          }
           const observedChecks = checkReport?.checks ?? [];
           const runnerChecksReported = checkReport !== undefined;
 

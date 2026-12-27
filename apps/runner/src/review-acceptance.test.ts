@@ -13,7 +13,11 @@ import type { ConfinementBackend, ConfinementProof } from "./confinement.ts";
 import type { HarnessDefinition } from "./harnesses.ts";
 import type { ReviewChecksConfig } from "./review-checks.ts";
 import { reviewChecksCatalogRevision } from "./review-checks.ts";
-import { ReviewAcceptanceError, verifyReviewDispatchBeforeClaim } from "./review-acceptance.ts";
+import {
+  ReviewAcceptanceError,
+  assertReviewExecutionCatalog,
+  verifyReviewDispatchBeforeClaim,
+} from "./review-acceptance.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -496,5 +500,71 @@ describe("verifyReviewDispatchBeforeClaim", () => {
       verifyReviewDispatchBeforeClaim(optionsFor(intact)),
     );
     expect(missingContent.reason).toBe("review_content_unavailable");
+  });
+
+  it("rechecks capability, catalog revision and selection again before execution", async () => {
+    const intact = {
+      support: hiddenVerification,
+      harnessId: "review-stub",
+      checkIds: ["unit"] as const,
+      catalogRevision: checksRevision,
+      reviewChecks: checksConfig,
+    };
+    expect(assertReviewExecutionCatalog(intact)).toBe(checksConfig);
+
+    const lostCapability = await refusalOf(async () => {
+      assertReviewExecutionCatalog({
+        ...intact,
+        support: {
+          ...hiddenVerification,
+          verification: {
+            ...hiddenVerification.verification!,
+            denialVerified: false,
+            reason: "proof lost",
+          },
+        },
+      });
+    });
+    expect(lostCapability.reason).toBe("review_verification_unverified");
+
+    const changedAdvertisedCatalog = await refusalOf(async () => {
+      assertReviewExecutionCatalog({
+        ...intact,
+        support: {
+          ...hiddenVerification,
+          verification: {
+            ...hiddenVerification.verification!,
+            catalogRevision: "b".repeat(64),
+          },
+        },
+      });
+    });
+    expect(changedAdvertisedCatalog.reason).toBe("review_catalog_changed");
+
+    const changedDeclaration = await refusalOf(async () => {
+      assertReviewExecutionCatalog({
+        ...intact,
+        reviewChecks: {
+          ...checksConfig,
+          checks: [{ ...checksConfig.checks[0]!, args: ["--changed-after-claim"] }],
+        },
+      });
+    });
+    expect(changedDeclaration.reason).toBe("review_catalog_changed");
+
+    const missingRevision = await refusalOf(async () => {
+      assertReviewExecutionCatalog({ ...intact, catalogRevision: null });
+    });
+    expect(missingRevision.reason).toBe("review_catalog_changed");
+
+    const unknownCheck = await refusalOf(async () => {
+      assertReviewExecutionCatalog({ ...intact, checkIds: ["not-approved"] });
+    });
+    expect(unknownCheck.reason).toBe("review_check_not_allowed");
+
+    const noChecksConfigured = await refusalOf(async () => {
+      assertReviewExecutionCatalog({ ...intact, reviewChecks: { ...checksConfig, checks: [] } });
+    });
+    expect(noChecksConfigured.reason).toBe("review_verification_unsupported");
   });
 });

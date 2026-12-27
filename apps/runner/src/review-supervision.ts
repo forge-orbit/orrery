@@ -1,16 +1,11 @@
-import {
-  unknownReviewChecksDetail,
-  type HarnessReviewSupport,
-  type ReviewCheckOutcome,
-} from "@orrery/contract";
+import { type HarnessReviewSupport, type ReviewCheckOutcome } from "@orrery/contract";
 import type { AcpStdioClient } from "./acp.ts";
 import { acpStreamUpdate } from "./acp-stream.ts";
 import { adapterForHarness } from "./adapter.ts";
 import { OrreryClient, RunnerRequestError } from "./client.ts";
+import { assertReviewExecutionCatalog } from "./review-acceptance.ts";
 import {
-  loadReviewChecksConfig,
   ReviewCheckRefusalError,
-  reviewChecksCatalogRevision,
   runReviewChecks,
   type ReviewCheckRunResult,
   type ReviewChecksConfig,
@@ -18,7 +13,6 @@ import {
 import { buildReviewPrompt, parseReviewReportText } from "./review-prompt.ts";
 import { publishReviewReport } from "./review-publish.ts";
 import { startConfinedInspection, type ConfinedInspection } from "./review-inspection.ts";
-import { assertCheckVerification, ReviewCapabilityError } from "./review-support.ts";
 import { createStreamSpool, spoolDirectory, type StreamSpool } from "./spool.ts";
 import type { SlotController } from "./slots.ts";
 import type { SupervisionOptions } from "./supervise.ts";
@@ -320,55 +314,24 @@ export async function superviseReviewDispatch(
     let checksConfig: ReviewChecksConfig | undefined;
     let verifiedCatalogRevision: string | null = null;
     if (review.context.mode === "verify") {
-      const catalogRevision = review.context.catalogRevision;
-      if (catalogRevision === null) {
+      try {
+        checksConfig = assertReviewExecutionCatalog({
+          support,
+          harnessId: harness.id,
+          checkIds: review.context.checkIds,
+          catalogRevision: review.context.catalogRevision,
+          ...(options.reviewChecks === undefined ? {} : { reviewChecks: options.reviewChecks }),
+        });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`Verification refused before execution: ${detail}`, { cause: error });
+      }
+      if (review.context.catalogRevision === null) {
         throw new Error(
           "Verification refused before execution: the dispatch has no confirmed catalog revision.",
         );
       }
-      try {
-        assertCheckVerification(
-          support,
-          harness.id,
-          "isolated_checks",
-          review.context.checkIds,
-          catalogRevision,
-        );
-      } catch (error) {
-        const detail =
-          error instanceof ReviewCapabilityError
-            ? error.detail
-            : error instanceof Error
-              ? error.message
-              : String(error);
-        throw new Error(`Verification refused before execution: ${detail}`, { cause: error });
-      }
-      try {
-        checksConfig = options.reviewChecks ?? loadReviewChecksConfig();
-      } catch (error) {
-        throw new Error(
-          `Verification refused before execution: the local checks.json is invalid: ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error },
-        );
-      }
-      if (checksConfig === undefined || checksConfig.checks.length === 0) {
-        throw new Error(
-          "Verification refused before execution: no approved checks are configured locally (checks.json).",
-        );
-      }
-      const declarations = new Map(checksConfig.checks.map((check) => [check.id, check.label]));
-      const unknown = review.context.checkIds.filter((id) => !declarations.has(id));
-      if (unknown.length > 0) {
-        throw new Error(
-          `Verification refused before execution: ${unknownReviewChecksDetail(unknown)}`,
-        );
-      }
-      if (reviewChecksCatalogRevision(checksConfig) !== catalogRevision) {
-        throw new Error(
-          "Verification refused before execution: the locally approved check declarations or limits changed since confirmation.",
-        );
-      }
-      verifiedCatalogRevision = catalogRevision;
+      verifiedCatalogRevision = review.context.catalogRevision;
     }
 
     watchdog = setInterval(() => {

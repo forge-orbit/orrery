@@ -12,6 +12,7 @@ import {
   DispatchAcceptance,
   ReviewPreflight,
   ReviewTargetConfirmation,
+  reviewVerificationEligibility,
   type HarnessCatalog,
   type ReviewCheckLimits,
   type ReviewCheckRunSummary,
@@ -19,6 +20,7 @@ import {
 import { createTrace } from "vitest-spock";
 import {
   reviewAttemptContexts,
+  reviewAttemptTerminations,
   reviewCheckReports,
   reviewReports,
   runnerDispatches,
@@ -267,6 +269,14 @@ async function observeVerificationTrace(issueId: string) {
     .from(reviewReports)
     .where(eq(reviewReports.issueId, issueId))
     .limit(1);
+  const [termination] =
+    dispatch === undefined
+      ? []
+      : await world.database.db
+          .select()
+          .from(reviewAttemptTerminations)
+          .where(eq(reviewAttemptTerminations.dispatchId, dispatch.id))
+          .limit(1);
   const [runnerRow] = await world.database.db
     .select({ harnessCatalog: runners.harnessCatalog })
     .from(runners)
@@ -274,16 +284,25 @@ async function observeVerificationTrace(issueId: string) {
     .limit(1);
   const harnessEntry = runnerRow?.harnessCatalog?.harnesses.find((entry) => entry.id === harnessId);
   const verification = harnessEntry?.reviewSupport?.verification;
-  const capability =
-    verification !== undefined && verification.supported && verification.denialVerified
-      ? "Ready"
-      : "Unavailable";
+  const eligibility = reviewVerificationEligibility(
+    harnessEntry?.reviewSupport,
+    "isolated_checks",
+    [],
+  );
+  const capability = eligibility.supported ? "Ready" : "Unavailable";
+  const healthResponse = await fetch(`${world.baseUrl}/healthz`);
+  const healthBody: unknown = await healthResponse.json();
+  const release = recordOf(field(healthBody, "reviewRelease"));
+  const gate =
+    field(release, "inspectionEnabled") === true && field(release, "verificationEnabled") === true
+      ? "Open"
+      : "Closed";
   const catalog_changed =
     context?.mode === "verify" &&
     context.catalogRevision !== (verification?.catalogRevision ?? null);
   const requested_mode = context?.mode === "verify" ? "Verify" : "Inspect";
   const selected = (context?.checkIds.length ?? 0) > 0;
-  const selection_frozen = context?.mode === "verify";
+  const selection_frozen = context !== undefined && context.mode === "verify";
   const attempt =
     report !== undefined
       ? "Reported"
@@ -293,26 +312,40 @@ async function observeVerificationTrace(issueId: string) {
           ? "Queued"
           : dispatch?.state === "active"
             ? "Running"
-            : dispatch?.state === "ended"
-              ? "Failed"
-              : "Idle";
+            : dispatch?.state === "ended" && termination?.reason === "cancelled"
+              ? "Cancelled"
+              : "Failed";
   const checks_executed = evidence !== undefined;
-  const verifyLive = requested_mode === "Verify" && attempt !== "Idle";
+  const effective_mode = context?.mode === "verify" ? "Verify" : "Inspect";
+  const claimed_ready =
+    attempt === "Running" || attempt === "Reported"
+      ? effective_mode === "Inspect" ||
+        (gate === "Open" &&
+          capability === "Ready" &&
+          selected &&
+          selection_frozen &&
+          !catalog_changed)
+      : false;
+  const executed_ready =
+    evidence !== undefined &&
+    requested_mode === "Verify" &&
+    evidence.run?.catalogRevision === context?.catalogRevision;
   return {
-    gate: "Open",
+    gate,
     capability,
     catalog_changed,
     requested_mode,
     selected,
     selection_frozen,
     attempt,
-    effective_mode: requested_mode,
-    dispatched_ok: verifyLive || (requested_mode === "Inspect" && attempt !== "Idle"),
-    claimed_ready: requested_mode === "Verify" && (attempt === "Running" || attempt === "Reported"),
+    effective_mode,
+    dispatched_ok: context !== undefined,
+    claimed_ready,
     checks_executed,
-    executed_ready: checks_executed,
-    trusted_evidence_separate: report !== undefined && report.observedChecks.length > 0,
-    cleanup_done: attempt === "Reported" || attempt === "Failed",
+    executed_ready,
+    trusted_evidence_separate:
+      report !== undefined && report.observedChecks.length > 0 && report.runnerChecksReported,
+    cleanup_done: attempt === "Reported" || attempt === "Failed" || attempt === "Cancelled",
   };
 }
 
@@ -543,6 +576,26 @@ describe("review verification wiring (#417)", () => {
     const acceptance = DispatchAcceptance.parse(accepted.body);
     const reviewer = acceptance.review;
     if (reviewer === undefined) throw new Error("missing review acceptance context");
+
+    // A verify report cannot publish before trusted Runner check evidence exists.
+    const premature = await world.api(`/api/issues/${issueId}/work-sessions/report`, {
+      method: "POST",
+      token: reviewer.reviewerToken,
+      body: {
+        sessionId: acceptance.session.id,
+        recommendation: "inconclusive",
+        summary: "Attempted before checks were reported.",
+        limitations: ["Checks were not reported yet."],
+        findings: [],
+      },
+    });
+    expect(premature.status).toBe(409);
+    expect(field(premature.body, "code")).toBe("review_report_not_allowed");
+    const reportsBeforeEvidence = await world.database.db
+      .select()
+      .from(reviewReports)
+      .where(eq(reviewReports.issueId, issueId));
+    expect(reportsBeforeEvidence).toHaveLength(0);
 
     const run: ReviewCheckRunSummary = {
       backend: "bubblewrap",

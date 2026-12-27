@@ -137,14 +137,19 @@ local recheck to call before starting a verify session. It returns the resolved
    copies it into the published report's runner-observed section separately from the
    reviewer's text. Reports include selected `checkIds` and disclose skipped/unrun checks.
 6. A refused or failed proof is a failed attempt, not an inconclusive report, and never
-   switches modes implicitly. The reviewer still inspects only the pinned comparison with the
+   switches modes implicitly. Server publishing rejects a verify report until the trusted
+   Runner check observations for that attempt exist (enforced in the service and the
+   `require_review_report_live_attempt` trigger), so the model cannot publish or spoof the
+   trusted evidence. The reviewer still inspects only the pinned comparison with the
    trusted observations in its prompt; the model cannot claim arbitrary tests as trusted.
 7. `reclaimAbandonedReviewChecks()` remains on Runner startup, removing SIGKILLed check
    environments before new work.
 8. The verification gate `ORRERY_REVIEW_VERIFICATION` defaults off; health exposes
    `verificationEnabled`, and `scripts/check-review-release.mjs --verification` requires both
    gates open on every serving instance. CI e2e enables it and the browser suite exercises
-   success, interruption, inspection-only refusal, restart cleanup and M63.
+   success, interruption, changed same-id/same-label declaration refusal, inspection-only
+   refusal and restart cleanup; the M63 safe and catalog-change refusal traces run against
+   real server/Postgres in `apps/server/src/features/runners/review-verification.test.ts`.
 
 ## Known limits
 

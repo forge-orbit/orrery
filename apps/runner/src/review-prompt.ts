@@ -106,8 +106,12 @@ export function buildReviewPrompt(
     } else {
       lines.push(`- Sandbox: backend=${checks.backend} network=${checks.network}`);
       for (const outcome of checks.outcomes) {
-        const detail = outcome.detail === null ? "" : ` — ${outcome.detail}`;
-        const skip = outcome.skipReason === null ? "" : ` (${outcome.skipReason})`;
+        const detail =
+          outcome.detail === undefined || outcome.detail === null ? "" : ` — ${outcome.detail}`;
+        const skip =
+          outcome.skipReason === undefined || outcome.skipReason === null
+            ? ""
+            : ` (${outcome.skipReason})`;
         lines.push(`  - ${outcome.id} (${outcome.label}): ${outcome.status}${skip}${detail}`);
       }
     }

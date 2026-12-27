@@ -687,6 +687,13 @@
       "when": 1798393275499,
       "tag": "0097_review_catalog_revision_trigger",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1798393868765,
+      "tag": "0098_review_report_requires_check_evidence",
+      "breakpoints": true
     }
   ]
 }

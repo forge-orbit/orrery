@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ReviewInstructionContext } from "@orrery/contract";
+import type { ReviewCheckOutcome, ReviewInstructionContext } from "@orrery/contract";
 import { buildReviewPrompt, parseReviewReportText } from "./review-prompt.ts";
 import type { ResolvedReviewTarget } from "./review-git.ts";
 
@@ -98,6 +98,55 @@ describe("review prompt and report parsing (#411)", () => {
     expect(prompt).toContain("(no discussion before the boundary)");
     expect(prompt).not.toMatch(/earlier report|implementation conversation/i);
     expect(prompt).not.toContain("transcript");
+  });
+
+  it("builds a verify prompt with approved checks and trusted outcomes kept separate", () => {
+    const verifyContext: ReviewInstructionContext = {
+      ...context,
+      mode: "verify",
+      checkIds: ["unit", "services"],
+      catalogRevision: "a".repeat(64),
+    };
+    const outcomes: ReviewCheckOutcome[] = [
+      {
+        id: "unit",
+        label: "Unit tests",
+        status: "passed",
+        durationMs: 12,
+        timedOut: false,
+        outputExceeded: false,
+        processLimitExceeded: false,
+      },
+      {
+        id: "services",
+        label: "Service integration tests",
+        status: "skipped",
+        durationMs: 0,
+        timedOut: false,
+        outputExceeded: false,
+        processLimitExceeded: false,
+        skipReason: "service_unavailable",
+      },
+    ];
+    const prompt = buildReviewPrompt(verifyContext, target, {
+      backend: "bubblewrap",
+      network: "isolated",
+      outcomes,
+    });
+    expect(prompt).toContain("Mode: verify with tests");
+    expect(prompt).not.toContain("Mode: verify with tests. This is a tool-only inspection");
+    expect(prompt).toContain("owner-approved checks");
+    expect(prompt).toContain("you cannot add, change or rerun checks");
+    expect(prompt).toContain("Trusted Runner check observations");
+    expect(prompt).toContain("Sandbox: backend=bubblewrap network=isolated");
+    expect(prompt).toContain("unit (Unit tests): passed");
+    expect(prompt).toContain("services (Service integration tests): skipped (service_unavailable)");
+    expect(prompt).toContain("Do not claim any tests beyond those outcomes");
+    expect(prompt).not.toContain("Tests not run");
+    expect(prompt).not.toContain("undefined");
+
+    const unavailable = buildReviewPrompt(verifyContext, target);
+    expect(unavailable).toContain("(no check outcomes were available)");
   });
 
   it("parses a fenced JSON report and ignores surrounding prose", () => {

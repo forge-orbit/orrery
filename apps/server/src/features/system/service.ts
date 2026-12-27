@@ -29,7 +29,9 @@ export function createSystemService({
   const reviewRelease: ReviewReleaseInfo = {
     protocolVersion: REVIEW_RELEASE_PROTOCOL_VERSION,
     inspectionEnabled: reviewInspectionEnabled,
-    verificationEnabled: reviewVerificationEnabled,
+    // Verification is only reachable when the inspection gate is also open;
+    // health must never advertise a gate that dispatch would refuse.
+    verificationEnabled: reviewVerificationEnabled && reviewInspectionEnabled,
   };
   return {
     health: () => ({ status: "ok", version, reviewRelease }),

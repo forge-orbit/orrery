@@ -110,13 +110,13 @@ function refusalReason(error: ReviewCapabilityError): ReviewDispatchRefusalReaso
 }
 
 function loadCurrentChecks(
-  options: ReviewAcceptanceCheckOptions,
+  configuredChecks: ReviewChecksConfig | undefined,
   checkIds: readonly string[],
   expectedCatalogRevision: string | null,
 ): ReviewChecksConfig {
   let checks: ReviewChecksConfig | undefined;
   try {
-    checks = options.reviewChecks ?? loadReviewChecksConfig();
+    checks = configuredChecks ?? loadReviewChecksConfig();
   } catch (error) {
     throw new ReviewAcceptanceError(
       "review_verification_unsupported",
@@ -148,6 +148,43 @@ function loadCurrentChecks(
     );
   }
   return checks;
+}
+
+/**
+ * Recheck capability, selected ids and the approved declaration revision
+ * immediately before check execution (#417). Used by the supervisor after the
+ * claim so a catalog/capability change between claim and execution refuses the
+ * attempt instead of running a different declaration or downgrading.
+ */
+export function assertReviewExecutionCatalog(input: {
+  support: HarnessReviewSupport | undefined | null;
+  harnessId: string;
+  checkIds: readonly string[];
+  catalogRevision: string | null;
+  reviewChecks?: ReviewChecksConfig;
+}): ReviewChecksConfig {
+  const { catalogRevision } = input;
+  if (catalogRevision === null) {
+    throw new ReviewAcceptanceError(
+      "review_catalog_changed",
+      "A verification execution must carry the owner-approved catalog revision; select the checks again.",
+    );
+  }
+  try {
+    assertCheckVerification(
+      input.support,
+      input.harnessId,
+      "isolated_checks",
+      input.checkIds,
+      catalogRevision,
+    );
+  } catch (error) {
+    if (error instanceof ReviewCapabilityError) {
+      throw new ReviewAcceptanceError(refusalReason(error), error.detail, { cause: error });
+    }
+    throw error;
+  }
+  return loadCurrentChecks(input.reviewChecks, input.checkIds, catalogRevision);
 }
 
 /**
@@ -233,7 +270,11 @@ export async function verifyReviewDispatchBeforeClaim(
         pinned.checkIds,
         pinned.catalogRevision,
       );
-      checksConfig = loadCurrentChecks(options, pinned.checkIds, pinned.catalogRevision);
+      checksConfig = loadCurrentChecks(
+        options.reviewChecks,
+        pinned.checkIds,
+        pinned.catalogRevision,
+      );
     } else {
       eligibility = assertConfinedInspection(support, harness.id, "tool_only");
     }

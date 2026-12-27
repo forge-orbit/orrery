@@ -90,4 +90,16 @@ describe("health", () => {
       },
     });
   });
+
+  it("does not advertise verification when the inspection gate is closed", async () => {
+    const res = await appWith("up", "up", false, true).request("/healthz");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      reviewRelease: {
+        protocolVersion: 1,
+        inspectionEnabled: false,
+        verificationEnabled: false,
+      },
+    });
+  });
 });
