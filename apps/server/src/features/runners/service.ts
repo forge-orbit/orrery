@@ -90,6 +90,7 @@ import {
   humans,
   issueDependencies,
   issueLabels,
+  issueRequirementsRevisions,
   issueReviewHandoffs,
   issueReviewVisits,
   issues,
@@ -4899,25 +4900,6 @@ export function createRunnersService(deps: RunnersDeps) {
         ) {
           throw new RunnersError("issue_not_found");
         }
-        // Retire a lease that lapsed in database time. A review lease lapsing
-        // leaves the issue in Review; only an in-progress issue reverts.
-        await tx
-          .update(workSessions)
-          .set({
-            status: WorkSessionStatus.enum.expired,
-            endedAt: sql`statement_timestamp()`,
-            updatedAt: sql`statement_timestamp()`,
-          })
-          .where(
-            and(
-              eq(workSessions.issueId, input.issueId),
-              eq(workSessions.status, WorkSessionStatus.enum.active),
-              lte(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
-            ),
-          );
-        // Retire dispatches whose attempt has no live session left; an
-        // uncertain dispatch stays for a human to resolve, never for a lease.
-        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, input.issueId));
         const [lockedRunner] = await lockRows(
           tx,
           tx
@@ -4929,6 +4911,9 @@ export function createRunnersService(deps: RunnersDeps) {
           { strength: "update" },
         );
         if (lockedRunner === undefined) throw new RunnersError("runner_revoked");
+        // Retire leases/dispatches in canonical runner_dispatches -> runs ->
+        // work_sessions lock order; a review lease lapsing leaves Review.
+        await retireExpiredWorkForIssue(tx, input.issueId);
 
         const [fresh] = await tx
           .select({
@@ -4965,7 +4950,6 @@ export function createRunnersService(deps: RunnersDeps) {
         const [visit] = await tx
           .select({
             id: issueReviewVisits.id,
-            requirementsRevisionId: issueReviewVisits.requirementsRevisionId,
             discussionBoundaryAt: issueReviewVisits.discussionBoundaryAt,
           })
           .from(issueReviewVisits)
@@ -4974,6 +4958,15 @@ export function createRunnersService(deps: RunnersDeps) {
           )
           .limit(1);
         if (visit === undefined) throw new RunnersError("issue_not_dispatchable");
+        const [currentRevision] = await tx
+          .select({ id: issueRequirementsRevisions.id })
+          .from(issueRequirementsRevisions)
+          .where(eq(issueRequirementsRevisions.issueId, input.issueId))
+          .orderBy(desc(issueRequirementsRevisions.revision))
+          .limit(1);
+        if (currentRevision === undefined) {
+          throw new RunnersError("issue_not_dispatchable");
+        }
 
         const dispatchId = randomUUID();
         const dispatchAttemptId = randomUUID();
@@ -4995,7 +4988,7 @@ export function createRunnersService(deps: RunnersDeps) {
           dispatchId,
           issueId: input.issueId,
           reviewVisitId: visit.id,
-          requirementsRevisionId: visit.requirementsRevisionId,
+          requirementsRevisionId: currentRevision.id,
           discussionCutoffAt: visit.discussionBoundaryAt,
           baseSha: input.baseSha,
           headSha: input.headSha,
@@ -5070,7 +5063,7 @@ export function createRunnersService(deps: RunnersDeps) {
           supervisorToken,
           context: {
             reviewVisitId: visit.id,
-            requirementsRevisionId: visit.requirementsRevisionId,
+            requirementsRevisionId: currentRevision.id,
             discussionCutoffAt: visit.discussionBoundaryAt.toISOString(),
             baseSha: input.baseSha,
             headSha: input.headSha,

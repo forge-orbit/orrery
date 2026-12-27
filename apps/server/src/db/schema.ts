@@ -2109,8 +2109,9 @@ export const dispatchTokens = pgTable(
 
 /**
  * What one Review attempt was dispatched against (#408): the exact target
- * object pair, the Review visit it belonged to, that visit's frozen
- * requirements revision and its discussion cutoff. Captured once in the same
+ * object pair, the Review visit it belonged to, the issue's latest
+ * requirements revision at acceptance (the visit row keeps its frozen entry
+ * snapshot) and its discussion cutoff. Captured once in the same
  * transaction that opens the attempt, then immutable: report rendering and
  * currency checks compare against this row instead of re-deriving it from a
  * branch that can move. Implementation handoff context (#405) is a separate
