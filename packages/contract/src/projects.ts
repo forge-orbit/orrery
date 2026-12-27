@@ -675,7 +675,7 @@ export const IssueReviewVisitSource = z
   .meta({ id: "IssueReviewVisitSource" });
 export type IssueReviewVisitSource = z.infer<typeof IssueReviewVisitSource>;
 
-/** Why a visit ended. Trash and purge remove context instead of exiting a visit. */
+/** Why a visit ended. Trash hides retained context; purge deletes it. */
 export const IssueReviewVisitExitReason = z
   .enum(["accepted", "sent_back", "moved"])
   .meta({ id: "IssueReviewVisitExitReason" });
@@ -700,6 +700,7 @@ export const IssueReviewVisit = z
     discussionBoundary: Timestamp,
     commentsBeforeBoundary: z.int().nonnegative(),
     newerComments: z.int().nonnegative(),
+    /** Newest comment included before the visit's discussion boundary. */
     latestCommentAt: Timestamp.nullable(),
     /** True when the issue's title or body changed after this visit began. */
     requirementsChanged: z.boolean(),
@@ -707,11 +708,15 @@ export const IssueReviewVisit = z
   .meta({ id: "IssueReviewVisit" });
 export type IssueReviewVisit = z.infer<typeof IssueReviewVisit>;
 
-/** The issue's current requirements and every visit to Review, newest first. */
+/** Newest visits returned by the Review context; older history stays stored. */
+export const REVIEW_VISIT_HISTORY_LIMIT = 50;
+
+/** The issue's current requirements and its recent visits to Review, newest first. */
 export const IssueReviewContext = z
   .object({
     issueId: z.string(),
     currentRequirements: IssueRequirementsRevision,
+    visitCount: z.int().nonnegative(),
     visits: z.array(IssueReviewVisit),
   })
   .meta({ id: "IssueReviewContext" });

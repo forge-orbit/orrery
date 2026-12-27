@@ -1336,6 +1336,13 @@ describe("issue lifecycle trace conformance", () => {
     await service.sendBackIssue(actor, issue.id, { body: "Please revise the implementation." });
     trace.step("send_back", await observeIssue(issue.id));
 
+    await service.updateIssue(actor, issue.id, { status: "review" });
+    trace.step("manual_review", await observeIssue(issue.id));
+    await service.updateIssue(actor, issue.id, { title: "Trace issue revised" });
+    trace.step("edit_requirements", await observeIssue(issue.id));
+    await service.sendBackIssue(actor, issue.id, { body: "Still missing a check." });
+    trace.step("send_back", await observeIssue(issue.id));
+
     const secondSession = await startSession();
     trace.step("claim", await observeIssue(issue.id));
     await completeReview(secondSession);

@@ -31,8 +31,12 @@ type IssueSnapshot = {
   status: IssueStatus;
 };
 
-/** Callers already hold the issue lock; the re-read keeps the capture honest. */
-async function lockIssueSnapshot(tx: DbTransaction, issueId: string): Promise<IssueSnapshot> {
+/**
+ * Callers hold the issue's row lock for the transaction (create, update, or a
+ * Work session handoff), so this read is serialized against every other writer
+ * without taking a second raw lock that would bypass platform/locks.ts.
+ */
+async function readIssueSnapshot(tx: DbTransaction, issueId: string): Promise<IssueSnapshot> {
   const [row] = await tx
     .select({
       id: issues.id,
@@ -42,33 +46,25 @@ async function lockIssueSnapshot(tx: DbTransaction, issueId: string): Promise<Is
     })
     .from(issues)
     .where(eq(issues.id, issueId))
-    .limit(1)
-    .for("update");
+    .limit(1);
   if (row === undefined) throw new Error(`issue ${issueId} is missing`);
   return row;
 }
 
-async function insertRequirementsRevision(
+async function appendRequirementsRevision(
   tx: DbTransaction,
-  issueId: string,
-  title: string,
-  body: string,
+  issue: IssueSnapshot,
   actor: ReviewActor,
+  nextRevision: number,
 ): Promise<{ id: string; revision: number }> {
-  const [latest] = await tx
-    .select({ revision: issueRequirementsRevisions.revision })
-    .from(issueRequirementsRevisions)
-    .where(eq(issueRequirementsRevisions.issueId, issueId))
-    .orderBy(desc(issueRequirementsRevisions.revision))
-    .limit(1);
   const [created] = await tx
     .insert(issueRequirementsRevisions)
     .values({
       id: randomUUID(),
-      issueId,
-      revision: (latest?.revision ?? 0) + 1,
-      title,
-      body,
+      issueId: issue.id,
+      revision: nextRevision,
+      title: issue.title,
+      body: issue.body,
       createdByHumanId: actor.humanId,
       createdByAgentId: actor.agentId,
       createdAt: sql`statement_timestamp()`,
@@ -77,22 +73,18 @@ async function insertRequirementsRevision(
       id: issueRequirementsRevisions.id,
       revision: issueRequirementsRevisions.revision,
     });
-  if (created === undefined)
-    throw new Error(`the requirements revision for ${issueId} was not created`);
+  if (created === undefined) {
+    throw new Error(`the requirements revision for ${issue.id} was not created`);
+  }
   return created;
 }
 
-/**
- * Append a revision only when the stored text no longer matches the issue.
- * Title and body edits are what create history; labels, priority, assignment
- * and comments never reach this function.
- */
-export async function captureRequirementsRevision(
+/** Append a revision only when the stored text no longer matches the issue. */
+async function captureForSnapshot(
   tx: DbTransaction,
-  issueId: string,
+  issue: IssueSnapshot,
   actor: ReviewActor,
 ): Promise<{ id: string; revision: number }> {
-  const issue = await lockIssueSnapshot(tx, issueId);
   const [latest] = await tx
     .select({
       id: issueRequirementsRevisions.id,
@@ -101,13 +93,28 @@ export async function captureRequirementsRevision(
       body: issueRequirementsRevisions.body,
     })
     .from(issueRequirementsRevisions)
-    .where(eq(issueRequirementsRevisions.issueId, issueId))
+    .where(eq(issueRequirementsRevisions.issueId, issue.id))
     .orderBy(desc(issueRequirementsRevisions.revision))
     .limit(1);
   if (latest !== undefined && latest.title === issue.title && latest.body === issue.body) {
     return { id: latest.id, revision: latest.revision };
   }
-  return insertRequirementsRevision(tx, issueId, issue.title, issue.body, actor);
+  return appendRequirementsRevision(tx, issue, actor, (latest?.revision ?? 0) + 1);
+}
+
+/**
+ * Append a revision only when the stored text no longer matches the issue.
+ * Title and body edits are what create history; labels, priority, assignment
+ * and comments never reach this function. Callers hold the issue row lock, so
+ * the latest revision cannot change between the read and the insert.
+ */
+export async function captureRequirementsRevision(
+  tx: DbTransaction,
+  issueId: string,
+  actor: ReviewActor,
+): Promise<{ id: string; revision: number }> {
+  const issue = await readIssueSnapshot(tx, issueId);
+  return captureForSnapshot(tx, issue, actor);
 }
 
 /**
@@ -122,8 +129,7 @@ export async function recordReviewEntry(
   source: IssueReviewVisitSource,
   actor: ReviewActor,
 ): Promise<void> {
-  const revision = await captureRequirementsRevision(tx, issueId, actor);
-  const issue = await lockIssueSnapshot(tx, issueId);
+  const issue = await readIssueSnapshot(tx, issueId);
   if (issue.status !== "review") {
     throw new Error(`issue ${issueId} entered Review with status ${issue.status}`);
   }
@@ -134,6 +140,9 @@ export async function recordReviewEntry(
     .limit(1);
   if (open !== undefined) return;
 
+  // Capture only when a visit actually opens; an idempotent retry must not
+  // append a revision just because the text changed since the first call.
+  const revision = await captureForSnapshot(tx, issue, actor);
   const [latest] = await tx
     .select({ sequence: sql<number>`coalesce(max(${issueReviewVisits.sequence}), 0)::int` })
     .from(issueReviewVisits)
@@ -151,16 +160,28 @@ export async function recordReviewEntry(
   });
 }
 
+/** Close every open visit for these issues after one reviewed human decision. */
+export async function closeReviewVisits(
+  tx: DbTransaction,
+  issueIds: readonly string[],
+  exitReason: IssueReviewVisitExitReason,
+): Promise<void> {
+  if (issueIds.length === 0) return;
+  await tx
+    .update(issueReviewVisits)
+    .set({ exitedAt: sql`statement_timestamp()`, exitReason })
+    .where(
+      and(inArray(issueReviewVisits.issueId, [...issueIds]), isNull(issueReviewVisits.exitedAt)),
+    );
+}
+
 /** Close the open visit, if any. Leaving Review with no visit is still legal. */
 export async function closeReviewVisit(
   tx: DbTransaction,
   issueId: string,
   exitReason: IssueReviewVisitExitReason,
 ): Promise<void> {
-  await tx
-    .update(issueReviewVisits)
-    .set({ exitedAt: sql`statement_timestamp()`, exitReason })
-    .where(and(eq(issueReviewVisits.issueId, issueId), isNull(issueReviewVisits.exitedAt)));
+  await closeReviewVisits(tx, [issueId], exitReason);
 }
 
 /** The exit that a status move out of Review records. */

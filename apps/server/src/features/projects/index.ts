@@ -23,13 +23,8 @@ export {
 } from "./service.ts";
 export { ProjectsError } from "./service.ts";
 export { issueWorkTarget } from "./state-machine.ts";
-export {
-  captureRequirementsRevision,
-  closeReviewVisit,
-  recordReviewEntry,
-  reviewExitReason,
-  type ReviewActor,
-} from "./review-context.ts";
+export { recordReviewEntry } from "./review-context.ts";
+export type { ReviewActor } from "./review-context.ts";
 export type {
   IssueSessionGate,
   ProjectsErrorKind,

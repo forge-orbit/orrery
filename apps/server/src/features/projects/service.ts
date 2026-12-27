@@ -6,6 +6,7 @@ import {
   ISSUE_SORT_STEP,
   IssueStatus,
   isTerminalIssueStatus,
+  REVIEW_VISIT_HISTORY_LIMIT,
   ProjectAccessEventType,
   ProjectAccessLevel,
   WorkspaceKind,
@@ -120,6 +121,7 @@ import {
 import {
   captureRequirementsRevision,
   closeReviewVisit,
+  closeReviewVisits,
   deleteReviewContext,
   recordReviewEntry,
   reviewExitReason,
@@ -1500,29 +1502,6 @@ async function loadBlockedByIds(tx: DbTransaction, issueId: string): Promise<str
   return grouped.get(issueId) ?? [];
 }
 
-/**
- * A visit freezes the discussion boundary; these counts say which part of the
- * discussion the reviewer saw when it began and how much arrived afterwards.
- */
-async function discussionCounts(
-  tx: DbTransaction,
-  issueId: string,
-  boundary: Date,
-): Promise<{
-  commentsBeforeBoundary: number;
-  newerComments: number;
-}> {
-  const [facts] = await tx
-    .select({
-      commentsBeforeBoundary: sql<number>`count(*) filter (where ${issueComments.createdAt} <= ${boundary.toISOString()})::int`,
-      newerComments: sql<number>`count(*) filter (where ${issueComments.createdAt} > ${boundary.toISOString()})::int`,
-    })
-    .from(issueComments)
-    .where(eq(issueComments.issueId, issueId));
-  if (facts === undefined) throw new Error(`the discussion for ${issueId} was not read`);
-  return facts;
-}
-
 async function requireProjectLabels(
   tx: DbTransaction,
   projectId: string,
@@ -2882,8 +2861,8 @@ export function createProjectsService({
             updatedAt: sql`statement_timestamp()`,
           })
           .where(inArray(issues.id, acceptedIds));
+        await closeReviewVisits(tx, acceptedIds, "accepted");
         for (const issue of validated) {
-          await closeReviewVisit(tx, issue.id, "accepted");
           await recordActivity(tx, {
             projectId: issue.projectId,
             type: "issue_closed",
@@ -4077,31 +4056,15 @@ export function createProjectsService({
           // Access is the issue's access: Trash and purge hide retained
           // requirements and visits exactly as they hide the issue itself.
           await requireIssue(tx, issueId, actor, ProjectAccessLevel.enum.read);
-          const revisionRows = await tx
-            .select(revisionColumns)
+          const [latestRevision] = await tx
+            .select({ id: issueRequirementsRevisions.id })
             .from(issueRequirementsRevisions)
-            .leftJoin(
-              revisionCreator,
-              eq(revisionCreator.id, issueRequirementsRevisions.createdByHumanId),
-            )
-            .leftJoin(
-              revisionAgentCreator,
-              eq(revisionAgentCreator.id, issueRequirementsRevisions.createdByAgentId),
-            )
-            .leftJoin(
-              revisionAgentCreatorOwner,
-              eq(revisionAgentCreatorOwner.id, revisionAgentCreator.humanId),
-            )
             .where(eq(issueRequirementsRevisions.issueId, issueId))
-            .orderBy(desc(issueRequirementsRevisions.revision));
-          const current = revisionRows[0];
-          if (current === undefined) {
+            .orderBy(desc(issueRequirementsRevisions.revision))
+            .limit(1);
+          if (latestRevision === undefined) {
             throw new Error(`issue ${issueId} has no requirements revision`);
           }
-          const currentRequirements = toRequirementsRevision(current);
-          const revisionsById = new Map(
-            revisionRows.map((row) => [row.id, toRequirementsRevision(row)]),
-          );
 
           const visitRows = await tx
             .select({
@@ -4117,16 +4080,67 @@ export function createProjectsService({
             })
             .from(issueReviewVisits)
             .where(eq(issueReviewVisits.issueId, issueId))
-            .orderBy(desc(issueReviewVisits.sequence));
+            .orderBy(desc(issueReviewVisits.sequence))
+            .limit(REVIEW_VISIT_HISTORY_LIMIT);
+          const [visitCountRow] = await tx
+            .select({ count: sql<number>`count(*)::int` })
+            .from(issueReviewVisits)
+            .where(eq(issueReviewVisits.issueId, issueId));
+          const visitCount = visitCountRow?.count ?? 0;
 
-          const [latestComment] = await tx
-            .select({ createdAt: issueComments.createdAt })
-            .from(issueComments)
-            .where(eq(issueComments.issueId, issueId))
-            .orderBy(desc(issueComments.createdAt))
-            .limit(1);
-          const latestCommentAt =
-            latestComment === undefined ? null : latestComment.createdAt.toISOString();
+          // Load only the current revision and the snapshots a visit froze,
+          // never the whole edit history, and keep the response linear.
+          const revisionIds = [
+            ...new Set([latestRevision.id, ...visitRows.map((row) => row.requirementsRevisionId)]),
+          ];
+          const revisionRows = await tx
+            .select(revisionColumns)
+            .from(issueRequirementsRevisions)
+            .leftJoin(
+              revisionCreator,
+              eq(revisionCreator.id, issueRequirementsRevisions.createdByHumanId),
+            )
+            .leftJoin(
+              revisionAgentCreator,
+              eq(revisionAgentCreator.id, issueRequirementsRevisions.createdByAgentId),
+            )
+            .leftJoin(
+              revisionAgentCreatorOwner,
+              eq(revisionAgentCreatorOwner.id, revisionAgentCreator.humanId),
+            )
+            .where(inArray(issueRequirementsRevisions.id, revisionIds));
+          const revisionsById = new Map(
+            revisionRows.map((row) => [row.id, toRequirementsRevision(row)]),
+          );
+          const currentRequirements = revisionsById.get(latestRevision.id);
+          if (currentRequirements === undefined) {
+            throw new Error(`issue ${issueId} lost its current requirements revision`);
+          }
+
+          // One aggregate query covers every visit's discussion boundary.
+          const discussionRows = await tx
+            .select({
+              visitId: issueReviewVisits.id,
+              commentsBeforeBoundary: sql<number>`count(${issueComments.id}) filter (where ${issueComments.createdAt} <= ${issueReviewVisits.discussionBoundaryAt})::int`,
+              newerComments: sql<number>`count(${issueComments.id}) filter (where ${issueComments.createdAt} > ${issueReviewVisits.discussionBoundaryAt})::int`,
+              latestCommentAt: sql<
+                string | null
+              >`to_char((max(${issueComments.createdAt}) filter (where ${issueComments.createdAt} <= ${issueReviewVisits.discussionBoundaryAt})) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+            })
+            .from(issueReviewVisits)
+            .leftJoin(issueComments, eq(issueComments.issueId, issueReviewVisits.issueId))
+            .where(eq(issueReviewVisits.issueId, issueId))
+            .groupBy(issueReviewVisits.id);
+          const discussionByVisit = new Map(
+            discussionRows.map((row) => [
+              row.visitId,
+              {
+                commentsBeforeBoundary: row.commentsBeforeBoundary,
+                newerComments: row.newerComments,
+                latestCommentAt: row.latestCommentAt === null ? null : row.latestCommentAt,
+              },
+            ]),
+          );
 
           const visits: IssueReviewVisit[] = [];
           for (const row of visitRows) {
@@ -4134,7 +4148,11 @@ export function createProjectsService({
             if (requirements === undefined) {
               throw new Error(`visit ${row.id} lost its requirements revision`);
             }
-            const discussion = await discussionCounts(tx, issueId, row.discussionBoundaryAt);
+            const discussion = discussionByVisit.get(row.id) ?? {
+              commentsBeforeBoundary: 0,
+              newerComments: 0,
+              latestCommentAt: null,
+            };
             visits.push({
               id: row.id,
               issueId: row.issueId,
@@ -4147,11 +4165,11 @@ export function createProjectsService({
               discussionBoundary: row.discussionBoundaryAt.toISOString(),
               commentsBeforeBoundary: discussion.commentsBeforeBoundary,
               newerComments: discussion.newerComments,
-              latestCommentAt,
+              latestCommentAt: discussion.latestCommentAt,
               requirementsChanged: requirements.revision !== currentRequirements.revision,
             });
           }
-          return { issueId, currentRequirements, visits };
+          return { issueId, currentRequirements, visitCount, visits };
         },
         { accessMode: "read only" },
       );
@@ -4697,7 +4715,8 @@ export function createProjectsService({
         const reviewActor = reviewActorOf(actor);
         await captureRequirementsRevision(tx, id, reviewActor);
         if (status === IssueStatus.enum.review) {
-          await recordReviewEntry(tx, id, "manual", reviewActor);
+          const source = actor.kind === "agent" ? ("handoff" as const) : ("manual" as const);
+          await recordReviewEntry(tx, id, source, reviewActor);
         }
         const author = actorForWrite(actor);
         return {

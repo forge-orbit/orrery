@@ -1,12 +1,20 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import { IssueReviewContext, ProjectAccessLevel, type IssueStatus } from "@orrery/contract";
+import {
+  AgentIdentity,
+  IssueReviewContext,
+  ProjectAccessLevel,
+  type IssueActivityDetail,
+  type IssueStatus,
+} from "@orrery/contract";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+  agents,
   browserSessions,
   humans,
+  issueComments,
   issueRequirementsRevisions,
   issueReviewVisits,
   issues,
@@ -167,7 +175,13 @@ let nextIssueNumber = 1;
 async function insertLegacyIssue(
   project: { id: string; key: string },
   author: { id: string },
-  options: { title: string; body?: string; status?: IssueStatus; updatedAt: Date },
+  options: {
+    title: string;
+    body?: string;
+    status?: IssueStatus;
+    createdAt?: Date;
+    updatedAt: Date;
+  },
 ) {
   const id = randomUUID();
   const number = nextIssueNumber++;
@@ -182,10 +196,32 @@ async function insertLegacyIssue(
     sortOrder: number,
     createdByHumanId: author.id,
     updatedByHumanId: author.id,
-    createdAt: options.updatedAt,
+    createdAt: options.createdAt ?? options.updatedAt,
     updatedAt: options.updatedAt,
   });
   return { id, number };
+}
+
+async function insertEntryActivity(
+  projectId: string,
+  issueId: string,
+  actor: { id: string },
+  input: {
+    type: "issue_edited" | "issue_reopened";
+    detail: IssueActivityDetail;
+    createdAt: Date;
+  },
+) {
+  await database.db.insert(projectActivity).values({
+    id: randomUUID(),
+    projectId,
+    issueId,
+    type: input.type,
+    actorHumanId: actor.id,
+    summary: "Legacy status change",
+    detail: input.detail,
+    createdAt: input.createdAt,
+  });
 }
 
 async function kindOf(promise: Promise<unknown>): Promise<string> {
@@ -194,6 +230,19 @@ async function kindOf(promise: Promise<unknown>): Promise<string> {
     return "ok";
   } catch (error) {
     return error instanceof ProjectsError ? error.kind : String(error);
+  }
+}
+
+async function rejectionText(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+    return "resolved";
+  } catch (error) {
+    const cause =
+      error instanceof Error && "cause" in error
+        ? (error as Error & { cause?: unknown }).cause
+        : undefined;
+    return `${String(error)} ${String(cause)}`;
   }
 }
 
@@ -247,6 +296,65 @@ describe("requirements history backfill", () => {
       actorHumanId: owner.id,
       summary: "Handed off before the upgrade",
       createdAt: enteredAt,
+    });
+
+    const editedEnteredAt = new Date("2026-01-02T04:00:00.000Z");
+    const edited = await insertLegacyIssue(project, owner, {
+      title: "Edited into review",
+      status: "review",
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-01-05T00:00:00.000Z"),
+    });
+    await insertEntryActivity(project.id, edited.id, owner, {
+      type: "issue_edited",
+      detail: {
+        kind: "issue_edited",
+        changes: [{ kind: "status", from: "in_progress", to: "review" }],
+      },
+      createdAt: editedEnteredAt,
+    });
+    await database.db.insert(issueComments).values([
+      {
+        id: randomUUID(),
+        issueId: edited.id,
+        body: "Before the entry",
+        createdByHumanId: owner.id,
+        createdAt: new Date("2026-01-02T03:59:00.000Z"),
+      },
+      {
+        id: randomUUID(),
+        issueId: edited.id,
+        body: "After the entry",
+        createdByHumanId: owner.id,
+        createdAt: new Date("2026-01-02T04:01:00.000Z"),
+      },
+    ]);
+
+    const reopenedEnteredAt = new Date("2026-01-02T05:00:00.000Z");
+    const reopened = await insertLegacyIssue(project, owner, {
+      title: "Reopened into review",
+      status: "review",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+      updatedAt: new Date("2026-01-06T00:00:00Z"),
+    });
+    await insertEntryActivity(project.id, reopened.id, owner, {
+      type: "issue_reopened",
+      detail: { kind: "issue_reopened", from: "done", to: "review" },
+      createdAt: reopenedEnteredAt,
+    });
+    // A later priority edit must not move the derived entry time.
+    await insertEntryActivity(project.id, reopened.id, owner, {
+      type: "issue_edited",
+      detail: { kind: "issue_edited", changes: [{ kind: "priority", from: "none", to: "high" }] },
+      createdAt: new Date("2026-01-02T06:00:00Z"),
+    });
+
+    const createdAt = new Date("2026-01-02T07:00:00.000Z");
+    const createdInReview = await insertLegacyIssue(project, owner, {
+      title: "Created in review",
+      status: "review",
+      createdAt,
+      updatedAt: new Date("2026-01-08T00:00:00Z"),
     });
 
     const migrationsDir = new URL("../../../../../db/migrations/", import.meta.url);
@@ -327,6 +435,28 @@ describe("requirements history backfill", () => {
       enteredAt: enteredAt.toISOString(),
       requirementsChanged: false,
     });
+
+    // Manual edits, reopened terminals and created-in-review issues each derive
+    // their visit start from the right historical evidence.
+    for (const [legacy, expected] of [
+      [edited, editedEnteredAt],
+      [reopened, reopenedEnteredAt],
+      [createdInReview, createdAt],
+    ] as const) {
+      const [visit] = await database.db
+        .select()
+        .from(issueReviewVisits)
+        .where(eq(issueReviewVisits.issueId, legacy.id));
+      expect(visit?.enteredAt.toISOString()).toBe(expected.toISOString());
+      expect(visit?.discussionBoundaryAt.toISOString()).toBe(expected.toISOString());
+    }
+
+    const editedContext = await contextFor(edited.id, humanActor(owner));
+    expect(editedContext.visits[0]).toMatchObject({
+      commentsBeforeBoundary: 1,
+      newerComments: 1,
+      latestCommentAt: "2026-01-02T03:59:00.000Z",
+    });
   });
 });
 
@@ -389,6 +519,7 @@ describe("visits to Review", () => {
     await service.updateIssue(actor, issue.id, { status: "review" });
     let context = await contextFor(issue.id, actor);
     expect(context.visits).toHaveLength(1);
+    expect(context.visitCount).toBe(1);
     expect(context.visits[0]).toMatchObject({
       sequence: 1,
       source: "manual",
@@ -430,6 +561,7 @@ describe("visits to Review", () => {
     await service.updateIssue(actor, issue.id, { status: "review" });
     context = await contextFor(issue.id, actor);
     expect(context.visits.map((visit) => visit.sequence)).toEqual([2, 1]);
+    expect(context.visitCount).toBe(2);
     expect(context.visits[0]).toMatchObject({
       source: "manual",
       exitReason: null,
@@ -445,6 +577,34 @@ describe("visits to Review", () => {
     context = await contextFor(issue.id, actor);
     expect(context.visits[0]).toMatchObject({ sequence: 2, exitReason: "accepted" });
     expect(context.visits[1]).toMatchObject({ sequence: 1, exitReason: "sent_back" });
+  });
+
+  it("labels agent status edits as handoffs and generic exits as moved", async () => {
+    const owner = await insertHuman("agent-entry-owner");
+    const workspace = await insertWorkspace(owner, "Agent entry");
+    const project = await insertProject(workspace.id, owner, "Agent entry");
+    const actor = humanActor(owner);
+    const issue = await service.createIssue(actor, project.id, { title: "Agent handoff" });
+    const agentId = randomUUID();
+    const agentName = `entry-agent-${agentId.slice(0, 8)}`;
+    await database.db.insert(agents).values({ id: agentId, humanId: owner.id, name: agentName });
+    const identity = AgentIdentity.parse({
+      agentId,
+      name: agentName,
+      humanId: owner.id,
+      keyId: randomUUID(),
+      workspaceId: workspace.id,
+      validity: "never",
+      projects: [{ projectId: project.id, projectName: project.name, level: "manage" }],
+    });
+
+    await service.updateIssue({ kind: "agent", identity }, issue.id, { status: "review" });
+    const context = await service.getIssueReviewContext(actor, issue.id);
+    expect(context.visits[0]).toMatchObject({ source: "handoff", exitReason: null });
+
+    await service.updateIssue(actor, issue.id, { status: "backlog" });
+    const moved = await contextFor(issue.id, actor);
+    expect(moved.visits[0]).toMatchObject({ source: "handoff", exitReason: "moved" });
   });
 
   it("opens a visit when an issue is created directly in Review", async () => {
@@ -563,5 +723,59 @@ describe("visits to Review", () => {
         .from(issueRequirementsRevisions)
         .where(eq(issueRequirementsRevisions.issueId, issue.id)),
     ).toHaveLength(0);
+  });
+});
+
+describe("retained context integrity", () => {
+  it("rejects direct rewrites of a frozen revision, visit, or cross-issue snapshot", async () => {
+    const owner = await insertHuman("integrity-owner");
+    const workspace = await insertWorkspace(owner, "Integrity");
+    const project = await insertProject(workspace.id, owner, "Frozen");
+    const actor = humanActor(owner);
+    const issue = await service.createIssue(actor, project.id, { title: "Frozen review" });
+    await service.updateIssue(actor, issue.id, { status: "review" });
+    const context = await contextFor(issue.id, actor);
+    const visit = context.visits[0];
+    if (visit === undefined) throw new Error("expected a review visit");
+    const other = await service.createIssue(actor, project.id, { title: "Other issue" });
+    const otherContext = await contextFor(other.id, actor);
+    const target = await service.createIssue(actor, project.id, { title: "Unvisited target" });
+
+    expect(
+      await rejectionText(
+        database.db
+          .update(issueRequirementsRevisions)
+          .set({ title: "Tampered snapshot" })
+          .where(eq(issueRequirementsRevisions.id, visit.requirements.id)),
+      ),
+    ).toMatch(/immutable/);
+    expect(
+      await rejectionText(
+        database.db
+          .update(issueReviewVisits)
+          .set({ discussionBoundaryAt: new Date() })
+          .where(eq(issueReviewVisits.id, visit.id)),
+      ),
+    ).toMatch(/immutable/);
+    expect(
+      await rejectionText(
+        database.db.insert(issueReviewVisits).values({
+          id: randomUUID(),
+          issueId: target.id,
+          sequence: 99,
+          requirementsRevisionId: otherContext.currentRequirements.id,
+          source: "manual",
+          discussionBoundaryAt: new Date(),
+        }),
+      ),
+    ).toMatch(/another issue/);
+
+    // Only the exit pair is mutable.
+    await database.db
+      .update(issueReviewVisits)
+      .set({ exitedAt: new Date(), exitReason: "moved" })
+      .where(eq(issueReviewVisits.id, visit.id));
+    const closed = await contextFor(issue.id, actor);
+    expect(closed.visits[0]?.exitReason).toBe("moved");
   });
 });

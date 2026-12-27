@@ -20,6 +20,10 @@ WITH last_review_entry AS (
         a."type" = 'issue_edited'
         AND a."detail" -> 'changes' @> '[{"kind": "status", "to": "review"}]'::jsonb
       )
+      OR (
+        a."type" = 'issue_reopened'
+        AND a."detail" ->> 'to' = 'review'
+      )
     )
   GROUP BY a."issue_id"
 )
@@ -38,8 +42,10 @@ SELECT
   1,
   r."id",
   'backfill',
-  coalesce(v."entered_at", i."updated_at"),
-  coalesce(v."entered_at", i."updated_at")
+  -- Creation time is the safest lower bound for an issue created directly in
+  -- Review, where no transition activity exists.
+  coalesce(v."entered_at", i."created_at"),
+  coalesce(v."entered_at", i."created_at")
 FROM "issues" i
 INNER JOIN (
   SELECT DISTINCT ON ("issue_id") "id", "issue_id"

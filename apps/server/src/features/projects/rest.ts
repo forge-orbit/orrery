@@ -578,7 +578,7 @@ const getIssueReviewContext = createRoute({
   path: "/api/issues/{issueId}/review-context",
   summary: "The issue's Review visits and requirements revisions",
   description:
-    "Read access. Returns the current title and body revision plus every visit to Review, newest first. Each visit freezes the requirements revision and the discussion boundary it began with: `commentsBeforeBoundary` counts comments included in its context and `newerComments` counts those that arrived later, while `requirementsChanged` is true when the title or body changed after the visit began. Trash hides this context with the issue; purge deletes it.",
+    "Read access. Returns the current requirements revision plus the newest 50 visits to Review, newest first, with `visitCount` reporting the full history. Each visit freezes the requirements revision and the discussion boundary it began with: `commentsBeforeBoundary` counts comments included in its context and `newerComments` counts those that arrived later, while `requirementsChanged` is true when the title or body changed after the visit started. Trash hides this context with the issue; purge deletes it.",
   request: { params: IssueParams },
   responses: {
     200: {
