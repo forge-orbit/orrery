@@ -178,6 +178,7 @@ export async function cancelDispatchesForRunners(
   tx: DbTransaction,
   runnerIds: readonly string[],
   reason: string,
+  options: { seqs?: SeqAllocator | undefined; prelocked?: boolean | undefined } = {},
 ): Promise<number> {
   if (runnerIds.length === 0) return 0;
   const initialDispatches = await tx
@@ -205,16 +206,21 @@ export async function cancelDispatchesForRunners(
   );
   if (dispatches.length === 0) return 0;
 
-  // runners (ascending) are locked by allocateCommandSeqs; now lock every
-  // affected dispatch row in one ascending pass before any command is written.
-  const seqs = await allocateCommandSeqs(
-    tx,
-    dispatches.map((row) => row.runnerId),
-  );
-  await lockDispatchRows(
-    tx,
-    dispatches.map((row) => row.id),
-  );
+  // runners (ascending) are already locked by the revocation plan, or are
+  // locked here by allocateCommandSeqs; lock every affected dispatch row in
+  // one ascending pass before any command is written.
+  const seqs =
+    options.seqs ??
+    (await allocateCommandSeqs(
+      tx,
+      dispatches.map((row) => row.runnerId),
+    ));
+  if (options.prelocked !== true) {
+    await lockDispatchRows(
+      tx,
+      dispatches.map((row) => row.id),
+    );
+  }
   // The unlocked select above may be stale by the time the locks land: a
   // concurrent settlement (human resolution, lazy end) can have ended a
   // dispatch in between. Re-read under the locks we now hold and only cancel
@@ -305,9 +311,12 @@ export async function enqueueCancelForDispatch(
     issueId: string;
     reason: string;
   },
+  options: { seqs?: SeqAllocator | undefined; dispatchLocked?: boolean | undefined } = {},
 ): Promise<void> {
-  const seqs = await allocateCommandSeqs(tx, [input.runnerId]);
-  await lockDispatchRows(tx, [input.dispatchId]);
+  const seqs = options.seqs ?? (await allocateCommandSeqs(tx, [input.runnerId]));
+  if (options.dispatchLocked !== true) {
+    await lockDispatchRows(tx, [input.dispatchId]);
+  }
   const [fresh] = await tx
     .select({
       id: runnerDispatches.id,

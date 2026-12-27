@@ -88,6 +88,7 @@ import {
   isNull,
   lt,
   lte,
+  ne,
   notExists,
   notInArray,
   or,
@@ -175,6 +176,7 @@ import {
   enqueueRunnerCommand,
   insertRunnerCommand,
   lockDispatchRows,
+  type SeqAllocator,
 } from "./outbox.ts";
 import { endReviewSessionsForProject, endReviewSessionsForRunners } from "./review-interruption.ts";
 import { loadReviewInstructionContext } from "./review-instructions.ts";
@@ -1026,72 +1028,219 @@ async function assertIssueDispatchable(
 export interface RevokeRunnerOptions {
   notifyActivity?: NotifyActivity | undefined;
   onActivity?: EnqueueWebhookActivity | undefined;
+  /** The member-removal cascade already locked the full canonical row union. */
+  locksHeld?: boolean | undefined;
 }
 
-/** Lock every issue touched by a runner's open dispatches/tokens ascending. */
-async function lockIssuesForRunners(
+type RunnerRevocationRowSet = {
+  issueIds: readonly string[];
+  runnerIds: readonly string[];
+  runnerHostIds?: readonly string[];
+  dispatchIds: readonly string[];
+  commandIds: readonly string[];
+  tokenIds: readonly string[];
+  workSessionIds: readonly string[];
+};
+
+function combinedFilter(conditions: readonly SQL[]): SQL | undefined {
+  if (conditions.length === 0) return undefined;
+  const first = conditions[0];
+  if (conditions.length === 1) return first;
+  return or(...conditions);
+}
+
+/**
+ * Collect every issue, runner, dispatch, command, token, host and Work session
+ * row touched by a runner revocation before the caller locks the sorted union.
+ */
+async function collectRunnerRevocationRows(
   tx: DbTransaction,
-  runnerIds: readonly string[],
-): Promise<void> {
-  const ids = sortedLockIds(runnerIds);
-  if (ids.length === 0) return;
-  const openIssues = await tx
-    .selectDistinct({ issueId: runnerDispatches.issueId })
-    .from(runnerDispatches)
-    .where(
-      and(
-        inArray(runnerDispatches.runnerId, ids),
-        inArray(runnerDispatches.state, [...openDispatchStates]),
-      ),
-    );
-  const tokenIssues = await tx
-    .selectDistinct({ issueId: dispatchTokens.issueId })
-    .from(dispatchTokens)
-    .where(and(inArray(dispatchTokens.runnerId, ids), isNull(dispatchTokens.revokedAt)));
-  const issueIds = sortedLockIds([
-    ...new Set([...openIssues, ...tokenIssues].map((row) => row.issueId)),
-  ]);
-  if (issueIds.length === 0) return;
-  await lockRows(
-    tx,
-    tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
-    issues,
-    { strength: "update" },
+  input: {
+    runnerIds: readonly string[];
+    workspaceId?: string | undefined;
+    projectId?: string | undefined;
+  },
+): Promise<RunnerRevocationRowSet> {
+  const initialRunnerIds = sortedLockIds(input.runnerIds);
+  const dispatchFilters: SQL[] = [];
+  const dispatchPredicate = or(
+    inArray(runnerDispatches.state, [...openDispatchStates]),
+    eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+    sql`exists (select 1 from ${dispatchTokens} dt where dt.dispatch_id = ${runnerDispatches.id} and dt.revoked_at is null)`,
   );
+  if (initialRunnerIds.length > 0) {
+    const runnerScoped = and(
+      inArray(runnerDispatches.runnerId, initialRunnerIds),
+      dispatchPredicate,
+    );
+    if (runnerScoped !== undefined) dispatchFilters.push(runnerScoped);
+  }
+  if (input.workspaceId !== undefined && input.projectId !== undefined) {
+    const scopeScoped = and(
+      eq(runnerDispatches.workspaceId, input.workspaceId),
+      eq(runnerDispatches.projectId, input.projectId),
+      dispatchPredicate,
+    );
+    if (scopeScoped !== undefined) dispatchFilters.push(scopeScoped);
+  }
+  const dispatchFilter = combinedFilter(dispatchFilters);
+  const dispatches =
+    dispatchFilter === undefined
+      ? []
+      : await tx
+          .select({
+            id: runnerDispatches.id,
+            issueId: runnerDispatches.issueId,
+            runnerId: runnerDispatches.runnerId,
+            purpose: runnerDispatches.purpose,
+            workSessionId: runnerDispatches.workSessionId,
+          })
+          .from(runnerDispatches)
+          .where(dispatchFilter)
+          .orderBy(asc(runnerDispatches.id));
+
+  const dispatchIds = sortedLockIds(dispatches.map((row) => row.id));
+  const tokenFilters: SQL[] = [];
+  if (initialRunnerIds.length > 0) {
+    tokenFilters.push(inArray(dispatchTokens.runnerId, initialRunnerIds));
+  }
+  if (dispatchIds.length > 0) {
+    tokenFilters.push(inArray(dispatchTokens.dispatchId, dispatchIds));
+  }
+  if (input.workspaceId !== undefined && input.projectId !== undefined) {
+    const scopedTokens = and(
+      eq(dispatchTokens.workspaceId, input.workspaceId),
+      eq(dispatchTokens.projectId, input.projectId),
+      isNull(dispatchTokens.revokedAt),
+    );
+    if (scopedTokens !== undefined) tokenFilters.push(scopedTokens);
+  }
+  const tokenFilter = combinedFilter(tokenFilters);
+  const tokens =
+    tokenFilter === undefined
+      ? []
+      : await tx
+          .select({
+            id: dispatchTokens.id,
+            issueId: dispatchTokens.issueId,
+            runnerId: dispatchTokens.runnerId,
+            dispatchId: dispatchTokens.dispatchId,
+          })
+          .from(dispatchTokens)
+          .where(tokenFilter);
+
+  const commands =
+    dispatchIds.length === 0
+      ? []
+      : await tx
+          .select({ id: runnerCommands.id })
+          .from(runnerCommands)
+          .where(inArray(runnerCommands.dispatchId, dispatchIds));
+
+  return {
+    issueIds: sortedLockIds([
+      ...dispatches.map((row) => row.issueId),
+      ...tokens.map((row) => row.issueId),
+    ]),
+    runnerIds: sortedLockIds([
+      ...initialRunnerIds,
+      ...dispatches.map((row) => row.runnerId),
+      ...tokens.map((row) => row.runnerId),
+    ]),
+    dispatchIds,
+    commandIds: sortedLockIds(commands.map((row) => row.id)),
+    tokenIds: sortedLockIds(tokens.map((row) => row.id)),
+    workSessionIds: sortedLockIds(
+      dispatches.flatMap((row) =>
+        row.purpose === WorkSessionPurpose.enum.review && row.workSessionId !== null
+          ? [row.workSessionId]
+          : [],
+      ),
+    ),
+  };
 }
 
-async function revokeDispatchTokensForRunners(
+/**
+ * Lock the complete runner-revocation row union once in canonical table order:
+ * issues -> runners -> runner_hosts -> runner_dispatches -> runner_commands ->
+ * dispatch_tokens -> work_sessions. Returns the command-sequence allocator
+ * already serialized by the runner row locks.
+ */
+async function lockRunnerRevocationRows(
+  tx: DbTransaction,
+  sets: RunnerRevocationRowSet,
+): Promise<SeqAllocator> {
+  const issueIds = sortedLockIds(sets.issueIds);
+  if (issueIds.length > 0) {
+    await lockRows(
+      tx,
+      tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
+      issues,
+      { strength: "update" },
+    );
+  }
+  const runnerIds = sortedLockIds(sets.runnerIds);
+  const seqs = await allocateCommandSeqs(tx, runnerIds);
+  const hostIds = sortedLockIds(sets.runnerHostIds ?? []);
+  if (hostIds.length > 0) {
+    await lockRows(
+      tx,
+      tx.select({ id: runnerHosts.id }).from(runnerHosts).where(inArray(runnerHosts.id, hostIds)),
+      runnerHosts,
+      { strength: "update" },
+    );
+  }
+  const dispatchIds = sortedLockIds(sets.dispatchIds);
+  if (dispatchIds.length > 0) await lockDispatchRows(tx, dispatchIds);
+  const commandIds = sortedLockIds(sets.commandIds);
+  if (commandIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: runnerCommands.id })
+        .from(runnerCommands)
+        .where(inArray(runnerCommands.id, commandIds)),
+      runnerCommands,
+      { strength: "update" },
+    );
+  }
+  const tokenIds = sortedLockIds(sets.tokenIds);
+  if (tokenIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: dispatchTokens.id })
+        .from(dispatchTokens)
+        .where(inArray(dispatchTokens.id, tokenIds)),
+      dispatchTokens,
+      { strength: "update" },
+    );
+  }
+  const sessionIds = sortedLockIds(sets.workSessionIds);
+  if (sessionIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: workSessions.id })
+        .from(workSessions)
+        .where(inArray(workSessions.id, sessionIds)),
+      workSessions,
+      { strength: "update" },
+    );
+  }
+  return seqs;
+}
+
+/** Mutate an already-locked runner-revocation row union. */
+async function revokeLockedRunners(
   tx: DbTransaction,
   runnerIds: readonly string[],
   reason: string,
-  options: RevokeRunnerOptions = {},
+  options: RevokeRunnerOptions,
+  seqs: SeqAllocator,
 ): Promise<void> {
   const ids = sortedLockIds(runnerIds);
   if (ids.length === 0) return;
-  // Canonical order (#409/#410): lock affected issues ascending, then runners,
-  // then dispatch rows, and only then mutate dispatches/tokens.
-  await lockIssuesForRunners(tx, ids);
-  await allocateCommandSeqs(tx, ids);
-  const candidates = await tx
-    .select({ id: runnerDispatches.id })
-    .from(runnerDispatches)
-    .where(
-      and(
-        inArray(runnerDispatches.runnerId, ids),
-        or(
-          and(
-            inArray(runnerDispatches.state, [...openDispatchStates]),
-            isNull(runnerDispatches.endedAt),
-          ),
-          sql`exists (select 1 from ${dispatchTokens} dt where dt.dispatch_id = ${runnerDispatches.id} and dt.revoked_at is null)`,
-        ),
-      ),
-    )
-    .orderBy(asc(runnerDispatches.id));
-  await lockDispatchRows(
-    tx,
-    candidates.map((row) => row.id),
-  );
   // Capture the open review attempts under the locks so each still receives
   // durable termination history; an uncertain attempt awaits human resolution.
   const openReview = await tx
@@ -1138,6 +1287,8 @@ async function revokeDispatchTokensForRunners(
         dispatchAttemptId: row.dispatchAttemptId,
         reason,
         enqueueCancel: enqueueCancelForDispatch,
+        seqs,
+        dispatchLocked: true,
       },
       notify: options.notifyActivity,
       onActivity: options.onActivity,
@@ -1145,7 +1296,7 @@ async function revokeDispatchTokensForRunners(
   }
   // Cancel commands and dispatch settlement share this transaction with the
   // host/member/human revocation that called us.
-  await cancelDispatchesForRunners(tx, ids, reason);
+  await cancelDispatchesForRunners(tx, ids, reason, { seqs, prelocked: true });
   // #409: a cancelled review attempt also ends its live Work session in the
   // same transaction; the issue stays in Review.
   await endReviewSessionsForRunners(tx, ids);
@@ -5064,7 +5215,8 @@ export function createRunnersService(deps: RunnersDeps) {
         }
         if (peek.revokedAt !== null) return { runnerId, revokedRunners: 0 };
 
-        await lockIssuesForRunners(tx, [runnerId]);
+        const sets = await collectRunnerRevocationRows(tx, { runnerIds: [runnerId] });
+        const seqs = await lockRunnerRevocationRows(tx, sets);
         const [runner] = await lockRows(
           tx,
           tx.select().from(runners).where(eq(runners.id, runnerId)).limit(1),
@@ -5080,10 +5232,16 @@ export function createRunnersService(deps: RunnersDeps) {
 
         // Revokes every token AND enqueues cancel/settles any stranded
         // pending/active/uncertain dispatch in this same transaction.
-        await revokeDispatchTokensForRunners(tx, [runnerId], "runner_offline", {
-          notifyActivity: deps.notifyActivity,
-          onActivity: deps.onActivity,
-        });
+        await revokeLockedRunners(
+          tx,
+          [runnerId],
+          "runner_offline",
+          {
+            notifyActivity: deps.notifyActivity,
+            onActivity: deps.onActivity,
+          },
+          seqs,
+        );
         await tx
           .update(runners)
           .set({ revokedAt: sql`statement_timestamp()`, activeSlotCount: 0 })
@@ -6411,12 +6569,19 @@ export function createRunnersService(deps: RunnersDeps) {
           .from(runners)
           .where(and(eq(runners.hostId, hostId), isNull(runners.revokedAt)));
         const runnerIds = sortedLockIds(activeRunners.map((row) => row.id));
+        const sets = await collectRunnerRevocationRows(tx, { runnerIds });
+        const seqs = await lockRunnerRevocationRows(tx, { ...sets, runnerHostIds: [hostId] });
         if (runnerIds.length > 0) {
-          await lockIssuesForRunners(tx, runnerIds);
-          await revokeDispatchTokensForRunners(tx, runnerIds, "host_revoked", {
-            notifyActivity: deps.notifyActivity,
-            onActivity: deps.onActivity,
-          });
+          await revokeLockedRunners(
+            tx,
+            runnerIds,
+            "host_revoked",
+            {
+              notifyActivity: deps.notifyActivity,
+              onActivity: deps.onActivity,
+            },
+            seqs,
+          );
           await tx
             .update(runners)
             .set({ revokedAt: sql`statement_timestamp()` })
@@ -6890,20 +7055,21 @@ export async function revokeRunnerHostsForHuman(
     .from(runnerHosts)
     .where(and(eq(runnerHosts.humanId, humanId), isNull(runnerHosts.revokedAt)));
   if (active.length === 0) return 0;
-  const ids = active.map((row) => row.id);
+  const hostIds = sortedLockIds(active.map((row) => row.id));
   const revokedAt = sql`statement_timestamp()`;
   const runnerRows = await tx
     .select({ id: runners.id })
     .from(runners)
-    .where(and(inArray(runners.hostId, ids), isNull(runners.revokedAt)));
+    .where(and(inArray(runners.hostId, hostIds), isNull(runners.revokedAt)));
   const runnerIds = sortedLockIds(runnerRows.map((row) => row.id));
+  const sets = await collectRunnerRevocationRows(tx, { runnerIds });
+  const seqs = await lockRunnerRevocationRows(tx, { ...sets, runnerHostIds: hostIds });
   if (runnerIds.length > 0) {
-    await lockIssuesForRunners(tx, runnerIds);
-    await revokeDispatchTokensForRunners(tx, runnerIds, "human_deactivated", options);
+    await revokeLockedRunners(tx, runnerIds, "human_deactivated", options, seqs);
     await tx.update(runners).set({ revokedAt }).where(inArray(runners.id, runnerIds));
   }
-  await tx.update(runnerHosts).set({ revokedAt }).where(inArray(runnerHosts.id, ids));
-  return ids.length;
+  await tx.update(runnerHosts).set({ revokedAt }).where(inArray(runnerHosts.id, hostIds));
+  return hostIds.length;
 }
 
 /**
@@ -6929,9 +7095,16 @@ export async function revokeWorkspaceRunnersForMember(
       ),
     );
   if (active.length === 0) return 0;
-  const activeIds = active.map((row) => row.id);
-  await lockIssuesForRunners(tx, activeIds);
-  await revokeDispatchTokensForRunners(tx, activeIds, "member_removed", options);
+  const activeIds = sortedLockIds(active.map((row) => row.id));
+  let seqs: SeqAllocator;
+  if (options.locksHeld === true) {
+    // The member-removal cascade already locked these runner rows in order.
+    seqs = await allocateCommandSeqs(tx, activeIds);
+  } else {
+    const sets = await collectRunnerRevocationRows(tx, { runnerIds: activeIds });
+    seqs = await lockRunnerRevocationRows(tx, sets);
+  }
+  await revokeLockedRunners(tx, activeIds, "member_removed", options, seqs);
   await tx
     .update(runners)
     .set({ revokedAt: sql`statement_timestamp()` })
@@ -6941,8 +7114,10 @@ export async function revokeWorkspaceRunnersForMember(
 
 /**
  * Project transfer cascade: revoke every source-workspace Runner bound to the
- * transferred project and settle any remaining non-ended dispatches so stale
- * uncertain/pending attempts never block dispatch in the destination workspace.
+ * transferred project and settle any remaining non-uncertain open dispatches so
+ * stale pending/active attempts never block dispatch in the destination
+ * workspace. Uncertain review attempts require explicit human resolution and
+ * are never settled or bulk-ended here.
  */
 export async function revokeProjectRunners(
   tx: DbTransaction,
@@ -6960,63 +7135,18 @@ export async function revokeProjectRunners(
         isNull(runners.revokedAt),
       ),
     );
-  const activeIds = active.map((row) => row.id);
-  const candidateDispatches = await tx
-    .select({
-      id: runnerDispatches.id,
-      issueId: runnerDispatches.issueId,
-      runnerId: runnerDispatches.runnerId,
-    })
-    .from(runnerDispatches)
-    .where(
-      and(
-        eq(runnerDispatches.workspaceId, workspaceId),
-        eq(runnerDispatches.projectId, projectId),
-        or(
-          and(
-            inArray(runnerDispatches.state, [...openDispatchStates]),
-            isNull(runnerDispatches.endedAt),
-          ),
-          sql`exists (select 1 from ${dispatchTokens} dt where dt.dispatch_id = ${runnerDispatches.id} and dt.revoked_at is null)`,
-        ),
-      ),
-    )
-    .orderBy(asc(runnerDispatches.id));
-  const tokenRows = await tx
-    .select({ issueId: dispatchTokens.issueId })
-    .from(dispatchTokens)
-    .where(
-      and(
-        eq(dispatchTokens.workspaceId, workspaceId),
-        eq(dispatchTokens.projectId, projectId),
-        isNull(dispatchTokens.revokedAt),
-      ),
-    );
-  const issueIds = sortedLockIds([
-    ...new Set([
-      ...candidateDispatches.map((row) => row.issueId),
-      ...tokenRows.map((row) => row.issueId),
-    ]),
-  ]);
-  if (issueIds.length > 0) {
-    await lockRows(
-      tx,
-      tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
-      issues,
-      { strength: "update" },
-    );
-  }
-  const runnerIds = sortedLockIds([
-    ...new Set([...activeIds, ...candidateDispatches.map((row) => row.runnerId)]),
-  ]);
-  if (runnerIds.length > 0) await allocateCommandSeqs(tx, runnerIds);
-  await lockDispatchRows(
-    tx,
-    candidateDispatches.map((row) => row.id),
-  );
-  // Settle every open review attempt (including uncertain) through the shared
-  // helper before the transfer cascade ends Dispatches: history is recorded,
-  // never silently dropped, while the transfer still leaves no open attempt.
+  const activeIds = sortedLockIds(active.map((row) => row.id));
+  // Lock the sorted union of every project-scoped and runner-scoped row this
+  // cascade can read or mutate before any settlement/token/dispatch update.
+  const sets = await collectRunnerRevocationRows(tx, {
+    runnerIds: activeIds,
+    workspaceId,
+    projectId,
+  });
+  const seqs = await lockRunnerRevocationRows(tx, sets);
+  // Settle non-uncertain open review attempts through the shared helper before
+  // the transfer cascade ends Dispatches: history is recorded, never silently
+  // dropped. Uncertain review attempts remain open for explicit human resolution.
   const openReview = await tx
     .select({
       dispatchId: runnerDispatches.id,
@@ -7044,6 +7174,7 @@ export async function revokeProjectRunners(
     )
     .orderBy(asc(runnerDispatches.id));
   for (const row of openReview) {
+    if (row.state === "uncertain") continue;
     const terminationReason = reviewTerminationReasonForSession(
       row.sessionStatus === null
         ? null
@@ -7056,21 +7187,20 @@ export async function revokeProjectRunners(
       agentId: row.agentId,
       reason: terminationReason,
       priorState: row.state,
-      cancel:
-        row.state === "uncertain"
-          ? undefined
-          : {
-              runnerId: row.runnerId,
-              dispatchAttemptId: row.dispatchAttemptId,
-              reason: "project_transferred",
-              enqueueCancel: enqueueCancelForDispatch,
-            },
+      cancel: {
+        runnerId: row.runnerId,
+        dispatchAttemptId: row.dispatchAttemptId,
+        reason: "project_transferred",
+        enqueueCancel: enqueueCancelForDispatch,
+        seqs,
+        dispatchLocked: true,
+      },
       notify: options.notifyActivity,
       onActivity: options.onActivity,
     });
   }
   if (activeIds.length > 0) {
-    await revokeDispatchTokensForRunners(tx, activeIds, "project_transferred", options);
+    await revokeLockedRunners(tx, activeIds, "project_transferred", options, seqs);
     await tx
       .update(runners)
       .set({ revokedAt: sql`statement_timestamp()` })
@@ -7098,6 +7228,10 @@ export async function revokeProjectRunners(
         eq(runnerDispatches.workspaceId, workspaceId),
         eq(runnerDispatches.projectId, projectId),
         inArray(runnerDispatches.state, [...openDispatchStates]),
+        or(
+          ne(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
+          ne(runnerDispatches.state, "uncertain"),
+        ),
       ),
     );
   await endReviewSessionsForProject(tx, projectId);

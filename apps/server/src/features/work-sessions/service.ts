@@ -523,6 +523,11 @@ async function lockAgentWorkspaceAccess(tx: DbTransaction, identity: AgentIdenti
 const noopNotifyActivity: NotifyActivity = async () => {};
 const noopEnqueueActivity: EnqueueWebhookActivity = async () => {};
 
+export type ReviewCancelOptions = {
+  seqs?: { next: (runnerId: string) => number } | undefined;
+  dispatchLocked?: boolean | undefined;
+};
+
 export interface ReleaseOwnedSessionsOptions {
   /** Restrict to one workspace (member removal); omit to release all owned sessions. */
   workspaceId?: string | undefined;
@@ -539,9 +544,12 @@ export interface ReleaseOwnedSessionsOptions {
           issueId: string;
           reason: string;
         },
+        options?: ReviewCancelOptions,
       ) => Promise<void>)
     | undefined;
   cancelReason?: string | undefined;
+  /** The caller already locked the member-revocation row union in canonical order. */
+  locksHeld?: boolean | undefined;
 }
 
 /**
@@ -608,12 +616,6 @@ export async function releaseOwnedAgentWorkSessions(
     ...runnerIssueIds.map((row) => row.issueId),
     ...runnerTokenIssueIds.map((row) => row.issueId),
   ]);
-  await lockRows(
-    tx,
-    tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
-    issues,
-    { strength: "update" },
-  );
 
   const reviewClaims = claims.filter((claim) => claim.purpose === WorkSessionPurpose.enum.review);
   const reviewSources =
@@ -658,14 +660,102 @@ export async function releaseOwnedAgentWorkSessions(
         .map((source) => source.runnerId),
     ),
   ]);
-  if (cancelRunnerIds.length > 0 && options.onCancelReviewDispatch !== undefined) {
+  const reviewDispatchIds = sortedLockIds(orderedReviewSources.map((source) => source.dispatchId));
+  const claimIds = sortedLockIds(claims.map((claim) => claim.id));
+  let cancelSeqs: { next: (runnerId: string) => number } | undefined;
+
+  // Lock the full sorted union before any settlement, token or session update.
+  // `locksHeld` is set only by the member-removal cascade, which pre-locks the
+  // same union once in canonical table order across all of its child actions.
+  if (options.locksHeld !== true) {
     await lockRows(
       tx,
-      tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, cancelRunnerIds)),
-      runners,
+      tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
+      issues,
       { strength: "update" },
     );
+    if (cancelRunnerIds.length > 0 && options.onCancelReviewDispatch !== undefined) {
+      await lockRows(
+        tx,
+        tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, cancelRunnerIds)),
+        runners,
+        { strength: "update" },
+      );
+    }
+    if (reviewDispatchIds.length > 0) {
+      await lockRows(
+        tx,
+        tx
+          .select({ id: runnerDispatches.id })
+          .from(runnerDispatches)
+          .where(inArray(runnerDispatches.id, reviewDispatchIds)),
+        runnerDispatches,
+        { strength: "update" },
+      );
+      const commands = await tx
+        .select({ id: runnerCommands.id })
+        .from(runnerCommands)
+        .where(inArray(runnerCommands.dispatchId, reviewDispatchIds));
+      const commandIds = sortedLockIds(commands.map((row) => row.id));
+      if (commandIds.length > 0) {
+        await lockRows(
+          tx,
+          tx
+            .select({ id: runnerCommands.id })
+            .from(runnerCommands)
+            .where(inArray(runnerCommands.id, commandIds)),
+          runnerCommands,
+          { strength: "update" },
+        );
+      }
+      const tokens = await tx
+        .select({ id: dispatchTokens.id })
+        .from(dispatchTokens)
+        .where(inArray(dispatchTokens.dispatchId, reviewDispatchIds));
+      const tokenIds = sortedLockIds(tokens.map((row) => row.id));
+      if (tokenIds.length > 0) {
+        await lockRows(
+          tx,
+          tx
+            .select({ id: dispatchTokens.id })
+            .from(dispatchTokens)
+            .where(inArray(dispatchTokens.id, tokenIds)),
+          dispatchTokens,
+          { strength: "update" },
+        );
+      }
+    }
+    if (claimIds.length > 0) {
+      await lockRows(
+        tx,
+        tx
+          .select({ id: workSessions.id })
+          .from(workSessions)
+          .where(inArray(workSessions.id, claimIds)),
+        workSessions,
+        { strength: "update" },
+      );
+    }
   }
+  if (cancelRunnerIds.length > 0 && options.onCancelReviewDispatch !== undefined) {
+    const maxRows = await tx
+      .select({
+        runnerId: runnerCommands.runnerId,
+        maxSeq: sql<number | null>`max(${runnerCommands.seq})`,
+      })
+      .from(runnerCommands)
+      .where(inArray(runnerCommands.runnerId, cancelRunnerIds))
+      .groupBy(runnerCommands.runnerId);
+    const nextByRunner = new Map(maxRows.map((row) => [row.runnerId, (row.maxSeq ?? 0) + 1]));
+    cancelSeqs = {
+      next: (runnerId) => {
+        const value = nextByRunner.get(runnerId) ?? 1;
+        nextByRunner.set(runnerId, value + 1);
+        return value;
+      },
+    };
+  }
+
   for (const source of orderedReviewSources) {
     if (source.state === "uncertain") continue;
     const reason = reviewTerminationReasonForSession({
@@ -687,14 +777,16 @@ export async function releaseOwnedAgentWorkSessions(
               dispatchAttemptId: source.dispatchAttemptId,
               reason: cancelReason,
               enqueueCancel: options.onCancelReviewDispatch,
+              seqs: cancelSeqs,
+              dispatchLocked: true,
             },
       notify: options.notifyActivity,
       onActivity: options.onActivity,
     });
-    if (source.state !== "ended") await endReviewDispatch(tx, source.dispatchId);
+    if (source.state !== "ended") {
+      await endReviewDispatch(tx, source.dispatchId, { locksHeld: true });
+    }
   }
-
-  const claimIds = claims.map((claim) => claim.id);
 
   workSessionMachine.assertTransition("active", WorkSessionStatus.enum.expired);
   const expiredRows = await tx
@@ -901,26 +993,32 @@ export async function releaseIssueWorkSessions(
 }
 
 /** Revoke attempt credentials and end a terminal review Dispatch. */
-async function endReviewDispatch(tx: DbTransaction, dispatchId: string): Promise<void> {
-  await lockRows(
-    tx,
-    tx
-      .select({ id: runnerDispatches.id })
-      .from(runnerDispatches)
-      .where(eq(runnerDispatches.id, dispatchId))
-      .limit(1),
-    runnerDispatches,
-    { strength: "update" },
-  );
-  await lockRows(
-    tx,
-    tx
-      .select({ id: dispatchTokens.id })
-      .from(dispatchTokens)
-      .where(eq(dispatchTokens.dispatchId, dispatchId)),
-    dispatchTokens,
-    { strength: "update" },
-  );
+async function endReviewDispatch(
+  tx: DbTransaction,
+  dispatchId: string,
+  options: { locksHeld?: boolean | undefined } = {},
+): Promise<void> {
+  if (options.locksHeld !== true) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: runnerDispatches.id })
+        .from(runnerDispatches)
+        .where(eq(runnerDispatches.id, dispatchId))
+        .limit(1),
+      runnerDispatches,
+      { strength: "update" },
+    );
+    await lockRows(
+      tx,
+      tx
+        .select({ id: dispatchTokens.id })
+        .from(dispatchTokens)
+        .where(eq(dispatchTokens.dispatchId, dispatchId)),
+      dispatchTokens,
+      { strength: "update" },
+    );
+  }
   await tx
     .update(runnerDispatches)
     .set({
@@ -999,8 +1097,12 @@ export type ReviewCancelCommand = {
           issueId: string;
           reason: string;
         },
+        options?: ReviewCancelOptions,
       ) => Promise<void>)
     | undefined;
+  /** Preallocated command sequences and dispatch row locks held by the caller. */
+  seqs?: ReviewCancelOptions["seqs"];
+  dispatchLocked?: boolean | undefined;
 };
 
 export type ReviewSessionFacts = { status: string; live: boolean } | null;
@@ -1074,13 +1176,22 @@ export async function settleReviewAttempt(
           `review settlement for ${input.priorState} dispatch ${input.dispatchId} has no cancel command seam`,
         );
       }
-      await input.cancel.enqueueCancel(tx, {
-        runnerId: input.cancel.runnerId,
-        dispatchId: input.dispatchId,
-        dispatchAttemptId: input.cancel.dispatchAttemptId,
-        issueId: input.issueId,
-        reason: input.cancel.reason,
-      });
+      await input.cancel.enqueueCancel(
+        tx,
+        {
+          runnerId: input.cancel.runnerId,
+          dispatchId: input.dispatchId,
+          dispatchAttemptId: input.cancel.dispatchAttemptId,
+          issueId: input.issueId,
+          reason: input.cancel.reason,
+        },
+        {
+          ...(input.cancel.seqs === undefined ? {} : { seqs: input.cancel.seqs }),
+          ...(input.cancel.dispatchLocked === undefined
+            ? {}
+            : { dispatchLocked: input.cancel.dispatchLocked }),
+        },
+      );
     }
   }
 

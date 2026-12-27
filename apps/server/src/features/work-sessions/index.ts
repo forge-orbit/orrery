@@ -29,6 +29,7 @@ export type {
   ClaimInTransactionDeps,
   ReleaseIssueSessionsOptions,
   ReleaseOwnedSessionsOptions,
+  ReviewCancelOptions,
   ReviewCancelCommand,
   ReviewSessionFacts,
   SessionsErrorKind,

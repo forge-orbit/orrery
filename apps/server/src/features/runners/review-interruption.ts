@@ -10,20 +10,26 @@ import type {
 import { WorkSessionPurpose, WorkSessionStatus } from "@orrery/contract";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import type { DbTransaction } from "../../platform/db.ts";
-import { lockRows } from "../../platform/locks.ts";
+import { lockRows, sortedLockIds } from "../../platform/locks.ts";
 
 import {
   dispatchTokens,
   issueReviewVisits,
   issues,
   reviewAttemptContexts,
+  runnerCommands,
   runnerDispatches,
   workSessions,
 } from "../../db/schema.ts";
 import type { NotifyActivity } from "../notifications/index.ts";
 import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
 import { reviewTerminationReasonForSession, settleReviewAttempt } from "../work-sessions/index.ts";
-import { allocateCommandSeqs, enqueueCancelForDispatch, lockDispatchRows } from "./outbox.ts";
+import {
+  allocateCommandSeqs,
+  enqueueCancelForDispatch,
+  lockDispatchRows,
+  type SeqAllocator,
+} from "./outbox.ts";
 
 const openStates = ["pending", "active", "uncertain"] as const;
 type OpenReviewState = (typeof openStates)[number];
@@ -286,20 +292,106 @@ function cancellationFor(
 type CancelReviewDeps = {
   notifyActivity?: NotifyActivity | undefined;
   onActivity?: EnqueueWebhookActivity | undefined;
+  locksHeld?: boolean | undefined;
 };
+
+/**
+ * Lock the complete sorted row union a review cancellation can read or mutate:
+ * issues (by the caller) -> runners -> dispatches -> commands -> tokens ->
+ * work sessions. No mutation happens before this pass finishes.
+ */
+async function lockReviewCancellationRows(
+  tx: DbTransaction,
+  rows: readonly OpenReviewDispatch[],
+  locksHeld: boolean,
+): Promise<SeqAllocator> {
+  const runnerIds = sortedLockIds(rows.map((row) => row.runnerId));
+  if (locksHeld) {
+    if (runnerIds.length === 0) return { next: () => 1 };
+    const maxRows = await tx
+      .select({
+        runnerId: runnerCommands.runnerId,
+        maxSeq: sql<number | null>`max(${runnerCommands.seq})`,
+      })
+      .from(runnerCommands)
+      .where(inArray(runnerCommands.runnerId, runnerIds))
+      .groupBy(runnerCommands.runnerId);
+    const nextByRunner = new Map(maxRows.map((row) => [row.runnerId, (row.maxSeq ?? 0) + 1]));
+    return {
+      next: (runnerId) => {
+        const value = nextByRunner.get(runnerId) ?? 1;
+        nextByRunner.set(runnerId, value + 1);
+        return value;
+      },
+    };
+  }
+  const seqs = await allocateCommandSeqs(tx, runnerIds);
+
+  const dispatchIds = sortedLockIds(rows.map((row) => row.id));
+  if (dispatchIds.length > 0) {
+    await lockDispatchRows(tx, dispatchIds);
+    const commands = await tx
+      .select({ id: runnerCommands.id })
+      .from(runnerCommands)
+      .where(inArray(runnerCommands.dispatchId, dispatchIds));
+    const commandIds = sortedLockIds(commands.map((row) => row.id));
+    if (commandIds.length > 0) {
+      await lockRows(
+        tx,
+        tx
+          .select({ id: runnerCommands.id })
+          .from(runnerCommands)
+          .where(inArray(runnerCommands.id, commandIds)),
+        runnerCommands,
+        { strength: "update" },
+      );
+    }
+    const tokens = await tx
+      .select({ id: dispatchTokens.id })
+      .from(dispatchTokens)
+      .where(inArray(dispatchTokens.dispatchId, dispatchIds));
+    const tokenIds = sortedLockIds(tokens.map((row) => row.id));
+    if (tokenIds.length > 0) {
+      await lockRows(
+        tx,
+        tx
+          .select({ id: dispatchTokens.id })
+          .from(dispatchTokens)
+          .where(inArray(dispatchTokens.id, tokenIds)),
+        dispatchTokens,
+        { strength: "update" },
+      );
+    }
+  }
+  const sessionIds = sortedLockIds(
+    rows.flatMap((row) => (row.workSessionId === null ? [] : [row.workSessionId])),
+  );
+  if (sessionIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: workSessions.id })
+        .from(workSessions)
+        .where(inArray(workSessions.id, sessionIds)),
+      workSessions,
+      { strength: "update" },
+    );
+  }
+  return seqs;
+}
 
 async function cancelLockedDispatches(
   tx: DbTransaction,
   rows: readonly OpenReviewDispatch[],
   reason: string,
   deps: CancelReviewDeps = {},
-  options: { preserveUncertain?: boolean | undefined } = {},
+  options: { preserveUncertain?: boolean | undefined; locksHeld?: boolean | undefined } = {},
 ): Promise<ReviewCancellation[]> {
   if (rows.length === 0) return [];
-  const dispatchIds = rows.map((row) => row.id).toSorted();
-  // Lock runners in ascending id order before dispatch rows and commands.
-  await allocateCommandSeqs(tx, [...new Set(rows.map((row) => row.runnerId))].toSorted());
-  await lockDispatchRows(tx, dispatchIds);
+  const dispatchIds = sortedLockIds(rows.map((row) => row.id));
+  // Lock runners, dispatch rows, commands, tokens and work sessions once before
+  // any settlement/command/token/session mutation.
+  const seqs = await lockReviewCancellationRows(tx, rows, options.locksHeld === true);
   const lockedRaw = await tx
     .select(openDispatchColumns)
     .from(runnerDispatches)
@@ -370,6 +462,8 @@ async function cancelLockedDispatches(
         dispatchAttemptId: row.dispatchAttemptId,
         reason,
         enqueueCancel: enqueueCancelForDispatch,
+        seqs,
+        dispatchLocked: true,
       },
       notify: deps.notifyActivity,
       onActivity: deps.onActivity,
@@ -456,44 +550,53 @@ export async function cancelReviewAttempts(
   });
 }
 
-/** Interrupt the review attempts requested by one human for one project. */
-export async function cancelReviewAttemptsForProjectHuman(
+/**
+ * Interrupt the open review attempts requested by one human across several
+ * projects in one sorted lock pass: issues, runners, dispatches, commands,
+ * tokens and work sessions are all locked before any settlement write.
+ */
+export async function cancelReviewAttemptsForProjectsHuman(
   tx: DbTransaction,
   input: {
-    projectId: string;
+    projectIds: readonly string[];
     humanId: string;
     reason: string;
     notifyActivity?: NotifyActivity | undefined;
     onActivity?: EnqueueWebhookActivity | undefined;
+    locksHeld?: boolean | undefined;
   },
 ): Promise<ReviewCancellation[]> {
+  const projectIds = sortedLockIds(input.projectIds);
+  if (projectIds.length === 0) return [];
   const initial = await tx
     .select({ issueId: runnerDispatches.issueId })
     .from(runnerDispatches)
     .where(
       and(
-        eq(runnerDispatches.projectId, input.projectId),
+        inArray(runnerDispatches.projectId, projectIds),
         eq(runnerDispatches.requestedByHumanId, input.humanId),
         eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
         inArray(runnerDispatches.state, [...openStates]),
         isNull(runnerDispatches.endedAt),
       ),
     );
-  const issueIds = [...new Set(initial.map((row) => row.issueId))].toSorted();
+  const issueIds = sortedLockIds(initial.map((row) => row.issueId));
   if (issueIds.length === 0) return [];
-  await lockRows(
-    tx,
-    tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
-    issues,
-    { strength: "update" },
-  );
+  if (input.locksHeld !== true) {
+    await lockRows(
+      tx,
+      tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, issueIds)),
+      issues,
+      { strength: "update" },
+    );
+  }
   const rowsRaw = await tx
     .select(openDispatchColumns)
     .from(runnerDispatches)
     .where(
       and(
         inArray(runnerDispatches.issueId, issueIds),
-        eq(runnerDispatches.projectId, input.projectId),
+        inArray(runnerDispatches.projectId, projectIds),
         eq(runnerDispatches.requestedByHumanId, input.humanId),
         eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
         inArray(runnerDispatches.state, [...openStates]),
@@ -511,9 +614,30 @@ export async function cancelReviewAttemptsForProjectHuman(
     {
       notifyActivity: input.notifyActivity,
       onActivity: input.onActivity,
+      locksHeld: input.locksHeld,
     },
-    { preserveUncertain: true },
+    { preserveUncertain: true, locksHeld: input.locksHeld },
   );
+}
+
+/** Interrupt the review attempts requested by one human for one project. */
+export async function cancelReviewAttemptsForProjectHuman(
+  tx: DbTransaction,
+  input: {
+    projectId: string;
+    humanId: string;
+    reason: string;
+    notifyActivity?: NotifyActivity | undefined;
+    onActivity?: EnqueueWebhookActivity | undefined;
+  },
+): Promise<ReviewCancellation[]> {
+  return cancelReviewAttemptsForProjectsHuman(tx, {
+    projectIds: [input.projectId],
+    humanId: input.humanId,
+    reason: input.reason,
+    notifyActivity: input.notifyActivity,
+    onActivity: input.onActivity,
+  });
 }
 
 /** End any live review Work session linked to these runners' dispatches. */

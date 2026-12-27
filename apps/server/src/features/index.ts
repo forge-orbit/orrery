@@ -39,6 +39,7 @@ import { createRecoveryFeature, recoveryRoutes } from "./recovery/index.ts";
 import {
   cancelReviewAttempts,
   cancelReviewAttemptsForProjectHuman,
+  cancelReviewAttemptsForProjectsHuman,
   createRunnersFeature,
   enqueueCommandForIssue,
   readReviewInterruptions,
@@ -196,7 +197,9 @@ export function createFeatures(
     readReviewQueueEvidence,
     cancelReviewAttempts,
     cancelReviewAttemptsForProjectHuman,
-    cancelReviewDispatch: (commandTx, input) => enqueueCancelForDispatch(commandTx, input),
+    cancelReviewAttemptsForProjectsHuman,
+    cancelReviewDispatch: (commandTx, input, cancelOptions) =>
+      enqueueCancelForDispatch(commandTx, input, cancelOptions),
 
     evaluateQuestionDeadline: evaluateDeadline,
     onActivity: webhooks.enqueueForActivity,
@@ -401,19 +404,28 @@ export function createFeatures(
       createInvitedHuman: accounts.createInvitedHuman,
       markEmailVerified: accounts.markEmailVerified,
       deliver: settings.deliver,
-      revokeMemberProjectAccess: (tx, workspaceId, humanId, actorHumanId) =>
-        projects.revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId),
-      revokeMemberWorkspaceKeys: (tx, workspaceId, humanId, actorHumanId) =>
-        revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId),
-      releaseMemberWorkSessions: (tx, workspaceId, humanId) =>
+      revokeMemberProjectAccess: (tx, workspaceId, humanId, actorHumanId, revocationOptions) =>
+        projects.revokeMemberProjectAccess(
+          tx,
+          workspaceId,
+          humanId,
+          actorHumanId,
+          revocationOptions,
+        ),
+      revokeMemberWorkspaceKeys: (tx, workspaceId, humanId, actorHumanId, revocationOptions) =>
+        revokeMemberWorkspaceKeys(tx, workspaceId, humanId, actorHumanId, revocationOptions),
+      releaseMemberWorkSessions: (tx, workspaceId, humanId, revocationOptions) =>
         releaseMemberWorkSessions(tx, workspaceId, humanId, {
+          ...revocationOptions,
           notifyActivity: notifications.notifyActivity,
           onActivity: webhooks.enqueueForActivity,
-          onCancelReviewDispatch: (commandTx, input) => enqueueCancelForDispatch(commandTx, input),
+          onCancelReviewDispatch: (commandTx, input, cancelOptions) =>
+            enqueueCancelForDispatch(commandTx, input, cancelOptions),
           cancelReason: "member_removed",
         }),
-      revokeMemberWorkspaceRunners: (tx, workspaceId, humanId) =>
+      revokeMemberWorkspaceRunners: (tx, workspaceId, humanId, revocationOptions) =>
         revokeWorkspaceRunnersForMember(tx, workspaceId, humanId, {
+          ...revocationOptions,
           notifyActivity: notifications.notifyActivity,
           onActivity: webhooks.enqueueForActivity,
         }),

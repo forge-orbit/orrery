@@ -16,6 +16,7 @@ export {
   buildReviewConflict,
   cancelReviewAttempts,
   cancelReviewAttemptsForProjectHuman,
+  cancelReviewAttemptsForProjectsHuman,
   readReviewInterruptions,
 } from "./review-interruption.ts";
 export { enqueueCancelForDispatch, enqueueCommandForIssue } from "./outbox.ts";

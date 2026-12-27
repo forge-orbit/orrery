@@ -4,7 +4,7 @@ import { type WorkspacesDeps, createWorkspacesService } from "./service.ts";
 import { createWorkspacesRest, routes } from "./rest.ts";
 
 export { routes as workspacesRoutes };
-export type { WorkspacesService } from "./service.ts";
+export type { MemberRevocationOptions, WorkspacesService } from "./service.ts";
 
 export type WorkspacesDepsWithAccounts = WorkspacesDeps & { sessionReader: SessionReader };
 

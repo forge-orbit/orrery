@@ -28,7 +28,9 @@ export type { ReviewActor } from "./review-context.ts";
 export type {
   CancelReviewAttempts,
   CancelReviewAttemptsForProjectHuman,
+  CancelReviewAttemptsForProjectsHuman,
   IssueSessionGate,
+  MemberRevocationLockOptions,
   ProjectsErrorDetails,
   ProjectsErrorKind,
   ProjectsService,
@@ -61,6 +63,7 @@ export interface ProjectsFeature extends Feature {
     workspaceId: string,
     humanId: string,
     actorHumanId: string,
+    options?: { locksHeld?: boolean | undefined },
   ): Promise<void>;
   applyInvitationGrants(
     tx: DbTransaction,
@@ -98,8 +101,8 @@ export function createProjectsFeature(deps: ProjectsDepsWithAccounts): ProjectsF
       );
       timer.unref();
     },
-    revokeMemberProjectAccess: (tx, workspaceId, humanId, actorHumanId) =>
-      service.revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId),
+    revokeMemberProjectAccess: (tx, workspaceId, humanId, actorHumanId, options) =>
+      service.revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId, options),
     applyInvitationGrants: (tx, workspaceId, humanId, grantedByHumanId, offered) =>
       service.applyInvitationGrants(tx, workspaceId, humanId, grantedByHumanId, offered),
     projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>

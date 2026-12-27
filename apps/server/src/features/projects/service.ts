@@ -142,6 +142,7 @@ import { attachmentHolderKey, type AttachmentSeams } from "../attachments/index.
 import { extractMentionHandles, newlyAddedMentions } from "../notifications/index.ts";
 import type { NotifyActivity } from "../notifications/index.ts";
 import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
+import type { ReviewCancelOptions } from "../work-sessions/index.ts";
 
 export type ProjectsErrorKind =
   | "not_signed_in"
@@ -1891,7 +1892,8 @@ async function revokeMemberProjectAccessInTransaction(
   workspaceId: string,
   humanId: string,
   actorHumanId: string,
-) {
+  options: MemberRevocationLockOptions = {},
+): Promise<string[]> {
   const grants = await tx
     .select({
       id: projectAccessGrants.id,
@@ -1900,9 +1902,23 @@ async function revokeMemberProjectAccessInTransaction(
     })
     .from(projectAccessGrants)
     .innerJoin(projects, eq(projects.id, projectAccessGrants.projectId))
-    .where(and(eq(projects.workspaceId, workspaceId), eq(projectAccessGrants.humanId, humanId)));
+    .where(and(eq(projects.workspaceId, workspaceId), eq(projectAccessGrants.humanId, humanId)))
+    .orderBy(asc(projectAccessGrants.id));
 
-  if (grants.length === 0) return;
+  if (grants.length === 0) return [];
+
+  if (options.locksHeld !== true) {
+    const grantIds = sortedLockIds(grants.map((grant) => grant.id));
+    await lockRows(
+      tx,
+      tx
+        .select({ id: projectAccessGrants.id })
+        .from(projectAccessGrants)
+        .where(inArray(projectAccessGrants.id, grantIds)),
+      projectAccessGrants,
+      { strength: "update" },
+    );
+  }
 
   await tx.delete(projectAccessGrants).where(
     inArray(
@@ -1922,6 +1938,7 @@ async function revokeMemberProjectAccessInTransaction(
       previousLevel: ProjectAccessLevel.parse(grant.level),
     })),
   );
+  return sortedLockIds(grants.map((grant) => grant.projectId));
 }
 
 async function applyInvitationGrantsInTransaction(
@@ -2088,6 +2105,7 @@ export type CancelReviewDispatch = (
     issueId: string;
     reason: string;
   },
+  options?: ReviewCancelOptions,
 ) => Promise<void>;
 
 export type ReleaseIssueWorkSessions = (
@@ -2135,6 +2153,20 @@ export type CancelReviewAttemptsForProjectHuman = (
   },
 ) => Promise<ReviewCancellation[]>;
 
+export type CancelReviewAttemptsForProjectsHuman = (
+  tx: DbTransaction,
+  input: {
+    projectIds: readonly string[];
+    humanId: string;
+    reason: string;
+    notifyActivity?: NotifyActivity | undefined;
+    onActivity?: EnqueueWebhookActivity | undefined;
+    locksHeld?: boolean | undefined;
+  },
+) => Promise<ReviewCancellation[]>;
+
+export type MemberRevocationLockOptions = { locksHeld?: boolean | undefined };
+
 export interface ProjectsDeps {
   db: PostgresJsDatabase;
   sessionGate: WorkSessionGate;
@@ -2146,6 +2178,7 @@ export interface ProjectsDeps {
   readReviewQueueEvidence?: ReadReviewQueueEvidence | undefined;
   cancelReviewAttempts?: CancelReviewAttempts | undefined;
   cancelReviewAttemptsForProjectHuman?: CancelReviewAttemptsForProjectHuman | undefined;
+  cancelReviewAttemptsForProjectsHuman?: CancelReviewAttemptsForProjectsHuman | undefined;
   cancelReviewDispatch?: CancelReviewDispatch | undefined;
 
   evaluateQuestionDeadline?: ((tx: DbTransaction, issueId: string) => Promise<void>) | undefined;
@@ -2245,6 +2278,7 @@ export interface ProjectsService {
     workspaceId: string,
     humanId: string,
     actorHumanId: string,
+    options?: MemberRevocationLockOptions,
   ): Promise<void>;
 
   applyInvitationGrants(
@@ -2662,6 +2696,7 @@ export function createProjectsService({
     new Map(issueIds.map((issueId) => [issueId, emptyReviewQueueEvidence()])),
   cancelReviewAttempts = async () => [],
   cancelReviewAttemptsForProjectHuman = async () => [],
+  cancelReviewAttemptsForProjectsHuman = async () => [],
   cancelReviewDispatch,
   evaluateQuestionDeadline,
   onActivity = async () => {},
@@ -4274,24 +4309,22 @@ export function createProjectsService({
       });
     },
 
-    async revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId) {
-      const grants = await tx
-        .select({ projectId: projectAccessGrants.projectId })
-        .from(projectAccessGrants)
-        .innerJoin(projects, eq(projects.id, projectAccessGrants.projectId))
-        .where(
-          and(eq(projects.workspaceId, workspaceId), eq(projectAccessGrants.humanId, humanId)),
-        );
-      await revokeMemberProjectAccessInTransaction(tx, workspaceId, humanId, actorHumanId);
-      for (const projectId of new Set(grants.map((grant) => grant.projectId))) {
-        await cancelReviewAttemptsForProjectHuman(tx, {
-          projectId,
-          humanId,
-          reason: "member_removed",
-          notifyActivity,
-          onActivity,
-        });
-      }
+    async revokeMemberProjectAccess(tx, workspaceId, humanId, actorHumanId, options = {}) {
+      const projectIds = await revokeMemberProjectAccessInTransaction(
+        tx,
+        workspaceId,
+        humanId,
+        actorHumanId,
+        options,
+      );
+      await cancelReviewAttemptsForProjectsHuman(tx, {
+        projectIds,
+        humanId,
+        reason: "member_removed",
+        locksHeld: options.locksHeld,
+        notifyActivity,
+        onActivity,
+      });
     },
 
     applyInvitationGrants(tx, workspaceId, humanId, grantedByHumanId, offered) {
