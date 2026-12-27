@@ -467,6 +467,42 @@ describe("orrery-runner local ACP supervision", { timeout: 30_000 }, () => {
     expect(session.stopOutcome).toBe("released");
   });
 
+  it("releases an early code-0 exit with dirty work, preserves the worktree, and logs distinct guidance", async () => {
+    const fixture = await makeFixture({ mode: "early-exit-dirty" });
+    fixture.control.enqueueDispatch("TEST-EARLY-EXIT-DIRTY", "attempt-early-exit-dirty");
+    const session = await settledSession(fixture);
+    expect(session.status).toBe("released");
+    expect(session.stopOutcome).toBe("released");
+    expect(fixture.control.recordedStopCalls()).toEqual(["released"]);
+
+    const exitLine = fixture.lines.find((line) => line.includes("ACP exited (code 0"));
+    expect(exitLine).toContain("acp_exited_before_prompt");
+    expect(exitLine).not.toContain("turn_finished");
+
+    const activity = activities(fixture).find((item) =>
+      item.summary.includes("Worktree preserved"),
+    );
+    expect(activity).toBeDefined();
+    expect(activity?.summary).toContain("ACP exited before prompt resolved");
+    expect(activity?.summary).toContain("acp_exited_before_prompt");
+    expect(activity?.summary).toContain("manual revision selection on a later Review");
+    expect(activity?.summary).not.toContain("turn_finished");
+    expect(activity?.summary).not.toContain("capture_failed");
+    expect(activity?.detail).toMatchObject({
+      exitReason: "acp_exited_before_prompt",
+      exitCode: 0,
+      earlyExit: true,
+      captureFailed: false,
+      worktree: { dirty: true, preserved: true },
+    });
+
+    const branch = str(recordOf(activity?.detail?.worktree)?.branch);
+    const worktreeList = spawnSync("git", ["-C", fixture.repo, "worktree", "list", "--porcelain"], {
+      encoding: "utf8",
+    }).stdout;
+    expect(worktreeList).toContain(branch);
+  });
+
   it("preserves and reports dirty and unpushed worktrees", async () => {
     const dirty = await makeFixture({ mode: "dirty" });
     dirty.control.enqueueDispatch("TEST-8", "attempt-8");

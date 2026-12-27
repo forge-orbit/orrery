@@ -478,6 +478,11 @@ async function onPrompt(id: unknown): Promise<void> {
     record({ event: "crash" });
     process.exit(7);
   }
+  if (mode === "early-exit-dirty") {
+    writeFileSync(join(process.cwd(), "notes.txt"), "unfinished agent work\n");
+    record({ event: "early-exit-dirty" });
+    process.exit(0);
+  }
   if (mode === "permission") {
     pendingPermission(9001, "inside", { path: join(process.cwd(), "notes.txt") });
     pendingPermission(9002, "outside", { path: join(process.cwd(), "..", "outside.txt") });
