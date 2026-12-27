@@ -2138,6 +2138,11 @@ export const reviewAttemptContexts = pgTable(
     requirementsRevisionId: text("requirements_revision_id")
       .notNull()
       .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    /** The confirmed preflight pair that authorized this production attempt (#411). */
+    preflightConfirmationId: text("preflight_confirmation_id").references(
+      () => reviewPreflightConfirmations.id,
+      { onDelete: "cascade" },
+    ),
     discussionCutoffAt: timestamp("discussion_cutoff_at", { withTimezone: true }).notNull(),
     /** Exact Git object ids of the comparison, rounded to full commits. */
     baseSha: text("base_sha").notNull(),

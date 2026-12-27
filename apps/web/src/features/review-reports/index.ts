@@ -1,6 +1,13 @@
 export { ReviewReportView, type ReviewReportViewProps } from "./ReviewReportView.tsx";
 export { ReviewHistorySection, ReviewHistoryView } from "./ReviewHistory.tsx";
-export { issueReviewStatusQuery, issueReviewStatusQueryKey } from "./queries.ts";
+export {
+  issueReviewStatusQuery,
+  issueReviewStatusQueryKey,
+  reviewAttemptsQuery,
+  reviewAttemptsQueryKey,
+  reviewReportsQuery,
+  reviewReportsQueryKey,
+} from "./queries.ts";
 export { ReviewFindingPicker, type ReviewFindingPickerProps } from "./ReviewFindingPicker.tsx";
 export {
   appendReviewFindingQuote,

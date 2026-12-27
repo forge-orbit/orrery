@@ -112,6 +112,7 @@ import {
   questions,
   runnerDispatches,
   runners,
+  runs,
   storedObjects,
   webhookProjects,
   workspaceInvitationGrants,
@@ -555,6 +556,9 @@ const revisionCreator = alias(humans, "revision_creator");
 const revisionAgentCreator = alias(agents, "revision_agent_creator");
 const revisionAgentCreatorOwner = alias(humans, "revision_agent_creator_owner");
 const handoffRunnerOwner = alias(humans, "handoff_runner_owner");
+const handoffSourceDispatch = alias(runnerDispatches, "handoff_source_dispatch");
+const handoffSourceAgent = alias(agents, "handoff_source_agent");
+const handoffSourceRun = alias(runs, "handoff_source_run");
 const linkAgentCreator = alias(agents, "link_agent_creator");
 const knowledgeAgentCreator = alias(agents, "knowledge_agent_creator");
 const knowledgeAgentEditor = alias(agents, "knowledge_agent_editor");
@@ -4433,6 +4437,12 @@ export function createProjectsService({
                     sourceDispatchId: issueReviewHandoffs.sourceDispatchId,
                     sourceRunnerId: issueReviewHandoffs.sourceRunnerId,
                     sourceRunnerName: issueReviewHandoffs.sourceRunnerName,
+                    sourceAgentId: handoffSourceDispatch.agentId,
+                    sourceAgentName: handoffSourceAgent.name,
+                    sourceDispatchHarness: handoffSourceDispatch.harness,
+                    sourceRunHarness: handoffSourceRun.harness,
+                    sourceDispatchModel: handoffSourceDispatch.model,
+                    sourceRunModel: handoffSourceRun.model,
                     capturedAt: issueReviewHandoffs.createdAt,
                     ownerHumanId: issueReviewHandoffs.sourceRunnerOwnerHumanId,
                     ownerEmail: handoffRunnerOwner.email,
@@ -4445,6 +4455,15 @@ export function createProjectsService({
                     handoffRunnerOwner,
                     eq(handoffRunnerOwner.id, issueReviewHandoffs.sourceRunnerOwnerHumanId),
                   )
+                  .leftJoin(
+                    handoffSourceDispatch,
+                    eq(handoffSourceDispatch.id, issueReviewHandoffs.sourceDispatchId),
+                  )
+                  .leftJoin(
+                    handoffSourceAgent,
+                    eq(handoffSourceAgent.id, handoffSourceDispatch.agentId),
+                  )
+                  .leftJoin(handoffSourceRun, eq(handoffSourceRun.id, handoffSourceDispatch.runId))
                   .where(
                     inArray(
                       issueReviewHandoffs.visitId,
@@ -4463,6 +4482,10 @@ export function createProjectsService({
               sourceDispatchId: row.sourceDispatchId,
               sourceRunnerId: row.sourceRunnerId,
               sourceRunnerName: row.sourceRunnerName,
+              sourceAgentId: row.sourceAgentId,
+              sourceAgentName: row.sourceAgentName,
+              sourceHarness: row.sourceRunHarness ?? row.sourceDispatchHarness,
+              sourceModel: row.sourceRunModel ?? row.sourceDispatchModel,
               sourceRunnerOwner:
                 row.ownerHumanId !== null && row.ownerEmail !== null
                   ? actorFromRow(

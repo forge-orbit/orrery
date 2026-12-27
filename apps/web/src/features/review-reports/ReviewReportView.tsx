@@ -202,10 +202,12 @@ export function ReviewReportView({ report }: ReviewReportViewProps) {
             <Stack gap={3} data-review-report-finding-list="">
               {report.findings.map((finding) => {
                 const location = reviewFindingLocation(finding);
+                const findingAnchor = reviewFindingAnchor(report.id, finding.id);
                 return (
                   <Stack
                     key={finding.id}
-                    id={reviewFindingAnchor(report.id, finding.id)}
+                    id={findingAnchor}
+                    ref={(node) => scrollReviewHashTarget(node, findingAnchor)}
                     gap={1}
                     data-review-finding={finding.id}
                   >

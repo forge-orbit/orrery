@@ -682,7 +682,7 @@ describe("private review acceptance path (#408)", () => {
     expect(await world.issueStatus(issueId)).toBe("review");
   });
 
-  it("keeps production review delegation unavailable", async () => {
+  it("requires a confirmed comparison before public review delegation", async () => {
     const issueId = await reviewIssue();
     const humanDispatch = await world.api(`/api/issues/${issueId}/dispatches`, {
       method: "POST",
@@ -690,14 +690,14 @@ describe("private review acceptance path (#408)", () => {
       body: { runnerId, purpose: "review" },
     });
     expect(humanDispatch.status).toBe(409);
-    expect(field(humanDispatch.body, "code")).toBe("review_unavailable");
+    expect(field(humanDispatch.body, "code")).toBe("review_confirmation_required");
     const runnerDispatch = await world.api(`/api/runners/${runnerId}/dispatches`, {
       method: "POST",
       token: enrollment.credential,
       body: { issueId, purpose: "review" },
     });
     expect(runnerDispatch.status).toBe(409);
-    expect(field(runnerDispatch.body, "code")).toBe("review_unavailable");
+    expect(field(runnerDispatch.body, "code")).toBe("review_confirmation_required");
   });
 
   it("refuses competing claims while a review attempt is live", async () => {
@@ -717,8 +717,8 @@ describe("private review acceptance path (#408)", () => {
     expect(dispatch.status).toBe(409);
     expect(field(dispatch.body, "code")).toBe("issue_not_claimable");
 
-    // A pending re-delivery of the same attempt cannot be accepted twice: the
-    // public acceptance path keeps refusing review outright.
+    // A pending re-delivery of a private-seeded attempt has no confirmed
+    // comparison context, so public acceptance still refuses review outright.
     const accept = await world.api(
       `/api/runners/${runnerId}/dispatches/${attempt.dispatchId}/accept`,
       {
@@ -727,7 +727,7 @@ describe("private review acceptance path (#408)", () => {
       },
     );
     expect(accept.status).toBe(409);
-    expect(field(accept.body, "code")).toBe("review_unavailable");
+    expect(field(accept.body, "code")).toBe("review_confirmation_required");
   });
 
   it("lets a lapsed lease expire without moving the issue, then accepts a retry", async () => {

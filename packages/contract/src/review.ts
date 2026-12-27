@@ -1,6 +1,15 @@
 import { z } from "zod";
 
 /**
+ * How a Review attempt examines the pinned change. `inspect` is the default
+ * bounded tool-only read; `verify` adds the separate isolated check executor
+ * introduced by #416/#417. Keeping the enum here avoids a runtime import cycle
+ * with the report schemas.
+ */
+export const ReviewMode = z.enum(["inspect", "verify"]).meta({ id: "ReviewMode" });
+export type ReviewMode = z.infer<typeof ReviewMode>;
+
+/**
  * A pinned Review comparison target: full Git object IDs for the base and the
  * head. The branch moved or was deleted after confirmation never changes it.
  */

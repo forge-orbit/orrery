@@ -10,10 +10,13 @@ import {
   IssueResolveResponse,
   ReconnectResponse,
   ReviewPreflight,
+  ReviewReport,
+  ReviewReportStatus,
   Runner,
   RunnerCommandsResponse,
   RunnerOfflineResponse,
   RunnerTargetsResponse,
+  WorkSession,
   type AckCommandsRequest,
   type AutoClaimRequest,
   type CommandsQuery,
@@ -26,6 +29,7 @@ import {
   type RegisterRunnerRequest,
   type ReviewPreflightResultRequest,
   type RunnerDispatchRequest,
+  type SubmitReviewReportBody,
 } from "@orrery/contract";
 
 export class RunnerRequestError extends Error {
@@ -266,5 +270,50 @@ export class OrreryClient {
       method: "POST",
       body: JSON.stringify({ sessionId }),
     });
+  }
+
+  /** Progress telemetry on the attempt's own Reviewer credential (#411). */
+  async reportProgress(
+    issueId: string,
+    input: { summary: string; sessionId?: string },
+  ): Promise<WorkSession> {
+    return WorkSession.parse(
+      await this.request(`/api/issues/${encodeURIComponent(issueId)}/work-sessions/progress`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    );
+  }
+
+  /** Publish the immutable review report with the reviewer credential (#410/#411). */
+  async submitReviewReport(issueId: string, body: SubmitReviewReportBody): Promise<ReviewReport> {
+    return ReviewReport.parse(
+      await this.request(`/api/issues/${encodeURIComponent(issueId)}/work-sessions/report`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    );
+  }
+
+  /** Host-credential status reconciliation after a lost report acknowledgment (#410/#411). */
+  async getReviewStatus(runnerId: string, dispatchId: string): Promise<ReviewReportStatus> {
+    return ReviewReportStatus.parse(
+      await this.request(
+        `/api/runners/${encodeURIComponent(runnerId)}/dispatches/${encodeURIComponent(dispatchId)}/review-status`,
+      ),
+    );
+  }
+
+  /** Release a live session with the attempt's supervisor credential (#409/#411). */
+  async stopWorkSession(
+    issueId: string,
+    input: { outcome: "released"; sessionId: string },
+  ): Promise<WorkSession> {
+    return WorkSession.parse(
+      await this.request(`/api/issues/${encodeURIComponent(issueId)}/work-sessions/stop`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    );
   }
 }

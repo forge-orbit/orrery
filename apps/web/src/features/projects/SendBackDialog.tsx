@@ -15,6 +15,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormEvent } from "react";
 import { useState } from "react";
 import { ApiProblemError, problemMessage } from "../../lib/api.ts";
+import { invalidateIssueReviewQueries } from "../../lib/review-query-keys.ts";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { OverlayDialog, OverlayDialogActions } from "../../lib/index.ts";
 import {
@@ -22,6 +23,7 @@ import {
   ReviewFindingPicker,
   reviewFindingQuoteFits,
   reviewFindingSelectionKey,
+  reviewReportsQuery,
   toggleReviewFindingQuote,
 } from "../review-reports/index.ts";
 import { sendBackIssue } from "./commands.ts";
@@ -31,8 +33,6 @@ import {
   issueActivityQuery,
   issueCommentsQuery,
   issueQuery,
-  issueReviewContextQuery,
-  issueReviewReportsQuery,
   issuesQuery,
   projectActivityQuery,
 } from "./queries.ts";
@@ -92,7 +92,7 @@ export function SendBackDialog({
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
   const reportsQuery = useQuery({
-    ...issueReviewReportsQuery(issue.id),
+    ...reviewReportsQuery(issue.id),
     enabled: isOpen,
   });
 
@@ -166,6 +166,7 @@ export function SendBackDialog({
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(issue.projectId).queryKey }),
         invalidateProjectReadyWork(queryClient, issue.projectId),
         invalidateReviewQueueForProject(queryClient, issue.projectId),
+        invalidateIssueReviewQueries(queryClient, issue.id),
       ]);
       setBody("");
       setSelectedFindingKeys(new Set());
@@ -182,12 +183,7 @@ export function SendBackDialog({
       if (isConflict) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
-          queryClient.invalidateQueries({
-            queryKey: issueReviewContextQuery(issue.id).queryKey,
-          }),
-          queryClient.invalidateQueries({
-            queryKey: issueReviewReportsQuery(issue.id).queryKey,
-          }),
+          invalidateIssueReviewQueries(queryClient, issue.id),
           invalidateReviewQueueForProject(queryClient, issue.projectId),
         ]);
         setConflictInterruption(undefined);

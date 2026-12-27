@@ -1,0 +1,2 @@
+ALTER TABLE "review_attempt_contexts" ADD COLUMN "preflight_confirmation_id" text;--> statement-breakpoint
+ALTER TABLE "review_attempt_contexts" ADD CONSTRAINT "review_attempt_contexts_preflight_confirmation_id_review_preflight_confirmations_id_fk" FOREIGN KEY ("preflight_confirmation_id") REFERENCES "public"."review_preflight_confirmations"("id") ON DELETE set null ON UPDATE no action;

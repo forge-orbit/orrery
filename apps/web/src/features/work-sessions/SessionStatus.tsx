@@ -16,11 +16,11 @@ import { TextField } from "../../lib/fields.tsx";
 import { AgentAvatar } from "../../lib/harness.tsx";
 import { StatusPill, type StatusPillKind } from "../../lib/StatusPill.tsx";
 import { ApiProblemError } from "../../lib/api.ts";
+import { invalidateIssueReviewQueries } from "../../lib/review-query-keys.ts";
 import { formatDateTime, formatFullDateTime, relativeTime } from "../../lib/time.ts";
 import {
   invalidateReviewQueueForProject,
   issueQuery,
-  issueReviewContextQuery,
   projectActivityQuery,
 } from "../projects/index.ts";
 import { workspaceRunsQuery } from "../runs/index.ts";
@@ -219,7 +219,7 @@ function StopAgentForm({
         queryClient.invalidateQueries({ queryKey: ["workspaces", workspaceId, "work-sessions"] }),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: issueQuery(issueId).queryKey }),
-        queryClient.invalidateQueries({ queryKey: issueReviewContextQuery(issueId).queryKey }),
+        invalidateIssueReviewQueries(queryClient, issueId),
         invalidateReviewQueueForProject(queryClient, projectId),
       ]);
       toast({
@@ -232,9 +232,7 @@ function StopAgentForm({
       if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: sessionQuery(issueId).queryKey }),
-          queryClient.invalidateQueries({
-            queryKey: issueReviewContextQuery(issueId).queryKey,
-          }),
+          invalidateIssueReviewQueries(queryClient, issueId),
           queryClient.invalidateQueries({ queryKey: issueQuery(issueId).queryKey }),
           queryClient.invalidateQueries({
             queryKey: activeSessionsQuery(workspaceId).queryKey,

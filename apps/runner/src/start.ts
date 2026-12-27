@@ -579,6 +579,7 @@ export async function start(options: StartOptions): Promise<void> {
                 // Read live from the publisher: a probe that finishes after
                 // registration updates the cached default model used here.
                 defaultModelFor: (harnessId) => verifiedDefaultModel(publisher.current, harnessId),
+                reviewSupport: reviewSupport.harnesses,
                 onController: options.onController,
               });
               pending.add(running);

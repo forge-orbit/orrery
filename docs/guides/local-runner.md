@@ -361,6 +361,20 @@ paths and byte limits.
   example an in-process local model). Provider-backed Harnesses are ineligible in this slice.
 - What remains trusted: the Harness executable and declared read-only paths (operator-approved),
   the Runner-written context server, and bubblewrap/kernel isolation. Tests are not run.
+- Delegated inspection is also behind the server rollout guard. Set
+  `ORRERY_REVIEW_INSPECTION=true` (default `false`) on every serving Orrery instance before owners
+  can confirm a comparison and start a review Dispatch; otherwise state stays `409 review_unavailable`.
+  The human confirms a preflight pair and the review Harness/model in the issue UI. The Runner sends
+  the frozen requirements, discussion, handoff and pinned comparison in one confined ACP prompt, and
+  expects the Harness to answer with one JSON review report in a fenced JSON block (the shape
+  and invariants are in the prompt). The Runner reports progress, publishes the report with its
+  reviewer credential, reconciles a lost acknowledgment through the Runner review-status route, and
+  releases a failed or cancelled attempt without moving the issue out of Review.
+- An operator-declared tool-only Harness must be able to run without network or credentials. The ACP
+  `command` is an absolute executable (for example `node` with a local script) and any required
+  script, runtime asset or local model weights must be listed in `readOnlyPaths`; the command still
+  needs its normal shared-library closure, which the Runner resolves automatically. See
+  `apps/runner/README.md` for a complete `harnesses.json` example.
 
 ### Fixed verification checks
 

@@ -22,6 +22,18 @@ describe("loadConfig: BOOTSTRAP_SECRET", () => {
   });
 });
 
+describe("loadConfig: delegated review rollout guard", () => {
+  it("defaults off and accepts true", () => {
+    expect(loadConfig(baseEnv).ORRERY_REVIEW_INSPECTION).toBe(false);
+    expect(
+      loadConfig({ ...baseEnv, ORRERY_REVIEW_INSPECTION: "true" }).ORRERY_REVIEW_INSPECTION,
+    ).toBe(true);
+    expect(() => loadConfig({ ...baseEnv, ORRERY_REVIEW_INSPECTION: "maybe" })).toThrow(
+      /ORRERY_REVIEW_INSPECTION/,
+    );
+  });
+});
+
 describe("loadConfig: object storage", () => {
   it("defaults to the local driver under a data directory", () => {
     const config = loadConfig(baseEnv);

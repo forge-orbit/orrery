@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Timestamp } from "./common.ts";
+import { ReviewMode } from "./review.ts";
 import { ReviewCheckOutcome } from "./runners.ts";
 
 /**
@@ -20,10 +21,6 @@ export const MAX_REVIEW_FINDING_EVIDENCE_LENGTH = 4_000;
 export const MAX_REVIEW_FINDING_ACTION_LENGTH = 4_000;
 export const MAX_REVIEW_FINDING_PATH_LENGTH = 1_000;
 export const MAX_REVIEW_CHECKS = 32;
-
-/** How a Review attempt examined the pinned change. */
-export const ReviewMode = z.enum(["inspect", "verify"]).meta({ id: "ReviewMode" });
-export type ReviewMode = z.infer<typeof ReviewMode>;
 
 /** The three advisory recommendations a report may carry. */
 export const ReviewRecommendation = z

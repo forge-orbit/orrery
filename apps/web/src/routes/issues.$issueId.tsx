@@ -76,11 +76,15 @@ import {
   TitleBodyForm,
   updateIssue,
 } from "../features/projects/index.ts";
-import { DelegateToRunner, ReviewPreflightCard } from "../features/runners/index.ts";
 import {
   issueReviewStatusQueryKey,
   ReviewHistorySection,
 } from "../features/review-reports/index.ts";
+import {
+  DelegateToRunner,
+  ReviewDelegationCard,
+  ReviewPreflightCard,
+} from "../features/runners/index.ts";
 import { workspaceRunsQuery } from "../features/runs/index.ts";
 import {
   activeSessionsQuery,
@@ -89,6 +93,8 @@ import {
 } from "../features/work-sessions/index.ts";
 import { workspaceMembersQuery, workspaceQuery } from "../features/workspaces/index.ts";
 import { ApiProblemError } from "../lib/api.ts";
+import { HashAnchorTarget } from "../lib/HashAnchorTarget.tsx";
+import { invalidateIssueReviewQueries } from "../lib/review-query-keys.ts";
 import { ActorAvatar } from "../lib/actor.tsx";
 import { HumanAvatar } from "../lib/avatar.tsx";
 import { FeedbackBanner } from "../lib/FeedbackBanner.tsx";
@@ -484,19 +490,16 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         queryClient.invalidateQueries({ queryKey: issuesQuery(issue.projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(issue.projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
-        queryClient.invalidateQueries({ queryKey: issueReviewStatusQueryKey(issue.id) }),
         invalidateProjectReadyWork(queryClient, issue.projectId),
         invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
+        invalidateIssueReviewQueries(queryClient, issue.id),
       ]);
       toast({ body: `Moved ${issue.identifier} to ${issueStatusLabels[next]}.` });
     } catch (cause) {
       if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
-          queryClient.invalidateQueries({
-            queryKey: issueReviewContextQuery(issue.id).queryKey,
-          }),
-          queryClient.invalidateQueries({ queryKey: issueReviewStatusQueryKey(issue.id) }),
+          invalidateIssueReviewQueries(queryClient, issue.id),
           invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
         ]);
       }
@@ -784,10 +787,8 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                     queryClient.invalidateQueries({
                       queryKey: issueActivityQuery(issue.id).queryKey,
                     }),
-                    queryClient.invalidateQueries({
-                      queryKey: issueReviewStatusQueryKey(issue.id),
-                    }),
                     invalidateWorkspaceReviewQueue(queryClient, project.workspaceId),
+                    invalidateIssueReviewQueries(queryClient, issue.id),
                   ]);
                   closeEditor();
                   toast({ body: "Issue updated." });
@@ -846,6 +847,26 @@ function IssuePageContent({ issueId }: { issueId: string }) {
           issueId={issue.id}
           hasCapturedHandoff={reviewVisit?.handoff?.state === "captured"}
         />
+      )}
+
+      {issue.status === "review" && (
+        <HashAnchorTarget id="delegate-review">
+          <ReviewDelegationCard
+            issueId={issue.id}
+            workspaceId={project.workspaceId}
+            canDelegate={canContribute}
+            activeSession={activeSession}
+            implementation={
+              reviewVisit?.handoff === null || reviewVisit?.handoff === undefined
+                ? null
+                : {
+                    agentName: reviewVisit.handoff.sourceAgentName ?? null,
+                    harness: reviewVisit.handoff.sourceHarness ?? null,
+                    model: reviewVisit.handoff.sourceModel ?? null,
+                  }
+            }
+          />
+        </HashAnchorTarget>
       )}
 
       <ReviewHistorySection issueId={issue.id} isInReview={issue.status === "review"} />
@@ -1124,6 +1145,7 @@ function IssuePageContent({ issueId }: { issueId: string }) {
             agents={myAgents.map((agent) => ({ id: agent.id, name: agent.name }))}
             assignee={issue.assignee}
             canDelegate={canContribute}
+            delegateEnabled={issue.status === "todo"}
             workspaceDefaultHarness={workspace.defaultHarness}
             workspaceDefaultEffort={workspace.defaultEffort}
           />

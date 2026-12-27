@@ -174,6 +174,11 @@ Requirements and limits:
   rather than run unconfined. The automated test drives a real ACP Harness over the trusted
   tool-only channel; it ships no model, so a model-backed run is supplied by the operator and
   reported as such.
+- The server rollout guard is `ORRERY_REVIEW_INSPECTION=true` (default `false`). It must be
+  set on every serving instance before the issue UI can delegate review; without it review
+  stays `409 review_unavailable`. The prompt asks the Harness for one JSON review report in a
+  fenced block; the Runner validates it, reports progress, publishes with the reviewer
+  credential and reconciles a lost reply through the authenticated runner status route.
 - A native Harness must declare the directories holding its own shared libraries in
   `readOnlyPaths`: only the Runner runtime's library closure is resolved automatically, so a
   dynamically linked binary that needs more is refused by its own start-up rather than run

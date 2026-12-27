@@ -97,7 +97,6 @@ export {
   issueCommentsQuery,
   issueQuery,
   issueReviewContextQuery,
-  issueReviewReportsQuery,
   issuesQuery,
   mentionCandidatesQuery,
   knowledgeEntriesQuery,

@@ -8,6 +8,7 @@ import {
 } from "@orrery/contract";
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { ApiProblemError, getJson } from "../../lib/api.ts";
+import { reviewPreflightStateQueryKey } from "../../lib/review-query-keys.ts";
 import { accumulateStream, type StreamAccumulator } from "./stream.ts";
 
 export function workspaceRunnersQueryKey(workspaceId: string) {
@@ -29,9 +30,7 @@ export function issueDispatchesQueryKey(issueId: string) {
   return ["issues", issueId, "dispatches"] as const;
 }
 
-export function reviewPreflightStateQueryKey(issueId: string) {
-  return ["issues", issueId, "review-preflight"] as const;
-}
+export { reviewPreflightStateQueryKey } from "../../lib/review-query-keys.ts";
 
 /** #407: eligibility, Runner options and recent preflight previews for a Review visit. */
 export function reviewPreflightStateQuery(issueId: string) {

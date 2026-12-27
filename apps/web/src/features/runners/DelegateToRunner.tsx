@@ -167,6 +167,7 @@ export function DelegateToRunner({
   assignee,
   activeSession,
   canDelegate = true,
+  delegateEnabled = true,
   workspaceDefaultHarness = null,
   workspaceDefaultEffort = null,
 }: {
@@ -179,6 +180,8 @@ export function DelegateToRunner({
   /** Readers see Recent dispatches but never the owner-only delegation form. */
   activeSession: ActiveWorkSession | undefined;
   canDelegate?: boolean;
+  /** #411: ordinary implementation delegation is offered only while the issue is Todo. */
+  delegateEnabled?: boolean;
   /** Optional workspace-level default harness (#313) used when no per-project choice is remembered. */
   workspaceDefaultHarness?: string | null;
   /** Optional workspace-level default effort (#313) used when no per-project choice is remembered. */
@@ -537,7 +540,17 @@ export function DelegateToRunner({
           No active session
         </Text>
       )}
-      {!activeSession && canDelegate && (
+      {!activeSession &&
+        canDelegate &&
+        delegateEnabled &&
+        fleet?.hosts !== undefined &&
+        owned.length === 0 && (
+          <Text type="supporting" color="secondary" data-delegate-no-runner="">
+            No online Runner owned by you is registered for this project. Start a Runner and bind it
+            to this project to delegate.
+          </Text>
+        )}
+      {!activeSession && canDelegate && delegateEnabled && (
         <>
           <Button
             type="button"
@@ -556,7 +569,7 @@ export function DelegateToRunner({
           )}
         </>
       )}
-      {canDelegate && (
+      {canDelegate && delegateEnabled && (
         <Dialog
           isOpen={isOpen}
           onOpenChange={(open) => {

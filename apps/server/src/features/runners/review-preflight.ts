@@ -291,7 +291,11 @@ export async function assessReviewIssueEligibility(
   deps: ReviewEligibilityDeps,
   humanId: string,
   issue: ReviewIssueSnapshot,
-  options: { gateEnabled: boolean; ignoreDispatchId?: string | undefined },
+  options: {
+    gateEnabled: boolean;
+    ignoreDispatchId?: string | undefined;
+    ignoreWorkSessionId?: string | undefined;
+  },
 ): Promise<ReviewEligibilityAssessment> {
   const reasons: ReviewEligibilityReason[] = [];
   if (!options.gateEnabled) reasons.push("review_unavailable");
@@ -314,6 +318,9 @@ export async function assessReviewIssueEligibility(
           eq(workSessions.issueId, issue.id),
           eq(workSessions.status, "active"),
           gt(workSessions.leaseExpiresAt, sql`statement_timestamp()`),
+          ...(options.ignoreWorkSessionId === undefined
+            ? []
+            : [ne(workSessions.id, options.ignoreWorkSessionId)]),
         ),
       )
       .limit(1);
@@ -475,6 +482,7 @@ export async function validateReviewConfirmation(
     gateEnabled: boolean;
     expected: ReviewConfirmationExpectation;
     ignoreDispatchId?: string | undefined;
+    ignoreWorkSessionId?: string | undefined;
   },
 ): Promise<ReviewConfirmationValidation> {
   if (!input.gateEnabled) {
@@ -554,6 +562,7 @@ export async function validateReviewConfirmation(
   const assessment = await assessReviewIssueEligibility(tx, deps, input.humanId, issue, {
     gateEnabled: input.gateEnabled,
     ignoreDispatchId: input.ignoreDispatchId,
+    ignoreWorkSessionId: input.ignoreWorkSessionId,
   });
   if (!assessment.eligible) {
     return {
