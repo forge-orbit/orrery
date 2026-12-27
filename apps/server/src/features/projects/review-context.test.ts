@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { IssueReviewContext, ProjectAccessLevel, type IssueStatus } from "@orrery/contract";
 import { eq, sql } from "drizzle-orm";
@@ -249,13 +249,14 @@ describe("requirements history backfill", () => {
       createdAt: enteredAt,
     });
 
-    const backfill = await readFile(
-      new URL(
-        "../../../../../db/migrations/0077_backfill_review_visits_and_requirements.sql",
-        import.meta.url,
-      ).pathname,
-      "utf8",
+    const migrationsDir = new URL("../../../../../db/migrations/", import.meta.url);
+    const backfillName = (await readdir(migrationsDir)).find((name) =>
+      name.endsWith("_backfill_review_visits_and_requirements.sql"),
     );
+    if (backfillName === undefined) {
+      throw new Error("the review visit backfill migration is missing");
+    }
+    const backfill = await readFile(new URL(backfillName, migrationsDir), "utf8");
     // Twice proves the backfill is idempotent; the journal runs it once.
     await database.sql.unsafe(backfill);
     await database.sql.unsafe(backfill);
