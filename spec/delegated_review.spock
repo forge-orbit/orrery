@@ -10,6 +10,7 @@ const RESPECT_REVIEW_GATE: Bool;
 const HONOR_SESSION_PURPOSE: Bool;
 const REVIEW_STATUS_NEUTRAL: Bool;
 const REVIEW_TERMINATION_NEUTRAL: Bool;
+const REVIEW_AUTHORITY_SPLIT: Bool;
 
 type Purpose =
     | Implementation
@@ -21,12 +22,31 @@ type IssueStatus =
     | Review
     | Done
 
+// #408: which credential last wrote the live review attempt. Renewal and
+// release belong to the attempt-bound supervisor; telemetry and the report
+// belong to the reviewer. A general API key of the same agent is never an
+// authorized review writer.
+type ReviewWriter =
+    | NoReviewWrite
+    | Reviewer
+    | Supervisor
+    | GeneralKey
+
+// The kind of review write that produced the current writer.
+type ReviewAction =
+    | NoReviewAction
+    | Renewed
+    | Released
+    | Reported
+
 struct State {
     issue_status: IssueStatus,
     dispatch_purpose: Purpose,
     session_purpose: Purpose,
     session_active: Bool,
     review_claimed: Bool,
+    review_writer: ReviewWriter,
+    review_action: ReviewAction,
 }
 
 impl State {
@@ -37,6 +57,8 @@ impl State {
             session_purpose: Implementation,
             session_active: false,
             review_claimed: false,
+            review_writer: NoReviewWrite,
+            review_action: NoReviewAction,
         }
     }
 
@@ -49,6 +71,8 @@ impl State {
             issue_status: InProgress,
             session_purpose: Implementation,
             session_active: true,
+            review_writer: NoReviewWrite,
+            review_action: NoReviewAction,
         }
     }
 
@@ -79,6 +103,67 @@ impl State {
             issue_status: status,
             session_purpose: purpose,
             session_active: true,
+            review_writer: NoReviewWrite,
+            review_action: NoReviewAction,
+        }
+    }
+
+    // #408: the private server-side acceptance path claims Review atomically
+    // (request + claim in one transaction) and never moves the issue.
+    action start_review(self) -> State {
+        require self.issue_status == Review;
+        require !self.session_active;
+        require REVIEW_ENABLED || !RESPECT_REVIEW_GATE;
+        let purpose = if HONOR_SESSION_PURPOSE { Purpose::Review } else { Purpose::Implementation };
+        let status = if REVIEW_STATUS_NEUTRAL {
+            IssueStatus::Review
+        } else {
+            IssueStatus::InProgress
+        };
+        Self {
+            ..self,
+            issue_status: status,
+            dispatch_purpose: Review,
+            session_purpose: purpose,
+            session_active: true,
+            review_claimed: true,
+            review_writer: NoReviewWrite,
+            review_action: NoReviewAction,
+        }
+    }
+
+    // #408: supervisor renewal keeps the issue in Review; without the
+    // authority split the writer degrades to a general key.
+    action renew_review(self) -> State {
+        require self.session_active;
+        require self.session_purpose == Review;
+        require self.issue_status == Review;
+        let writer = if REVIEW_AUTHORITY_SPLIT {
+            ReviewWriter::Supervisor
+        } else {
+            ReviewWriter::GeneralKey
+        };
+        Self {
+            ..self,
+            review_writer: writer,
+            review_action: Renewed,
+        }
+    }
+
+    // #408: the reviewer reports telemetry and (later) the report.
+    action report_review(self) -> State {
+        require self.session_active;
+        require self.session_purpose == Review;
+        require self.issue_status == Review;
+        let writer = if REVIEW_AUTHORITY_SPLIT {
+            ReviewWriter::Reviewer
+        } else {
+            ReviewWriter::GeneralKey
+        };
+        Self {
+            ..self,
+            review_writer: writer,
+            review_action: Reported,
         }
     }
 
@@ -140,10 +225,17 @@ impl State {
     action release_review(self) -> State {
         require self.session_active;
         require self.session_purpose == Review;
+        let writer = if REVIEW_AUTHORITY_SPLIT {
+            ReviewWriter::Supervisor
+        } else {
+            ReviewWriter::GeneralKey
+        };
         Self {
             ..self,
             issue_status: Review,
             session_active: false,
+            review_writer: writer,
+            review_action: Released,
         }
     }
 
@@ -162,6 +254,9 @@ impl State {
             self.claim_implementation(),
             self.request_review(),
             self.claim_review(),
+            self.start_review(),
+            self.renew_review(),
+            self.report_review(),
             self.stop_implementation(),
             self.complete_implementation(),
             self.release_implementation(),
@@ -192,6 +287,24 @@ impl State {
     fn review_termination_stays_in_review(self) -> Bool {
         (self.review_claimed && !self.session_active) ==> self.issue_status == Review
     }
+
+    // #408: no review write is ever attributed to a general API key. The
+    // authority split keeps renewal/release with the supervisor and
+    // telemetry/report with the reviewer.
+    fn review_writes_are_authorized(self) -> Bool {
+        self.review_writer != GeneralKey
+    }
+
+    // #408: renewal and release are the supervisor's; only the reviewer
+    // reports telemetry and the report.
+    fn review_lease_is_supervisor_work(self) -> Bool {
+        (self.review_action == Renewed || self.review_action == Released)
+        ==> self.review_writer == Supervisor
+    }
+
+    fn review_report_is_reviewer_work(self) -> Bool {
+        self.review_action == Reported ==> self.review_writer == Reviewer
+    }
 }
 
 model safe {
@@ -200,6 +313,7 @@ model safe {
     const HONOR_SESSION_PURPOSE = true;
     const REVIEW_STATUS_NEUTRAL = true;
     const REVIEW_TERMINATION_NEUTRAL = true;
+    const REVIEW_AUTHORITY_SPLIT = true;
     init = State::init;
     next = State::next;
     invariants = [
@@ -208,6 +322,9 @@ model safe {
         State::review_live_in_review,
         State::review_requires_gate,
         State::review_termination_stays_in_review,
+        State::review_writes_are_authorized,
+        State::review_lease_is_supervisor_work,
+        State::review_report_is_reviewer_work,
     ];
     deadlock = false;
     expect = ok;
@@ -247,4 +364,13 @@ model bug_review_stop_changes_status {
     const REVIEW_ENABLED = true;
     const REVIEW_TERMINATION_NEUTRAL = false;
     expect = invariant(State::review_termination_stays_in_review);
+}
+
+// Sensitivity: without the authority split a general API key can renew,
+// report or release a live review (#408).
+model bug_review_general_key_writes {
+    ..safe;
+    const REVIEW_ENABLED = true;
+    const REVIEW_AUTHORITY_SPLIT = false;
+    expect = invariant(State::review_writes_are_authorized);
 }

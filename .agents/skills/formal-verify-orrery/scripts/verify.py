@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Orrery Formal Verification Model Checker (M1-M54).
+Orrery Formal Verification Model Checker (M1-M55).
 
 Extracts critical concurrency, locking, and state-transition guards directly from
 Orrery's server source and SQL migrations, then runs an exhaustive BFS finite-state
@@ -2216,7 +2216,11 @@ def extract_code_facts() -> dict[str, Any]:
     )
     log_act_fn = slice_between(ws_sess_src, "async logActivity(", "async requestStop(")
     list_act_fn = slice_between(ws_sess_src, "async listActivities(", "async readyWork(")
-    m28_live_gate = "withLiveSession(actor, input.issueId, input.sessionId," in log_act_fn
+    m28_live_gate = (
+        "withLiveSession(" in log_act_fn
+        and "input.issueId," in log_act_fn
+        and "input.sessionId," in log_act_fn
+    )
     m28_no_lease_mutation = (
         ".insert(workSessionActivities)" in log_act_fn
         and ".update(workSessions)" not in log_act_fn
@@ -4988,7 +4992,7 @@ def extract_code_facts() -> dict[str, Any]:
         runners_src, "async createDispatch(", "async listIssueDispatches("
     )
     m54_accept_fn = slice_between(
-        runners_src, "async acceptDispatch(", "async revokeRunnerHost("
+        runners_src, "async acceptDispatch(", "async seedReviewAttempt("
     )
     m54_insert_row_fn = slice_between(
         runners_src,
@@ -5093,10 +5097,15 @@ def extract_code_facts() -> dict[str, Any]:
         and "purpose: dispatch.purpose," in m54_accept_fn
     )
     m54_claim_guard = (
-        "input.purpose !== WorkSessionPurpose.enum.implementation"
+        "if (input.purpose === WorkSessionPurpose.enum.review)" in m54_claim_fn
+        and 'if (fresh?.status !== "review") throw new SessionsError("issue_blocked")'
+        in m54_claim_fn
+        and "if (input.purpose === WorkSessionPurpose.enum.implementation)" in m54_claim_fn
+        and 'if (fresh?.status !== "todo") throw new SessionsError("issue_blocked")'
         in m54_claim_fn
         and 'throw new SessionsError("review_unavailable")' in m54_claim_fn
         and "purpose: input.purpose," in m54_claim_fn
+        and "if (input.purpose === WorkSessionPurpose.enum.implementation) {" in m54_claim_fn
         and "purpose: prior.purpose," in sess_src
         and "prior.purpose !== WorkSessionPurpose.enum.implementation" in sess_src
         and "purpose: workSessions.purpose," in sess_src
@@ -5108,7 +5117,219 @@ def extract_code_facts() -> dict[str, Any]:
         and "WorkSessionStatus.enum.active" in m54_ws_schema
     )
 
+    # M55 (#408): Review claim authority split. A review attempt holds one
+    # claim without moving the issue; the attempt-bound supervisor keeps
+    # renewal and release; the reviewer reads, reports telemetry and submits
+    # the report; a general key of the same agent has no review authority;
+    # the private acceptance path is integration-only and off the wire.
+    m55_mig = read_text("db/migrations/0082_red_sumo.sql")
+    m55_mig_trigger = read_text("db/migrations/0083_review_attempt_context_immutability.sql")
+    m55_tokens_schema = slice_between(
+        schema_src,
+        "export const dispatchTokens = pgTable(",
+        "export const reviewAttemptContexts = pgTable(",
+    )
+    m55_context_schema = slice_between(
+        schema_src,
+        "export const reviewAttemptContexts = pgTable(",
+        " * Durable per-runner command mailbox",
+    )
+    m55_renew_fn = slice_between(sess_src, "async renew(actor, issueId", "async progress(actor, issueId")
+    m55_progress_fn = slice_between(sess_src, "async progress(actor, issueId", "async stop(actor, issueId")
+    m55_stop_fn = slice_between(sess_src, "async stop(actor, issueId", "async logActivity(actor, input)")
+    m55_activity_fn = slice_between(sess_src, "async logActivity(actor, input)", "async requestStop(")
+    m55_gate_fn = slice_between(
+        sess_contract, "export function dispatchCredentialSplit(", "export const WorkCompletionOutcome"
+    )
+    m55_reviewer_tools = slice_between(
+        dispatch_allowlist_src, "const reviewerTools = new Set([", "]);"
+    )
+    m55_reviewer_rest = slice_between(
+        dispatch_allowlist_src, "const reviewerRestRules: readonly RestRule[] = [", "];"
+    )
+    m55_supervisor_rest = slice_between(
+        dispatch_allowlist_src, "const supervisorRestRules: readonly RestRule[] = [", "];"
+    )
+    m55_seed_fn = slice_between(
+        runners_src, "async seedReviewAttempt(input: ReviewAttemptSeedInput)", "async revokeRunnerHost("
+    )
+    m55_role_storage = (
+        'role: text("role").$type<DispatchCredentialRole>().notNull().default("worker"),'
+        in m55_tokens_schema
+        and '"dispatch_tokens_role"' in m55_tokens_schema
+        and "sqlLiteralList(DispatchCredentialRole)" in m55_tokens_schema
+        and 'ALTER TABLE "dispatch_tokens" ADD COLUMN "role" text DEFAULT \'worker\' NOT NULL'
+        in m55_mig
+        and 'ADD CONSTRAINT "dispatch_tokens_role" CHECK' in m55_mig
+    )
+    m55_context_storage = (
+        'CREATE TABLE "review_attempt_contexts"' in m55_mig
+        and 'reviewVisitId: text("review_visit_id")' in m55_context_schema
+        and 'requirementsRevisionId: text("requirements_revision_id")' in m55_context_schema
+        and 'discussionCutoffAt: timestamp("discussion_cutoff_at"' in m55_context_schema
+        and 'baseSha: text("base_sha").notNull(),' in m55_context_schema
+        and 'headSha: text("head_sha").notNull(),' in m55_context_schema
+        and 'uniqueIndex("one_review_attempt_context_per_dispatch")' in m55_context_schema
+        and '"review_attempt_contexts_sha_format"' in m55_context_schema
+    )
+    m55_context_immutable = (
+        'CREATE FUNCTION "reject_review_attempt_context_change"()' in m55_mig_trigger
+        and 'CREATE TRIGGER "review_attempt_contexts_immutable"' in m55_mig_trigger
+        and 'CREATE FUNCTION "require_review_attempt_context_matches_visit"()' in m55_mig_trigger
+        and 'CREATE TRIGGER "review_attempt_contexts_match_visit"' in m55_mig_trigger
+        and "d.\"purpose\" = 'review'" in m55_mig_trigger
+    )
+    m55_contract = (
+        "export const DispatchCredentialRole = z" in sess_contract
+        and '.enum(["worker", "reviewer", "supervisor"])' in sess_contract
+        and "export function dispatchCredentialSplit(" in sess_contract
+        and "export function sessionWriteAllowed(" in sess_contract
+        and "dispatchPurpose: WorkSessionPurpose.optional()," in ag_contract
+        and "dispatchRole: DispatchCredentialRole.optional()," in ag_contract
+    )
+    m55_gate_default_deny = (
+        'if (credential.dispatchScope === undefined) return { kind: "denied" };' in m55_gate_fn
+        and 'return role === "worker" ? { kind: "implementation-worker" } : { kind: "denied" };'
+        in m55_gate_fn
+        and 'if (purpose !== "review") return true;' in m55_gate_fn
+        and 'if (split.kind === "review-supervisor") {' in m55_gate_fn
+        and 'return operation === "renew" || operation === "release";' in m55_gate_fn
+        and 'if (split.kind === "review-reviewer") {' in m55_gate_fn
+        and 'return operation === "telemetry" || operation === "report";' in m55_gate_fn
+        and "  return false;" in m55_gate_fn
+    )
+    m55_transport_gate = (
+        "const dispatchTools = new Set([" in dispatch_allowlist_src
+        and "const reviewerTools = new Set([" in dispatch_allowlist_src
+        and "const reviewerRestRules: readonly RestRule[] = [" in dispatch_allowlist_src
+        and "const supervisorRestRules: readonly RestRule[] = [" in dispatch_allowlist_src
+        and "const supervisorRelease =" in dispatch_allowlist_src
+        and 'split.kind === "review-supervisor" && tool === "stop_session" && args.outcome === "released";'
+        in dispatch_allowlist_src
+        and "if (!allowed) refuse();" in dispatch_allowlist_src
+        and "const split = dispatchCredentialSplit(identity);" in dispatch_allowlist_src
+        and "const rules = rulesFor(dispatchCredentialSplit(identity));" in dispatch_allowlist_src
+        and 'case "denied":' in dispatch_allowlist_src
+        and "return undefined;" in dispatch_allowlist_src
+    )
+    m55_reviewer_denies_writes = all(
+        name not in m55_reviewer_tools
+        for name in (
+            "update_issue",
+            "create_comment",
+            "add_issue_link",
+            "create_knowledge",
+            "update_knowledge",
+            "ask_for_input",
+            "stop_session",
+            "renew_claim",
+            "resume_work_session",
+            "reacquire_issue",
+            "claim_issue",
+            "ready_work",
+        )
+    )
+    m55_reviewer_rest_denies = all(
+        marker not in m55_reviewer_rest
+        for marker in (
+            "PATCH",
+            "/comments$",
+            "/links$",
+            "/attachments$",
+            "/knowledge$",
+            "/questions$",
+            "/renew$",
+            "/stop$",
+            "/resume$",
+        )
+    )
+    m55_supervisor_narrow = (
+        m55_supervisor_rest.count("method: \"POST\"") == 2
+        and "/work-sessions/renew$" in m55_supervisor_rest
+        and "/work-sessions/stop$" in m55_supervisor_rest
+        and "GET" not in m55_supervisor_rest
+        and "PATCH" not in m55_supervisor_rest
+    )
+    m55_service_gate = (
+        "operation: SessionWriteOperation," in live_fn
+        and "if (!sessionWriteAllowed(session.purpose, identity, operation)) {" in live_fn
+        and 'throw new SessionsError("review_scope_forbidden")' in live_fn
+        and 'return withLiveSession(actor, issueId, sessionId, "renew", async (tx, session, issue) => {'
+        in m55_renew_fn
+        and 'if (fresh?.status !== "review") throw new SessionsError("issue_blocked")' in m55_renew_fn
+        and 'return withLiveSession(actor, issueId, sessionId, "telemetry", async (tx, session) => {'
+        in m55_progress_fn
+        and "const ended = await withLiveSession(" in m55_stop_fn
+        and '"release",' in m55_stop_fn
+        and 'if (session.purpose === WorkSessionPurpose.enum.review && outcome !== "released") {'
+        in m55_stop_fn
+        and 'throw new SessionsError("review_scope_forbidden")' in m55_stop_fn
+        and "if (input.purpose === WorkSessionPurpose.enum.review) {" in m54_claim_fn
+        and 'if (fresh?.status !== "review") throw new SessionsError("issue_blocked")' in m54_claim_fn
+        and "if (input.purpose === WorkSessionPurpose.enum.implementation) {" in m54_claim_fn
+        and 'if (fresh?.status !== "todo") throw new SessionsError("issue_blocked")' in m54_claim_fn
+        and 'throw new SessionsError("review_unavailable")' in m54_claim_fn
+        and '"telemetry",' in m55_activity_fn
+    )
+    m55_error_surface = (
+        '| "review_scope_forbidden"' in sess_src
+        and "review_scope_forbidden: 403," in sess_rest_src
+        and "review_scope_forbidden" in sess_rest_src
+        and 'const renewKinds = [...writeKinds, "issue_blocked"] as const;' in sess_rest_src
+    )
+    m55_question_gate = (
+        "session.purpose !== WorkSessionPurpose.enum.implementation" in q_src
+        and "WorkSessionPurpose," in q_src
+        and 'throw new InboxError("question_not_open");' in q_src
+    )
+    m55_identity_role = (
+        "dispatchPurpose: dispatch.purpose," in agents_dispatch_service
+        and "dispatchRole: token.role," in agents_dispatch_service
+        and "credential.dispatchRole !== token.role ||" in agents_dispatch_service
+        and "credential.dispatchPurpose !== dispatch.purpose)" in agents_dispatch_service
+    )
+    m55_features_src = read_text("apps/server/src/features/index.ts")
+    m55_live_fixture = read_text("apps/server/src/features/runners/live-runner-fixture.ts")
+    m55_private_seed = (
+        "integrationReviewAttempts?: boolean | undefined;" in runners_src
+        and 'if (deps.integrationReviewAttempts !== true) throw new RunnersError("review_unavailable");'
+        in m55_seed_fn
+        and "process.env.VITEST" not in runners_src
+        and "integrationReviewAttempts?: boolean | undefined;" in m55_features_src
+        and "integrationReviewAttempts: options.integrationReviewAttempts ?? false," in m55_features_src
+        and "integrationReviewAttempts: true" in m55_live_fixture
+        and "async seedReviewAttempt(input: ReviewAttemptSeedInput): Promise<ReviewAttemptSeed> {"
+        in runners_src
+        and "await tx.insert(reviewAttemptContexts).values({" in m55_seed_fn
+        and 'insertAttemptToken(tx, scope, "reviewer")' in m55_seed_fn
+        and 'insertAttemptToken(tx, scope, "supervisor")' in m55_seed_fn
+        and "seedReviewAttempt" not in runners_rest_src
+    )
+    m55_public_gate = (
+        'function assertReviewAvailable(purpose: WorkSessionPurpose): void {' in runners_src
+        and 'throw new RunnersError("review_unavailable")' in runners_src
+        and "assertReviewAvailable(input.purpose);" in runners_src
+        and "assertReviewAvailable(purpose);" in runners_src
+        and "assertReviewAvailable(dispatch.purpose);" in runners_src
+        and "const purpose = input.purpose ?? WorkSessionPurpose.enum.implementation;" in runners_src
+    )
+
     return {
+        "m55_role_storage": m55_role_storage,
+        "m55_context_storage": m55_context_storage,
+        "m55_context_immutable": m55_context_immutable,
+        "m55_contract": m55_contract,
+        "m55_gate_default_deny": m55_gate_default_deny,
+        "m55_transport_gate": m55_transport_gate,
+        "m55_reviewer_denies_writes": m55_reviewer_denies_writes,
+        "m55_reviewer_rest_denies": m55_reviewer_rest_denies,
+        "m55_supervisor_narrow": m55_supervisor_narrow,
+        "m55_service_gate": m55_service_gate,
+        "m55_error_surface": m55_error_surface,
+        "m55_question_gate": m55_question_gate,
+        "m55_identity_role": m55_identity_role,
+        "m55_private_seed": m55_private_seed,
+        "m55_public_gate": m55_public_gate,
         "m1_serialized": m1_lock_in_service and m1_last_owner_check and m1_db_advisory_lock and m1_db_trigger,
         "m2a_supersedes_failed": m2a_supersedes_failed,
         "m2b_guarded": m2b_ws_guarded and m2b_inv_guarded,
@@ -11349,8 +11570,10 @@ def check_m42(facts: dict[str, Any]) -> CheckResult:
     required to break when every single guard is flipped in turn.
     """
     files = [
+        "apps/server/src/features/index.ts",
         "apps/server/src/features/runners/service.ts",
         "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
         "apps/server/src/features/deactivation/service.ts",
         "apps/server/src/features/workspaces/service.ts",
         "apps/server/src/db/schema.ts",
@@ -11520,8 +11743,10 @@ def check_m43(facts: dict[str, Any]) -> CheckResult:
     counterexample. The verified baseline must break under each single flip.
     """
     files = [
+        "apps/server/src/features/index.ts",
         "apps/server/src/features/runners/service.ts",
         "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
         "apps/server/src/features/agents/service.ts",
         "apps/server/src/features/agents/dispatch.ts",
         "apps/server/src/features/projects/mcp.ts",
@@ -12928,8 +13153,10 @@ def check_m50(facts: dict[str, Any]) -> CheckResult:
     single flip.
     """
     files = [
+        "apps/server/src/features/index.ts",
         "apps/server/src/features/runners/service.ts",
         "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
         "packages/contract/src/runners.ts",
         "contract/openapi.json",
     ]
@@ -13572,7 +13799,7 @@ def check_m54(facts: dict[str, Any]) -> CheckResult:
                 bad.add("review_dispatch_acceptance_not_fenced")
         elif action == "claim_guard":
             if not g["m54_claim_guard"]:
-                bad.add("implementation_claim_purpose_not_written_or_review_claim_allowed")
+                bad.add("implementation_claim_not_todo_only_or_review_claim_not_status_neutral")
         elif action == "active_claim":
             if not g["m54_active_claim"]:
                 bad.add("one_active_claim_index_missing")
@@ -13609,7 +13836,7 @@ def check_m54(facts: dict[str, Any]) -> CheckResult:
         return bfs_check(
             check_id,
             "Immutable Review Purpose and Rollout Gate (#403)",
-            "Dispatch and Work session default to implementation, match one immutable purpose in Postgres, reject review before any write or claim, keep implementation claims Todo-only with one active claim, and parse older payloads as implementation",
+            "Dispatch and Work session default to implementation, match one immutable purpose in Postgres, reject public review dispatch and accept before any write, keep implementation claims Todo-only with one active claim, let only the private review path claim Review without moving the issue, and parse older payloads as implementation",
             "safety",
             init,
             next_states,
@@ -13641,6 +13868,172 @@ def check_m54(facts: dict[str, Any]) -> CheckResult:
                 )
     return CheckResult(
         "M54",
+        result.model,
+        result.property_name,
+        result.kind,
+        result.status,
+        result.states_explored,
+        result.transitions_explored,
+        (
+            f"{result.summary}; all {len(g)} source guards proven sensitive by single-guard mutation"
+            if result.status == "verified"
+            else result.summary
+        ),
+        result.counterexample,
+        files,
+    )
+
+
+def check_m55(facts: dict[str, Any]) -> CheckResult:
+    """#408: Review claim authority split and supervisor access.
+
+    Explores the credential role storage, the pinned attempt context and its
+    Postgres triggers, the purpose-sensitive session gate, the default-deny
+    transport allowlists, the status-neutral review claim, the service-level
+    refusals for general keys, the supervisor's narrow renewal/release
+    authority, the integration-only private acceptance path and the retained
+    public review refusal. Every extracted guard is proven sensitive by
+    single-guard mutation.
+    """
+    files = [
+        "apps/server/src/features/index.ts",
+        "apps/server/src/features/runners/service.ts",
+        "apps/server/src/features/runners/rest.ts",
+        "apps/server/src/features/runners/live-runner-fixture.ts",
+        "apps/server/src/features/work-sessions/service.ts",
+        "apps/server/src/features/work-sessions/rest.ts",
+        "apps/server/src/features/agents/service.ts",
+        "apps/server/src/features/agents/dispatch.ts",
+        "apps/server/src/features/inbox/service.ts",
+        "apps/server/src/db/schema.ts",
+        "packages/contract/src/agents.ts",
+        "packages/contract/src/sessions.ts",
+        "packages/contract/src/runners.ts",
+        "db/migrations/0082_red_sumo.sql",
+        "db/migrations/0083_review_attempt_context_immutability.sql",
+        "apps/server/src/features/runners/review-authority.test.ts",
+    ]
+    g = {k: v for k, v in facts.items() if k.startswith("m55_")}
+
+    def violations_for(action: str) -> set[str]:
+        bad: set[str] = set()
+        if action == "role_storage":
+            if not g["m55_role_storage"]:
+                bad.add("dispatch_token_role_column_or_check_missing")
+        elif action == "context_storage":
+            if not g["m55_context_storage"]:
+                bad.add("review_attempt_context_columns_or_bounds_missing")
+        elif action == "context_immutable":
+            if not g["m55_context_immutable"]:
+                bad.add("review_attempt_context_immutability_or_visit_match_missing")
+        elif action == "contract":
+            if not g["m55_contract"]:
+                bad.add("credential_role_identity_or_supervisor_token_contract_missing")
+        elif action == "gate_default_deny":
+            if not g["m55_gate_default_deny"]:
+                bad.add("purpose_sensitive_gate_not_default_deny_or_review_authority_wrong")
+        elif action == "transport_gate":
+            if not g["m55_transport_gate"]:
+                bad.add("transport_gate_split_or_denied_branch_missing")
+        elif action == "reviewer_denies_writes":
+            if not g["m55_reviewer_denies_writes"]:
+                bad.add("reviewer_tool_allowlist_grants_implementation_write")
+        elif action == "reviewer_rest_denies":
+            if not g["m55_reviewer_rest_denies"]:
+                bad.add("reviewer_rest_allowlist_grants_implementation_write")
+        elif action == "supervisor_narrow":
+            if not g["m55_supervisor_narrow"]:
+                bad.add("supervisor_rest_allowlist_wider_than_renew_and_release")
+        elif action == "service_gate":
+            if not g["m55_service_gate"]:
+                bad.add("service_review_authority_gate_or_status_neutral_claim_missing")
+        elif action == "error_surface":
+            if not g["m55_error_surface"]:
+                bad.add("review_scope_forbidden_error_surface_missing")
+        elif action == "question_gate":
+            if not g["m55_question_gate"]:
+                bad.add("review_claim_can_open_needs_input_question")
+        elif action == "identity_role":
+            if not g["m55_identity_role"]:
+                bad.add("dispatch_role_or_purpose_missing_from_resolved_identity")
+        elif action == "private_seed":
+            if not g["m55_private_seed"]:
+                bad.add("private_review_acceptance_unguarded_or_exposed_on_the_wire")
+        elif action == "public_gate":
+            if not g["m55_public_gate"]:
+                bad.add("public_review_delegation_not_refused")
+        return bad
+
+    actions = (
+        "role_storage",
+        "context_storage",
+        "context_immutable",
+        "contract",
+        "gate_default_deny",
+        "transport_gate",
+        "reviewer_denies_writes",
+        "reviewer_rest_denies",
+        "supervisor_narrow",
+        "service_gate",
+        "error_surface",
+        "question_gate",
+        "identity_role",
+        "private_seed",
+        "public_gate",
+    )
+
+    def run(check_id: str) -> CheckResult:
+        init = (frozenset(), frozenset())
+
+        def next_states(state):
+            applied, _violations = state
+            for action in actions:
+                if action in applied:
+                    continue
+                found = violations_for(action)
+                yield f"{action} (after {sorted(applied)})", (applied | {action}, frozenset(found))
+
+        def invariant(state):
+            _applied, violations = state
+            if violations:
+                return False, f"review authority invariant broken: {sorted(violations)[0]}"
+            return True, ""
+
+        return bfs_check(
+            check_id,
+            "Review Claim Authority Split and Supervisor Access (#408)",
+            "A review attempt holds one Review claim without moving the issue, the attempt-bound supervisor keeps renewal and release, the reviewer only reads, reports telemetry and submits the report, a general API key of the same agent gets no review write with or without a session id, and public review delegation stays closed",
+            "safety",
+            init,
+            next_states,
+            invariant,
+            files,
+        )
+
+    result = run("M55")
+    if result.status == "verified":
+        for guard in sorted(g):
+            saved = g[guard]
+            g[guard] = not saved
+            try:
+                naive = run(f"M55-naive-{guard}")
+            finally:
+                g[guard] = saved
+            if naive.status == "verified":
+                return CheckResult(
+                    "M55",
+                    result.model,
+                    result.property_name,
+                    result.kind,
+                    "violated",
+                    result.states_explored,
+                    result.transitions_explored,
+                    f"model is not sensitive: flipping {guard} left the invariant intact",
+                    [f"flip {guard}"],
+                    files,
+                )
+    return CheckResult(
+        "M55",
         result.model,
         result.property_name,
         result.kind,
@@ -13715,6 +14108,7 @@ def main() -> None:
         check_m52(facts),
         check_m53(facts),
         check_m54(facts),
+        check_m55(facts),
     ]
 
     if "--json" in sys.argv:

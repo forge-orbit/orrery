@@ -25,6 +25,8 @@ import { createApp } from "../../platform/http.ts";
 import { createLogger } from "../../platform/log.ts";
 import { migrate } from "../../platform/migrate.ts";
 import { createFeatures } from "../index.ts";
+import type { Feature } from "../../platform/feature.ts";
+import type { RunnersFeature } from "./index.ts";
 
 const BOOTSTRAP_SECRET = "live-runner-bootstrap-secret-1234567890";
 const ADMIN_EMAIL = "live-runner@example.com";
@@ -367,6 +369,20 @@ export class LiveRunnerProcess {
   }
 }
 
+/** One pinned Review attempt opened by the integration fixture. */
+export interface LiveReviewAttempt {
+  readonly dispatchId: string;
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly reviewerToken: string;
+  readonly supervisorToken: string;
+  readonly reviewVisitId: string;
+  readonly requirementsRevisionId: string;
+  readonly discussionCutoffAt: string;
+  readonly baseSha: string;
+  readonly headSha: string;
+}
+
 /**
  * A disposable Orrery installation plus the checkouts and enrollments bound to
  * it. Every test file owns one; `close()` stops child runners, the HTTP server,
@@ -383,6 +399,7 @@ export class LiveRunnerWorld {
   agentId = "";
   private readonly pg: StartedPostgreSqlContainer;
   private readonly server: ReturnType<typeof serve>;
+  private readonly features: Feature[];
   private readonly checkouts = new Map<string, LiveCheckout>();
   private readonly processes: LiveRunnerProcess[] = [];
 
@@ -392,12 +409,14 @@ export class LiveRunnerWorld {
     database: Database,
     pg: StartedPostgreSqlContainer,
     server: ReturnType<typeof serve>,
+    features: Feature[],
   ) {
     this.root = root;
     this.baseUrl = baseUrl;
     this.database = database;
     this.pg = pg;
     this.server = server;
+    this.features = features;
   }
 
   static async start(): Promise<LiveRunnerWorld> {
@@ -418,10 +437,12 @@ export class LiveRunnerWorld {
       });
       database = createDb(config.DATABASE_URL);
       await migrate(database.sql, MIGRATIONS);
-      const features = createFeatures(database, config, createLogger("error"));
+      const features = createFeatures(database, config, createLogger("error"), undefined, {
+        integrationReviewAttempts: true,
+      });
       const app = createApp({ features, publicUrl: baseUrl, log: createLogger("error") });
       server = serve({ fetch: app.fetch, port: Number(new URL(baseUrl).port) });
-      const world = new LiveRunnerWorld(root, baseUrl, database, pg, server);
+      const world = new LiveRunnerWorld(root, baseUrl, database, pg, server, features);
       await world.bootstrap();
       return world;
     } catch (error) {
@@ -677,6 +698,102 @@ export class LiveRunnerWorld {
       );
     }
     return str(field(response.body, "id"));
+  }
+
+  /** Register a Runner for this workspace/project through the real route. */
+  async registerRunner(
+    credential: string,
+    options: { agentId?: string; capabilities?: string[] } = {},
+  ): Promise<string> {
+    const response = await this.api("/api/runners/register", {
+      method: "POST",
+      token: credential,
+      body: {
+        workspaceId: this.workspaceId,
+        projectId: this.projectId,
+        agentId: options.agentId ?? this.agentId,
+        repoFingerprint: sha256("live-runner-fixture"),
+        capabilities: options.capabilities ?? [],
+      },
+    });
+    if (response.status !== 201) {
+      throw new Error(
+        `runner registration failed (${response.status}): ${JSON.stringify(response.body)}`,
+      );
+    }
+    return str(field(response.body, "id"));
+  }
+
+  /** Move an issue into Review through the real human-facing route. */
+  async moveToReview(issueId: string): Promise<void> {
+    const response = await this.api(`/api/issues/${issueId}`, {
+      method: "PATCH",
+      cookie: this.cookie,
+      body: { status: "review" },
+    });
+    if (response.status !== 200) {
+      throw new Error(
+        `issue move to review failed (${response.status}): ${JSON.stringify(response.body)}`,
+      );
+    }
+  }
+
+  /**
+   * Create a general API key for this workspace's Agent. It is the same agent
+   * as the fixture's dispatch attempts, but a general key carries no review
+   * authority (#408).
+   */
+  async createAgentKey(): Promise<string> {
+    const response = await this.api("/api/agents/keys", {
+      method: "POST",
+      cookie: this.cookie,
+      body: {
+        agentId: this.agentId,
+        workspaceId: this.workspaceId,
+        validity: "never",
+        projects: [{ projectId: this.projectId, level: "contribute" }],
+      },
+    });
+    if (response.status !== 201) {
+      throw new Error(
+        `agent key creation failed (${response.status}): ${JSON.stringify(response.body)}`,
+      );
+    }
+    return str(field(response.body, "secret"));
+  }
+
+  /**
+   * Private, integration-guarded acceptance of one pinned Review attempt for
+   * an issue already in Review. The pinned context is the issue's open visit
+   * and its frozen requirements revision plus the exact target pair.
+   */
+  async seedReviewAttempt(
+    issueId: string,
+    runnerId: string,
+    target: { baseSha: string; headSha: string },
+  ): Promise<LiveReviewAttempt> {
+    const runners = this.features.find(
+      (feature): feature is RunnersFeature => feature.name === "runners",
+    );
+    if (runners === undefined) throw new Error("the runners feature was not wired");
+    const seeded = await runners.service.seedReviewAttempt({
+      runnerId,
+      issueId,
+      baseSha: target.baseSha,
+      headSha: target.headSha,
+    });
+    return {
+      dispatchId: seeded.dispatch.id,
+      sessionId: seeded.session.id,
+      runId: seeded.session.runId,
+      reviewerToken: seeded.reviewerToken,
+      supervisorToken: seeded.supervisorToken,
+      reviewVisitId: seeded.context.reviewVisitId,
+      requirementsRevisionId: seeded.context.requirementsRevisionId,
+      discussionCutoffAt: seeded.context.discussionCutoffAt,
+      baseSha: seeded.context.baseSha,
+      headSha: seeded.context.headSha,
+    };
   }
 
   async issue(issueId: string): Promise<Record<string, unknown>> {

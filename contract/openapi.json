@@ -954,6 +954,12 @@
           },
           "dispatchScope": {
             "$ref": "#/components/schemas/DispatchScope"
+          },
+          "dispatchPurpose": {
+            "$ref": "#/components/schemas/WorkSessionPurpose"
+          },
+          "dispatchRole": {
+            "$ref": "#/components/schemas/DispatchCredentialRole"
           }
         },
         "required": [
@@ -1032,6 +1038,21 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 200
+      },
+      "WorkSessionPurpose": {
+        "type": "string",
+        "enum": [
+          "implementation",
+          "review"
+        ]
+      },
+      "DispatchCredentialRole": {
+        "type": "string",
+        "enum": [
+          "worker",
+          "reviewer",
+          "supervisor"
+        ]
       },
       "SmtpSettingsResponse": {
         "type": "object",
@@ -5057,14 +5078,6 @@
           "released",
           "expired"
         ]
-      },
-      "WorkSessionPurpose": {
-        "type": "string",
-        "enum": [
-          "implementation",
-          "review"
-        ],
-        "default": "implementation"
       },
       "PlanSteps": {
         "type": [

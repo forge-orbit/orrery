@@ -517,7 +517,9 @@ async function resolveDispatchTokenInTransaction(
   if (
     !byToken &&
     (credential.dispatchScope === undefined ||
-      JSON.stringify(credential.dispatchScope) !== JSON.stringify(scope))
+      JSON.stringify(credential.dispatchScope) !== JSON.stringify(scope) ||
+      credential.dispatchRole !== token.role ||
+      credential.dispatchPurpose !== dispatch.purpose)
   ) {
     throw new AgentsError("dispatch_token_invalid");
   }
@@ -544,6 +546,8 @@ async function resolveDispatchTokenInTransaction(
     validity: AgentKeyValidity.enum.never,
     projects: [{ projectId: token.projectId, projectName: row.projectName, level }],
     dispatchScope: scope,
+    dispatchPurpose: dispatch.purpose,
+    dispatchRole: token.role,
   };
 }
 

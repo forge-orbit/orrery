@@ -380,6 +380,7 @@ const statusFor = {
   session_not_active: 409,
   session_not_found: 404,
   review_unavailable: 409,
+  review_scope_forbidden: 403,
   handoff_requires_dispatch: 409,
   handoff_requires_review: 409,
   issue_assigned_to_other_human: 409,
@@ -426,6 +427,7 @@ const writeKinds = [
   "issue_not_found",
   "insufficient_access",
   "session_required",
+  "review_scope_forbidden",
 ] as const;
 const stopKinds = [
   ...writeKinds,
@@ -434,6 +436,7 @@ const stopKinds = [
   "handoff_requires_dispatch",
   "handoff_requires_review",
 ] as const;
+const renewKinds = [...writeKinds, "issue_blocked"] as const;
 const stopRequestKinds = [
   "human_sign_in_required",
   "agents_cannot_request_stop",
@@ -528,7 +531,7 @@ export function createSessionsRest(
         200,
       );
     } catch (error) {
-      return failure(c, error, writeKinds);
+      return failure(c, error, renewKinds);
     }
   });
 

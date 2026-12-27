@@ -81,6 +81,7 @@ export const LOCK_ORDER = [
   "run_model_changes",
   "run_children",
   "work_sessions",
+  "review_attempt_contexts",
   "work_session_activities",
   "work_session_stream_chunks",
   "attachments",
