@@ -28,6 +28,7 @@ import type {
   ReviewPreflightRunnerOption,
   ReviewPreflightStateResponse,
   ReviewTargetConfirmation,
+  RefuseDispatchRequest,
 } from "@orrery/contract";
 import {
   EMPTY_HARNESS_CATALOG,
@@ -2380,6 +2381,15 @@ async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput
     ...(input.harness === undefined ? {} : { harness: input.harness }),
     ...(input.model === undefined ? {} : { model: input.model }),
     ...(input.effort === undefined ? {} : { effort: input.effort }),
+    ...(input.reviewContext === undefined
+      ? {}
+      : {
+          review: {
+            baseSha: input.reviewContext.baseSha,
+            headSha: input.reviewContext.headSha,
+            mode: input.reviewContext.mode,
+          },
+        }),
   };
   return { row, payload };
 }
@@ -4754,6 +4764,123 @@ export function createRunnersService(deps: RunnersDeps) {
     },
 
     /**
+     * #401/#411: a Runner refused a pending Review Dispatch after local
+     * pre-claim revalidation (exact objects/content, Harness/model, support or
+     * confinement proof). Settle the pending Dispatch as a failed attempt with
+     * history through the authenticated host channel, before any claim exists:
+     * never create a Run or Work session, never auto-retry, and make replays
+     * idempotent. A Dispatch already accepted/active is not rewritten here.
+     */
+    async refuseDispatch(
+      credential: string | undefined,
+      runnerId: string,
+      dispatchId: string,
+      input: RefuseDispatchRequest,
+    ): Promise<Dispatch> {
+      return db.transaction(async (tx) => {
+        const { runner } = await authenticateHostRunnerForDeps(
+          deps,
+          tx,
+          credential,
+          runnerId,
+          false,
+          "read",
+        );
+        const [peek] = await tx
+          .select({
+            issueId: runnerDispatches.issueId,
+            runnerId: runnerDispatches.runnerId,
+            purpose: runnerDispatches.purpose,
+            dispatchAttemptId: runnerDispatches.dispatchAttemptId,
+          })
+          .from(runnerDispatches)
+          .where(eq(runnerDispatches.id, dispatchId))
+          .limit(1);
+        if (
+          peek === undefined ||
+          peek.runnerId !== runner.id ||
+          peek.purpose !== WorkSessionPurpose.enum.review
+        ) {
+          throw new RunnersError("dispatch_not_found");
+        }
+        if (peek.dispatchAttemptId !== input.dispatchAttemptId) {
+          throw new RunnersError(
+            "dispatch_not_pending",
+            undefined,
+            "This refusal names a different Dispatch attempt.",
+          );
+        }
+        // Canonical lock order for Dispatch settlement: issue -> runner
+        // dispatch. The runner lock is unnecessary because no Runner row is
+        // mutated; host authentication already rechecked live access.
+        const [issue] = await lockRows(
+          tx,
+          tx.select({ id: issues.id }).from(issues).where(eq(issues.id, peek.issueId)).limit(1),
+          issues,
+          { strength: "update" },
+        );
+        if (issue === undefined) throw new RunnersError("dispatch_not_found");
+        const [dispatch] = await lockRows(
+          tx,
+          tx
+            .select({
+              id: runnerDispatches.id,
+              issueId: runnerDispatches.issueId,
+              projectId: runnerDispatches.projectId,
+              agentId: runnerDispatches.agentId,
+              state: runnerDispatches.state,
+              purpose: runnerDispatches.purpose,
+              dispatchAttemptId: runnerDispatches.dispatchAttemptId,
+            })
+            .from(runnerDispatches)
+            .where(
+              and(eq(runnerDispatches.id, dispatchId), eq(runnerDispatches.runnerId, runnerId)),
+            )
+            .limit(1),
+          runnerDispatches,
+          { strength: "update" },
+        );
+        if (dispatch === undefined || dispatch.purpose !== WorkSessionPurpose.enum.review) {
+          throw new RunnersError("dispatch_not_found");
+        }
+        if (dispatch.state === "ended") {
+          // A retried refusal after a lost reply is idempotent and never
+          // records a second termination or notification.
+          return toDispatch(await readDispatch(tx, dispatchId));
+        }
+        if (dispatch.state !== "pending") {
+          throw new RunnersError("dispatch_not_pending");
+        }
+        await tx
+          .update(runnerDispatches)
+          .set({
+            state: "ended",
+            endedAt: sql`statement_timestamp()`,
+            needsHumanResolution: false,
+          })
+          .where(eq(runnerDispatches.id, dispatchId));
+        // A pending Dispatch should be tokenless; revoke defensively so an
+        // anomalous token can never outlive its ended attempt.
+        await tx
+          .update(dispatchTokens)
+          .set({ revokedAt: sql`statement_timestamp()` })
+          .where(and(eq(dispatchTokens.dispatchId, dispatchId), isNull(dispatchTokens.revokedAt)));
+        await recordReviewAttemptOutcome(tx, {
+          dispatchId,
+          issueId: dispatch.issueId,
+          workSessionId: null,
+          projectId: dispatch.projectId,
+          agentId: dispatch.agentId,
+          reason: "failed",
+          notify: deps.notifyActivity,
+          onActivity: deps.onActivity,
+          notifyResult: true,
+        });
+        return toDispatch(await readDispatch(tx, dispatchId));
+      });
+    },
+
+    /**
      * Runner-host acceptance. Run registration, claim and token minting share
      * one transaction, so an interrupted accept leaves no partial credential.
      */
@@ -6034,6 +6161,11 @@ export function createRunnersService(deps: RunnersDeps) {
             workspaceId: joined.runner.workspaceId,
             agentId: agent.id,
             purpose: WorkSessionPurpose.enum.review,
+            review: {
+              baseSha: input.baseSha,
+              headSha: input.headSha,
+              mode: "inspect",
+            },
           },
           dispatch: { id: dispatchId, dispatchAttemptId },
         });

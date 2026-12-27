@@ -252,14 +252,30 @@ export async function superviseReviewDispatch(
       write(`Stream spool unavailable for this review dispatch: ${String(error)}`);
     }
 
+    const pinned = command.review;
+    if (
+      pinned === undefined ||
+      pinned.baseSha !== review.context.baseSha ||
+      pinned.headSha !== review.context.headSha ||
+      pinned.mode !== review.context.mode
+    ) {
+      throw new Error("The accepted review comparison does not match the command's pinned pair.");
+    }
+    if (review.context.mode !== "inspect") {
+      throw new Error(
+        `Review mode '${review.context.mode}' is not enabled on this Runner; only confined inspection is supported.`,
+      );
+    }
     const requestedHarness = command.harness ?? dispatch.harness ?? config.defaults.harness;
     if (requestedHarness === undefined) {
       throw new Error("A review Dispatch must name its Harness explicitly.");
     }
-    const harness: HarnessDefinition | undefined = await resolveHarness(
-      requestedHarness,
-      config.acpOverridden ? { command: config.acp.command, args: config.acp.args } : undefined,
-    );
+    const harness: HarnessDefinition | undefined =
+      options.harnessDefinitions?.find((definition) => definition.id === requestedHarness) ??
+      (await resolveHarness(
+        requestedHarness,
+        config.acpOverridden ? { command: config.acp.command, args: config.acp.args } : undefined,
+      ));
     if (harness === undefined) {
       throw new Error(`Harness '${requestedHarness}' is not installed on this Runner.`);
     }

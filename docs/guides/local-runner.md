@@ -361,6 +361,14 @@ paths and byte limits.
   example an in-process local model). Provider-backed Harnesses are ineligible in this slice.
 - What remains trusted: the Harness executable and declared read-only paths (operator-approved),
   the Runner-written context server, and bubblewrap/kernel isolation. Tests are not run.
+- The review `dispatch` command carries the confirmed base/head pair. Before calling `acceptDispatch`
+  the Runner independently verifies the exact commit ids, the complete pinned tree/blob content,
+  the confirmed Harness/model, typed support and a fresh confinement proof. If any of those is lost
+  after preflight, the Runner refuses the pending Dispatch through the host-authenticated
+  `/api/runners/{runnerId}/dispatches/{dispatchId}/refuse` route: the attempt is durably settled as
+  failed history/activity with no Run or Work session and the command is acknowledged so it is never
+  auto-retried. Implementation commands carry no `review` block and keep their existing behavior.
+  The supervisor rechecks mode, pair, Harness, support, proof and target again after acceptance.
 - Delegated inspection is also behind the server rollout guard. Set
   `ORRERY_REVIEW_INSPECTION=true` (default `false`) on every serving Orrery instance before owners
   can confirm a comparison and start a review Dispatch; otherwise state stays `409 review_unavailable`.

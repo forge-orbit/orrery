@@ -1450,6 +1450,36 @@ export const RunnerTargetsResponse = z
 export type RunnerTargetsResponse = z.infer<typeof RunnerTargetsResponse>;
 
 /**
+ * Why a Runner refused a queued Review Dispatch before claiming (#401, #411).
+ * Refusal is reported through the authenticated host channel so the pending
+ * Dispatch is settled as failed without creating a Work session; the record
+ * carries a single failure reason and the detailed message stays in the
+ * Runner's local log.
+ */
+export const ReviewDispatchRefusalReason = z
+  .enum([
+    "review_target_required",
+    "review_target_unavailable",
+    "review_target_mismatch",
+    "review_content_unavailable",
+    "review_harness_unavailable",
+    "review_model_unavailable",
+    "review_inspection_unsupported",
+    "review_inspection_unverified",
+    "review_verification_unsupported",
+  ])
+  .meta({ id: "ReviewDispatchRefusalReason" });
+export type ReviewDispatchRefusalReason = z.infer<typeof ReviewDispatchRefusalReason>;
+
+export const RefuseDispatchRequest = z
+  .object({
+    dispatchAttemptId: DispatchAttemptId,
+    reason: ReviewDispatchRefusalReason,
+  })
+  .meta({ id: "RefuseDispatchRequest" });
+export type RefuseDispatchRequest = z.infer<typeof RefuseDispatchRequest>;
+
+/**
  * The `orr_dt_...` secret is returned exactly once. Only its SHA-256 digest is
  * persisted, bound to every id in `DispatchScope`.
  */
@@ -1496,6 +1526,20 @@ export const RunnerCommandKind = z
   .meta({ id: "RunnerCommandKind" });
 export type RunnerCommandKind = z.infer<typeof RunnerCommandKind>;
 
+/**
+ * Review-only pinned target sent with a Dispatch command (#401, #411). The
+ * Runner re-validates the exact commit pair and required tree content locally
+ * before claiming; implementation commands omit it and keep legacy behavior.
+ */
+export const ReviewDispatchCommand = z
+  .object({
+    baseSha: ReviewHandoffCommit,
+    headSha: ReviewHandoffCommit,
+    mode: ReviewMode,
+  })
+  .meta({ id: "ReviewDispatchCommand" });
+export type ReviewDispatchCommand = z.infer<typeof ReviewDispatchCommand>;
+
 export const DispatchCommandPayload = z
   .object({
     dispatchId: DispatchId,
@@ -1507,6 +1551,8 @@ export const DispatchCommandPayload = z
     /** Optional for older Runner commands; omitted means implementation. */
     purpose: WorkSessionPurpose.optional(),
     prompt: DispatchPrompt.optional(),
+    /** Present on review-purpose commands; omitted on legacy implementation commands. */
+    review: ReviewDispatchCommand.optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "DispatchCommandPayload" });

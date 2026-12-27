@@ -192,6 +192,123 @@ async function forEachBlob(
   }
 }
 
+interface BlobObjectInfo {
+  type: string;
+  size: number;
+}
+
+async function checkBlobObjects(
+  repoPath: string,
+  shas: readonly string[],
+): Promise<Map<string, BlobObjectInfo>> {
+  if (shas.length === 0) return new Map();
+  const child = spawn("git", ["-C", repoPath, ...hardenedGitArgs(["cat-file", "--batch-check"])], {
+    env: hardenedGitEnv(),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  child.stdin.on("error", () => {
+    // A child that exits early reports its status below.
+  });
+  const stdout: Buffer[] = [];
+  let stderr = "";
+  child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    if (stderr.length < 64 * 1024) stderr += chunk;
+  });
+  child.on("error", (error) => {
+    stderr = `could not start git: ${String(error)}`;
+  });
+  child.stdin.end(`${shas.join("\n")}\n`);
+  const exit = await new Promise<number | null>((finish) => {
+    child.once("close", (code) => finish(code));
+  });
+  if (exit !== 0) {
+    throw new ReviewExportError(
+      "materialise_failed",
+      `Checking pinned Git objects failed: ${stderr.trim() || `exit ${String(exit)}`}`,
+    );
+  }
+  const lines = Buffer.concat(stdout).toString("utf8").trim().split("\n");
+  if (lines.length !== shas.length) {
+    throw new ReviewExportError(
+      "materialise_failed",
+      `Expected ${shas.length} pinned Git object headers, received ${lines.length}.`,
+    );
+  }
+  const result = new Map<string, BlobObjectInfo>();
+  for (const line of lines) {
+    const match = /^([0-9a-f]{40,64}) (blob|tree|commit|tag) (\d+)$/.exec(line);
+    if (match === null) {
+      throw new ReviewExportError(
+        "materialise_failed",
+        `A pinned Git object is missing from this checkout: ${line}`,
+      );
+    }
+    const [, sha, type, rawSize] = match;
+    result.set(sha!, { type: type!, size: Number(rawSize) });
+  }
+  return result;
+}
+
+/**
+ * Pre-claim revalidation (#401, #411): verify both pinned trees and every
+ * required blob/tree object are present locally, within the same file/byte
+ * bounds the later export enforces. This is read-only and never materialises
+ * files; a missing object is refused before any work claim.
+ */
+export async function verifyPinnedReviewContent(
+  repoPath: string,
+  target: { base: string; head: string },
+  options: { maxFiles?: number; maxBytes?: number } = {},
+): Promise<void> {
+  const maxFiles = options.maxFiles ?? REVIEW_MAX_EXPORT_FILES;
+  const maxBytes = options.maxBytes ?? REVIEW_MAX_EXPORT_BYTES;
+  for (const commit of [target.base, target.head]) {
+    const entries = await listTree(repoPath, commit);
+    const blobs = entries.filter((entry) => entry.type === "blob");
+    if (blobs.length > maxFiles) {
+      throw new ReviewExportError(
+        "too_large",
+        `The pinned tree has ${blobs.length} files, more than the ${maxFiles}-file review limit.`,
+      );
+    }
+    for (const entry of blobs) {
+      if (
+        entry.path === "" ||
+        entry.path.startsWith("/") ||
+        entry.path.split("/").some((part) => part === "" || part === "." || part === "..")
+      ) {
+        throw new ReviewExportError(
+          "materialise_failed",
+          `Refusing unsafe pinned tree path '${entry.path}'.`,
+        );
+      }
+    }
+    const objects = await checkBlobObjects(
+      repoPath,
+      blobs.map((entry) => entry.sha),
+    );
+    let bytes = 0;
+    for (const entry of blobs) {
+      const info = objects.get(entry.sha);
+      if (info === undefined || info.type !== "blob") {
+        throw new ReviewExportError(
+          "materialise_failed",
+          `A pinned Git blob is missing from this checkout: ${entry.sha}`,
+        );
+      }
+      bytes += info.size;
+      if (bytes > maxBytes) {
+        throw new ReviewExportError(
+          "too_large",
+          `The pinned tree exceeds the ${maxBytes}-byte review limit.`,
+        );
+      }
+    }
+  }
+}
+
 export interface WrittenTree {
   files: number;
   bytes: number;
