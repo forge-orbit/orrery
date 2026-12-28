@@ -220,44 +220,17 @@ function ProjectTrashPage() {
         title={`${project.name} · Project trash`}
         subtitle="Restore soft-deleted issues and knowledge docs or purge them permanently."
         actions={
-          canManage ? (
-            <>
-              <Stack direction="horizontal" gap={1.5} wrap="wrap" align="center">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={filter === "all" ? "primary" : "secondary"}
-                  label={`All (${totalCount})`}
-                  onClick={() => setFilter("all")}
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={filter === "issues" ? "primary" : "secondary"}
-                  label={`Issues (${trashed.length})`}
-                  onClick={() => setFilter("issues")}
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={filter === "knowledge" ? "primary" : "secondary"}
-                  label={`Knowledge (${trashedKnowledge.length})`}
-                  onClick={() => setFilter("knowledge")}
-                />
-              </Stack>
-              {emptyScopeCount > 0 && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="destructive"
-                  label={emptyButtonLabel}
-                  icon={<Icon icon={Trash2} />}
-                  isDisabled={busyId !== undefined || emptying}
-                  data-empty-project-trash=""
-                  onClick={() => setConfirmEmptyOpen(true)}
-                />
-              )}
-            </>
+          canManage && emptyScopeCount > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              label={emptyButtonLabel}
+              icon={<Icon icon={Trash2} />}
+              isDisabled={busyId !== undefined || emptying}
+              data-empty-project-trash=""
+              onClick={() => setConfirmEmptyOpen(true)}
+            />
           ) : undefined
         }
       />
@@ -276,6 +249,37 @@ function ProjectTrashPage() {
         </Stack>
       ) : (
         <Stack gap={4}>
+          <Stack
+            direction="horizontal"
+            gap={1.5}
+            wrap="nowrap"
+            align="center"
+            data-filter-scroll=""
+            role="group"
+            aria-label="Filter trashed items"
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant={filter === "all" ? "primary" : "secondary"}
+              label={`All (${totalCount})`}
+              onClick={() => setFilter("all")}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant={filter === "issues" ? "primary" : "secondary"}
+              label={`Issues (${trashed.length})`}
+              onClick={() => setFilter("issues")}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant={filter === "knowledge" ? "primary" : "secondary"}
+              label={`Knowledge (${trashedKnowledge.length})`}
+              onClick={() => setFilter("knowledge")}
+            />
+          </Stack>
           {showIssues && (
             <Stack data-direction-panel="">
               <Stack paddingInline={4} paddingBlock={3}>

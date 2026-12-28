@@ -85,3 +85,31 @@ export function computeBoardDropPlacement(
 
   return { priority: issue.priority, sortOrder: undefined };
 }
+
+/**
+ * Compute horizontal auto-scroll velocity (px/s) while dragging a board card
+ * near the left or right edge of the scrollable board container.
+ */
+export function computeBoardAutoScrollVelocity(
+  clientX: number,
+  containerLeft: number,
+  containerRight: number,
+  maxSpeedPxPerSec = 1100,
+): number {
+  const width = containerRight - containerLeft;
+  if (width <= 0) return 0;
+  const edgeZone = Math.min(96, width * 0.2);
+  if (edgeZone <= 0) return 0;
+
+  if (clientX < containerLeft + edgeZone) {
+    const intensity = Math.min(1, Math.max(0, (containerLeft + edgeZone - clientX) / edgeZone));
+    if (intensity === 0) return 0;
+    return -maxSpeedPxPerSec * Math.pow(intensity, 1.35);
+  }
+  if (clientX > containerRight - edgeZone) {
+    const intensity = Math.min(1, Math.max(0, (clientX - (containerRight - edgeZone)) / edgeZone));
+    if (intensity === 0) return 0;
+    return maxSpeedPxPerSec * Math.pow(intensity, 1.35);
+  }
+  return 0;
+}

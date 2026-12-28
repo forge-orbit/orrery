@@ -620,6 +620,10 @@ dialog[data-app-sidebar] nav > * {
   -webkit-user-select: none;
 }
 
+[data-board-issue-id][data-draggable="true"] a {
+  -webkit-user-drag: none;
+}
+
 [data-board][data-dragging-active="true"] [data-board-issue-id] {
   transition:
     transform 200ms cubic-bezier(0.2, 0, 0, 1),
@@ -771,6 +775,79 @@ a[data-color="primary"]:hover {
   flex: 1 1 20rem;
   min-inline-size: 0;
   overflow-wrap: anywhere;
+}
+
+/* When compact actions move into the breadcrumb row, titleBlock sits directly
+ * inside the column header Stack; clear the row-mode 20rem flex-basis so it
+ * does not expand to 20rem tall. */
+[data-page-header] > [data-page-title] {
+  flex: none;
+}
+
+[data-page-header-row="compact"] > [data-page-title],
+[data-section-header-title] {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Keep compact breadcrumb rows on one line, shrinking earlier ancestors first
+ * so the immediate parent stays readable beside the compact action buttons. */
+[data-page-breadcrumb-row="compact"] > [data-page-breadcrumbs] {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+[data-page-breadcrumb-row="compact"] > [data-page-breadcrumbs] > :not([data-breadcrumb-segment]) {
+  flex-shrink: 0;
+}
+
+[data-page-breadcrumb-row="compact"] [data-breadcrumb-segment="ancestor"] {
+  flex: 0 1000 auto;
+  min-inline-size: 1.75rem;
+  overflow: hidden;
+}
+
+[data-page-breadcrumb-row="compact"] [data-breadcrumb-segment="last"] {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+[data-page-breadcrumb-row="compact"] [data-breadcrumb-segment] > :is(a, span) {
+  display: block;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+[data-page-header-row="compact"] > [data-page-actions],
+[data-page-breadcrumb-row="compact"] > [data-page-actions] {
+  flex-shrink: 0;
+}
+
+/* Lighter 28px visual chrome for compact icon-only actions while keeping a
+ * comfortable non-overlapping touch target on coarse pointers. */
+:is(button, a)[data-compact-trigger] {
+  position: relative;
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  min-inline-size: 1.75rem;
+  min-block-size: 1.75rem;
+  padding: 0;
+}
+
+@media (pointer: coarse) {
+  :is(button, a)[data-compact-trigger]::after {
+    content: "";
+    position: absolute;
+    inset-block: -0.5rem;
+    inset-inline: -0.375rem;
+  }
 }
 
 [data-page-actions] a {
@@ -1502,6 +1579,31 @@ tr[data-row-clickable]:hover > td {
   inline-size: auto;
   flex: 0 1 auto;
   max-inline-size: 100%;
+}
+
+/* Single-row filter and chip strips that glide horizontally on narrow screens
+ * instead of wrapping controls onto multiple rows. */
+[data-filter-scroll] {
+  inline-size: 100%;
+  min-inline-size: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-block: var(--spacing-1);
+  padding-inline: var(--spacing-0-5);
+}
+
+[data-filter-scroll="inline"] {
+  inline-size: auto;
+  max-inline-size: 100%;
+}
+
+[data-filter-scroll]::-webkit-scrollbar {
+  display: none;
+}
+
+[data-filter-scroll] > * {
+  flex-shrink: 0;
 }
 
 [data-notification-preferences] > * {

@@ -3,7 +3,9 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Heading } from "@astryxdesign/core/Heading";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
+import { IconButton } from "@astryxdesign/core/IconButton";
 import { Section } from "@astryxdesign/core/Section";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
@@ -69,6 +71,7 @@ function Home() {
   const activeWorkspace = useActiveWorkspace(workspaces);
   const navigate = useNavigate();
   const [createOpen, setCreateOpen] = useState(false);
+  const isCompact = useMediaQuery("(max-width: 62rem)");
 
   if (!session.signedIn) return null;
 
@@ -77,15 +80,28 @@ function Home() {
       <PageHeader
         title="Workspaces"
         subtitle={`Signed in as ${session.email}. Switch active workspace or create a new shared team space.`}
+        hasCompactActions={isCompact}
         actions={
-          <Button
-            type="button"
-            label="New workspace"
-            icon={<Icon icon={Plus} />}
-            variant="primary"
-            size="sm"
-            onClick={() => setCreateOpen(true)}
-          />
+          isCompact ? (
+            <IconButton
+              label="New workspace"
+              tooltip="New workspace"
+              icon={<Icon icon={Plus} />}
+              variant="primary"
+              size="sm"
+              data-compact-trigger=""
+              onClick={() => setCreateOpen(true)}
+            />
+          ) : (
+            <Button
+              type="button"
+              label="New workspace"
+              icon={<Icon icon={Plus} />}
+              variant="primary"
+              size="sm"
+              onClick={() => setCreateOpen(true)}
+            />
+          )
         }
       />
 

@@ -6,7 +6,10 @@ import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
+import { IconButton } from "@astryxdesign/core/IconButton";
+import { MoreMenu } from "@astryxdesign/core/MoreMenu";
 import type { PowerSearchFilter } from "@astryxdesign/core/PowerSearch";
 import { Section } from "@astryxdesign/core/Section";
 import { Selector } from "@astryxdesign/core/Selector";
@@ -229,6 +232,8 @@ function ProjectPage() {
   const [knowledgeQueryText, setKnowledgeQueryText] = useState(search.q ?? "");
   const [knowledgeTag, setKnowledgeTag] = useState<string | undefined>(search.tag);
   const activeTab: ProjectTab = tab === "settings" && !canSeeSettings ? "issues" : tab;
+  const isCompact = useMediaQuery("(max-width: 62rem)");
+  const isPhone = useMediaQuery("(max-width: 40rem)");
   const { data: issues } = useSuspenseQuery({
     ...issuesQuery(project.id),
     refetchInterval: activeTab === "issues" ? 4000 : false,
@@ -263,6 +268,53 @@ function ProjectPage() {
   }
 
   const countSummary = `${project.openCount} open · ${project.inReviewCount} in review · ${project.activeAgentCount} active ${project.activeAgentCount === 1 ? "agent" : "agents"}`;
+  const showNewIssueHeaderButton =
+    canContribute && !(activeTab === "issues" && issues.length === 0);
+  const compactOverflowItems = isCompact
+    ? [
+        ...(isPhone
+          ? [
+              {
+                id: "board",
+                label: "Board",
+                icon: "viewColumns" as const,
+                onClick: () =>
+                  void navigate({
+                    to: "/board/$projectId",
+                    params: { projectId: project.id },
+                  }),
+              },
+            ]
+          : []),
+        {
+          id: "history",
+          label: "View history",
+          icon: "clock" as const,
+          onClick: () =>
+            void navigate({
+              to: "/history/project/$projectId",
+              params: { projectId: project.id },
+            }),
+        },
+        ...(canManage
+          ? [
+              { type: "divider" as const },
+              {
+                id: "trash",
+                label: "Trash",
+                icon: Trash2,
+                variant: "destructive" as const,
+                onClick: () =>
+                  void navigate({
+                    to: "/trash/$projectId",
+                    params: { projectId: project.id },
+                  }),
+              },
+            ]
+          : []),
+      ]
+    : [];
+  const useCompactOverflow = isCompact && (isPhone || canManage);
 
   return (
     <PageFrame width="detail">
@@ -300,66 +352,129 @@ function ProjectPage() {
             ? `${project.description} · ${countSummary}`
             : `${countSummary} · Created by ${project.createdBy.displayName}`
         }
+        hasCompactActions={isCompact}
         actions={
-          <>
-            <Stack direction="horizontal" gap={3} align="center" wrap="wrap">
-              {canManage && (
+          isCompact ? (
+            <>
+              {!isPhone && (
                 <Link
-                  to="/trash/$projectId"
+                  to="/board/$projectId"
                   params={{ projectId: project.id }}
                   color="secondary"
                   weight="medium"
                   isStandalone
-                  data-trash-link=""
+                  data-board-link=""
                 >
                   <Stack as="span" direction="horizontal" gap={1} vAlign="center">
-                    <Icon icon={Trash2} size="xsm" aria-hidden="true" />
-                    Trash
+                    <Icon icon="viewColumns" size="xsm" aria-hidden="true" />
+                    Board
                   </Stack>
                 </Link>
               )}
-              <Link
-                to="/history/project/$projectId"
-                params={{ projectId: project.id }}
-                color="secondary"
-                weight="medium"
-                isStandalone
-              >
-                <Stack as="span" direction="horizontal" gap={1} vAlign="center">
-                  <Icon icon="clock" size="xsm" aria-hidden="true" />
-                  View history
-                </Stack>
-              </Link>
-              <Link
-                to="/board/$projectId"
-                params={{ projectId: project.id }}
-                color="secondary"
-                weight="medium"
-                isStandalone
-                data-board-link=""
-              >
-                <Stack as="span" direction="horizontal" gap={1} vAlign="center">
-                  <Icon icon="viewColumns" size="xsm" aria-hidden="true" />
-                  Board
-                </Stack>
-              </Link>
-            </Stack>
-            {canContribute && !(activeTab === "issues" && issues.length === 0) && (
-              <Button
-                type="button"
-                label="New issue"
-                icon={<Icon icon={Plus} />}
-                variant="primary"
-                size="sm"
-                onClick={() =>
-                  void navigate({
-                    to: "/projects/$projectId/issues/new",
-                    params: { projectId: project.id },
-                  })
-                }
-              />
-            )}
-          </>
+              {!useCompactOverflow && (
+                <Link
+                  to="/history/project/$projectId"
+                  params={{ projectId: project.id }}
+                  color="secondary"
+                  weight="medium"
+                  isStandalone
+                >
+                  <Stack as="span" direction="horizontal" gap={1} vAlign="center">
+                    <Icon icon="clock" size="xsm" aria-hidden="true" />
+                    View history
+                  </Stack>
+                </Link>
+              )}
+              {showNewIssueHeaderButton && (
+                <IconButton
+                  label="New issue"
+                  tooltip="New issue"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  size="sm"
+                  data-compact-trigger=""
+                  onClick={() =>
+                    void navigate({
+                      to: "/projects/$projectId/issues/new",
+                      params: { projectId: project.id },
+                    })
+                  }
+                />
+              )}
+              {useCompactOverflow && (
+                <MoreMenu
+                  label="More project actions"
+                  size="sm"
+                  variant="ghost"
+                  alignment="end"
+                  presentation="adaptive"
+                  data-project-actions-menu=""
+                  data-compact-trigger=""
+                  items={compactOverflowItems}
+                />
+              )}
+            </>
+          ) : (
+            <>
+              <Stack direction="horizontal" gap={3} align="center" wrap="wrap">
+                {canManage && (
+                  <Link
+                    to="/trash/$projectId"
+                    params={{ projectId: project.id }}
+                    color="secondary"
+                    weight="medium"
+                    isStandalone
+                    data-trash-link=""
+                  >
+                    <Stack as="span" direction="horizontal" gap={1} vAlign="center">
+                      <Icon icon={Trash2} size="xsm" aria-hidden="true" />
+                      Trash
+                    </Stack>
+                  </Link>
+                )}
+                <Link
+                  to="/history/project/$projectId"
+                  params={{ projectId: project.id }}
+                  color="secondary"
+                  weight="medium"
+                  isStandalone
+                >
+                  <Stack as="span" direction="horizontal" gap={1} vAlign="center">
+                    <Icon icon="clock" size="xsm" aria-hidden="true" />
+                    View history
+                  </Stack>
+                </Link>
+                <Link
+                  to="/board/$projectId"
+                  params={{ projectId: project.id }}
+                  color="secondary"
+                  weight="medium"
+                  isStandalone
+                  data-board-link=""
+                >
+                  <Stack as="span" direction="horizontal" gap={1} vAlign="center">
+                    <Icon icon="viewColumns" size="xsm" aria-hidden="true" />
+                    Board
+                  </Stack>
+                </Link>
+              </Stack>
+              {showNewIssueHeaderButton && (
+                <Button
+                  type="button"
+                  label="New issue"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  size="sm"
+                  onClick={() =>
+                    void navigate({
+                      to: "/projects/$projectId/issues/new",
+                      params: { projectId: project.id },
+                    })
+                  }
+                />
+              )}
+            </>
+          )
         }
       />
 
@@ -411,8 +526,14 @@ function ProjectPage() {
       {activeTab === "knowledge" && (
         <section id="panel-knowledge" role="tabpanel">
           <Stack gap={3}>
-            <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
-              <Stack gap={0.5}>
+            <Stack
+              direction="horizontal"
+              gap={2}
+              wrap={isCompact ? "nowrap" : "wrap"}
+              justify="between"
+              align={isCompact ? "start" : "center"}
+            >
+              <Stack gap={0.5} data-section-header-title="">
                 <Heading level={2} color="inherit">
                   Knowledge
                 </Heading>
@@ -420,17 +541,30 @@ function ProjectPage() {
                   Project memory indexed with Postgres full-text search for humans and agents.
                 </Text>
               </Stack>
-              {canContribute && knowledge.length > 0 && (
-                <Button
-                  type="button"
-                  label="New entry"
-                  icon={<Icon icon={Plus} />}
-                  variant="primary"
-                  size="sm"
-                  href={`/projects/${project.id}/knowledge/new`}
-                  data-new-knowledge=""
-                />
-              )}
+              {canContribute &&
+                knowledge.length > 0 &&
+                (isCompact ? (
+                  <IconButton
+                    label="New entry"
+                    tooltip="New entry"
+                    icon={<Icon icon={Plus} />}
+                    variant="primary"
+                    size="sm"
+                    data-compact-trigger=""
+                    href={`/projects/${project.id}/knowledge/new`}
+                    data-new-knowledge=""
+                  />
+                ) : (
+                  <Button
+                    type="button"
+                    label="New entry"
+                    icon={<Icon icon={Plus} />}
+                    variant="primary"
+                    size="sm"
+                    href={`/projects/${project.id}/knowledge/new`}
+                    data-new-knowledge=""
+                  />
+                ))}
             </Stack>
 
             {knowledge.length > 0 && (
@@ -446,7 +580,15 @@ function ProjectPage() {
                   width="min(100%, 24rem)"
                 />
                 {allKnowledgeTags.length > 0 && (
-                  <Stack direction="horizontal" gap={1.5} wrap="wrap" align="center">
+                  <Stack
+                    direction="horizontal"
+                    gap={1.5}
+                    wrap="nowrap"
+                    align="center"
+                    data-filter-scroll="inline"
+                    role="group"
+                    aria-label="Filter knowledge by tag"
+                  >
                     <Button
                       type="button"
                       size="sm"

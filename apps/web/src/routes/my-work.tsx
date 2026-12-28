@@ -1,3 +1,4 @@
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import type { MyWorkResponse } from "@orrery/contract";
@@ -69,6 +70,7 @@ function MyWorkLoadingState() {
 
 function MyWorkPage() {
   const work = useQuery(myWorkQuery);
+  const isCompact = useMediaQuery("(max-width: 62rem)");
 
   if (work.isPending) return <MyWorkLoadingState />;
 
@@ -82,6 +84,7 @@ function MyWorkPage() {
         <PageHeader
           title="My work"
           subtitle={summarizeMyWork(work.data)}
+          hasCompactActions={isCompact}
           actions={<NewIssueDialogButton />}
           hasDivider={false}
         />
