@@ -407,12 +407,17 @@ dialog[data-app-sidebar] nav > * {
 
 @media (pointer: coarse) {
   :root {
-    --orrery-control-size: 2.75rem;
-    --orrery-segment-size: var(--orrery-control-size);
+    --orrery-control-size: 2.25rem;
+    --orrery-segment-size: 2.75rem;
+  }
+
+  [data-tab-bar-scroll] [role="tab"],
+  [data-app-sidebar] :is(a, button:not([role="radio"])) {
+    min-block-size: 2.75rem;
   }
 
   [data-app-sidebar] button[aria-label]:not([role="radio"]) {
-    min-inline-size: var(--orrery-control-size);
+    min-inline-size: 2.75rem;
   }
 }
 

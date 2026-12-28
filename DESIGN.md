@@ -90,10 +90,12 @@ Elevation pairs light/dark shadow stops via `light-dark(...)`:
 - **Standalone controls** (buttons, selectors, search, single-line inputs) follow
   `--orrery-control-size`:
   - Fine pointer (desktop): `2rem` (`32px`)
-  - Coarse pointer (touch): `2.75rem` (`44px`)
-- **Sidebar rows** follow the same control size to keep expanded projects scannable. Project names
-  and destinations use 14px body text. Supporting metadata and issue keys use 12px.
-  At heights up to 32rem the whole rail scrolls, so pinned controls leave room for navigation.
+  - Coarse pointer (touch): `2.25rem` (`36px`) visual height, with Astryx's built-in
+    neighbor-clamped invisible `44px` touch hit area (`useTouchHitArea`)
+- **Sidebar rows** stay at `32px` on fine pointers and `44px` on touch to keep expanded projects
+  and drawer actions comfortable to tap. Project names and destinations use 14px body text.
+  Supporting metadata and issue keys use 12px. At heights up to 32rem the whole rail scrolls, so
+  pinned controls leave room for navigation.
 - **Tabs** have a 36px minimum for space around the underline and a 44px touch minimum.
   Appearance buttons use `--orrery-segment-size` (28px square, 44px on touch) in every location.
 - **Vertical centering inside `Item` rows:** When a rule gives a sidebar `<a>` column a
