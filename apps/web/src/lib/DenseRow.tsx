@@ -56,6 +56,8 @@ export interface DenseRowProps {
   isAttention?: boolean;
   /** Row vertical rhythm. Defaults to `"compact"`. */
   density?: "compact" | "default";
+  /** Cross-axis alignment. Defaults to `"center"` without a description and `"start"` with one. */
+  align?: "start" | "center";
 }
 
 /**
@@ -73,16 +75,19 @@ export function DenseRow({
   isSelected = false,
   isAttention = false,
   density = "compact",
+  align,
 }: DenseRowProps) {
+  const rowAlign = align ?? (description === undefined ? "center" : "start");
   return (
     <Stack
       role="listitem"
       direction="horizontal"
-      align={description === undefined ? "center" : "start"}
+      align={rowAlign}
       gap={3}
       paddingBlock={density === "compact" ? 2 : 3}
       paddingInline={2}
       data-dense-row=""
+      data-align={rowAlign}
       data-density={density}
       data-interactive={isInteractive ? "true" : "false"}
       data-selected={isSelected ? "true" : "false"}

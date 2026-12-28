@@ -75,7 +75,7 @@ export function NotificationRow({
     <Stack
       as="li"
       direction="horizontal"
-      align="center"
+      align="start"
       gap={3}
       paddingBlock={3}
       paddingInline={4}
