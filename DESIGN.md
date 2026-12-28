@@ -143,7 +143,8 @@ Always inspect Astryx components before writing JSX:
 | Dialog footer actions | `OverlayDialogActions` (`apps/web/src/lib/DialogActions.tsx`; stacks on narrow screens) |
 | Feedback & warnings | `FeedbackBanner` (inline, dismissible/persistent as appropriate) |
 | Loading / empty states | `LoadingRows`, `EmptyState` |
-| Status & priority | `StatusPill`, `PriorityBadge`, `Token` |
+| Status & priority | `StatusPill`, `PriorityBadge`, `Token` (muted pills keep `--orrery-border` and lift to `--orrery-canvas` on hovered/selected `DenseRow`s) |
+| Dense rows | `DenseRowList`, `DenseRow` (`align="start"` default with descriptions; `align="center"` for two-line rows with pills and action buttons) |
 | Agent identity | `AgentLogo`, `AgentBadge` |
 | Deep-link targets | `HashAnchorTarget` (`tabIndex={-1}`, moves focus with `preventScroll: true`) |
 | Character counters | Render below `TextArea` with `supporting` text so it never overlaps typed content |
