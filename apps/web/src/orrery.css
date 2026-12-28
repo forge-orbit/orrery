@@ -407,12 +407,17 @@ dialog[data-app-sidebar] nav > * {
 
 @media (pointer: coarse) {
   :root {
-    --orrery-control-size: 2.75rem;
-    --orrery-segment-size: var(--orrery-control-size);
+    --orrery-control-size: 2.25rem;
+    --orrery-segment-size: 2.75rem;
+  }
+
+  [data-tab-bar-scroll] [role="tab"],
+  [data-app-sidebar] :is(a, button:not([role="radio"])) {
+    min-block-size: 2.75rem;
   }
 
   [data-app-sidebar] button[aria-label]:not([role="radio"]) {
-    min-inline-size: var(--orrery-control-size);
+    min-inline-size: 2.75rem;
   }
 }
 
@@ -1018,6 +1023,7 @@ a[data-color="primary"]:hover {
 [data-priority-badge][data-priority-tone="muted"] {
   color: var(--orrery-muted);
   background: var(--orrery-recessed);
+  border-color: var(--orrery-border);
 }
 
 [data-status-pill][data-status-tone="neutral"] {
@@ -1113,6 +1119,13 @@ a[data-color="primary"]:hover {
 
 [data-dense-row][data-interactive="true"]:hover {
   background: var(--orrery-recessed);
+}
+
+[data-dense-row][data-interactive="true"]:hover [data-status-pill][data-status-tone="muted"],
+[data-dense-row][data-interactive="true"]:hover [data-priority-badge][data-priority-tone="muted"],
+[data-dense-row][data-selected="true"] [data-status-pill][data-status-tone="muted"],
+[data-dense-row][data-selected="true"] [data-priority-badge][data-priority-tone="muted"] {
+  background: var(--orrery-canvas);
 }
 
 [data-dense-row][data-selected="true"] {
@@ -1738,7 +1751,6 @@ tr[data-row-clickable]:hover > td {
   [data-notifications-page] [data-notification-dot] {
     grid-column: 1;
     grid-row: 1;
-    padding-block-start: var(--spacing-1-5);
   }
 
   [data-notifications-page] [data-notification-body] {

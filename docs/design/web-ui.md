@@ -46,8 +46,9 @@ never wrap onto two lines.
 
 The active project uses the orange mark accent when idle. Teal indicates live agent activity.
 Sidebar rows, header actions and single-line controls share a 32px minimum on fine pointers.
-Tabs use 36px to leave space for the underline. Coarse pointers get 44px targets for both,
-including editor tabs and appearance buttons. Navigation transitions respect reduced motion.
+On coarse pointers, standalone controls render at 36px (`--orrery-control-size: 2.25rem`) with
+Astryx's invisible neighbor-clamped 44px touch hit area; sidebar rows, tabs, editor tabs and
+appearance buttons keep a 44px minimum. Navigation transitions respect reduced motion.
 
 ## Page layouts
 

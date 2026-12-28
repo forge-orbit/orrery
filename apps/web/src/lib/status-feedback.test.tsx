@@ -173,6 +173,12 @@ describe("DenseRowList and DenseRow", () => {
           isAttention
         />
         <DenseRow title="Clean up empty state copy" isSelected density="default" />
+        <DenseRow
+          title="Delete a shared workspace"
+          description="Forge Orbit · Orrery · Updated 13d ago"
+          meta={<StatusPill status="backlog" />}
+          align="center"
+        />
       </DenseRowList>,
     );
 
@@ -180,11 +186,13 @@ describe("DenseRowList and DenseRow", () => {
     expect(html).toContain('aria-label="Project issues"');
     expect(html).toContain('data-dividers="true"');
     expect(html).toContain('data-outer-border="true"');
-    expect(html.match(/role="listitem"/g)).toHaveLength(2);
+    expect(html.match(/role="listitem"/g)).toHaveLength(3);
     expect(html).toContain('data-interactive="true"');
     expect(html).toContain('data-attention="true"');
     expect(html).toContain('data-selected="true"');
     expect(html).toContain('data-density="default"');
+    expect(html.match(/data-align="start"/g)).toHaveLength(1);
+    expect(html.match(/data-align="center"/g)).toHaveLength(2);
     expect(html).toContain("Wire Cmd+K palette");
     expect(html).toContain("Keyboard-first navigation");
     expect(html).not.toContain("astryx-card");
