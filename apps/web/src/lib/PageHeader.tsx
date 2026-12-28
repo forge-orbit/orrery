@@ -14,6 +14,8 @@ export interface PageHeaderProps {
   statusToken?: ReactNode;
   subtitle?: ReactNode;
   actions?: ReactNode;
+  /** Keep compact icon-only actions pinned top-right beside the title on narrow viewports. */
+  hasCompactActions?: boolean;
   /** Draw a bottom divider beneath the header. Defaults to false; tabbed views render TabList hasDivider. */
   hasDivider?: boolean;
 }
@@ -25,6 +27,7 @@ export function PageHeader({
   statusToken,
   subtitle,
   actions,
+  hasCompactActions = false,
   hasDivider = false,
 }: PageHeaderProps) {
   const titleBlock = (
@@ -55,36 +58,75 @@ export function PageHeader({
       )}
     </Stack>
   );
+  const hasBreadcrumbs = breadcrumbs !== undefined && breadcrumbs.length > 0;
+  const actionsInBreadcrumbRow = hasCompactActions && hasBreadcrumbs;
   const actionsBlock = actions !== undefined && (
-    <Stack direction="horizontal" gap={2} align="center" wrap="wrap" data-page-actions="">
+    <Stack
+      direction="horizontal"
+      gap={hasCompactActions ? 3 : 2}
+      align="center"
+      wrap={hasCompactActions ? "nowrap" : "wrap"}
+      data-page-actions=""
+      data-compact-actions={hasCompactActions ? "" : undefined}
+    >
       {actions}
     </Stack>
   );
 
   return (
-    <Stack as="header" gap={2} data-page-header="">
-      {breadcrumbs !== undefined && breadcrumbs.length > 0 && (
+    <Stack as="header" gap={hasCompactActions ? 1.5 : 2} data-page-header="">
+      {hasBreadcrumbs && (
         <Stack
-          as="nav"
           direction="horizontal"
-          gap={1.5}
+          gap={2}
           align="center"
-          wrap="wrap"
-          aria-label="Breadcrumb"
+          justify="between"
+          wrap={actionsInBreadcrumbRow ? "nowrap" : "wrap"}
+          data-page-breadcrumb-row={actionsInBreadcrumbRow ? "compact" : undefined}
         >
-          {breadcrumbs.map((crumb, index) => (
-            // oxlint-disable-next-line react/no-array-index-key -- static ordered breadcrumb segments
-            <Fragment key={index}>
-              {index > 0 && <Icon icon="chevronRight" size="xsm" color="secondary" />}
-              {crumb}
-            </Fragment>
-          ))}
+          <Stack
+            as="nav"
+            direction="horizontal"
+            gap={1.5}
+            align="center"
+            wrap={actionsInBreadcrumbRow ? "nowrap" : "wrap"}
+            aria-label="Breadcrumb"
+            data-page-breadcrumbs=""
+          >
+            {breadcrumbs.map((crumb, index) => (
+              // oxlint-disable-next-line react/no-array-index-key -- static ordered breadcrumb segments
+              <Fragment key={index}>
+                {index > 0 && <Icon icon="chevronRight" size="xsm" color="secondary" />}
+                {actionsInBreadcrumbRow ? (
+                  <Stack
+                    as="span"
+                    data-breadcrumb-segment={index === breadcrumbs.length - 1 ? "last" : "ancestor"}
+                  >
+                    {crumb}
+                  </Stack>
+                ) : (
+                  crumb
+                )}
+              </Fragment>
+            ))}
+          </Stack>
+          {actionsInBreadcrumbRow && actionsBlock}
         </Stack>
       )}
-      <Stack direction="horizontal" align="start" gap={3} wrap="wrap">
-        {titleBlock}
-        {actionsBlock}
-      </Stack>
+      {actionsInBreadcrumbRow ? (
+        titleBlock
+      ) : (
+        <Stack
+          direction="horizontal"
+          align="start"
+          gap={3}
+          wrap={hasCompactActions ? "nowrap" : "wrap"}
+          data-page-header-row={hasCompactActions ? "compact" : undefined}
+        >
+          {titleBlock}
+          {actionsBlock}
+        </Stack>
+      )}
       {hasDivider && <Divider />}
     </Stack>
   );

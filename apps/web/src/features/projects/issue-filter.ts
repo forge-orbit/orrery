@@ -24,6 +24,17 @@ export const ISSUE_SORT_OPTIONS: readonly {
   { value: "number_desc", label: "Sort: Key (newest)" },
 ];
 
+export const ISSUE_COMPACT_SORT_OPTIONS: readonly {
+  readonly value: IssueSortKey;
+  readonly label: string;
+}[] = [
+  { value: "priority", label: "Priority" },
+  { value: "newest", label: "Newest" },
+  { value: "oldest", label: "Oldest" },
+  { value: "updated", label: "Updated" },
+  { value: "number_desc", label: "Key" },
+];
+
 const ASSIGNEE_UNASSIGNED = "__unassigned__";
 const ASSIGNEE_ANY_HUMAN = "__any_human__";
 

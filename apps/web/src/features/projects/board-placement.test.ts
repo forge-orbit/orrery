@@ -2,6 +2,7 @@ import { ISSUE_SORT_STEP, type IssuePriority } from "@orrery/contract";
 import { describe, expect, it } from "vitest";
 import {
   compareBoardIssues,
+  computeBoardAutoScrollVelocity,
   computeBoardDropPlacement,
   type BoardOrderable,
 } from "./board-placement.ts";
@@ -93,5 +94,40 @@ describe("computeBoardDropPlacement", () => {
     const { placement, ids } = applyDrop(lane, "ORR-3", 1);
     expect(placement.priority).toBe("medium");
     expect(ids).toEqual(["ORR-1", "ORR-3", "ORR-2"]);
+  });
+});
+
+describe("computeBoardAutoScrollVelocity", () => {
+  it("returns 0 inside the center safe zone and for degenerate widths", () => {
+    expect(computeBoardAutoScrollVelocity(500, 0, 1000)).toBe(0);
+    expect(computeBoardAutoScrollVelocity(96, 0, 1000)).toBe(0);
+    expect(computeBoardAutoScrollVelocity(904, 0, 1000)).toBe(0);
+    expect(computeBoardAutoScrollVelocity(100, 200, 200)).toBe(0);
+  });
+
+  it("ramps smoothly toward the left and right edges and caps beyond the edge", () => {
+    const leftMid = computeBoardAutoScrollVelocity(48, 0, 1000, 1000);
+    const leftEdge = computeBoardAutoScrollVelocity(0, 0, 1000, 1000);
+    const leftOutside = computeBoardAutoScrollVelocity(-120, 0, 1000, 1000);
+    expect(leftMid).toBeLessThan(0);
+    expect(leftEdge).toBeLessThan(leftMid);
+    expect(leftEdge).toBe(-1000);
+    expect(leftOutside).toBe(-1000);
+
+    const rightMid = computeBoardAutoScrollVelocity(952, 0, 1000, 1000);
+    const rightEdge = computeBoardAutoScrollVelocity(1000, 0, 1000, 1000);
+    const rightOutside = computeBoardAutoScrollVelocity(1120, 0, 1000, 1000);
+    expect(rightMid).toBeGreaterThan(0);
+    expect(rightEdge).toBeGreaterThan(rightMid);
+    expect(rightEdge).toBe(1000);
+    expect(rightOutside).toBe(1000);
+  });
+
+  it("scales the edge zone down on narrow phone viewports", () => {
+    // Width 390 -> edgeZone is 78px (20%), not 96px.
+    expect(computeBoardAutoScrollVelocity(85, 0, 390)).toBe(0);
+    expect(computeBoardAutoScrollVelocity(40, 0, 390)).toBeLessThan(0);
+    expect(computeBoardAutoScrollVelocity(305, 0, 390)).toBe(0);
+    expect(computeBoardAutoScrollVelocity(350, 0, 390)).toBeGreaterThan(0);
   });
 });

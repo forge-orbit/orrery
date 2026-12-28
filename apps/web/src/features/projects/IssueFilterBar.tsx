@@ -11,6 +11,7 @@ import { RotateCcw, Search } from "lucide-react";
 import { useMemo } from "react";
 import {
   buildIssueFilterConfig,
+  ISSUE_COMPACT_SORT_OPTIONS,
   ISSUE_SORT_OPTIONS,
   type IssueScopeCounts,
   type IssueSortKey,
@@ -76,30 +77,77 @@ export function IssueFilterBar({
         {...(isFiltered ? { resultCount: `${filteredCount} of ${issues.length}` } : {})}
         data-issue-power-search=""
       />
-      <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
-        <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
-          {isCompact ? (
-            <Selector
-              label="Filter issues by status"
-              isLabelHidden
-              id="project-issues-status-filter"
-              variant="secondary"
+      {isCompact ? (
+        <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="nowrap" data-filter-scroll="">
+          <Selector
+            label="Filter issues by status"
+            isLabelHidden
+            id="project-issues-status-filter"
+            variant="secondary"
+            size="sm"
+            value={scope}
+            onChange={(value) => {
+              if (value === "all") {
+                onScopeChange("all");
+                return;
+              }
+              const parsed = IssueStatus.safeParse(value);
+              if (parsed.success) onScopeChange(parsed.data);
+            }}
+            options={SCOPE_OPTIONS.map(({ id, label }) => ({
+              value: id,
+              label: `${label} (${counts[id]})`,
+            }))}
+          />
+          <ToggleButton
+            label={`From agents (${agentCreatedCount})`}
+            isPressed={agentCreatedOnly}
+            size="sm"
+            data-issue-source="agents"
+            onPressedChange={(pressed) => onAgentCreatedOnlyChange(pressed)}
+          >
+            From agents
+            {agentCreatedCount > 0 && (
+              <>
+                {" "}
+                <Badge label={agentCreatedCount} />
+              </>
+            )}
+          </ToggleButton>
+          <Selector
+            label="Sort issues"
+            isLabelHidden
+            id="project-issues-sort"
+            variant="secondary"
+            size="sm"
+            value={sort}
+            onChange={(value) => {
+              if (
+                value === "priority" ||
+                value === "newest" ||
+                value === "oldest" ||
+                value === "updated" ||
+                value === "number_desc"
+              ) {
+                onSortChange(value);
+              }
+            }}
+            options={[...ISSUE_COMPACT_SORT_OPTIONS]}
+          />
+          {hasNonDefaultState && (
+            <Button
+              type="button"
               size="sm"
-              value={scope}
-              onChange={(value) => {
-                if (value === "all") {
-                  onScopeChange("all");
-                  return;
-                }
-                const parsed = IssueStatus.safeParse(value);
-                if (parsed.success) onScopeChange(parsed.data);
-              }}
-              options={SCOPE_OPTIONS.map(({ id, label }) => ({
-                value: id,
-                label: id === "all" ? `Status: All (${counts.all})` : `${label} (${counts[id]})`,
-              }))}
+              variant="ghost"
+              label="Reset"
+              icon={<Icon icon={RotateCcw} />}
+              onClick={onReset}
             />
-          ) : (
+          )}
+        </Stack>
+      ) : (
+        <Stack direction="horizontal" gap={2} vAlign="center" justify="between" wrap="wrap">
+          <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
             <Stack
               direction="horizontal"
               gap={1}
@@ -130,65 +178,65 @@ export function IssueFilterBar({
                 );
               })}
             </Stack>
-          )}
-          <Stack
-            direction="horizontal"
-            gap={1}
-            vAlign="center"
-            wrap="wrap"
-            role="group"
-            aria-label="Filter issues by creator"
-          >
-            <ToggleButton
-              label={`From agents (${agentCreatedCount})`}
-              isPressed={agentCreatedOnly}
-              size="sm"
-              data-issue-source="agents"
-              onPressedChange={(pressed) => onAgentCreatedOnlyChange(pressed)}
+            <Stack
+              direction="horizontal"
+              gap={1}
+              vAlign="center"
+              wrap="wrap"
+              role="group"
+              aria-label="Filter issues by creator"
             >
-              From agents
-              {agentCreatedCount > 0 && (
-                <>
-                  {" "}
-                  <Badge label={agentCreatedCount} />
-                </>
-              )}
-            </ToggleButton>
+              <ToggleButton
+                label={`From agents (${agentCreatedCount})`}
+                isPressed={agentCreatedOnly}
+                size="sm"
+                data-issue-source="agents"
+                onPressedChange={(pressed) => onAgentCreatedOnlyChange(pressed)}
+              >
+                From agents
+                {agentCreatedCount > 0 && (
+                  <>
+                    {" "}
+                    <Badge label={agentCreatedCount} />
+                  </>
+                )}
+              </ToggleButton>
+            </Stack>
+          </Stack>
+          <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
+            <Selector
+              label="Sort issues"
+              isLabelHidden
+              id="project-issues-sort"
+              variant="secondary"
+              size="sm"
+              value={sort}
+              onChange={(value) => {
+                if (
+                  value === "priority" ||
+                  value === "newest" ||
+                  value === "oldest" ||
+                  value === "updated" ||
+                  value === "number_desc"
+                ) {
+                  onSortChange(value);
+                }
+              }}
+              options={[...ISSUE_SORT_OPTIONS]}
+            />
+            {hasNonDefaultState && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                label="Reset"
+                icon={<Icon icon={RotateCcw} />}
+                onClick={onReset}
+              />
+            )}
           </Stack>
         </Stack>
-        <Stack direction="horizontal" gap={1.5} vAlign="center" wrap="wrap">
-          <Selector
-            label="Sort issues"
-            isLabelHidden
-            id="project-issues-sort"
-            variant="secondary"
-            size="sm"
-            value={sort}
-            onChange={(value) => {
-              if (
-                value === "priority" ||
-                value === "newest" ||
-                value === "oldest" ||
-                value === "updated" ||
-                value === "number_desc"
-              ) {
-                onSortChange(value);
-              }
-            }}
-            options={[...ISSUE_SORT_OPTIONS]}
-          />
-          {hasNonDefaultState && (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              label="Reset"
-              icon={<Icon icon={RotateCcw} />}
-              onClick={onReset}
-            />
-          )}
-        </Stack>
-      </Stack>
+      )}
     </Stack>
   );
 }

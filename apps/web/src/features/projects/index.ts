@@ -39,6 +39,7 @@ export {
 } from "./assignee-access.ts";
 export {
   compareBoardIssues,
+  computeBoardAutoScrollVelocity,
   computeBoardDropPlacement,
   PRIORITY_RANK,
   type BoardDropPlacement,

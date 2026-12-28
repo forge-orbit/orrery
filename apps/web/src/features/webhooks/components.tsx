@@ -6,9 +6,11 @@ import { Code } from "@astryxdesign/core/Code";
 import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
+import { MoreMenu } from "@astryxdesign/core/MoreMenu";
 import { Section } from "@astryxdesign/core/Section";
 import { Stack } from "@astryxdesign/core/Stack";
 import {
@@ -30,7 +32,7 @@ import {
   type WebhookEvent,
 } from "@orrery/contract";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Pencil, Plus, RefreshCw, Send, Trash2 } from "lucide-react";
+import { Pencil, Plus, Power, RefreshCw, Send, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
 import { ApiProblemError } from "../../lib/api.ts";
@@ -235,6 +237,7 @@ export function WebhooksSection({
   const hooks = data.items;
   const queryClient = useQueryClient();
   const toast = useToast();
+  const isCompact = useMediaQuery("(max-width: 62rem)");
 
   const [revealedSecret, setRevealedSecret] = useState<{
     secret: string;
@@ -420,8 +423,20 @@ export function WebhooksSection({
 
       <Section padding={4}>
         <Stack gap={3}>
-          <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
-            <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
+          <Stack
+            direction="horizontal"
+            gap={2}
+            wrap={isCompact ? "nowrap" : "wrap"}
+            justify="between"
+            align={isCompact ? "start" : "center"}
+          >
+            <Stack
+              direction="horizontal"
+              gap={2}
+              vAlign="center"
+              wrap="wrap"
+              data-section-header-title=""
+            >
               <Heading level={2} color="inherit">
                 Outgoing webhooks
               </Heading>
@@ -429,21 +444,37 @@ export function WebhooksSection({
                 {hooks.length} / {MAX_WEBHOOKS}
               </Text>
             </Stack>
-            {hooks.length > 0 && (
-              <Button
-                type="button"
-                label="Add webhook"
-                icon={<Icon icon={Plus} />}
-                variant="primary"
-                size="sm"
-                isDisabled={atLimit}
-                onClick={() => {
-                  setEditingHook(null);
-                  setActionError(undefined);
-                  setFormOpen(true);
-                }}
-              />
-            )}
+            {hooks.length > 0 &&
+              (isCompact ? (
+                <IconButton
+                  label="Add webhook"
+                  tooltip="Add webhook"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  size="sm"
+                  data-compact-trigger=""
+                  isDisabled={atLimit}
+                  onClick={() => {
+                    setEditingHook(null);
+                    setActionError(undefined);
+                    setFormOpen(true);
+                  }}
+                />
+              ) : (
+                <Button
+                  type="button"
+                  label="Add webhook"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  size="sm"
+                  isDisabled={atLimit}
+                  onClick={() => {
+                    setEditingHook(null);
+                    setActionError(undefined);
+                    setFormOpen(true);
+                  }}
+                />
+              ))}
           </Stack>
 
           {atLimit && (
@@ -532,67 +563,93 @@ export function WebhooksSection({
                           <Text type="supporting">{formatScopeEvents(hook)}</Text>
                         </Stack>
                       </TableCell>
-                      <TableCell>
-                        <Stack direction="horizontal" gap={1} vAlign="center" wrap="wrap">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            label="Send test"
-                            icon={<Icon icon={Send} />}
-                            isLoading={sendingTest}
-                            isDisabled={rowBusy}
-                            onClick={() => void onSendTest(hook)}
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            label="Deliveries"
-                            icon={<Icon icon="clock" />}
-                            onClick={() => setDeliveriesHookId(hook.id)}
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            label="Rotate secret"
-                            icon={<Icon icon={RefreshCw} />}
-                            isDisabled={rowBusy}
-                            onClick={() => setConfirmRotate(hook)}
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={autoDisabled ? "primary" : "secondary"}
-                            label={hook.enabled ? "Disable" : "Re-enable"}
-                            isLoading={toggling}
-                            isDisabled={rowBusy}
-                            onClick={() => void toggleEnabled(hook, !hook.enabled)}
-                          />
-                          <IconButton
-                            type="button"
+                      <TableCell data-nowrap="">
+                        <Stack direction="horizontal" gap={1} vAlign="center" wrap="nowrap">
+                          {autoDisabled ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="primary"
+                              label="Re-enable"
+                              isLoading={toggling}
+                              isDisabled={rowBusy}
+                              onClick={() => void toggleEnabled(hook, true)}
+                            />
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              label="Deliveries"
+                              icon={<Icon icon="clock" />}
+                              onClick={() => setDeliveriesHookId(hook.id)}
+                            />
+                          )}
+                          <MoreMenu
+                            label={`Actions for ${hook.url}`}
                             size="sm"
                             variant="ghost"
-                            label="Edit"
-                            tooltip="Edit webhook"
-                            icon={<Icon icon={Pencil} />}
+                            alignment="end"
+                            presentation="adaptive"
                             isDisabled={rowBusy}
-                            onClick={() => {
-                              setEditingHook(hook);
-                              setActionError(undefined);
-                              setFormOpen(true);
-                            }}
-                          />
-                          <IconButton
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            label="Delete"
-                            tooltip="Delete webhook"
-                            icon={<Icon icon={Trash2} color="error" />}
-                            isDisabled={rowBusy}
-                            onClick={() => setConfirmDelete(hook)}
+                            data-webhook-actions-menu={hook.id}
+                            items={[
+                              ...(autoDisabled
+                                ? [
+                                    {
+                                      id: "deliveries",
+                                      label: "Deliveries",
+                                      icon: "clock" as const,
+                                      onClick: () => setDeliveriesHookId(hook.id),
+                                    },
+                                  ]
+                                : []),
+                              {
+                                id: "send-test",
+                                label: "Send test",
+                                icon: Send,
+                                isDisabled: rowBusy || sendingTest,
+                                onClick: () => void onSendTest(hook),
+                              },
+                              {
+                                id: "edit",
+                                label: "Edit",
+                                icon: Pencil,
+                                isDisabled: rowBusy,
+                                onClick: () => {
+                                  setEditingHook(hook);
+                                  setActionError(undefined);
+                                  setFormOpen(true);
+                                },
+                              },
+                              {
+                                id: "rotate-secret",
+                                label: "Rotate secret",
+                                icon: RefreshCw,
+                                isDisabled: rowBusy,
+                                onClick: () => setConfirmRotate(hook),
+                              },
+                              ...(!autoDisabled
+                                ? [
+                                    {
+                                      id: "toggle",
+                                      label: hook.enabled ? "Disable" : "Re-enable",
+                                      icon: Power,
+                                      isDisabled: rowBusy || toggling,
+                                      onClick: () => void toggleEnabled(hook, !hook.enabled),
+                                    },
+                                  ]
+                                : []),
+                              { type: "divider" },
+                              {
+                                id: "delete",
+                                label: "Delete",
+                                icon: Trash2,
+                                variant: "destructive",
+                                isDisabled: rowBusy,
+                                onClick: () => setConfirmDelete(hook),
+                              },
+                            ]}
                           />
                         </Stack>
                       </TableCell>

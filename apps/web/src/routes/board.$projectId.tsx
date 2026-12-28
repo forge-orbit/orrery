@@ -2,7 +2,9 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { Heading } from "@astryxdesign/core/Heading";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
+import { IconButton } from "@astryxdesign/core/IconButton";
 import { Section } from "@astryxdesign/core/Section";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
@@ -28,6 +30,7 @@ import { AgentBadge } from "../features/agents/index.ts";
 import {
   compareBoardIssues,
   completedSubtaskCount,
+  computeBoardAutoScrollVelocity,
   computeBoardDropPlacement,
   countAgentCreatedIssues,
   invalidateProjectReadyWork,
@@ -165,7 +168,12 @@ function BoardPage() {
   const pendingDragRef = useRef<PendingDrag | undefined>(undefined);
   const dragStateRef = useRef<DragState | undefined>(undefined);
   const dropTargetRef = useRef<DropTarget | undefined>(undefined);
+  const lastPointerRef = useRef<{ clientX: number; clientY: number } | undefined>(undefined);
+  const autoScrollRafRef = useRef<number | undefined>(undefined);
+  const autoScrollLastTsRef = useRef<number | undefined>(undefined);
+  const autoScrollPosRef = useRef<number | undefined>(undefined);
   const suppressClickRef = useRef(false);
+  const isCompact = useMediaQuery("(max-width: 62rem)");
 
   const canContribute = project.accessLevel !== "read";
   const readyIds = new Set(ready.map((issue) => issue.id));
@@ -299,11 +307,17 @@ function BoardPage() {
   ): DropTarget | undefined {
     const board = boardRef.current;
     if (board === null) return undefined;
+    const boardRect = board.getBoundingClientRect();
+    // Keep tracking the nearest visible column while auto-scrolling at/past an edge.
+    const lookupX =
+      boardRect.width > 2
+        ? Math.min(boardRect.right - 1, Math.max(boardRect.left + 1, clientX))
+        : clientX;
     const columnNodes = board.querySelectorAll<HTMLElement>("[data-board-status]");
     let matchedColumn: HTMLElement | undefined;
     for (const columnNode of columnNodes) {
       const rect = columnNode.getBoundingClientRect();
-      if (clientX >= rect.left && clientX <= rect.right) {
+      if (lookupX >= rect.left && lookupX <= rect.right) {
         matchedColumn = columnNode;
         break;
       }
@@ -383,7 +397,63 @@ function BoardPage() {
     setDropTarget(next);
   }
 
+  function stopAutoScroll() {
+    if (autoScrollRafRef.current !== undefined) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = undefined;
+    }
+    autoScrollLastTsRef.current = undefined;
+    autoScrollPosRef.current = undefined;
+  }
+
+  function stepAutoScroll(timestamp: number) {
+    const board = boardRef.current;
+    const active = dragStateRef.current;
+    const pointer = lastPointerRef.current;
+    if (board === null || !board.isConnected || active === undefined || pointer === undefined) {
+      stopAutoScroll();
+      return;
+    }
+    const lastTs = autoScrollLastTsRef.current;
+    const dt = lastTs === undefined ? 16 : Math.min(50, Math.max(4, timestamp - lastTs));
+    autoScrollLastTsRef.current = timestamp;
+
+    const boardRect = board.getBoundingClientRect();
+    const velocity = computeBoardAutoScrollVelocity(
+      pointer.clientX,
+      boardRect.left,
+      boardRect.right,
+    );
+    if (velocity !== 0) {
+      const maxScroll = Math.max(0, board.scrollWidth - board.clientWidth);
+      const current = board.scrollLeft;
+      const base =
+        autoScrollPosRef.current === undefined || Math.abs(current - autoScrollPosRef.current) > 2
+          ? current
+          : autoScrollPosRef.current;
+      const next = Math.min(maxScroll, Math.max(0, base + (velocity * dt) / 1000));
+      autoScrollPosRef.current = next;
+      if (next !== current) {
+        board.scrollLeft = next;
+        applyDropTarget(computeDropTarget(pointer.clientX, pointer.clientY, active));
+      }
+    } else {
+      autoScrollPosRef.current = board.scrollLeft;
+    }
+
+    autoScrollRafRef.current = window.requestAnimationFrame(stepAutoScroll);
+  }
+
+  function startAutoScroll() {
+    if (autoScrollRafRef.current !== undefined) return;
+    autoScrollLastTsRef.current = undefined;
+    autoScrollPosRef.current = boardRef.current?.scrollLeft;
+    autoScrollRafRef.current = window.requestAnimationFrame(stepAutoScroll);
+  }
+
   function clearDrag() {
+    stopAutoScroll();
+    lastPointerRef.current = undefined;
     pendingDragRef.current = undefined;
     dragStateRef.current = undefined;
     dropTargetRef.current = undefined;
@@ -447,8 +517,11 @@ function BoardPage() {
         board.style.setProperty("--drag-y", `${event.clientY - active.offsetY}px`);
       }
       setDragState(active);
+      lastPointerRef.current = { clientX: event.clientX, clientY: event.clientY };
+      startAutoScroll();
     } else {
       event.preventDefault();
+      lastPointerRef.current = { clientX: event.clientX, clientY: event.clientY };
       const board = boardRef.current;
       if (board !== null) {
         board.style.setProperty("--drag-x", `${event.clientX - active.offsetX}px`);
@@ -545,20 +618,38 @@ function BoardPage() {
               {boardSummary}
             </Text>
           }
+          hasCompactActions={isCompact}
           actions={
             canContribute && issues.length > 0 ? (
-              <Button
-                label="New issue"
-                icon={<Icon icon={Plus} />}
-                variant="primary"
-                size="sm"
-                onClick={() =>
-                  void navigate({
-                    to: "/projects/$projectId/issues/new",
-                    params: { projectId },
-                  })
-                }
-              />
+              isCompact ? (
+                <IconButton
+                  label="New issue"
+                  tooltip="New issue"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  size="sm"
+                  data-compact-trigger=""
+                  onClick={() =>
+                    void navigate({
+                      to: "/projects/$projectId/issues/new",
+                      params: { projectId },
+                    })
+                  }
+                />
+              ) : (
+                <Button
+                  label="New issue"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  size="sm"
+                  onClick={() =>
+                    void navigate({
+                      to: "/projects/$projectId/issues/new",
+                      params: { projectId },
+                    })
+                  }
+                />
+              )
             ) : undefined
           }
           hasDivider={false}
@@ -591,81 +682,160 @@ function BoardPage() {
               ))}
             </TabList>
           </Stack>
-          <Stack
-            direction="horizontal"
-            gap={1.5}
-            vAlign="center"
-            wrap="wrap"
-            role="group"
-            aria-label="Narrow issues"
-          >
-            <TextInput
-              id="board-search"
-              label="Search issues"
-              isLabelHidden
-              size="sm"
-              width="12rem"
-              placeholder="Search issues…"
-              value={searchQuery}
-              onChange={setSearchQuery}
-            />
-            <Selector
-              label="Assignee"
-              isLabelHidden
-              id="board-assignee-filter"
-              variant="secondary"
-              size="sm"
-              value={assigneeFilter}
-              onChange={(value) =>
-                setAssigneeFilter(value === "unassigned" || value === "human" ? value : "all")
-              }
-              options={[
-                { value: "all", label: "Any assignee" },
-                { value: "unassigned", label: "Unassigned" },
-                { value: "human", label: "Human" },
-              ]}
-            />
-            <Selector
-              label="Priority"
-              isLabelHidden
-              id="board-priority-filter"
-              variant="secondary"
-              size="sm"
-              value={priorityFilter}
-              onChange={(value) =>
-                setPriorityFilter(value === "all" ? "all" : IssuePriority.parse(value))
-              }
-              options={[
-                { value: "all", label: "Priority" },
-                ...IssuePriority.options.map((priority) => ({
-                  value: priority,
-                  label: PRIORITY_LABELS[priority],
-                })),
-              ]}
-            />
-            <Selector
-              label="Label"
-              isLabelHidden
-              id="board-label-filter"
-              variant="secondary"
-              size="sm"
-              value={labelFilter}
-              onChange={setLabelFilter}
-              options={[
-                { value: "all", label: "Label" },
-                ...labels.map((label) => ({ value: label.id, label: label.name })),
-              ]}
-            />
-            {hasActiveFilter && (
-              <Button
-                type="button"
+          {isCompact ? (
+            <Stack gap={2} width="100%" role="group" aria-label="Narrow issues">
+              <TextInput
+                id="board-search"
+                label="Search issues"
+                isLabelHidden
                 size="sm"
-                variant="ghost"
-                label="Clear filters"
-                onClick={clearFilters}
+                width="100%"
+                placeholder="Search issues…"
+                value={searchQuery}
+                onChange={setSearchQuery}
               />
-            )}
-          </Stack>
+              <Stack
+                direction="horizontal"
+                gap={1.5}
+                vAlign="center"
+                wrap="nowrap"
+                data-filter-scroll=""
+              >
+                <Selector
+                  label="Assignee"
+                  isLabelHidden
+                  id="board-assignee-filter"
+                  variant="secondary"
+                  size="sm"
+                  value={assigneeFilter}
+                  onChange={(value) =>
+                    setAssigneeFilter(value === "unassigned" || value === "human" ? value : "all")
+                  }
+                  options={[
+                    { value: "all", label: "Assignee" },
+                    { value: "unassigned", label: "Unassigned" },
+                    { value: "human", label: "Human" },
+                  ]}
+                />
+                <Selector
+                  label="Priority"
+                  isLabelHidden
+                  id="board-priority-filter"
+                  variant="secondary"
+                  size="sm"
+                  value={priorityFilter}
+                  onChange={(value) =>
+                    setPriorityFilter(value === "all" ? "all" : IssuePriority.parse(value))
+                  }
+                  options={[
+                    { value: "all", label: "Priority" },
+                    ...IssuePriority.options.map((priority) => ({
+                      value: priority,
+                      label: PRIORITY_LABELS[priority],
+                    })),
+                  ]}
+                />
+                <Selector
+                  label="Label"
+                  isLabelHidden
+                  id="board-label-filter"
+                  variant="secondary"
+                  size="sm"
+                  value={labelFilter}
+                  onChange={setLabelFilter}
+                  options={[
+                    { value: "all", label: "Label" },
+                    ...labels.map((label) => ({ value: label.id, label: label.name })),
+                  ]}
+                />
+                {hasActiveFilter && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    label="Clear"
+                    onClick={clearFilters}
+                  />
+                )}
+              </Stack>
+            </Stack>
+          ) : (
+            <Stack
+              direction="horizontal"
+              gap={1.5}
+              vAlign="center"
+              wrap="wrap"
+              role="group"
+              aria-label="Narrow issues"
+            >
+              <TextInput
+                id="board-search"
+                label="Search issues"
+                isLabelHidden
+                size="sm"
+                width="12rem"
+                placeholder="Search issues…"
+                value={searchQuery}
+                onChange={setSearchQuery}
+              />
+              <Selector
+                label="Assignee"
+                isLabelHidden
+                id="board-assignee-filter"
+                variant="secondary"
+                size="sm"
+                value={assigneeFilter}
+                onChange={(value) =>
+                  setAssigneeFilter(value === "unassigned" || value === "human" ? value : "all")
+                }
+                options={[
+                  { value: "all", label: "Any assignee" },
+                  { value: "unassigned", label: "Unassigned" },
+                  { value: "human", label: "Human" },
+                ]}
+              />
+              <Selector
+                label="Priority"
+                isLabelHidden
+                id="board-priority-filter"
+                variant="secondary"
+                size="sm"
+                value={priorityFilter}
+                onChange={(value) =>
+                  setPriorityFilter(value === "all" ? "all" : IssuePriority.parse(value))
+                }
+                options={[
+                  { value: "all", label: "Priority" },
+                  ...IssuePriority.options.map((priority) => ({
+                    value: priority,
+                    label: PRIORITY_LABELS[priority],
+                  })),
+                ]}
+              />
+              <Selector
+                label="Label"
+                isLabelHidden
+                id="board-label-filter"
+                variant="secondary"
+                size="sm"
+                value={labelFilter}
+                onChange={setLabelFilter}
+                options={[
+                  { value: "all", label: "Label" },
+                  ...labels.map((label) => ({ value: label.id, label: label.name })),
+                ]}
+              />
+              {hasActiveFilter && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  label="Clear filters"
+                  onClick={clearFilters}
+                />
+              )}
+            </Stack>
+          )}
         </Stack>
 
         {moveError !== undefined && (
@@ -768,6 +938,12 @@ function BoardPage() {
               tabIndex={0}
               role="region"
               aria-label="Issue board"
+              onScroll={() => {
+                const active = dragStateRef.current;
+                const pointer = lastPointerRef.current;
+                if (active === undefined || pointer === undefined) return;
+                applyDropTarget(computeDropTarget(pointer.clientX, pointer.clientY, active));
+              }}
             >
               {BOARD_COLUMNS.map((status) => {
                 const lane = columns[status] ?? [];
@@ -1034,6 +1210,9 @@ function BoardCard({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
+      onDragStart={(event) => {
+        if (canMove) event.preventDefault();
+      }}
       onClickCapture={onClickCapture}
     >
       <BoardCardContent
