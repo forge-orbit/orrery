@@ -1018,6 +1018,7 @@ a[data-color="primary"]:hover {
 [data-priority-badge][data-priority-tone="muted"] {
   color: var(--orrery-muted);
   background: var(--orrery-recessed);
+  border-color: var(--orrery-border);
 }
 
 [data-status-pill][data-status-tone="neutral"] {
@@ -1113,6 +1114,13 @@ a[data-color="primary"]:hover {
 
 [data-dense-row][data-interactive="true"]:hover {
   background: var(--orrery-recessed);
+}
+
+[data-dense-row][data-interactive="true"]:hover [data-status-pill][data-status-tone="muted"],
+[data-dense-row][data-interactive="true"]:hover [data-priority-badge][data-priority-tone="muted"],
+[data-dense-row][data-selected="true"] [data-status-pill][data-status-tone="muted"],
+[data-dense-row][data-selected="true"] [data-priority-badge][data-priority-tone="muted"] {
+  background: var(--orrery-canvas);
 }
 
 [data-dense-row][data-selected="true"] {

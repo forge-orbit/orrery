@@ -498,6 +498,7 @@ function AssignedIssueRow({ issue }: { issue: MyWorkAssignedIssue }) {
     <Stack data-my-work-issue-id={issue.id}>
       <DenseRow
         isInteractive
+        align="center"
         leading={
           <Link to="/issues/$issueId" params={{ issueId: issue.id }} color="secondary">
             <Text as="span" type="code" size="xsm" color="secondary">
