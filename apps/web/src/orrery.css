@@ -1751,7 +1751,6 @@ tr[data-row-clickable]:hover > td {
   [data-notifications-page] [data-notification-dot] {
     grid-column: 1;
     grid-row: 1;
-    padding-block-start: var(--spacing-1-5);
   }
 
   [data-notifications-page] [data-notification-body] {

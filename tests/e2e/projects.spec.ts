@@ -359,17 +359,22 @@ test("workspace and project controls fit the available width beside the sidebar"
   await expect(settings).toBeVisible();
   await expect(settings).not.toHaveAttribute("aria-current", "page");
   const heading = page.getByRole("heading", { name: "Engineering" });
-  const invite = page.getByRole("button", { name: "Invite member" });
+  const moreActions = page.getByRole("button", { name: "More workspace actions" });
   await expect(heading).toBeVisible();
-  await expect(invite).toBeVisible();
+  await expect(moreActions).toBeVisible();
   const title = await heading.boundingBox();
-  const action = await invite.boundingBox();
-  expect(action!.y).toBeGreaterThanOrEqual(title!.y + title!.height);
+  const action = await moreActions.boundingBox();
+  expect(
+    action!.y + action!.height <= title!.y ||
+      action!.y >= title!.y + title!.height ||
+      action!.x >= title!.x + title!.width,
+  ).toBe(true);
   const tabs = await page.getByRole("tablist").boundingBox();
   const panel = await page.getByRole("tabpanel").boundingBox();
   expect(tabs!.width).toBeCloseTo(panel!.width, 0);
 
-  await invite.click();
+  await moreActions.click();
+  await page.getByRole("menuitem", { name: "Invite member" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Email").fill("draft@example.com");
   await page.keyboard.press("Escape");
@@ -520,13 +525,27 @@ for (const hasTouch of [false, true]) {
         data: { name: `Button sizing ${hasTouch ? "touch" : "desktop"}` },
       });
       expect(project.status()).toBe(201);
-      const height = hasTouch ? "44px" : "32px";
+      const height = hasTouch ? "36px" : "32px";
       await page.goto("/signin");
-      await expect(page.getByRole("button", { name: "Sign in" })).toHaveCSS("height", height);
+      const signIn = page.getByRole("button", { name: "Sign in" });
+      await expect(signIn).toHaveCSS("height", height);
+      if (hasTouch) {
+        await expect
+          .poll(() =>
+            signIn.evaluate((el) => {
+              const cs = getComputedStyle(el);
+              return [
+                cs.getPropertyValue("--astryx-hit-inset-top"),
+                cs.getPropertyValue("--astryx-hit-inset-bottom"),
+              ];
+            }),
+          )
+          .toEqual(["4px", "4px"]);
+      }
       await page.context().addCookies((await api.storageState()).cookies);
       await page.goto(`/workspaces/${personalWorkspaceId}`);
       const create = page.getByRole("button", { name: "New project", exact: true });
-      await expect(create).toHaveCSS("height", height);
+      await expect(create).toHaveCSS("height", hasTouch ? "28px" : height);
       await expect(page.getByRole("tab", { name: /Projects/ })).toHaveCSS(
         "height",
         hasTouch ? "44px" : "36px",
