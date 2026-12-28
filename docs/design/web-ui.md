@@ -39,6 +39,10 @@ setting and updates when it changes. The browser saves an explicit choice on tha
 Keep data tables in rows and columns, with headers visible. Let the built-in Astryx
 scroll region handle horizontal overflow inside the panel. Avoid nested scroll wrappers.
 Run metadata uses a two-column layout that wraps long identifiers.
+Tables with three or more row actions (Registered agents, Workspace API keys, Webhooks, and
+Workspace members) keep one primary button visible and collapse secondary and destructive actions
+into an adaptive `MoreMenu` (popover on pointer, bottom sheet on touch) on every viewport so rows
+never wrap onto two lines.
 
 The active project uses the orange mark accent when idle. Teal indicates live agent activity.
 Sidebar rows, header actions and single-line controls share a 32px minimum on fine pointers.
@@ -95,10 +99,22 @@ including editor tabs and appearance buttons. Navigation transitions respect red
   commands immediately. Touch users can step back from status and priority choices in the footer.
   Outside editors and overlays, `C` opens New issue in the active writable project or the first
   writable project in the workspace.
-- **Projects** show issues and knowledge beneath the project heading. Keep the Board and history
-  links at the same level. Show settings and access controls according to the user's project level.
+- **Projects** show issues and knowledge beneath the project heading. On desktop (`> 62rem`),
+  keep the Board and history links (plus Trash for managers) at the same level beside `New issue`.
+  On tablet and phone (`<= 62rem`), primary `+` creation buttons (`New issue`, `New project`,
+  `New workspace`, `New entry`, `Register agent`, `Add webhook`) render as `28px` (`1.75rem`)
+  visual `IconButton`s with expanded non-overlapping touch hit areas (`data-compact-trigger`), paired
+  with ghost `MoreMenu` triggers (`popover` on pointer, `bottom-sheet` on touch). Pages with
+  breadcrumbs place those compact actions on the single-line breadcrumb row (`hasCompactActions`),
+  truncating earlier ancestors first with ellipsis so the immediate parent stays readable and the
+  title and its badges keep the full viewport width below; pages without breadcrumbs and section
+  headers pin them top-right beside the heading (`data-section-header-title`). On tablet
+  (`> 40rem && <= 62rem`), Projects also keep `Board` visible beside `+`.
   The Issues tab refreshes every four seconds. Titles sit below metadata and actions at every
-  width. Up to 76rem, a status selector keeps the filter bar compact beside the sidebar.
+  width. Up to 76rem, a status selector and short labels (`All (N)`, `Priority`) keep the filter
+  bar compact in one horizontally scrollable row (`data-filter-scroll`) beside the sidebar.
+  Knowledge tag buttons and Trash scope buttons (placed below the Trash header) share the same
+  single-row horizontal scroll strip.
   A compact Telemetry summary strip at the top of the **Activity** tab shows input/output tokens and reported cost
   sums (`—` when unreported), session coverage, send-backs, and retries with a `7d` / `30d` / `All`
   window selector.
@@ -126,12 +142,16 @@ including editor tabs and appearance buttons. Navigation transitions respect red
   `AgentBadge` pill, and human avatar), and a `+ New issue` footer row per column. "New issue"
   opens `/projects/$projectId/issues/new` while the session inspector stays in its `OverlayDrawer`.
   An open question links directly to the Inbox. Horizontal scroll stays strictly contained inside
-  `[data-board]` on narrow screens.
+  `[data-board]` on narrow screens. Dragging a card near the left or right edge of `[data-board]`
+  auto-scrolls horizontally so cards can move directly from Backlog to Done in one gesture, and
+  recomputes the drop target as columns scroll into view. On tablet and phone (`<= 62rem`), board
+  search moves full-width above a single horizontally scrollable filter selector row.
 - **Issue detail** places the description and subtasks card, dependencies/links, and comments &
   timeline card in the main column (`PageFrame width="wide"`) and the Properties and Session
   inspector cards in the right rail on desktop. On tablet and narrow screens the inspector stacks
-  below the issue content so the description is immediately visible and destructive actions stay at
-  the bottom of the page. Assignee is human-only (`ADR-0013`) and rendered distinctly from the
+  below the issue content so the description is immediately visible, destructive actions stay at
+  the bottom of the page, and header actions keep one primary state button (`Send back` in review,
+  otherwise `Close issue` / `Reopen issue`) beside an adaptive `MoreMenu` for the rest. Assignee is human-only (`ADR-0013`) and rendered distinctly from the
   active agent claim (`AgentBadge`). Keep the active agent, current step, plan progress and Studio
   link together in Session. Ask for the optional stop reason in the confirmation dialog. Idle
   issues show delegation when permitted. Keep past runner dispatches under History and full
@@ -198,7 +218,9 @@ including editor tabs and appearance buttons. Navigation transitions respect red
   icon button) opens the centered **Keyboard shortcuts** `OverlayDialog` documenting `Cmd/Ctrl+K`,
   `?`, `Escape`, and command palette navigation.
 - **Knowledge, history, and SMTP settings** use the same detail width, heading hierarchy, and
-  form controls as project pages. Keep each history page's scope in the heading and retain its
+  form controls as project pages. On tablet and phone (`<= 62rem`), Knowledge entry headers keep
+  `Edit` visible and collapse `Move to Trash` into a ghost `28px` `MoreMenu` (`data-compact-trigger`).
+  Keep each history page's scope in the heading and retain its
   back link. Group SMTP configuration, test delivery, and verification by purpose.
 
 ## Build and update the theme

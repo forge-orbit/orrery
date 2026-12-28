@@ -652,10 +652,11 @@ test("accepts a workspace invitation through sign-in, then an owner appoints", a
     await expect(adminPage.getByRole("heading", { name: "Members" })).toBeVisible();
     const memberRow = adminPage.locator("[data-member-id]").filter({ hasText: EXISTING_EMAIL });
     await expect(memberRow).toContainText("Member");
-    await memberRow.getByRole("button", { name: "Make owner" }).click();
+    await memberRow.locator("[data-member-actions-menu]").click();
+    await adminPage.getByRole("menuitem", { name: "Make owner" }).click();
     await adminPage.getByRole("alertdialog").getByRole("button", { name: "Appoint owner" }).click();
     await expect(memberRow).toContainText("Owner");
-    await expect(memberRow.getByRole("button", { name: "Make owner" })).toHaveCount(0);
+    await expect(memberRow.locator("[data-member-actions-menu]")).toHaveCount(0);
 
     await page.reload();
     await expect(
@@ -1288,8 +1289,11 @@ test("a delegated member sees only the controls within their authority in the br
   await expect(page.getByRole("heading", { name: "Invitation history" })).toBeVisible();
   const selfRow = page.locator("[data-member-id]").filter({ hasText: memberEmail });
   await expect(selfRow.getByRole("button", { name: "Remove", exact: true })).toHaveCount(0);
+  await expect(selfRow.locator("[data-member-actions-menu]")).toHaveCount(0);
   const peerRow = page.locator("[data-member-id]").filter({ hasText: otherEmail });
-  await expect(peerRow.getByRole("button", { name: "Remove", exact: true })).toBeVisible();
+  await peerRow.locator("[data-member-actions-menu]").click();
+  await expect(page.getByRole("menuitem", { name: "Remove", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
   await peerRow.getByRole("button", { name: "Permissions" }).click();
   const updatedDialog = page.getByRole("dialog");
   await expect(updatedDialog.getByRole("checkbox", { name: "Invite members" })).toBeVisible();
@@ -1306,11 +1310,14 @@ test("a delegated member sees only the controls within their authority in the br
     await expect(adminPage.getByText(`Signed in as ${ADMIN_EMAIL}.`)).toBeVisible();
     await adminPage.goto(`/workspaces/${workspaceId}`);
     await adminPage.getByRole("tab", { name: "Members" }).click();
-    await expect(adminPage.getByRole("button", { name: "Make owner" }).first()).toBeVisible();
     const adminSelfRow = adminPage.locator("[data-member-id]").filter({ hasText: ADMIN_EMAIL });
     await expect(adminSelfRow.getByRole("button", { name: "Remove", exact: true })).toHaveCount(0);
+    await expect(adminSelfRow.locator("[data-member-actions-menu]")).toHaveCount(0);
     const adminPeerRow = adminPage.locator("[data-member-id]").filter({ hasText: otherEmail });
-    await expect(adminPeerRow.getByRole("button", { name: "Remove", exact: true })).toBeVisible();
+    await adminPeerRow.locator("[data-member-actions-menu]").click();
+    await expect(adminPage.getByRole("menuitem", { name: "Make owner" })).toBeVisible();
+    await expect(adminPage.getByRole("menuitem", { name: "Remove", exact: true })).toBeVisible();
+    await adminPage.keyboard.press("Escape");
   } finally {
     for (const cookie of await adminBrowser.cookies()) await recordSecret(cookie.value);
     await adminBrowser.close();

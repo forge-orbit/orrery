@@ -7,7 +7,9 @@ import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
+import { IconButton } from "@astryxdesign/core/IconButton";
 import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
 import { MoreMenu } from "@astryxdesign/core/MoreMenu";
 import { Section } from "@astryxdesign/core/Section";
@@ -40,7 +42,7 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { KeyRound, Pencil, Plus, Trash2 } from "lucide-react";
+import { KeyRound, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
 import { useRef, useState } from "react";
 import { ApiProblemError } from "../../lib/api.ts";
@@ -113,6 +115,7 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
   const workspaceKeys = useQuery({ ...workspaceAgentKeysQuery(workspaceId), enabled: isOwner });
   const queryClient = useQueryClient();
   const toast = useToast();
+  const isCompact = useMediaQuery("(max-width: 62rem)");
   const registerButtonRef = useRef<HTMLButtonElement>(null);
   const [secret, setSecret] = useState<string>();
   const [copied, setCopied] = useState(false);
@@ -378,8 +381,14 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
 
       <Section padding={4} data-registered-agents="">
         <Stack gap={3}>
-          <Stack direction="horizontal" gap={2} wrap="wrap" justify="between" align="center">
-            <Stack gap={0.5}>
+          <Stack
+            direction="horizontal"
+            gap={2}
+            wrap={isCompact ? "nowrap" : "wrap"}
+            justify="between"
+            align={isCompact ? "start" : "center"}
+          >
+            <Stack gap={0.5} data-section-header-title="">
               <Stack direction="horizontal" gap={2} vAlign="center" wrap="wrap">
                 <Heading level={2} color="inherit">
                   Registered agents
@@ -393,17 +402,29 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                 Human-owned installation-wide agents, scoped to this workspace via API keys.
               </Text>
             </Stack>
-            {agents.length > 0 && (
-              <Button
-                ref={registerButtonRef}
-                type="button"
-                label="Register agent"
-                icon={<Icon icon={Plus} />}
-                variant="primary"
-                size="sm"
-                onClick={() => setRegisterOpen(true)}
-              />
-            )}
+            {agents.length > 0 &&
+              (isCompact ? (
+                <IconButton
+                  ref={registerButtonRef}
+                  label="Register agent"
+                  tooltip="Register agent"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  size="sm"
+                  data-compact-trigger=""
+                  onClick={() => setRegisterOpen(true)}
+                />
+              ) : (
+                <Button
+                  ref={registerButtonRef}
+                  type="button"
+                  label="Register agent"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setRegisterOpen(true)}
+                />
+              ))}
           </Stack>
 
           {agents.length === 0 ? (
@@ -680,8 +701,8 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                       <TableCell>
                         <Text type="supporting">{formatExpiry(key)}</Text>
                       </TableCell>
-                      <TableCell>
-                        <Stack direction="horizontal" gap={1} wrap="wrap">
+                      <TableCell data-nowrap="">
+                        <Stack direction="horizontal" gap={1} vAlign="center" wrap="nowrap">
                           <Button
                             type="button"
                             size="sm"
@@ -689,39 +710,47 @@ export function AgentsSection({ workspaceId, isOwner }: { workspaceId: string; i
                             label="Details"
                             onClick={() => setDetailKey(key)}
                           />
-                          {key.revokedAt !== null ? (
-                            <Text type="supporting">—</Text>
-                          ) : isOwn ? (
-                            <>
-                              <Button
-                                type="button"
-                                size="sm"
-                                isLoading={busy}
-                                isDisabled={busy}
-                                onClick={() => void rotate(key)}
-                                label="Rotate"
-                                variant="secondary"
-                              />
-                              <Button
-                                type="button"
-                                size="sm"
-                                isDisabled={busy}
-                                onClick={() => setConfirmRevoke({ key, asOwner: false })}
-                                label="Revoke"
-                                variant="destructive"
-                              />
-                            </>
-                          ) : (
-                            isOwner && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                isDisabled={busy}
-                                onClick={() => setConfirmRevoke({ key, asOwner: true })}
-                                label="Revoke (owner)"
-                                variant="destructive"
-                              />
-                            )
+                          {key.revokedAt === null && (isOwn || isOwner) && (
+                            <MoreMenu
+                              label={`Actions for ${key.agentName} key`}
+                              size="sm"
+                              variant="ghost"
+                              alignment="end"
+                              presentation="adaptive"
+                              isDisabled={busy}
+                              data-agent-key-actions-menu={key.id}
+                              items={
+                                isOwn
+                                  ? [
+                                      {
+                                        id: "rotate",
+                                        label: "Rotate",
+                                        icon: RefreshCw,
+                                        isDisabled: busy,
+                                        onClick: () => void rotate(key),
+                                      },
+                                      { type: "divider" },
+                                      {
+                                        id: "revoke",
+                                        label: "Revoke",
+                                        icon: Trash2,
+                                        variant: "destructive",
+                                        isDisabled: busy,
+                                        onClick: () => setConfirmRevoke({ key, asOwner: false }),
+                                      },
+                                    ]
+                                  : [
+                                      {
+                                        id: "revoke-owner",
+                                        label: "Revoke (owner)",
+                                        icon: Trash2,
+                                        variant: "destructive",
+                                        isDisabled: busy,
+                                        onClick: () => setConfirmRevoke({ key, asOwner: true }),
+                                      },
+                                    ]
+                              }
+                            />
                           )}
                         </Stack>
                       </TableCell>

@@ -9,9 +9,12 @@ import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Heading } from "@astryxdesign/core/Heading";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
+import { IconButton } from "@astryxdesign/core/IconButton";
 import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
 import { List, ListItem } from "@astryxdesign/core/List";
+import { MoreMenu } from "@astryxdesign/core/MoreMenu";
 import { NumberInput } from "@astryxdesign/core/NumberInput";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Stack } from "@astryxdesign/core/Stack";
@@ -39,7 +42,7 @@ import {
 } from "@orrery/contract";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Plus, Trash2, UserPlus } from "lucide-react";
+import { Crown, Plus, Trash2, UserPlus } from "lucide-react";
 import type { FormEvent } from "react";
 import { useRef, useState } from "react";
 import { sessionQuery } from "../features/accounts/index.ts";
@@ -258,6 +261,31 @@ function WorkspacePage() {
       : requestedTab;
 
   const countSummary = `${workspace.projectCount} ${workspace.projectCount === 1 ? "project" : "projects"} · ${workspace.memberCount} ${workspace.memberCount === 1 ? "member" : "members"} · ${workspace.activeAgentCount} active ${workspace.activeAgentCount === 1 ? "agent" : "agents"}`;
+  const isCompact = useMediaQuery("(max-width: 62rem)");
+  const canSeeAccessHistory = workspace.isOwner || workspace.canManageMemberPermissions;
+  const canShowInvite = mayInvite(workspace);
+  const canShowNewProject = canCreate && !(activeTab === "projects" && projects.length === 0);
+  const compactWorkspaceOverflow =
+    isCompact && canSeeAccessHistory && canShowInvite
+      ? [
+          {
+            id: "invite",
+            label: "Invite member",
+            icon: UserPlus,
+            onClick: () => setInviteOpen(true),
+          },
+          {
+            id: "access-history",
+            label: "Access history",
+            icon: "clock" as const,
+            onClick: () =>
+              void navigate({
+                to: "/history/workspace/$workspaceId",
+                params: { workspaceId: workspace.id },
+              }),
+          },
+        ]
+      : [];
 
   return (
     <PageFrame width="detail">
@@ -270,43 +298,109 @@ function WorkspacePage() {
         title={workspace.name}
         subtitle={`${workspace.kind === "personal" ? "Personal" : workspace.isOwner ? "Shared · Owner" : "Shared"} · ${countSummary}`}
         hasDivider={false}
+        hasCompactActions={
+          compactWorkspaceOverflow.length > 0 ||
+          (isCompact && canShowNewProject && !canSeeAccessHistory && !canShowInvite)
+        }
         actions={
-          <>
-            {(workspace.isOwner || workspace.canManageMemberPermissions) && (
-              <Link
-                to="/history/workspace/$workspaceId"
-                params={{ workspaceId: workspace.id }}
-                color="secondary"
-                weight="medium"
-                isStandalone
-              >
-                <Stack as="span" direction="horizontal" gap={1} vAlign="center">
-                  <Icon icon="clock" size="xsm" aria-hidden="true" />
-                  Access history
-                </Stack>
-              </Link>
-            )}
-            {mayInvite(workspace) && (
-              <Button
-                type="button"
-                label="Invite member"
-                icon={<Icon icon={UserPlus} />}
-                variant="secondary"
+          compactWorkspaceOverflow.length > 0 ? (
+            <>
+              {canShowNewProject && (
+                <IconButton
+                  label="New project"
+                  tooltip="New project"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  size="sm"
+                  data-compact-trigger=""
+                  onClick={() => setCreateProjectOpen(true)}
+                />
+              )}
+              <MoreMenu
+                label="More workspace actions"
                 size="sm"
-                onClick={() => setInviteOpen(true)}
+                variant="ghost"
+                alignment="end"
+                presentation="adaptive"
+                data-workspace-actions-menu=""
+                data-compact-trigger=""
+                items={compactWorkspaceOverflow}
               />
-            )}
-            {canCreate && !(activeTab === "projects" && projects.length === 0) && (
-              <Button
-                type="button"
+            </>
+          ) : isCompact && canShowNewProject ? (
+            <Stack direction="horizontal" gap={2} align="center" wrap="nowrap">
+              {canSeeAccessHistory && (
+                <Link
+                  to="/history/workspace/$workspaceId"
+                  params={{ workspaceId: workspace.id }}
+                  color="secondary"
+                  weight="medium"
+                  isStandalone
+                >
+                  <Stack as="span" direction="horizontal" gap={1} vAlign="center">
+                    <Icon icon="clock" size="xsm" aria-hidden="true" />
+                    Access history
+                  </Stack>
+                </Link>
+              )}
+              {canShowInvite && (
+                <Button
+                  type="button"
+                  label="Invite member"
+                  icon={<Icon icon={UserPlus} />}
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setInviteOpen(true)}
+                />
+              )}
+              <IconButton
                 label="New project"
+                tooltip="New project"
                 icon={<Icon icon={Plus} />}
                 variant="primary"
                 size="sm"
+                data-compact-trigger=""
                 onClick={() => setCreateProjectOpen(true)}
               />
-            )}
-          </>
+            </Stack>
+          ) : (
+            <>
+              {canSeeAccessHistory && (
+                <Link
+                  to="/history/workspace/$workspaceId"
+                  params={{ workspaceId: workspace.id }}
+                  color="secondary"
+                  weight="medium"
+                  isStandalone
+                >
+                  <Stack as="span" direction="horizontal" gap={1} vAlign="center">
+                    <Icon icon="clock" size="xsm" aria-hidden="true" />
+                    Access history
+                  </Stack>
+                </Link>
+              )}
+              {canShowInvite && (
+                <Button
+                  type="button"
+                  label="Invite member"
+                  icon={<Icon icon={UserPlus} />}
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setInviteOpen(true)}
+                />
+              )}
+              {canShowNewProject && (
+                <Button
+                  type="button"
+                  label="New project"
+                  icon={<Icon icon={Plus} />}
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setCreateProjectOpen(true)}
+                />
+              )}
+            </>
+          )
         }
       />
 
@@ -1136,20 +1230,90 @@ function WorkspaceMembers({
                       </Stack>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-nowrap="">
                     {hasActions ? (
-                      <Stack direction="horizontal" gap={1} wrap="wrap">
-                        {editableCaps.length > 0 && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            label="Permissions"
-                            isDisabled={updating !== undefined}
-                            onClick={() => openPermissions(member)}
-                          />
-                        )}
-                        {canAppoint && (
+                      <Stack direction="horizontal" gap={1} vAlign="center" wrap="nowrap">
+                        {editableCaps.length > 0 ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              label="Permissions"
+                              isDisabled={updating !== undefined}
+                              onClick={() => openPermissions(member)}
+                            />
+                            {(canAppoint || canRemove) && (
+                              <MoreMenu
+                                label={`Actions for ${member.email}`}
+                                size="sm"
+                                variant="ghost"
+                                alignment="end"
+                                presentation="adaptive"
+                                isDisabled={updating !== undefined}
+                                data-member-actions-menu={member.humanId}
+                                items={[
+                                  ...(canAppoint
+                                    ? [
+                                        {
+                                          id: "make-owner",
+                                          label: "Make owner",
+                                          icon: Crown,
+                                          isDisabled: updating !== undefined,
+                                          onClick: () => setConfirmAppoint(member),
+                                        },
+                                      ]
+                                    : []),
+                                  ...(canAppoint && canRemove
+                                    ? [{ type: "divider" as const }]
+                                    : []),
+                                  ...(canRemove
+                                    ? [
+                                        {
+                                          id: "remove",
+                                          label: "Remove",
+                                          icon: Trash2,
+                                          variant: "destructive" as const,
+                                          isDisabled: updating !== undefined,
+                                          onClick: () => setConfirmRemove(member),
+                                        },
+                                      ]
+                                    : []),
+                                ]}
+                              />
+                            )}
+                          </>
+                        ) : canAppoint && canRemove ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              label="Make owner"
+                              isDisabled={updating !== undefined}
+                              onClick={() => setConfirmAppoint(member)}
+                            />
+                            <MoreMenu
+                              label={`Actions for ${member.email}`}
+                              size="sm"
+                              variant="ghost"
+                              alignment="end"
+                              presentation="adaptive"
+                              isDisabled={updating !== undefined}
+                              data-member-actions-menu={member.humanId}
+                              items={[
+                                {
+                                  id: "remove",
+                                  label: "Remove",
+                                  icon: Trash2,
+                                  variant: "destructive",
+                                  isDisabled: updating !== undefined,
+                                  onClick: () => setConfirmRemove(member),
+                                },
+                              ]}
+                            />
+                          </>
+                        ) : canAppoint ? (
                           <Button
                             type="button"
                             size="sm"
@@ -1158,8 +1322,7 @@ function WorkspaceMembers({
                             isDisabled={updating !== undefined}
                             onClick={() => setConfirmAppoint(member)}
                           />
-                        )}
-                        {canRemove && (
+                        ) : (
                           <Button
                             type="button"
                             size="sm"

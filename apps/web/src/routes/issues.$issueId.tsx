@@ -8,6 +8,7 @@ import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Layout, LayoutContent, LayoutHeader, LayoutPanel } from "@astryxdesign/core/Layout";
 import { Link as AstryxLink } from "@astryxdesign/core/Link";
+import { MoreMenu } from "@astryxdesign/core/MoreMenu";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
@@ -647,39 +648,19 @@ function IssuePageContent({ issueId }: { issueId: string }) {
         </Stack>
       }
       actions={
-        <>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            label="Copy link"
-            icon={<Icon icon="copy" />}
-            onClick={() => void onCopyLink()}
-          />
-          {canContribute && (
-            <>
-              {issue.status === "review" && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  label="Send back"
-                  icon={<Icon icon={Undo2} />}
-                  data-issue-send-back=""
-                  onClick={() => setSendBackOpen(true)}
-                />
-              )}
-              {editorBase === null && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  label="Edit"
-                  icon={<Icon icon={Pencil} />}
-                  data-issue-edit=""
-                  onClick={openEditor}
-                />
-              )}
+        isNarrow && canContribute ? (
+          <Stack direction="horizontal" gap={2} align="center" wrap="nowrap">
+            {issue.status === "review" ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                label="Send back"
+                icon={<Icon icon={Undo2} />}
+                data-issue-send-back=""
+                onClick={() => setSendBackOpen(true)}
+              />
+            ) : (
               <Button
                 type="button"
                 size="sm"
@@ -692,9 +673,108 @@ function IssuePageContent({ issueId }: { issueId: string }) {
                 }
                 onClick={() => requestStatusChange(toggleNextStatus)}
               />
-            </>
-          )}
-        </>
+            )}
+            {issue.status !== "review" && editorBase !== null ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                label="Copy link"
+                icon={<Icon icon="copy" />}
+                onClick={() => void onCopyLink()}
+              />
+            ) : (
+              <MoreMenu
+                label="More issue actions"
+                size="sm"
+                variant="ghost"
+                alignment="end"
+                presentation="adaptive"
+                data-issue-actions-menu=""
+                data-compact-trigger=""
+                items={[
+                  {
+                    id: "copy-link",
+                    label: "Copy link",
+                    icon: "copy",
+                    onClick: () => void onCopyLink(),
+                  },
+                  ...(editorBase === null
+                    ? [
+                        {
+                          id: "edit",
+                          label: "Edit",
+                          icon: Pencil,
+                          onClick: openEditor,
+                        },
+                      ]
+                    : []),
+                  ...(issue.status === "review"
+                    ? [
+                        { type: "divider" as const },
+                        {
+                          id: "toggle-status",
+                          label: toggleNextStatus === "done" ? "Close issue" : "Reopen issue",
+                          icon: toggleNextStatus === "done" ? ("check" as const) : RotateCcw,
+                          isDisabled: statusSubmitting,
+                          onClick: () => requestStatusChange(toggleNextStatus),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            )}
+          </Stack>
+        ) : (
+          <>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              label="Copy link"
+              icon={<Icon icon="copy" />}
+              onClick={() => void onCopyLink()}
+            />
+            {canContribute && (
+              <>
+                {issue.status === "review" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    label="Send back"
+                    icon={<Icon icon={Undo2} />}
+                    data-issue-send-back=""
+                    onClick={() => setSendBackOpen(true)}
+                  />
+                )}
+                {editorBase === null && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    label="Edit"
+                    icon={<Icon icon={Pencil} />}
+                    data-issue-edit=""
+                    onClick={openEditor}
+                  />
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  isDisabled={statusSubmitting}
+                  isLoading={statusSubmitting}
+                  label={toggleNextStatus === "done" ? "Close issue" : "Reopen issue"}
+                  icon={
+                    toggleNextStatus === "done" ? <Icon icon="check" /> : <Icon icon={RotateCcw} />
+                  }
+                  onClick={() => requestStatusChange(toggleNextStatus)}
+                />
+              </>
+            )}
+          </>
+        )
       }
     />
   );

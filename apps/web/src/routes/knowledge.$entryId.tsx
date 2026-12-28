@@ -3,7 +3,9 @@ import { Button } from "@astryxdesign/core/Button";
 import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
+import { MoreMenu } from "@astryxdesign/core/MoreMenu";
 import { Stack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { useToast } from "@astryxdesign/core/Toast";
@@ -65,6 +67,7 @@ function KnowledgePageContent({ entryId }: { entryId: string }) {
     tags: string[];
   } | null>(null);
   const [editorRevision, setEditorRevision] = useState(0);
+  const isCompact = useMediaQuery("(max-width: 62rem)");
   const [draftTags, setDraftTags] = useState<string[]>(entry.tags);
   const [confirmTrashOpen, setConfirmTrashOpen] = useState(false);
   const [trashing, setTrashing] = useState(false);
@@ -161,8 +164,8 @@ function KnowledgePageContent({ entryId }: { entryId: string }) {
         }
         actions={
           canContribute ? (
-            <>
-              {editorBase === null && (
+            isCompact && editorBase === null ? (
+              <Stack direction="horizontal" gap={2} align="center" wrap="nowrap">
                 <Button
                   type="button"
                   size="sm"
@@ -172,17 +175,49 @@ function KnowledgePageContent({ entryId }: { entryId: string }) {
                   data-knowledge-edit=""
                   onClick={openEditor}
                 />
-              )}
-              <Button
-                type="button"
-                size="sm"
-                variant="destructive"
-                label="Move to Trash"
-                icon={<Icon icon={Trash2} />}
-                data-knowledge-trash=""
-                onClick={() => setConfirmTrashOpen(true)}
-              />
-            </>
+                <MoreMenu
+                  label="More knowledge actions"
+                  size="sm"
+                  variant="ghost"
+                  alignment="end"
+                  presentation="adaptive"
+                  data-knowledge-actions-menu=""
+                  data-compact-trigger=""
+                  items={[
+                    {
+                      id: "trash",
+                      label: "Move to Trash",
+                      icon: Trash2,
+                      variant: "destructive",
+                      onClick: () => setConfirmTrashOpen(true),
+                    },
+                  ]}
+                />
+              </Stack>
+            ) : (
+              <>
+                {editorBase === null && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    label="Edit"
+                    icon={<Icon icon={Pencil} />}
+                    data-knowledge-edit=""
+                    onClick={openEditor}
+                  />
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  label="Move to Trash"
+                  icon={<Icon icon={Trash2} />}
+                  data-knowledge-trash=""
+                  onClick={() => setConfirmTrashOpen(true)}
+                />
+              </>
+            )
           ) : undefined
         }
       />

@@ -3,7 +3,9 @@ import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Heading } from "@astryxdesign/core/Heading";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
+import { IconButton } from "@astryxdesign/core/IconButton";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
@@ -735,16 +737,30 @@ export function NewIssueDialogButton() {
     });
   }
 
+  const isCompact = useMediaQuery("(max-width: 62rem)");
+
   return (
     <>
-      <Button
-        type="button"
-        variant="primary"
-        size="sm"
-        label="New issue"
-        icon={<Icon icon={Plus} />}
-        onClick={() => setOpen(true)}
-      />
+      {isCompact ? (
+        <IconButton
+          label="New issue"
+          tooltip="New issue"
+          variant="primary"
+          size="sm"
+          data-compact-trigger=""
+          icon={<Icon icon={Plus} />}
+          onClick={() => setOpen(true)}
+        />
+      ) : (
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          label="New issue"
+          icon={<Icon icon={Plus} />}
+          onClick={() => setOpen(true)}
+        />
+      )}
       <OverlayDialog
         isOpen={open}
         onOpenChange={setOpen}

@@ -228,7 +228,8 @@ test("owner manages webhooks and inspects deliveries while non-owners do not see
     await expect(ownerPage.getByRole("button", { name: "Add webhook" })).toHaveCount(1);
 
     // Send test -> opens deliveries drawer and verifies live signed delivery.
-    await row.getByRole("button", { name: "Send test" }).click();
+    await row.locator("[data-webhook-actions-menu]").click();
+    await ownerPage.getByRole("menuitem", { name: "Send test" }).click();
     const drawer = ownerPage.locator("[data-webhook-deliveries]");
     await expect(drawer).toBeVisible();
     await expect(drawer).toContainText("webhook.test");
@@ -249,16 +250,19 @@ test("owner manages webhooks and inspects deliveries while non-owners do not see
     await expect(drawer).toHaveCount(0);
 
     // Disable and re-enable.
-    await row.getByRole("button", { name: "Disable" }).click();
+    await row.locator("[data-webhook-actions-menu]").click();
+    await ownerPage.getByRole("menuitem", { name: "Disable" }).click();
     await expect(row).toHaveAttribute("data-webhook-enabled", "false");
     await expect(row).toContainText("Disabled");
 
-    await row.getByRole("button", { name: "Re-enable" }).click();
+    await row.locator("[data-webhook-actions-menu]").click();
+    await ownerPage.getByRole("menuitem", { name: "Re-enable" }).click();
     await expect(row).toHaveAttribute("data-webhook-enabled", "true");
     await expect(row).toContainText("Active");
 
     // Delete with confirmation dialog.
-    await row.getByRole("button", { name: "Delete" }).click();
+    await row.locator("[data-webhook-actions-menu]").click();
+    await ownerPage.getByRole("menuitem", { name: "Delete" }).click();
     const alertDialog = ownerPage.getByRole("alertdialog");
     await expect(alertDialog).toBeVisible();
     await alertDialog.getByRole("button", { name: "Delete webhook" }).click();
