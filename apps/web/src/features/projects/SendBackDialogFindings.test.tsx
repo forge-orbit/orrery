@@ -4,7 +4,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ApiProblemError } from "../../lib/api.ts";
 import { issueReviewStatusQueryKey } from "../../lib/review-query-keys.ts";
-import { SendBackDialog, reviewConflictInterruption } from "./SendBackDialog.tsx";
+import {
+  resolveSendBackReviewState,
+  SendBackDialog,
+  reviewConflictInterruption,
+} from "./SendBackDialog.tsx";
 
 const report = (overrides: Partial<ReviewReport> = {}): ReviewReport => ({
   id: "report-a",
@@ -153,5 +157,41 @@ describe("SendBackDialog findings and interruption (#412)", () => {
     });
     expect(reviewConflictInterruption(error)).toEqual(runningInterruption);
     expect(reviewConflictInterruption(new Error("not a conflict"))).toBeNull();
+  });
+
+  it("derives warning, label, and expectedReview atomically after a 409 review_conflict until props advance", () => {
+    const initialExpected = { visitId: "visit-a", target: null, attemptId: null };
+    const conflict = {
+      interruption: runningInterruption,
+      seenExpectedKey: JSON.stringify(["visit-a", null, null, null]),
+    };
+
+    // Before the parent refetch lands, immediate retry uses the conflict's attempt.
+    const duringRefetch = resolveSendBackReviewState({
+      expectedReview: initialExpected,
+      interruption: null,
+      conflict,
+    });
+    expect(duringRefetch).toEqual({
+      interruption: runningInterruption,
+      expectedReview: {
+        visitId: "visit-a",
+        attemptId: "dispatch-a",
+        target: { baseSha: "a".repeat(40), headSha: "b".repeat(40) },
+      },
+      hasOpenAttempt: true,
+    });
+
+    // Once the parent delivers a newer snapshot (e.g. attempt ended), all fields switch together.
+    const afterPoll = resolveSendBackReviewState({
+      expectedReview: { visitId: "visit-b", target: null, attemptId: null },
+      interruption: null,
+      conflict,
+    });
+    expect(afterPoll).toEqual({
+      interruption: null,
+      expectedReview: { visitId: "visit-b", target: null, attemptId: null },
+      hasOpenAttempt: false,
+    });
   });
 });

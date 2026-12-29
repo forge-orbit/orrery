@@ -3,6 +3,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { useToast } from "@astryxdesign/core/Toast";
 import {
+  expectedReviewFor,
   MAX_SEND_BACK_BODY_LENGTH,
   type ExpectedReview,
   type Issue,
@@ -26,6 +27,7 @@ import {
   issueQuery,
   issuesQuery,
   projectActivityQuery,
+  projectQuery,
 } from "./queries.ts";
 import { ReviewInterruptionWarning } from "./ReviewInterruptionWarning.tsx";
 
@@ -47,6 +49,51 @@ export function reviewConflictInterruption(cause: unknown): ReviewInterruption |
   return cause.problem.review?.current ?? null;
 }
 
+function expectedReviewKey(expected: ExpectedReview | undefined): string {
+  if (expected === undefined) return "undefined";
+  return JSON.stringify([
+    expected.visitId,
+    expected.attemptId,
+    expected.target?.baseSha ?? null,
+    expected.target?.headSha ?? null,
+  ]);
+}
+
+export interface SendBackConflictState {
+  interruption: ReviewInterruption;
+  seenExpectedKey: string;
+}
+
+/**
+ * Keep warning, submit button label, and submitted `expectedReview` derived
+ * from the same source: a fresh `409 review_conflict` stays authoritative
+ * until the parent delivers a newer `expectedReview` snapshot.
+ */
+export function resolveSendBackReviewState(input: {
+  expectedReview: ExpectedReview | undefined;
+  interruption: ReviewInterruption | null | undefined;
+  conflict: SendBackConflictState | null;
+}): {
+  interruption: ReviewInterruption | null;
+  expectedReview: ExpectedReview | undefined;
+  hasOpenAttempt: boolean;
+} {
+  const { expectedReview, interruption, conflict } = input;
+  if (conflict !== null && expectedReviewKey(expectedReview) === conflict.seenExpectedKey) {
+    return {
+      interruption: conflict.interruption,
+      expectedReview: expectedReviewFor(conflict.interruption.visitId, conflict.interruption),
+      hasOpenAttempt: conflict.interruption.attempt !== null,
+    };
+  }
+  const activeInterruption = interruption ?? null;
+  return {
+    interruption: activeInterruption,
+    expectedReview,
+    hasOpenAttempt: activeInterruption?.attempt != null || expectedReview?.attemptId != null,
+  };
+}
+
 export interface SendBackDialogProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
@@ -59,7 +106,10 @@ export interface SendBackDialogProps {
   expectedReview?: ExpectedReview | undefined;
   /** Current open review attempt warning shown before interrupting it (#409/#412). */
   interruption?: ReviewInterruption | null | undefined;
-  /** Called immediately after the server accepts the send-back, before invalidations refetch. */
+  /**
+   * Called once after the server accepts the send-back, outside mutation error handling
+   * and before invalidation refetches. When supplied, the caller owns closing and focus.
+   */
   onSuccess?: ((issue: Issue) => void) | undefined;
   /** Called when the server rejects with a stale `409 review_conflict`. */
   onConflict?: ((interruption: ReviewInterruption | null) => void) | undefined;
@@ -86,28 +136,22 @@ export function SendBackDialog({
   const queryClient = useQueryClient();
   const toast = useToast();
   const [body, setBody] = useState("");
-
-  const [conflictInterruption, setConflictInterruption] = useState<
-    ReviewInterruption | null | undefined
-  >(undefined);
+  const [conflict, setConflict] = useState<SendBackConflictState | null>(null);
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
   const formId = `send-back-issue-form-${issue.id}`;
   const trimmed = body.trim();
   const isDirty = trimmed.length > 0;
   const isOverLimit = body.length > MAX_SEND_BACK_BODY_LENGTH;
-  const activeInterruption =
-    conflictInterruption !== undefined ? conflictInterruption : (interruption ?? null);
-  const hasOpenAttempt =
-    conflictInterruption !== undefined
-      ? activeInterruption?.attempt != null
-      : activeInterruption?.attempt != null || expectedReview?.attemptId != null;
+  const reviewState = resolveSendBackReviewState({ expectedReview, interruption, conflict });
+  const activeInterruption = reviewState.interruption;
+  const effectiveExpectedReview = reviewState.expectedReview;
+  const hasOpenAttempt = reviewState.hasOpenAttempt;
 
   function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen) {
       setBody("");
-
-      setConflictInterruption(undefined);
+      setConflict(null);
       setError(undefined);
     }
     onOpenChange(nextOpen);
@@ -115,7 +159,7 @@ export function SendBackDialog({
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting || expectedReview === undefined) return;
+    if (submitting || effectiveExpectedReview === undefined) return;
     if (trimmed === "") {
       setError("Write a comment explaining what should change.");
       return;
@@ -129,25 +173,60 @@ export function SendBackDialog({
 
     setSubmitting(true);
     setError(undefined);
+    let updated: Issue;
     try {
-      const updated = await sendBackIssue(issue.id, {
+      updated = await sendBackIssue(issue.id, {
         body: trimmed,
-        expectedReview,
+        expectedReview: effectiveExpectedReview,
       });
+    } catch (cause) {
+      const isConflict = cause instanceof ApiProblemError && cause.code === "review_conflict";
+      if (isConflict) {
+        const current = reviewConflictInterruption(cause);
+        if (current !== null) {
+          setConflict({
+            interruption: current,
+            seenExpectedKey: expectedReviewKey(expectedReview),
+          });
+        }
+        onConflict?.(current);
+      }
+      const msg = problemMessage(cause, "Could not send the issue back.");
+      setError(msg);
+      toast({ body: msg, type: "error" });
+      if (isConflict) {
+        // Keep conflict state visible until the dialog closes, succeeds,
+        // or the parent delivers a newer expectedReview snapshot so a failed
+        // or stale refetch never clears the interruption warning.
+        await Promise.allSettled([
+          queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
+          invalidateIssueReviewQueries(queryClient, issue.id),
+          invalidateReviewQueueForProject(queryClient, issue.projectId, workspaceId),
+        ]);
+      }
+      setSubmitting(false);
+      return;
+    }
+
+    try {
       queryClient.setQueryData<IssueDetail>(issueQuery(issue.id).queryKey, (old) =>
         old === undefined ? old : { ...old, ...updated },
       );
       setBody("");
-
-      setConflictInterruption(undefined);
+      setConflict(null);
       setError(undefined);
-      onSuccess?.(updated);
-      onOpenChange(false);
       toast({ body: `Sent ${issue.identifier} back to Todo.` });
+      if (onSuccess !== undefined) {
+        onSuccess(updated);
+      } else {
+        onOpenChange(false);
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
         queryClient.invalidateQueries({ queryKey: issueCommentsQuery(issue.id).queryKey }),
         queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
+        queryClient.invalidateQueries({ queryKey: projectQuery(issue.projectId).queryKey }),
+        queryClient.invalidateQueries({ queryKey: ["projects", issue.projectId, "telemetry"] }),
         queryClient.invalidateQueries({ queryKey: issuesQuery(issue.projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: projectActivityQuery(issue.projectId).queryKey }),
         queryClient.invalidateQueries({ queryKey: ["my-work"] }),
@@ -158,26 +237,6 @@ export function SendBackDialog({
         invalidateReviewQueueForProject(queryClient, issue.projectId, workspaceId),
         invalidateIssueReviewQueries(queryClient, issue.id),
       ]);
-    } catch (cause) {
-      const isConflict = cause instanceof ApiProblemError && cause.code === "review_conflict";
-      if (isConflict) {
-        const current = reviewConflictInterruption(cause);
-        setConflictInterruption(current);
-        onConflict?.(current);
-      }
-      const msg = problemMessage(cause, "Could not send the issue back.");
-      setError(msg);
-      toast({ body: msg, type: "error" });
-      if (isConflict) {
-        // Keep conflictInterruption visible until the dialog closes, succeeds,
-        // or receives a newer conflict response so a failed or stale refetch
-        // never clears the interruption warning.
-        await Promise.allSettled([
-          queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
-          invalidateIssueReviewQueries(queryClient, issue.id),
-          invalidateReviewQueueForProject(queryClient, issue.projectId, workspaceId),
-        ]);
-      }
     } finally {
       setSubmitting(false);
     }
@@ -204,7 +263,7 @@ export function SendBackDialog({
           confirmForm={formId}
           isConfirmLoading={submitting}
           isConfirmDisabled={
-            expectedReview === undefined || submitting || trimmed === "" || isOverLimit
+            effectiveExpectedReview === undefined || submitting || trimmed === "" || isOverLimit
           }
         />
       }
@@ -214,7 +273,7 @@ export function SendBackDialog({
           {activeInterruption !== null && (
             <ReviewInterruptionWarning interruption={activeInterruption} />
           )}
-          {expectedReview === undefined && (
+          {effectiveExpectedReview === undefined && (
             <Text role="status">Waiting for review status. Your draft will stay here.</Text>
           )}
           {isOpen && (

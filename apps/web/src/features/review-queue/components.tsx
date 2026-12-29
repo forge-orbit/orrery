@@ -104,7 +104,6 @@ export function ReviewQueueView({
   const inspectorHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const emptyStateRef = useRef<HTMLDivElement | null>(null);
   const sendBackOriginRef = useRef<"row" | "inspector">("row");
-  const sendBackDidSucceedRef = useRef(false);
   const resumeDrawerAfterSendBackRef = useRef(false);
 
   const orderedItems = getOrderedReviewItems(queue);
@@ -271,7 +270,6 @@ export function ReviewQueueView({
   function openSendBack(item: ReviewQueueItem, origin: "row" | "inspector") {
     setBannerError(null);
     sendBackOriginRef.current = origin;
-    sendBackDidSucceedRef.current = false;
     resumeDrawerAfterSendBackRef.current = !isDesktopSplit && isDrawerOpen;
     if (!isDesktopSplit && isDrawerOpen) {
       // Keep only one role="dialog" mounted at a time on mobile/tablet.
@@ -282,10 +280,6 @@ export function ReviewQueueView({
 
   function handleSendBackOpenChange(nextOpen: boolean) {
     if (nextOpen) return;
-    if (sendBackDidSucceedRef.current) {
-      sendBackDidSucceedRef.current = false;
-      return;
-    }
     const closingId = sendBackState?.snapshot.id ?? null;
     const shouldResumeDrawer = resumeDrawerAfterSendBackRef.current;
     resumeDrawerAfterSendBackRef.current = false;
@@ -305,7 +299,6 @@ export function ReviewQueueView({
   }
 
   function handleSendBackSuccess(updated: Issue) {
-    sendBackDidSucceedRef.current = true;
     const targetId = updated.id;
     const origin = sendBackOriginRef.current;
     const shouldResumeDrawer = resumeDrawerAfterSendBackRef.current;

@@ -1437,6 +1437,7 @@ export function SearchPalette({
             if (!open) setSendBackTarget(null);
           }}
           issue={sendBackTarget}
+          workspaceId={activeProject?.workspaceId ?? activeWorkspace?.id}
           expectedReview={sendBackExpectedReview}
           interruption={sendBackReviewContext.data?.interruption}
         />

@@ -304,6 +304,22 @@ function isFleetRequest(method: string, url: string): boolean {
   return /\/api\/.*dispatch/i.test(pathname);
 }
 
+function trackFleetRequests(page: Page) {
+  const requests: string[] = [];
+  let active = false;
+  page.on("request", (req) => {
+    if (active && isFleetRequest(req.method(), req.url())) {
+      requests.push(`${req.method()} ${req.url()}`);
+    }
+  });
+  return {
+    start() {
+      active = true;
+    },
+    requests,
+  };
+}
+
 async function seedIsolatedQueueFixture(count: number): Promise<{
   workspaceId: string;
   projectId: string;
@@ -347,20 +363,14 @@ test("quotes selected findings in Command palette Send back without fleet querie
   const reportId = `report-palette-${randomUUID().slice(0, 8)}`;
   const context = await browser.newContext({ baseURL: baseUrl });
   const page = await context.newPage();
-  const fleetRequests: string[] = [];
-  let recordRequests = false;
-  page.on("request", (req) => {
-    if (recordRequests && isFleetRequest(req.method(), req.url())) {
-      fleetRequests.push(`${req.method()} ${req.url()}`);
-    }
-  });
+  const fleet = trackFleetRequests(page);
   try {
     await routeReviewReports(page, issueId, [reviewReport(issueId, reportId)]);
     await signIn(page);
     await page.goto(`/issues/${issueId}`);
     await expect(page.locator("[data-issue-send-back]")).toBeVisible();
 
-    recordRequests = true;
+    fleet.start();
     await page.keyboard.press("ControlOrMeta+k");
     const search = page.locator("#command-palette-search");
     await expect(search).toBeVisible();
@@ -397,7 +407,7 @@ test("quotes selected findings in Command palette Send back without fleet querie
     await expect(page.locator('[data-issue-status="todo"]')).toBeVisible();
     expect(field(await (await admin.get(`/api/issues/${issueId}`)).json(), "status")).toBe("todo");
     expect(await commentBodies(issueId)).toEqual([edited]);
-    expect(fleetRequests).toEqual([]);
+    expect(fleet.requests).toEqual([]);
   } finally {
     await context.close();
   }
@@ -412,13 +422,7 @@ test("Review queue Send back uses the shared dialog for plain handoff with keybo
     viewport: { width: 1440, height: 900 },
   });
   const page = await context.newPage();
-  const fleetRequests: string[] = [];
-  let recordRequests = false;
-  page.on("request", (req) => {
-    if (recordRequests && isFleetRequest(req.method(), req.url())) {
-      fleetRequests.push(`${req.method()} ${req.url()}`);
-    }
-  });
+  const fleet = trackFleetRequests(page);
   try {
     await signIn(page);
     await page.goto(`/workspaces/${queueFixture.workspaceId}/review`);
@@ -449,7 +453,7 @@ test("Review queue Send back uses the shared dialog for plain handoff with keybo
       "true",
     );
 
-    recordRequests = true;
+    fleet.start();
     await page
       .locator(`[data-review-issue-id="${firstId}"]`)
       .getByRole("button", {
@@ -490,7 +494,7 @@ test("Review queue Send back uses the shared dialog for plain handoff with keybo
     );
     expect(field(await (await admin.get(`/api/issues/${firstId}`)).json(), "status")).toBe("todo");
     expect(await commentBodies(firstId)).toEqual([draft]);
-    expect(fleetRequests).toEqual([]);
+    expect(fleet.requests).toEqual([]);
   } finally {
     await context.close();
   }
@@ -505,13 +509,7 @@ test("Review queue preserves draft and selection on failure, missing access, and
     viewport: { width: 1440, height: 900 },
   });
   const page = await context.newPage();
-  const fleetRequests: string[] = [];
-  let recordRequests = false;
-  page.on("request", (req) => {
-    if (recordRequests && isFleetRequest(req.method(), req.url())) {
-      fleetRequests.push(`${req.method()} ${req.url()}`);
-    }
-  });
+  const fleet = trackFleetRequests(page);
   try {
     await signIn(page);
     await page.goto(`/workspaces/${queueFixture.workspaceId}/review`);
@@ -538,7 +536,10 @@ test("Review queue preserves draft and selection on failure, missing access, and
 
     let mode: "server_error" | "forbidden" | "conflict" | "real_success" = "server_error";
     let conflictServed = false;
-    let patchedQueueServed = false;
+    let resolveQueueRefreshed!: () => void;
+    const queueRefreshed = new Promise<void>((resolve) => {
+      resolveQueueRefreshed = resolve;
+    });
     let seenRetryAttemptId: string | null | undefined;
     let sendBackCalls = 0;
 
@@ -551,7 +552,6 @@ test("Review queue preserves draft and selection on failure, missing access, and
           await route.fulfill({ response });
           return;
         }
-        patchedQueueServed = true;
         const data: unknown = await response.json();
         const patchList = (entries: unknown): unknown =>
           Array.isArray(entries)
@@ -570,6 +570,7 @@ test("Review queue preserves draft and selection on failure, missing access, and
               }
             : data;
         await route.fulfill({ response, body: JSON.stringify(body) });
+        resolveQueueRefreshed();
       },
     );
 
@@ -644,7 +645,7 @@ test("Review queue preserves draft and selection on failure, missing access, and
       "data-active",
       "true",
     );
-    recordRequests = true;
+    fleet.start();
     await page.locator("[data-review-inspector-send-back]").click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.locator("[data-send-back-form]")).toBeVisible();
@@ -683,11 +684,6 @@ test("Review queue preserves draft and selection on failure, missing access, and
 
     // 3. Stale/changed review attempt keeps draft and selection, shows warning, and refreshes expectedReview.
     mode = "conflict";
-    const queueRefreshed = page.waitForResponse(
-      (res) =>
-        res.url().includes(`/api/workspaces/${queueFixture.workspaceId}/review-queue`) &&
-        patchedQueueServed,
-    );
     await dialog.getByRole("button", { name: "Send back", exact: true }).click();
     const warning = dialog.locator('[data-review-interruption-dispatch="queue-new-dispatch"]');
     await expect(warning).toBeVisible();
@@ -722,7 +718,7 @@ test("Review queue preserves draft and selection on failure, missing access, and
     );
     expect(field(await (await admin.get(`/api/issues/${firstId}`)).json(), "status")).toBe("todo");
     expect(await commentBodies(firstId)).toEqual([draft]);
-    expect(fleetRequests).toEqual([]);
+    expect(fleet.requests).toEqual([]);
   } finally {
     await context.close();
   }
