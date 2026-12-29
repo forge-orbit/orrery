@@ -12,6 +12,9 @@ The pages live in `docs/wiki/` and are published with the rest of the documentat
 - [Delegated review sessions](./delegated-review.md) — On 2026-12-27, the decisions and rollout
   lessons from #401 and its sixteen implementation slices for advisory review runs that leave an
   issue in Review.
+- [Send back and re-dispatch](./send-back-and-re-dispatch.md) — On 2026-12-29, the planning
+  milestone, proposed decisions and dependency digest for #438 and slices #439–#452 to queue a fix
+  from the reviewed commit.
 
 ## Parallel integration
 
@@ -22,5 +25,6 @@ The pages live in `docs/wiki/` and are published with the rest of the documentat
 
 - [Delegated review rollout and recovery](../guides/delegated-review-rollout.md)
 - [ADR-0016: Delegate review as a separate work session purpose](../adr/0016-delegated-review-sessions.md)
+- [ADR-0017 (proposed): Queue a fix from Send back](../adr/0017-send-back-and-re-dispatch.md)
 - [Design: Delegate review to a runner](../design/delegated-review.md)
-- [Glossary: review session, review target and review report](../../GLOSSARY.md)
+- [Glossary: review session, review target, review report, send back and re-dispatch](../../GLOSSARY.md)
