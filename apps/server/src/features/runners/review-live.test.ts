@@ -9,7 +9,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTrace } from "vitest-spock";
 import {
@@ -347,7 +347,19 @@ async function settleFakePreflight(
   return ReviewTargetConfirmation.parse(confirmed.body);
 }
 
-function observeDispatchTrace(row: Record<string, unknown>) {
+async function observeDispatchTrace(row: Record<string, unknown>) {
+  const dispatchId = str(field(row, "id"));
+  const [expiredCommand] = await world.database.db
+    .select({ id: runnerCommands.id })
+    .from(runnerCommands)
+    .where(
+      and(
+        eq(runnerCommands.dispatchId, dispatchId),
+        eq(runnerCommands.kind, "dispatch"),
+        sql`${runnerCommands.expiresAt} <= statement_timestamp()`,
+      ),
+    )
+    .limit(1);
   return {
     dispatch_state:
       str(field(row, "state")) === "pending"
@@ -360,7 +372,7 @@ function observeDispatchTrace(row: Record<string, unknown>) {
     accepted_at: field(row, "acceptedAt") !== null,
     ended_at: field(row, "endedAt") !== null,
     token: "NoToken",
-    command_expired: false,
+    command_expired: expiredCommand !== undefined,
   };
 }
 
@@ -1076,7 +1088,7 @@ describe("production review delegation (#411)", { timeout: 180_000 }, () => {
     expect(created.status).toBe(201);
     const dispatchId = str(field(created.body, "id"));
     const dispatchAttemptId = str(field(created.body, "dispatchAttemptId"));
-    const trace = createTrace(observeDispatchTrace(recordOf(created.body) ?? {}));
+    const trace = createTrace(await observeDispatchTrace(recordOf(created.body) ?? {}));
     const refusal = await world.api(
       `/api/runners/${fake.runnerId}/dispatches/${dispatchId}/refuse`,
       {
@@ -1089,7 +1101,7 @@ describe("production review delegation (#411)", { timeout: 180_000 }, () => {
     expect(field(refusal.body, "state")).toBe("ended");
     expect(field(refusal.body, "acceptedAt")).toBeNull();
     expect(field(refusal.body, "workSessionId")).toBeNull();
-    trace.step("refuse_pending", observeDispatchTrace(recordOf(refusal.body) ?? {}));
+    trace.step("refuse_pending", await observeDispatchTrace(recordOf(refusal.body) ?? {}));
     await expect(trace).toConformTo("spec/runner_dispatch.spock", {
       model: "safe",
       requireAllFields: true,

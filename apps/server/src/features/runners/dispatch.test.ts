@@ -2317,14 +2317,15 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
     });
     expect(claimed.status).toBe(201);
 
-    // Move a separate issue into Review with an active review session and verify
-    // expiry keeps the issue in Review (never reverts to Todo).
+    // Move a separate issue into Review with an active review session and linked
+    // review dispatch, then verify sweep() settles the dispatch via review settlement
+    // and keeps the issue in Review (never reverts to Todo).
     const reviewIssue = await createIssue(`review-stays-${randomUUID()}`);
     await database.db.update(issues).set({ status: "review" }).where(eq(issues.id, reviewIssue.id));
     const reviewRunId = randomUUID();
     await database.db.insert(runs).values({
       id: reviewRunId,
-      agentId: competitorAgentId,
+      agentId: runner.agentId,
       workspaceId,
       harness: "opencode",
       nativeSessionId: `review-stay-${randomUUID()}`,
@@ -2332,7 +2333,7 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
     const reviewSessionId = randomUUID();
     await database.db.insert(workSessions).values({
       id: reviewSessionId,
-      agentId: competitorAgentId,
+      agentId: runner.agentId,
       runId: reviewRunId,
       workspaceId,
       issueId: reviewIssue.id,
@@ -2340,8 +2341,29 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
       purpose: "review",
       leaseExpiresAt: sql`statement_timestamp() - interval '1 second'`,
     });
+    const reviewDispatchId = randomUUID();
+    await database.db.insert(runnerDispatches).values({
+      id: reviewDispatchId,
+      runnerId: runner.id,
+      workspaceId,
+      projectId,
+      issueId: reviewIssue.id,
+      requestedByHumanId: adminHumanId,
+      agentId: runner.agentId,
+      dispatchAttemptId: randomUUID(),
+      purpose: "review",
+      state: "active",
+      runId: reviewRunId,
+      workSessionId: reviewSessionId,
+      acceptedAt: sql`statement_timestamp() - interval '10 minutes'`,
+    });
     const sessionsFeature = features.find(isSessionsFeature);
     await sessionsFeature?.service.sweep();
+    const [reviewDispatchAfter] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, reviewDispatchId));
+    expect(reviewDispatchAfter?.state).toBe("ended");
     const [reviewAfter] = await database.db
       .select({ status: issues.status })
       .from(issues)

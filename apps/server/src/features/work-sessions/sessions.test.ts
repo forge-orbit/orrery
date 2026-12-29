@@ -3579,6 +3579,11 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
       409,
       "issue_claimed",
     );
+    const reacquireTool = handlers.get("reacquire_issue");
+    if (reacquireTool === undefined) throw new Error("reacquire_issue was not registered");
+    const mcpReacquire = await reacquireTool({ issueId: issue.id, runId });
+    expect(mcpReacquire.isError).toBe(true);
+    expect(JSON.stringify(mcpReacquire)).toContain("issue_claimed");
 
     // Assignee and Todo status remain intact while pending.
     const [fresh] = await database.db
