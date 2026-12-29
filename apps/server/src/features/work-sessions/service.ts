@@ -1888,9 +1888,9 @@ export async function claimInTransaction(
   await lockAgentWorkspaceAccess(tx, identity);
   const requireAccess = requireAccessArgs(tx, deps.projectAccessCeiling, deps.projectAccessAtLeast);
   const issue = await lockIssue(tx, input.issueId);
+  await deps.evaluateQuestionDeadline(tx, issue.id);
   await settleDueDispatchesForIssue(tx, issue.id, deps.notifyActivity, deps.onActivity);
   await expireStale(tx, issue.id, deps.notifyActivity, deps.onActivity);
-  await deps.evaluateQuestionDeadline(tx, issue.id);
 
   const [fresh] = await tx
     .select({ status: issues.status, needsInput: issues.needsInput })
@@ -2201,8 +2201,8 @@ export function createSessionsService({
   return {
     async claim(actor, input) {
       const identity = requireAgent(actor);
-      await settleDueDispatchesCommitted(input.issueId);
       await deadlineCommitted(input.issueId);
+      await settleDueDispatchesCommitted(input.issueId);
       await expireCommitted(input.issueId);
       return db.transaction((tx) =>
         claimInTransaction(
@@ -2813,16 +2813,16 @@ export function createSessionsService({
     async reacquire(actor, input) {
       const identity = requireAgent(actor);
 
-      await settleDueDispatchesCommitted(input.issueId);
       await deadlineCommitted(input.issueId);
+      await settleDueDispatchesCommitted(input.issueId);
       await expireCommitted(input.issueId);
       const reacquired = await db.transaction(async (tx) => {
         await lockAgentWorkspaceAccess(tx, identity);
         const requireAccess = requireAccessArgs(tx, projectAccessCeiling, projectAccessAtLeast);
         const issue = await lockIssue(tx, input.issueId);
+        await checkDeadline(tx, issue.id);
         await settleDueDispatchesForIssue(tx, issue.id, notifyActivity, onActivity);
         await expireStale(tx, issue.id, notifyActivity, onActivity, undefined, trackExpired);
-        await checkDeadline(tx, issue.id);
 
         const [fresh] = await tx
           .select({ status: issues.status, needsInput: issues.needsInput })
@@ -3434,10 +3434,12 @@ export function createSessionsService({
         try {
           await db.transaction(async (tx) => {
             await lockIssue(tx, issueId);
-            await settleDueDispatchesForIssue(tx, issueId, notifyActivity, onActivity);
             // A 1-hour require_human question pause releases the claim itself; running the
-            // deadline first avoids a spurious issue_session_expired for that clean pause.
+            // deadline first avoids a spurious issue_session_expired for that clean pause
+            // and preserves canonical lock order: questions -> runners -> runner_dispatches
+            // -> runner_commands -> dispatch_tokens -> work_sessions.
             await checkDeadline(tx, issueId);
+            await settleDueDispatchesForIssue(tx, issueId, notifyActivity, onActivity);
             await expireStale(tx, issueId, notifyActivity, onActivity, undefined, trackExpired);
           });
           await flushRollups();

@@ -1273,13 +1273,13 @@ describe("Runner --auto-claim and one-shot work (#202)", { timeout: 180_000 }, (
     expect(pendingCreate.status).toBe(201);
     const pendingDispatchId = str(field(pendingCreate.body, "id"));
 
-    const blockedExpiredAuto = await api(`/api/runners/${runnerBId}/auto-claim`, {
+    const blockedPendingAuto = await api(`/api/runners/${runnerBId}/auto-claim`, {
       method: "POST",
       token: world.credential,
       body: { filter: "assignedToMe", labels: [labelName] },
     });
-    expect(blockedExpiredAuto.status).toBe(200);
-    expect(field(blockedExpiredAuto.body, "dispatch")).toBeNull();
+    expect(blockedPendingAuto.status).toBe(200);
+    expect(field(blockedPendingAuto.body, "dispatch")).toBeNull();
 
     // 2. Expiring runner A's pending command allows runner B to settle it and claim immediately on the very first poll.
     await database.db
