@@ -254,6 +254,12 @@ test("pauses pickup during browser Todo delegation, competes with auto-claim on 
   try {
     // Pause primary pickup while it stays inside the server's online window.
     await current.primary.pausePickup();
+    const pausedRunners = (await fleetHosts(current.workspaceId)).flatMap((host) =>
+      arrayOf(field(host, "runners"), "host runners").map((entry) => recordOf(entry) ?? {}),
+    );
+    expect(pausedRunners.find((entry) => entry.id === current.primary.runnerId)?.presence).toBe(
+      "online",
+    );
 
     await signIn(page);
     await page.goto(`/issues/${delegatedIssue}`);

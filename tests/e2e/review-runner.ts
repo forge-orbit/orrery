@@ -71,7 +71,7 @@ async function revokeHostBestEffort(admin: APIRequestContext, hostId: string): P
 
 /** SIGTERM, then SIGKILL after the grace period, always waiting for the exit. */
 async function terminateChild(child: ChildProcess, graceMs = 10_000): Promise<void> {
-  if (childExited(child)) return;
+  if (childExited(child) || child.pid === undefined) return;
   await new Promise<void>((resolve) => {
     let settled = false;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -492,6 +492,7 @@ export async function startReviewRunnerFixture(
   const workspaceName = options.workspaceName ?? `Review e2e ${suffix}`;
   const withChecks = options.checks !== false;
   let spawned: SpawnedRunner | undefined;
+  let enrolledHostId: string | undefined;
   try {
     await mkdir(repo, { recursive: true });
     await mkdir(worktrees, { recursive: true });
@@ -542,6 +543,7 @@ export async function startReviewRunnerFixture(
 
     const hostDisplayName = options.hostDisplayName ?? `review-e2e-host-${suffix}`;
     const { hostId, credential } = await enrollHost(admin, hostDisplayName);
+    enrolledHostId = hostId;
     await writeFile(
       join(dataDir, "runner-credential.json"),
       JSON.stringify({
@@ -612,11 +614,13 @@ export async function startReviewRunnerFixture(
       },
       async cleanup() {
         await running.stop();
+        await revokeHostBestEffort(admin, hostId);
         await rm(root, { recursive: true, force: true });
       },
     };
   } catch (error) {
     if (spawned !== undefined) await spawned.stop();
+    if (enrolledHostId !== undefined) await revokeHostBestEffort(admin, enrolledHostId);
     await rm(root, { recursive: true, force: true }).catch(() => {});
     throw error;
   }
@@ -1017,7 +1021,23 @@ export async function startTwoRunnerReviewFixture(
         hasCommit: (sha: string) => tryHasCommit(dirs.repo, sha),
         git: (args: readonly string[]) => git(dirs.repo, args),
         records: () => readImplRecords(dirs.recordFile),
-        pausePickup: stopCurrent,
+        async pausePickup() {
+          if (childExited(currentProcess.child)) return;
+          const fleet = await admin.get(`/api/workspaces/${workspaceId}/runners`);
+          if (fleet.status() === 200) {
+            const body: unknown = await fleet.json();
+            const runners = list(field(body, "hosts")).flatMap((host) =>
+              list(field(host, "runners")),
+            );
+            const found = runners.find((entry) => field(entry, "id") === runnerId);
+            if (field(found, "presence") === "busy") {
+              throw new Error(
+                `cannot pausePickup on ${role} runner ${runnerId} while presence is busy; wait until idle first`,
+              );
+            }
+          }
+          await stopCurrent();
+        },
         resumePickup: startSameEnrollment,
         async holdExecution() {
           await writeFile(dirs.gateFile, "held\n", "utf8");
@@ -1026,7 +1046,6 @@ export async function startTwoRunnerReviewFixture(
           await rm(dirs.gateFile, { force: true });
         },
         async restart(overrides) {
-          await stopCurrent();
           await startSameEnrollment(overrides);
         },
         stop: stopCurrent,
@@ -1056,10 +1075,14 @@ export async function startTwoRunnerReviewFixture(
       primary,
       peer,
       async stop() {
-        await Promise.all([primary.stop(), peer.stop()]);
+        const results = await Promise.allSettled([primary.stop(), peer.stop()]);
+        const failure = results.find((item) => item.status === "rejected");
+        if (failure !== undefined) throw failure.reason;
       },
       async cleanup() {
-        await Promise.all([primary.cleanup(), peer.cleanup()]);
+        const results = await Promise.allSettled([primary.cleanup(), peer.cleanup()]);
+        const failure = results.find((item) => item.status === "rejected");
+        if (failure !== undefined) throw failure.reason;
       },
     };
   } catch (error) {

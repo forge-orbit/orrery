@@ -77,16 +77,20 @@ const EFFORT_OPTIONS = [
 
 let sessionId = "impl-session-1";
 let cancelled = false;
+let promptActive = false;
 const isCancelled = (): boolean => cancelled;
 
 process.on("SIGTERM", () => {
   cancelled = true;
+  if (!promptActive) process.exit(0);
 });
 process.on("SIGINT", () => {
   cancelled = true;
+  if (!promptActive) process.exit(0);
 });
 
 async function onPrompt(id: unknown, promptText: string): Promise<void> {
+  promptActive = true;
   const cwd = process.cwd();
   const startCommit = git(cwd, ["rev-parse", "HEAD"]);
   const startBranch = git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
@@ -238,7 +242,16 @@ function handle(message: Record<string, unknown>): void {
           })
           .join("\n")
       : "";
-    void onPrompt(id, promptText);
+    void onPrompt(id, promptText).catch((error: unknown) => {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      record({
+        event: "error",
+        issueId: process.env.ORRERY_ISSUE_ID ?? null,
+        message: errorMessage,
+      });
+      send({ jsonrpc: "2.0", id, error: { code: -32603, message: errorMessage } });
+      process.exit(1);
+    });
     return;
   }
   if (method === "session/cancel") {
