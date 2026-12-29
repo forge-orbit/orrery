@@ -353,6 +353,7 @@ export function createFeatures(
       checkStorage: () => storage.checkHealth(),
       reviewInspectionEnabled: config.ORRERY_REVIEW_INSPECTION,
       reviewVerificationEnabled: config.ORRERY_REVIEW_VERIFICATION,
+      sendBackRedispatchEnabled: config.ORRERY_SEND_BACK_REDISPATCH,
     }),
     accounts,
     avatars,

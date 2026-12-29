@@ -1,5 +1,6 @@
 import {
   REVIEW_RELEASE_PROTOCOL_VERSION,
+  SEND_BACK_REDISPATCH_RELEASE_PROTOCOL_VERSION,
   type Health,
   type ReviewReleaseInfo,
 } from "@orrery/contract";
@@ -13,6 +14,8 @@ export interface SystemDeps {
   reviewInspectionEnabled?: boolean | undefined;
   /** `ORRERY_REVIEW_VERIFICATION`: the separate default-off verification gate (#417). */
   reviewVerificationEnabled?: boolean | undefined;
+  /** `ORRERY_SEND_BACK_REDISPATCH`: the separate default-off send-back & re-dispatch gate (#438/#442). */
+  sendBackRedispatchEnabled?: boolean | undefined;
 }
 
 export interface SystemService {
@@ -25,6 +28,7 @@ export function createSystemService({
   checkStorage,
   reviewInspectionEnabled = false,
   reviewVerificationEnabled = false,
+  sendBackRedispatchEnabled = false,
 }: SystemDeps): SystemService {
   const reviewRelease: ReviewReleaseInfo = {
     protocolVersion: REVIEW_RELEASE_PROTOCOL_VERSION,
@@ -32,6 +36,12 @@ export function createSystemService({
     // Verification is only reachable when the inspection gate is also open;
     // health must never advertise a gate that dispatch would refuse.
     verificationEnabled: reviewVerificationEnabled && reviewInspectionEnabled,
+    // Send-back & re-dispatch is independent of AI review inspection so manual
+    // handoffs can use it without enabling delegated review (#438/#442).
+    sendBackRedispatch: {
+      protocolVersion: SEND_BACK_REDISPATCH_RELEASE_PROTOCOL_VERSION,
+      enabled: sendBackRedispatchEnabled,
+    },
   };
   return {
     health: () => ({ status: "ok", version, reviewRelease }),

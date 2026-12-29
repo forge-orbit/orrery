@@ -8,12 +8,34 @@ import { z } from "zod";
  */
 export const REVIEW_RELEASE_PROTOCOL_VERSION = 1;
 
+/**
+ * Send-back & re-dispatch release protocol advertised inside `reviewRelease`
+ * on `/healthz` and `/readyz` (#438/#442). Every serving instance must report
+ * this exact version before an operator enables `ORRERY_SEND_BACK_REDISPATCH`.
+ * Older servers omit `sendBackRedispatch`, distinguishing incompatible
+ * instances from disabled (`enabled: false`) and ready (`enabled: true`) ones.
+ */
+export const SEND_BACK_REDISPATCH_RELEASE_PROTOCOL_VERSION = 1;
+
+export const SendBackRedispatchReleaseInfo = z
+  .object({
+    protocolVersion: z.number().int().nonnegative(),
+    enabled: z.boolean(),
+  })
+  .meta({ id: "SendBackRedispatchReleaseInfo" });
+
 export const ReviewReleaseInfo = z
   .object({
     protocolVersion: z.number().int().nonnegative(),
     inspectionEnabled: z.boolean(),
     /** Separate default-off rollout gate for isolated verification (#417). */
     verificationEnabled: z.boolean().default(false),
+    /**
+     * Optional additive release metadata for send-back & re-dispatch (#438/#442).
+     * Intentionally has no default so pre-#442 protocol-1 servers stay visibly
+     * distinct (incompatible) from servers with the gate off (`enabled: false`).
+     */
+    sendBackRedispatch: SendBackRedispatchReleaseInfo.optional(),
   })
   .meta({ id: "ReviewReleaseInfo" });
 
@@ -34,5 +56,6 @@ export const Health = z
   })
   .meta({ id: "Health" });
 
+export type SendBackRedispatchReleaseInfo = z.infer<typeof SendBackRedispatchReleaseInfo>;
 export type ReviewReleaseInfo = z.infer<typeof ReviewReleaseInfo>;
 export type Health = z.infer<typeof Health>;

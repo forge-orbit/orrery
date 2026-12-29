@@ -41,6 +41,9 @@
           "verificationEnabled": {
             "type": "boolean",
             "default": false
+          },
+          "sendBackRedispatch": {
+            "$ref": "#/components/schemas/SendBackRedispatchReleaseInfo"
           }
         },
         "default": {
@@ -51,6 +54,22 @@
         "required": [
           "protocolVersion",
           "inspectionEnabled"
+        ]
+      },
+      "SendBackRedispatchReleaseInfo": {
+        "type": "object",
+        "properties": {
+          "protocolVersion": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "protocolVersion",
+          "enabled"
         ]
       },
       "SetupStatus": {
