@@ -297,6 +297,433 @@ async function createProjectReader(): Promise<{ email: string; password: string 
   return { email, password };
 }
 
+function isFleetRequest(method: string, url: string): boolean {
+  const { pathname } = new URL(url);
+  if (/\/api\/.*(?:runners|fleet|hosts)/i.test(pathname)) return true;
+  if (/\/api\/issues\/[^/]+\/dispatches/i.test(pathname)) return method !== "GET";
+  return /\/api\/.*dispatch/i.test(pathname);
+}
+
+function trackFleetRequests(page: Page) {
+  const requests: string[] = [];
+  let active = false;
+  page.on("request", (req) => {
+    if (active && isFleetRequest(req.method(), req.url())) {
+      requests.push(`${req.method()} ${req.url()}`);
+    }
+  });
+  return {
+    start() {
+      active = true;
+    },
+    requests,
+  };
+}
+
+async function seedIsolatedQueueFixture(count: number): Promise<{
+  workspaceId: string;
+  projectId: string;
+  issueIds: string[];
+}> {
+  const suffix = randomUUID().slice(0, 8);
+  const workspace = await admin.post("/api/workspaces", {
+    data: { name: `Review queue send back ${suffix}` },
+  });
+  expect(workspace.status()).toBe(201);
+  const workspaceId = text(field(await workspace.json(), "id"), "workspace id");
+  const project = await admin.post(`/api/workspaces/${workspaceId}/projects`, {
+    data: { name: `Queue repo ${suffix}` },
+  });
+  expect(project.status()).toBe(201);
+  const projectId = text(field(await project.json(), "id"), "project id");
+  const issueIds: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const issue = await admin.post(`/api/projects/${projectId}/issues`, {
+      data: { title: `Queue send back ${i + 1} ${suffix}`, status: "review" },
+    });
+    expect(issue.status()).toBe(201);
+    issueIds.push(text(field(await issue.json(), "id"), `queue issue ${i + 1} id`));
+  }
+  return { workspaceId, projectId, issueIds };
+}
+
+async function openVisitId(issueId: string): Promise<string> {
+  const contextResponse = await admin.get(`/api/issues/${issueId}/review-context`);
+  expect(contextResponse.status()).toBe(200);
+  const contextBody = await contextResponse.json();
+  const visits = list(field(contextBody, "visits"));
+  const openVisit = visits.find((visit) => field(visit, "exitedAt") === null) ?? visits[0];
+  return text(field(openVisit, "id"), "open visit id");
+}
+
+test("quotes selected findings in Command palette Send back without fleet queries (#440)", async ({
+  browser,
+}) => {
+  const issueId = await createReviewIssue("Command palette send back");
+  const reportId = `report-palette-${randomUUID().slice(0, 8)}`;
+  const context = await browser.newContext({ baseURL: baseUrl });
+  const page = await context.newPage();
+  const fleet = trackFleetRequests(page);
+  try {
+    await routeReviewReports(page, issueId, [reviewReport(issueId, reportId)]);
+    await signIn(page);
+    await page.goto(`/issues/${issueId}`);
+    await expect(page.locator("[data-issue-send-back]")).toBeVisible();
+
+    fleet.start();
+    await page.keyboard.press("ControlOrMeta+k");
+    const search = page.locator("#command-palette-search");
+    await expect(search).toBeVisible();
+    await search.fill("Send back");
+    await expect(
+      page.locator(`[data-search-result-id="ctx-issue-send-back-${issueId}"]`),
+    ).toBeVisible();
+    await page.keyboard.press("Enter");
+
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.locator("[data-send-back-form]")).toBeVisible();
+    await expect(dialog.getByText("0 / 20,000 characters")).toBeVisible();
+    await expect(dialog).toContainText("moves back to Todo");
+    await expect(dialog.getByText("Review findings")).toBeVisible();
+    const feedback = dialog.getByRole("textbox", { name: /^Feedback/ });
+    await expect(feedback).toBeFocused();
+
+    await dialog.getByRole("button", { name: /Insert blocker-1/ }).click();
+    const quoted = await feedback.inputValue();
+    expect(quoted).toContain(`[blocker-1](#review-${reportId}-finding-blocker-1)`);
+
+    // Escape once opens inline discard confirmation; second Escape keeps editing.
+    await page.keyboard.press("Escape");
+    await expect(dialog.getByText("Discard send-back feedback?")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog.getByText("Discard send-back feedback?")).toBeHidden();
+    await expect(feedback).toHaveValue(quoted);
+
+    const edited = `${quoted}\n\nVerified via command palette.`;
+    await feedback.fill(edited);
+    await dialog.getByRole("button", { name: "Send back" }).click();
+
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('[data-issue-status="todo"]')).toBeVisible();
+    expect(field(await (await admin.get(`/api/issues/${issueId}`)).json(), "status")).toBe("todo");
+    expect(await commentBodies(issueId)).toEqual([edited]);
+    expect(fleet.requests).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Review queue Send back uses the shared dialog for plain handoff with keyboard navigation (#440)", async ({
+  browser,
+}) => {
+  const queueFixture = await seedIsolatedQueueFixture(3);
+  const context = await browser.newContext({
+    baseURL: baseUrl,
+    viewport: { width: 1440, height: 900 },
+  });
+  const page = await context.newPage();
+  const fleet = trackFleetRequests(page);
+  try {
+    await signIn(page);
+    await page.goto(`/workspaces/${queueFixture.workspaceId}/review`);
+    const rows = page.locator("[data-review-row]");
+    await expect(rows).toHaveCount(3);
+    const orderedIds: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const id = await rows.nth(i).getAttribute("data-review-issue-id");
+      if (id === null) throw new Error("missing review row id");
+      orderedIds.push(id);
+    }
+    const [firstId, secondId, thirdId] = orderedIds;
+    if (!firstId || !secondId || !thirdId) throw new Error("expected 3 queue items");
+    await routeReviewReports(page, firstId, []);
+
+    await expect(page.locator(`[data-review-issue-id="${firstId}"]`)).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    await page.keyboard.press("j");
+    await expect(page.locator(`[data-review-issue-id="${secondId}"]`)).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    await page.keyboard.press("k");
+    await expect(page.locator(`[data-review-issue-id="${firstId}"]`)).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+
+    fleet.start();
+    await page
+      .locator(`[data-review-issue-id="${firstId}"]`)
+      .getByRole("button", {
+        name: "Send back",
+        exact: true,
+      })
+      .click();
+
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.locator("[data-send-back-form]")).toBeVisible();
+    await expect(dialog.getByText("0 / 20,000 characters")).toBeVisible();
+    await expect(dialog).toContainText("moves back to Todo");
+    await expect(dialog.getByText("Review findings")).toHaveCount(0);
+    await expect(dialog.getByText(/runner/i)).toHaveCount(0);
+    const feedback = dialog.getByRole("textbox", { name: /^Feedback/ });
+    await expect(feedback).toBeFocused();
+
+    const draft = "Plain handoff from the Review queue.";
+    await page.keyboard.type(draft);
+    await expect(feedback).toHaveValue(draft);
+
+    // Discard guard preserves draft when user chooses Keep editing.
+    await page.keyboard.press("Escape");
+    await expect(dialog.getByText("Discard send-back feedback?")).toBeVisible();
+    await dialog.getByRole("button", { name: "Keep editing" }).click();
+    await expect(feedback).toHaveValue(draft);
+
+    await dialog.getByRole("button", { name: "Send back" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator(`[data-review-issue-id="${firstId}"]`)).toHaveCount(0);
+    await expect(page.locator(`[data-review-issue-id="${secondId}"]`)).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    await expect(page.locator(`[data-review-issue-id="${thirdId}"]`)).toHaveAttribute(
+      "data-active",
+      "false",
+    );
+    expect(field(await (await admin.get(`/api/issues/${firstId}`)).json(), "status")).toBe("todo");
+    expect(await commentBodies(firstId)).toEqual([draft]);
+    expect(fleet.requests).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Review queue preserves draft and selection on failure, missing access, and changed review attempt (#440)", async ({
+  browser,
+}) => {
+  const queueFixture = await seedIsolatedQueueFixture(2);
+  const context = await browser.newContext({
+    baseURL: baseUrl,
+    viewport: { width: 1440, height: 900 },
+  });
+  const page = await context.newPage();
+  const fleet = trackFleetRequests(page);
+  try {
+    await signIn(page);
+    await page.goto(`/workspaces/${queueFixture.workspaceId}/review`);
+    const rows = page.locator("[data-review-row]");
+    await expect(rows).toHaveCount(2);
+    const firstId = await rows.nth(0).getAttribute("data-review-issue-id");
+    const secondId = await rows.nth(1).getAttribute("data-review-issue-id");
+    if (!firstId || !secondId) throw new Error("expected 2 queue items");
+    const visitId = await openVisitId(firstId);
+    const reportId = `report-queue-${randomUUID().slice(0, 8)}`;
+    const newInterruption = {
+      issueId: firstId,
+      visitId,
+      attempt: {
+        dispatchId: "queue-new-dispatch",
+        dispatchAttemptId: "queue-new-attempt",
+        state: "running",
+        visitId,
+        requestedByHumanId: fixture.adminHumanId,
+        target: { baseSha: "a".repeat(40), headSha: "b".repeat(40) },
+      },
+      warning: "A newer review is running. Submitting again will cancel it.",
+    };
+
+    let mode: "server_error" | "forbidden" | "conflict" | "real_success" = "server_error";
+    let conflictServed = false;
+    let resolveQueueRefreshed!: () => void;
+    const queueRefreshed = new Promise<void>((resolve) => {
+      resolveQueueRefreshed = resolve;
+    });
+    let seenRetryAttemptId: string | null | undefined;
+    let sendBackCalls = 0;
+
+    await routeReviewReports(page, firstId, [reviewReport(firstId, reportId)]);
+    await page.route(
+      `**/api/workspaces/${queueFixture.workspaceId}/review-queue`,
+      async (route) => {
+        const response = await route.fetch();
+        if (!conflictServed || mode === "real_success") {
+          await route.fulfill({ response });
+          return;
+        }
+        const data: unknown = await response.json();
+        const patchList = (entries: unknown): unknown =>
+          Array.isArray(entries)
+            ? entries.map((entry) =>
+                typeof entry === "object" && entry !== null && field(entry, "id") === firstId
+                  ? { ...entry, interruption: newInterruption }
+                  : entry,
+              )
+            : entries;
+        const body =
+          typeof data === "object" && data !== null
+            ? {
+                ...data,
+                waitingOnYou: patchList(field(data, "waitingOnYou")),
+                everyoneElse: patchList(field(data, "everyoneElse")),
+              }
+            : data;
+        await route.fulfill({ response, body: JSON.stringify(body) });
+        resolveQueueRefreshed();
+      },
+    );
+
+    await page.route(`**/api/issues/${firstId}/send-back`, async (route) => {
+      sendBackCalls += 1;
+      const rawPayload: unknown = route.request().postDataJSON();
+      const bodyText = field(rawPayload, "body");
+      const expected = field(rawPayload, "expectedReview");
+      const attemptId = field(expected, "attemptId");
+      if (mode === "server_error") {
+        await route.fulfill({
+          status: 500,
+          contentType: "application/problem+json",
+          body: JSON.stringify({
+            type: "about:blank",
+            title: "Server error",
+            status: 500,
+            code: "internal_error",
+            detail: "Temporary failure while saving feedback.",
+          }),
+        });
+        return;
+      }
+      if (mode === "forbidden") {
+        await route.fulfill({
+          status: 403,
+          contentType: "application/problem+json",
+          body: JSON.stringify({
+            type: "about:blank",
+            title: "Forbidden",
+            status: 403,
+            code: "insufficient_project_access",
+            detail: "Contribute access is required to send this issue back.",
+          }),
+        });
+        return;
+      }
+      if (mode === "conflict") {
+        conflictServed = true;
+        await route.fulfill({
+          status: 409,
+          contentType: "application/problem+json",
+          body: JSON.stringify({
+            type: "about:blank",
+            title: "The review changed",
+            status: 409,
+            code: "review_conflict",
+            detail: "The review changed before this action. Refresh and try again.",
+            errors: [
+              {
+                pointer: "/expectedReview",
+                detail: "The review visit, target or open attempt no longer matches.",
+              },
+            ],
+            review: { issueId: firstId, expected: null, current: newInterruption },
+          }),
+        });
+        return;
+      }
+      seenRetryAttemptId =
+        typeof attemptId === "string" || attemptId === null ? attemptId : undefined;
+      const response = await route.fetch({
+        postData: JSON.stringify({
+          body: bodyText,
+          expectedReview: { visitId, target: null, attemptId: null },
+        }),
+      });
+      await route.fulfill({ response });
+    });
+
+    await expect(page.locator(`[data-review-issue-id="${firstId}"]`)).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    fleet.start();
+    await page.locator("[data-review-inspector-send-back]").click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.locator("[data-send-back-form]")).toBeVisible();
+    await dialog.getByRole("button", { name: /Insert blocker-1/ }).click();
+    const feedback = dialog.getByRole("textbox", { name: /^Feedback/ });
+    const draft = `${await feedback.inputValue()}\n\nPreserve across queue errors.`;
+    await feedback.fill(draft);
+
+    // 1. Failed submission keeps draft and active queue selection.
+    await dialog.getByRole("button", { name: "Send back", exact: true }).click();
+    await expect(dialog.getByText("Could not send back issue")).toBeVisible();
+    await expect(dialog).toContainText("Temporary failure while saving feedback.");
+    await expect(feedback).toHaveValue(draft);
+    await expect(page.locator(`[data-review-issue-id="${firstId}"]`)).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    expect(field(await (await admin.get(`/api/issues/${firstId}`)).json(), "status")).toBe(
+      "review",
+    );
+    expect(await commentBodies(firstId)).toEqual([]);
+
+    // 2. Missing access keeps draft and active queue selection.
+    mode = "forbidden";
+    await dialog.getByRole("button", { name: "Send back", exact: true }).click();
+    await expect(dialog).toContainText("Contribute access is required to send this issue back.");
+    await expect(feedback).toHaveValue(draft);
+    await expect(page.locator(`[data-review-issue-id="${firstId}"]`)).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    expect(field(await (await admin.get(`/api/issues/${firstId}`)).json(), "status")).toBe(
+      "review",
+    );
+    expect(await commentBodies(firstId)).toEqual([]);
+
+    // 3. Stale/changed review attempt keeps draft and selection, shows warning, and refreshes expectedReview.
+    mode = "conflict";
+    await dialog.getByRole("button", { name: "Send back", exact: true }).click();
+    const warning = dialog.locator('[data-review-interruption-dispatch="queue-new-dispatch"]');
+    await expect(warning).toBeVisible();
+    await expect(warning).toContainText(
+      "A newer review is running. Submitting again will cancel it.",
+    );
+    await expect(
+      dialog.getByRole("button", { name: "Send back and cancel review", exact: true }),
+    ).toBeVisible();
+    await expect(feedback).toHaveValue(draft);
+    await expect(page.locator(`[data-review-issue-id="${firstId}"]`)).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    expect(field(await (await admin.get(`/api/issues/${firstId}`)).json(), "status")).toBe(
+      "review",
+    );
+    expect(await commentBodies(firstId)).toEqual([]);
+
+    // Wait for the post-conflict queue refresh to patch the updated interruption before retrying.
+    await queueRefreshed;
+    mode = "real_success";
+    await dialog.getByRole("button", { name: "Send back and cancel review", exact: true }).click();
+
+    await expect(dialog).toBeHidden();
+    expect(seenRetryAttemptId).toBe("queue-new-dispatch");
+    expect(sendBackCalls).toBe(4);
+    await expect(page.locator(`[data-review-issue-id="${firstId}"]`)).toHaveCount(0);
+    await expect(page.locator(`[data-review-issue-id="${secondId}"]`)).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    expect(field(await (await admin.get(`/api/issues/${firstId}`)).json(), "status")).toBe("todo");
+    expect(await commentBodies(firstId)).toEqual([draft]);
+    expect(fleet.requests).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 test("quotes selected findings into editable Send back feedback without creating tickets", async ({
   browser,
 }) => {

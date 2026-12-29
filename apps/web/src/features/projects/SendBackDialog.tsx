@@ -3,6 +3,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { useToast } from "@astryxdesign/core/Toast";
 import {
+  expectedReviewFor,
   MAX_SEND_BACK_BODY_LENGTH,
   type ExpectedReview,
   type Issue,
@@ -26,6 +27,7 @@ import {
   issueQuery,
   issuesQuery,
   projectActivityQuery,
+  projectQuery,
 } from "./queries.ts";
 import { ReviewInterruptionWarning } from "./ReviewInterruptionWarning.tsx";
 
@@ -47,20 +49,75 @@ export function reviewConflictInterruption(cause: unknown): ReviewInterruption |
   return cause.problem.review?.current ?? null;
 }
 
+function expectedReviewKey(expected: ExpectedReview | undefined): string {
+  if (expected === undefined) return "undefined";
+  return JSON.stringify([
+    expected.visitId,
+    expected.attemptId,
+    expected.target?.baseSha ?? null,
+    expected.target?.headSha ?? null,
+  ]);
+}
+
+export interface SendBackConflictState {
+  interruption: ReviewInterruption;
+  seenExpectedKey: string;
+}
+
+/**
+ * Keep warning, submit button label, and submitted `expectedReview` derived
+ * from the same source: a fresh `409 review_conflict` stays authoritative
+ * until the parent delivers a newer `expectedReview` snapshot.
+ */
+export function resolveSendBackReviewState(input: {
+  expectedReview: ExpectedReview | undefined;
+  interruption: ReviewInterruption | null | undefined;
+  conflict: SendBackConflictState | null;
+}): {
+  interruption: ReviewInterruption | null;
+  expectedReview: ExpectedReview | undefined;
+  hasOpenAttempt: boolean;
+} {
+  const { expectedReview, interruption, conflict } = input;
+  if (conflict !== null && expectedReviewKey(expectedReview) === conflict.seenExpectedKey) {
+    return {
+      interruption: conflict.interruption,
+      expectedReview: expectedReviewFor(conflict.interruption.visitId, conflict.interruption),
+      hasOpenAttempt: conflict.interruption.attempt !== null,
+    };
+  }
+  const activeInterruption = interruption ?? null;
+  return {
+    interruption: activeInterruption,
+    expectedReview,
+    hasOpenAttempt: activeInterruption?.attempt != null || expectedReview?.attemptId != null,
+  };
+}
+
 export interface SendBackDialogProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   issue: Pick<Issue, "id" | "projectId" | "identifier">;
-  /** Optional agent name referenced in the helper subtitle. */
+  /** Optional workspace id for targeted review-queue and project-list invalidation. */
+  workspaceId?: string | undefined;
+  /** Optional agent or recipient name referenced in the helper subtitle. */
   agentName?: string | undefined;
   /** Fences this send-back against a changed review (#409). */
   expectedReview?: ExpectedReview | undefined;
   /** Current open review attempt warning shown before interrupting it (#409/#412). */
   interruption?: ReviewInterruption | null | undefined;
+  /**
+   * Called once after the server accepts the send-back, outside mutation error handling
+   * and before invalidation refetches. When supplied, the caller owns closing and focus.
+   */
+  onSuccess?: ((issue: Issue) => void) | undefined;
+  /** Called when the server rejects with a stale `409 review_conflict`. */
+  onConflict?: ((interruption: ReviewInterruption | null) => void) | undefined;
 }
 
 /**
  * Centered atomic send-back dialog calling `POST /api/issues/{issueId}/send-back` (#310).
+ * Shared by Issue Detail, Command Palette, and the Review queue (#440).
  * Transitions the issue from `review` to `todo` together with a required feedback comment,
  * guards dirty drafts with `OverlayDialog`'s inline discard confirmation bar, and surfaces
  * RFC 9457 Problem errors inline.
@@ -69,31 +126,32 @@ export function SendBackDialog({
   isOpen,
   onOpenChange,
   issue,
+  workspaceId,
   agentName,
   expectedReview,
   interruption,
+  onSuccess,
+  onConflict,
 }: SendBackDialogProps) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const [body, setBody] = useState("");
-
-  const [conflictInterruption, setConflictInterruption] = useState<
-    ReviewInterruption | null | undefined
-  >(undefined);
+  const [conflict, setConflict] = useState<SendBackConflictState | null>(null);
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
   const formId = `send-back-issue-form-${issue.id}`;
   const trimmed = body.trim();
   const isDirty = trimmed.length > 0;
-  const isOverLimit = trimmed.length > MAX_SEND_BACK_BODY_LENGTH;
-  const activeInterruption =
-    conflictInterruption !== undefined ? conflictInterruption : (interruption ?? null);
+  const isOverLimit = body.length > MAX_SEND_BACK_BODY_LENGTH;
+  const reviewState = resolveSendBackReviewState({ expectedReview, interruption, conflict });
+  const activeInterruption = reviewState.interruption;
+  const effectiveExpectedReview = reviewState.expectedReview;
+  const hasOpenAttempt = reviewState.hasOpenAttempt;
 
   function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen) {
       setBody("");
-
-      setConflictInterruption(undefined);
+      setConflict(null);
       setError(undefined);
     }
     onOpenChange(nextOpen);
@@ -101,7 +159,7 @@ export function SendBackDialog({
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting || expectedReview === undefined) return;
+    if (submitting || effectiveExpectedReview === undefined) return;
     if (trimmed === "") {
       setError("Write a comment explaining what should change.");
       return;
@@ -115,46 +173,70 @@ export function SendBackDialog({
 
     setSubmitting(true);
     setError(undefined);
+    let updated: Issue;
     try {
-      const updated = await sendBackIssue(issue.id, {
+      updated = await sendBackIssue(issue.id, {
         body: trimmed,
-        expectedReview,
+        expectedReview: effectiveExpectedReview,
       });
-      queryClient.setQueryData<IssueDetail>(issueQuery(issue.id).queryKey, (old) =>
-        old === undefined ? old : { ...old, ...updated },
-      );
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
-        queryClient.invalidateQueries({ queryKey: issueCommentsQuery(issue.id).queryKey }),
-        queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
-        queryClient.invalidateQueries({ queryKey: issuesQuery(issue.projectId).queryKey }),
-        queryClient.invalidateQueries({ queryKey: projectActivityQuery(issue.projectId).queryKey }),
-        invalidateProjectReadyWork(queryClient, issue.projectId),
-        invalidateReviewQueueForProject(queryClient, issue.projectId),
-        invalidateIssueReviewQueries(queryClient, issue.id),
-      ]);
-      setBody("");
-
-      setConflictInterruption(undefined);
-      setError(undefined);
-      onOpenChange(false);
-      toast({ body: `Sent ${issue.identifier} back to Todo.` });
     } catch (cause) {
       const isConflict = cause instanceof ApiProblemError && cause.code === "review_conflict";
-      if (isConflict) setConflictInterruption(reviewConflictInterruption(cause));
+      if (isConflict) {
+        const current = reviewConflictInterruption(cause);
+        if (current !== null) {
+          setConflict({
+            interruption: current,
+            seenExpectedKey: expectedReviewKey(expectedReview),
+          });
+        }
+        onConflict?.(current);
+      }
       const msg = problemMessage(cause, "Could not send the issue back.");
       setError(msg);
       toast({ body: msg, type: "error" });
       if (isConflict) {
-        // Keep conflictInterruption visible until the dialog closes, succeeds,
-        // or receives a newer conflict response so a failed or stale refetch
-        // never clears the interruption warning.
+        // Keep conflict state visible until the dialog closes, succeeds,
+        // or the parent delivers a newer expectedReview snapshot so a failed
+        // or stale refetch never clears the interruption warning.
         await Promise.allSettled([
           queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
           invalidateIssueReviewQueries(queryClient, issue.id),
-          invalidateReviewQueueForProject(queryClient, issue.projectId),
+          invalidateReviewQueueForProject(queryClient, issue.projectId, workspaceId),
         ]);
       }
+      setSubmitting(false);
+      return;
+    }
+
+    try {
+      queryClient.setQueryData<IssueDetail>(issueQuery(issue.id).queryKey, (old) =>
+        old === undefined ? old : { ...old, ...updated },
+      );
+      setBody("");
+      setConflict(null);
+      setError(undefined);
+      toast({ body: `Sent ${issue.identifier} back to Todo.` });
+      if (onSuccess !== undefined) {
+        onSuccess(updated);
+      } else {
+        onOpenChange(false);
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: issueQuery(issue.id).queryKey }),
+        queryClient.invalidateQueries({ queryKey: issueCommentsQuery(issue.id).queryKey }),
+        queryClient.invalidateQueries({ queryKey: issueActivityQuery(issue.id).queryKey }),
+        queryClient.invalidateQueries({ queryKey: projectQuery(issue.projectId).queryKey }),
+        queryClient.invalidateQueries({ queryKey: ["projects", issue.projectId, "telemetry"] }),
+        queryClient.invalidateQueries({ queryKey: issuesQuery(issue.projectId).queryKey }),
+        queryClient.invalidateQueries({ queryKey: projectActivityQuery(issue.projectId).queryKey }),
+        queryClient.invalidateQueries({ queryKey: ["my-work"] }),
+        ...(workspaceId === undefined
+          ? []
+          : [queryClient.invalidateQueries({ queryKey: ["workspaces", workspaceId, "projects"] })]),
+        invalidateProjectReadyWork(queryClient, issue.projectId),
+        invalidateReviewQueueForProject(queryClient, issue.projectId, workspaceId),
+        invalidateIssueReviewQueries(queryClient, issue.id),
+      ]);
     } finally {
       setSubmitting(false);
     }
@@ -176,12 +258,12 @@ export function SendBackDialog({
       contentLabel="Send back issue form"
       footer={
         <OverlayDialogActions
-          confirmLabel={expectedReview?.attemptId ? "Send back and cancel review" : "Send back"}
+          confirmLabel={hasOpenAttempt ? "Send back and cancel review" : "Send back"}
           confirmType="submit"
           confirmForm={formId}
           isConfirmLoading={submitting}
           isConfirmDisabled={
-            expectedReview === undefined || submitting || trimmed === "" || isOverLimit
+            effectiveExpectedReview === undefined || submitting || trimmed === "" || isOverLimit
           }
         />
       }
@@ -191,7 +273,7 @@ export function SendBackDialog({
           {activeInterruption !== null && (
             <ReviewInterruptionWarning interruption={activeInterruption} />
           )}
-          {expectedReview === undefined && (
+          {effectiveExpectedReview === undefined && (
             <Text role="status">Waiting for review status. Your draft will stay here.</Text>
           )}
           {isOpen && (
@@ -212,7 +294,7 @@ export function SendBackDialog({
               if (error !== undefined) setError(undefined);
             }}
             isRequired
-
+            hasAutoFocus
             htmlMaxLength={MAX_SEND_BACK_BODY_LENGTH}
             rows={8}
             placeholder="e.g. Dark mode screenshot is clipped at bottom…"
@@ -221,8 +303,8 @@ export function SendBackDialog({
             isDisabled={submitting}
             {...(error !== undefined ? { status: { type: "error" as const } } : {})}
           />
-          <Text type="supporting">
-            {body.length.toLocaleString()} / {MAX_SEND_BACK_BODY_LENGTH.toLocaleString()} characters
+          <Text type="supporting" size="xsm" color={isOverLimit ? "primary" : "secondary"}>
+            {`${body.length.toLocaleString("en-US")} / ${MAX_SEND_BACK_BODY_LENGTH.toLocaleString("en-US")} characters`}
           </Text>
           {error !== undefined && (
             <FeedbackBanner
