@@ -2083,11 +2083,12 @@ export function createSessionsService({
       { accessMode: "read only" },
     );
     if (dueIssues.length === 0) return;
-    // Settle each issue in its own small transaction (matching sweep()) so row
-    // locks never interleave backward across issues and question deadline
-    // evaluation precedes dispatch settlement (questions -> runners ->
-    // runner_dispatches -> runner_commands -> dispatch_tokens -> work_sessions).
+    // Settle each issue in separate phase transactions (matching sweep()) so
+    // row locks never interleave backward across issues and no questions or
+    // work_sessions lock is held when settleDueDispatchesForIssue locks
+    // runner_dispatches -> runner_commands -> dispatch_tokens.
     for (const issueId of sortedLockIds(dueIssues)) {
+      await deadlineCommitted(issueId);
       await db.transaction(async (tx) => {
         const [project] = await lockRows(
           tx,
@@ -2117,7 +2118,6 @@ export function createSessionsService({
           { strength: "update" },
         );
         if (locked === undefined) return;
-        await checkDeadline(tx, locked.id);
         await settleDueDispatchesForIssue(tx, locked.id, notifyActivity, onActivity);
       });
     }
@@ -3447,13 +3447,14 @@ export function createSessionsService({
           await db.transaction(async (tx) => {
             await lockIssue(tx, issueId);
             // A 1-hour require_human question pause releases the claim itself; running the
-            // deadline first avoids a spurious issue_session_expired for that clean pause
-            // and preserves canonical lock order: questions -> runners -> runner_dispatches
-            // -> runner_commands -> dispatch_tokens -> work_sessions.
+            // deadline first avoids a spurious issue_session_expired for that clean pause.
             await checkDeadline(tx, issueId);
-            await settleDueDispatchesForIssue(tx, issueId, notifyActivity, onActivity);
             await expireStale(tx, issueId, notifyActivity, onActivity, undefined, trackExpired);
           });
+          // Settle due dispatches in a separate transaction after deadline/expiry commit
+          // so no questions or work_sessions lock is held while locking runner_dispatches
+          // -> runner_commands -> dispatch_tokens.
+          await settleDueDispatchesCommitted(issueId);
           await flushRollups();
         } catch (error) {
           log?.warn("expiry sweep skipped an issue", {
