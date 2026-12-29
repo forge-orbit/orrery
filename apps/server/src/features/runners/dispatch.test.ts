@@ -2386,7 +2386,86 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
     expect(acceptRes.status === 200 || activeSessions.length === 0).toBe(true);
   });
 
-  it("conforms to issue_lifecycle and work_session_and_inbox reservation traces (spock trace, #441)", async () => {
+  it("races acceptDispatch against sweep expiry and competing reacquire with consistent single-winner state", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential);
+    const competitorAgentId = await createCompetitorAgent(`comp-reacq-${randomUUID()}`);
+    const { secret: competitorKey, runId: competitorRunId } =
+      await issueAgentKeyAndRun(competitorAgentId);
+
+    // 1. Race acceptDispatch vs competing reacquire on a live pending dispatch.
+    const pendingIssue = await createIssue(`race-accept-reacq-${randomUUID()}`);
+    const claimedPrior = await request(`/api/issues/${pendingIssue.id}/work-sessions`, {
+      method: "POST",
+      body: { runId: competitorRunId },
+      token: competitorKey,
+    });
+    expect(claimedPrior.status).toBe(201);
+    const priorSession = WorkSession.parse(await claimedPrior.json());
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.id, priorSession.id));
+    await database.db.update(issues).set({ status: "todo" }).where(eq(issues.id, pendingIssue.id));
+
+    const created = await createDispatch(pendingIssue.id, runner.id, adminCookie);
+    expect(created.status).toBe(201);
+    const dispatch = Dispatch.parse(await created.json());
+
+    const [acceptRes, reacquireRes] = await Promise.all([
+      request(`/api/runners/${runner.id}/dispatches/${dispatch.id}/accept`, {
+        method: "POST",
+        token: host.credential,
+      }),
+      request(`/api/issues/${pendingIssue.id}/work-sessions/reacquire`, {
+        method: "POST",
+        body: { runId: competitorRunId },
+        token: competitorKey,
+      }),
+    ]);
+    expect(acceptRes.status).toBe(200);
+    await expectProblem(reacquireRes, 409, "issue_claimed");
+
+    // 2. Race acceptDispatch vs sweep() on a freshly expired pending dispatch.
+    const expiringIssue = await createIssue(`race-accept-sweep-${randomUUID()}`);
+    const expiringCreated = await createDispatch(expiringIssue.id, runner.id, adminCookie);
+    expect(expiringCreated.status).toBe(201);
+    const expiringDispatch = Dispatch.parse(await expiringCreated.json());
+    await database.db
+      .update(runnerCommands)
+      .set({
+        createdAt: sql`statement_timestamp() - interval '2 hours'`,
+        expiresAt: sql`statement_timestamp() - interval '1 second'`,
+      })
+      .where(
+        and(
+          eq(runnerCommands.dispatchId, expiringDispatch.id),
+          eq(runnerCommands.kind, "dispatch"),
+        ),
+      );
+
+    const sessionsFeature = features.find(isSessionsFeature);
+    const [expiredAccept] = await Promise.all([
+      request(`/api/runners/${runner.id}/dispatches/${expiringDispatch.id}/accept`, {
+        method: "POST",
+        token: host.credential,
+      }),
+      sessionsFeature?.service.sweep(),
+    ]);
+    await expectProblem(expiredAccept, 409, "dispatch_not_pending");
+    const [endedExpired] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, expiringDispatch.id));
+    expect(endedExpired?.state).toBe("ended");
+    const liveExpired = await database.db
+      .select({ id: workSessions.id })
+      .from(workSessions)
+      .where(and(eq(workSessions.issueId, expiringIssue.id), eq(workSessions.status, "active")));
+    expect(liveExpired).toHaveLength(0);
+  });
+
+  it("conforms to issue_lifecycle reservation trace (spock trace, #441)", async () => {
     const host = await enrollHost(adminCookie);
     const runner = await registerRunner(host.credential);
     const issue = await createIssue(`reserve-trace-${randomUUID()}`);

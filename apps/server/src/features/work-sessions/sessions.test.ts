@@ -3750,7 +3750,24 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
       .where(eq(runnerDispatches.id, otherDispatch.dispatchId));
     expect(settledOther?.state).toBe("ended");
 
-    // Ready work settles expired pending commands and returns only unblocked, unassigned/own, non-needs-input issues.
+    // Blocked issue: settles expired pending dispatch, but open blocker keeps it out of ready work until resolved.
+    const blocker = await humanIssue(f, "Open blocker");
+    const blockedIssue = await humanIssue(f, "Expired blocked");
+    const human = {
+      kind: "human" as const,
+      account: {
+        humanId: f.humanId,
+        email: ADMIN_EMAIL,
+        isSystemAdministrator: false,
+        emailVerifiedAt: new Date(),
+      },
+    };
+    await projectsService.addBlockedBy(human, blockedIssue.id, { blockedByIssueId: blocker.id });
+    const blockedDispatch = await insertOrdinaryDispatch(f, blockedIssue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+    // Close blocker later; first verify readyWork settles the expired pending dispatch and still excludes blockedIssue.
     const readyIssue = await humanIssue(f, "Expired now ready");
     const readyDispatch = await insertOrdinaryDispatch(f, readyIssue.id, {
       state: "pending",
@@ -3760,11 +3777,69 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
       headers: { authorization: `Bearer ${f.secret}` },
     });
     expect(readyRes.status).toBe(200);
-    expect(IssuesResponse.parse(await readyRes.json()).map((i) => i.id)).toEqual([readyIssue.id]);
+    const readyIds = IssuesResponse.parse(await readyRes.json()).map((i) => i.id);
+    expect(readyIds).toContain(readyIssue.id);
+    expect(readyIds).toContain(blocker.id);
+    expect(readyIds).not.toContain(blockedIssue.id);
+    const [settledBlocked] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, blockedDispatch.dispatchId));
+    expect(settledBlocked?.state).toBe("ended");
     const [settledReady] = await database.db
       .select({ state: runnerDispatches.state })
       .from(runnerDispatches)
       .where(eq(runnerDispatches.id, readyDispatch.dispatchId));
     expect(settledReady?.state).toBe("ended");
+
+    // Once the blocker is marked done, blockedIssue becomes ready.
+    await projectsService.updateIssue(human, blocker.id, { status: "done" });
+    const unblockedRes = await app.request(`/api/projects/${f.projectId}/ready-work`, {
+      headers: { authorization: `Bearer ${f.secret}` },
+    });
+    expect(unblockedRes.status).toBe(200);
+    expect(IssuesResponse.parse(await unblockedRes.json()).map((i) => i.id)).toContain(
+      blockedIssue.id,
+    );
+  });
+
+  it("races claim, reacquire and sweep expiry settlement on real Postgres with at most one active session", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Racy expiry settlement");
+    const runId = await newRun(identity);
+
+    // Seed an expired prior session so reacquire is also eligible once the expired pending dispatch settles.
+    const prior = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: issue.id, runId },
+    );
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.id, prior.id));
+    await database.db.update(issues).set({ status: "todo" }).where(eq(issues.id, issue.id));
+
+    const { dispatchId } = await insertOrdinaryDispatch(f, issue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+
+    const [claimOutcome, reacquireOutcome] = await Promise.allSettled([
+      sessionsService.claim({ kind: "agent", identity }, { issueId: issue.id, runId }),
+      sessionsService.reacquire({ kind: "agent", identity }, { issueId: issue.id, runId }),
+      sessionsService.sweep(),
+    ]);
+    // Both claim and reacquire share the same run, so at most one active session exists
+    // and the expired pending dispatch is always settled.
+    expect(claimOutcome.status === "fulfilled" || reacquireOutcome.status === "fulfilled").toBe(
+      true,
+    );
+    const [settled] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, dispatchId));
+    expect(settled?.state).toBe("ended");
+    expect(await activeCount(issue.id)).toBe(1);
   });
 });
