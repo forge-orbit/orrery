@@ -2083,32 +2083,44 @@ export function createSessionsService({
       { accessMode: "read only" },
     );
     if (dueIssues.length === 0) return;
-    await db.transaction(async (tx) => {
-      const [project] = await lockRows(
-        tx,
-        tx
-          .select({ id: projects.id })
-          .from(projects)
-          .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)))
-          .limit(1),
-        projects,
-        { strength: "no key update" },
-      );
-      if (project === undefined) return;
-      const locked = await lockRows(
-        tx,
-        tx
-          .select({ id: issues.id })
-          .from(issues)
-          .where(inArray(issues.id, sortedLockIds(dueIssues))),
-        issues,
-        { strength: "update" },
-      );
-      const lockedIds = sortedLockIds(locked.map((row) => row.id));
-      for (const issueId of lockedIds) {
-        await settleDueDispatchesForIssue(tx, issueId, notifyActivity, onActivity);
-      }
-    });
+    // Settle each issue in its own small transaction (matching sweep()) so row
+    // locks never interleave backward across issues and question deadline
+    // evaluation precedes dispatch settlement (questions -> runners ->
+    // runner_dispatches -> runner_commands -> dispatch_tokens -> work_sessions).
+    for (const issueId of sortedLockIds(dueIssues)) {
+      await db.transaction(async (tx) => {
+        const [project] = await lockRows(
+          tx,
+          tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)))
+            .limit(1),
+          projects,
+          { strength: "no key update" },
+        );
+        if (project === undefined) return;
+        const [locked] = await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(
+              and(
+                eq(issues.id, issueId),
+                eq(issues.projectId, projectId),
+                isNull(issues.deletedAt),
+              ),
+            )
+            .limit(1),
+          issues,
+          { strength: "update" },
+        );
+        if (locked === undefined) return;
+        await checkDeadline(tx, locked.id);
+        await settleDueDispatchesForIssue(tx, locked.id, notifyActivity, onActivity);
+      });
+    }
   };
 
   const expireCommittedForProject = async (projectId: string) => {
