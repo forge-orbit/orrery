@@ -455,8 +455,10 @@ export async function start(options: StartOptions): Promise<void> {
           }
           if (command.kind === "resolve_fix_commit") {
             const preflightId = command.payload.preflightId;
+            // Pin the cursor before this command even on first poll so another
+            // command in the same batch cannot ack past an unreported preflight.
+            blockedSeq = Math.min(blockedSeq ?? command.seq, command.seq);
             if (activeFixCommitPreflights.has(preflightId)) {
-              blockedSeq = Math.min(blockedSeq ?? command.seq, command.seq);
               continue;
             }
             activeFixCommitPreflights.add(preflightId);

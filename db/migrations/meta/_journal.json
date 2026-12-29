@@ -722,6 +722,13 @@
       "when": 1798525886042,
       "tag": "0102_runner_commands_resolve_fix_commit",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1798526351799,
+      "tag": "0103_fix_commit_preflight_status_guard",
+      "breakpoints": true
     }
   ]
 }

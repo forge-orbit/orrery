@@ -843,11 +843,26 @@ describe("confirmation binding, unrelated comments, staleness and triggers (#443
     const { runner, credential } = await enrollRunner(adminCookie, { catalog: capableCatalog });
     const attempt = await seedOpenReviewDispatch(issue.id, runner.id, "active");
 
+    // Fencing with runner-facing dispatchAttemptId is accepted via reviewExpectationMatches.
+    const fencedMismatch = await request(`/api/issues/${issue.id}/fix-commit-preflight`, {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        runnerId: runner.id,
+        target: { kind: "manual", revision: HEAD_1 },
+        expectedReview: { visitId: visit.id, attemptId: randomUUID(), target: null },
+      },
+    });
+    await expectProblem(fencedMismatch, 409, "fix_commit_confirmation_obsolete");
+
     const settled = await createAndResolve(
       issue.id,
       runner.id,
       credential,
-      { target: { kind: "manual", revision: HEAD_1 } },
+      {
+        target: { kind: "manual", revision: HEAD_1 },
+        expectedReview: { visitId: visit.id, attemptId: attempt.attemptId, target: null },
+      },
       HEAD_1,
     );
     expect(settled.expectedReviewDispatchId).toBe(attempt.dispatchId);
@@ -1013,6 +1028,65 @@ describe("confirmation binding, unrelated comments, staleness and triggers (#443
         )
       `,
     ).rejects.toThrow(/fix commit confirmation must bind/);
+
+    // Trigger rejects inserting a preflight when the issue is not in Review, even with an open visit.
+    await database.sql`update issues set status = 'todo' where id = ${issue.id}`;
+    await expect(
+      database.sql`
+        insert into fix_commit_preflights (
+          id, workspace_id, project_id, issue_id, review_visit_id,
+          requirements_revision_id, runner_id, agent_id, requested_by_human_id,
+          source, state, revision_input
+        ) values (
+          ${randomUUID()}, ${workspaceId}, ${projectId}, ${issue.id}, ${visit.id},
+          ${revision.id}, ${runner.id}, ${defaultAgentId}, ${adminHumanId},
+          'manual', 'pending', 'main'
+        )
+      `,
+    ).rejects.toThrow(/active issue in Review/);
+    await database.sql`update issues set status = 'review' where id = ${issue.id}`;
+  });
+
+  it("refuses a late runner result after command expiry before any human read", async () => {
+    const { issue } = await createReviewIssue("late-result-after-expiry");
+    const { runner, credential } = await enrollRunner(adminCookie, { catalog: capableCatalog });
+    const createRes = await request(`/api/issues/${issue.id}/fix-commit-preflight`, {
+      method: "POST",
+      cookie: adminCookie,
+      body: { runnerId: runner.id, target: { kind: "manual", revision: HEAD_1 } },
+    });
+    expect(createRes.status).toBe(201);
+    const pending = FixCommitPreflight.parse(await createRes.json());
+
+    await database.db
+      .update(runnerCommands)
+      .set({
+        createdAt: sql`statement_timestamp() - interval '2 hours'`,
+        expiresAt: sql`statement_timestamp() - interval '1 hour'`,
+      })
+      .where(
+        and(eq(runnerCommands.runnerId, runner.id), eq(runnerCommands.kind, "resolve_fix_commit")),
+      );
+
+    await expectProblem(
+      await request(`/api/runners/${runner.id}/fix-commit-preflights/${pending.id}/result`, {
+        method: "POST",
+        token: credential,
+        body: { state: "resolved", resolvedCommit: HEAD_1 },
+      }),
+      409,
+      "fix_commit_preflight_conflict",
+    );
+
+    const state = FixCommitPreflightStateResponse.parse(
+      await (
+        await request(`/api/issues/${issue.id}/fix-commit-preflight`, { cookie: adminCookie })
+      ).json(),
+    );
+    expect(state.preflights.find((p) => p.id === pending.id)).toMatchObject({
+      state: "failed",
+      failureReason: "command_expired",
+    });
   });
 
   it("checks access boundaries: 404 non-member, 403 non-owner, Read-only refused", async () => {
@@ -1109,6 +1183,48 @@ describe("confirmation binding, unrelated comments, staleness and triggers (#443
     });
     expect(preDowngrade.status).toBe(201);
     const pendingPf = FixCommitPreflight.parse(await preDowngrade.json());
+    const settledPf = await request(
+      `/api/runners/${contribRunner.runner.id}/fix-commit-preflights/${pendingPf.id}/result`,
+      {
+        method: "POST",
+        token: contribRunner.credential,
+        body: { state: "resolved", resolvedCommit: HEAD_1 },
+      },
+    );
+    expect(settledPf.status).toBe(200);
+    const [issueMeta] = await database.db
+      .select({ visitId: issueReviewVisits.id })
+      .from(issueReviewVisits)
+      .where(
+        and(eq(issueReviewVisits.issueId, issue.id), sql`${issueReviewVisits.exitedAt} is null`),
+      );
+    const confirmedBeforeRes = await request(
+      `/api/issues/${issue.id}/fix-commit-preflight/${pendingPf.id}/confirm`,
+      {
+        method: "POST",
+        cookie: contrib.cookie,
+        body: {
+          runnerId: contribRunner.runner.id,
+          agentId: contribAgent!.id,
+          reviewVisitId: issueMeta!.visitId,
+          requirementsRevisionId: pendingPf.requirementsRevisionId,
+          expectedReviewDispatchId: null,
+          expectedReviewAttemptId: null,
+          resolvedCommit: HEAD_1,
+        },
+      },
+    );
+    expect(confirmedBeforeRes.status).toBe(200);
+    const confirmedBefore = FixCommitConfirmation.parse(await confirmedBeforeRes.json());
+    const stateBeforeDowngrade = FixCommitPreflightStateResponse.parse(
+      await (
+        await request(`/api/issues/${issue.id}/fix-commit-preflight`, { cookie: contrib.cookie })
+      ).json(),
+    );
+    expect(
+      stateBeforeDowngrade.preflights.find((p) => p.id === pendingPf.id)?.confirmation?.id,
+    ).toBe(confirmedBefore.id);
+
     await database.db
       .update(projectAccessGrants)
       .set({ level: "read" })
@@ -1136,6 +1252,26 @@ describe("confirmation binding, unrelated comments, staleness and triggers (#443
     expect(
       afterDowngradeState.preflights.find((p) => p.id === pendingPf.id)?.confirmation,
     ).toBeNull();
+    const revalidatedAfterDowngrade = await database.db.transaction((tx) =>
+      validateFixCommitConfirmation(
+        tx,
+        {
+          projectAccessCeiling: async (_t, _w, _h, pids) =>
+            new Map(pids.map((pid) => [pid, "read" as const])),
+          projectAccessAtLeast,
+        },
+        {
+          confirmationId: confirmedBefore.id,
+          humanId: contrib.id,
+          gateEnabled: true,
+          expected: { issueId: issue.id, runnerId: contribRunner.runner.id },
+        },
+      ),
+    );
+    expect(revalidatedAfterDowngrade).toMatchObject({
+      valid: false,
+      code: "fix_commit_not_eligible",
+    });
 
     // Silence unused-table lints and confirm runner membership intact.
     const [access] = await database.db
@@ -1312,6 +1448,178 @@ describe("Spock traces for fix_commit_preflight.spock (#443)", () => {
     });
     expect(retryRes.status).toBe(201);
     trace.step("request_preview", { preflight: "Pending", command_queued: true });
+
+    await expect(trace).toConformTo(SPEC, {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("matches safe model for requirements change invalidating confirmation then fresh preview", async () => {
+    const { issue, visit, revision } = await createReviewIssue("trace-invalidation");
+    const { runner, credential } = await enrollRunner(adminCookie, { catalog: capableCatalog });
+    const trace = createTrace({
+      preflight: "NoPreflight",
+      confirmation: "NoConfirmation",
+      runner_support: "PreflightCapable",
+      execution_advertised: false,
+      gate_open: true,
+      eligible: true,
+      binding_matches: true,
+      issue_place: "InReview",
+      visit_age: "SameVisit",
+      requirements_age: "SameRevision",
+      attempt_age: "SameAttempt",
+      options_age: "SameOptions",
+      comment_added: false,
+      command_queued: false,
+    });
+
+    const first = await createAndResolve(
+      issue.id,
+      runner.id,
+      credential,
+      { target: { kind: "manual", revision: HEAD_1 } },
+      HEAD_1,
+    );
+    trace.step("request_preview", { preflight: "Pending", command_queued: true });
+    trace.step("settle_resolved", { preflight: "Resolved", command_queued: false });
+
+    const confirmFirst = await request(
+      `/api/issues/${issue.id}/fix-commit-preflight/${first.id}/confirm`,
+      {
+        method: "POST",
+        cookie: adminCookie,
+        body: {
+          runnerId: runner.id,
+          agentId: defaultAgentId,
+          reviewVisitId: visit.id,
+          requirementsRevisionId: revision.id,
+          expectedReviewDispatchId: null,
+          expectedReviewAttemptId: null,
+          resolvedCommit: HEAD_1,
+        },
+      },
+    );
+    expect(confirmFirst.status).toBe(200);
+    trace.step("confirm", { confirmation: "Confirmed" });
+
+    const edited = await request(`/api/issues/${issue.id}`, {
+      method: "PATCH",
+      cookie: adminCookie,
+      body: { body: "Updated body invalidates prior confirmation" },
+    });
+    expect(edited.status).toBe(200);
+    const stateAfterEdit = FixCommitPreflightStateResponse.parse(
+      await (
+        await request(`/api/issues/${issue.id}/fix-commit-preflight`, { cookie: adminCookie })
+      ).json(),
+    );
+    expect(stateAfterEdit.preflights.find((p) => p.id === first.id)?.confirmation).toBeNull();
+    trace.step("change_requirements", {
+      requirements_age: "RevisionChanged",
+      confirmation: "NoConfirmation",
+    });
+
+    const second = await createAndResolve(
+      issue.id,
+      runner.id,
+      credential,
+      { target: { kind: "manual", revision: HEAD_2 } },
+      HEAD_2,
+    );
+    trace.step("request_preview", {
+      preflight: "Pending",
+      requirements_age: "SameRevision",
+      command_queued: true,
+    });
+    trace.step("settle_resolved", { preflight: "Resolved", command_queued: false });
+
+    const confirmSecond = await request(
+      `/api/issues/${issue.id}/fix-commit-preflight/${second.id}/confirm`,
+      {
+        method: "POST",
+        cookie: adminCookie,
+        body: {
+          runnerId: runner.id,
+          agentId: defaultAgentId,
+          reviewVisitId: visit.id,
+          requirementsRevisionId: second.requirementsRevisionId,
+          expectedReviewDispatchId: null,
+          expectedReviewAttemptId: null,
+          resolvedCommit: HEAD_2,
+        },
+      },
+    );
+    expect(confirmSecond.status).toBe(200);
+    trace.step("confirm", { confirmation: "Confirmed" });
+
+    await expect(trace).toConformTo(SPEC, {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("matches safe model for review attempt change invalidating confirmation", async () => {
+    const { issue, visit, revision } = await createReviewIssue("trace-attempt-change");
+    const { runner, credential } = await enrollRunner(adminCookie, { catalog: capableCatalog });
+    const trace = createTrace({
+      preflight: "NoPreflight",
+      confirmation: "NoConfirmation",
+      runner_support: "PreflightCapable",
+      execution_advertised: false,
+      gate_open: true,
+      eligible: true,
+      binding_matches: true,
+      issue_place: "InReview",
+      visit_age: "SameVisit",
+      requirements_age: "SameRevision",
+      attempt_age: "SameAttempt",
+      options_age: "SameOptions",
+      comment_added: false,
+      command_queued: false,
+    });
+
+    const first = await createAndResolve(
+      issue.id,
+      runner.id,
+      credential,
+      { target: { kind: "manual", revision: HEAD_1 } },
+      HEAD_1,
+    );
+    trace.step("request_preview", { preflight: "Pending", command_queued: true });
+    trace.step("settle_resolved", { preflight: "Resolved", command_queued: false });
+
+    const confirmed = await request(
+      `/api/issues/${issue.id}/fix-commit-preflight/${first.id}/confirm`,
+      {
+        method: "POST",
+        cookie: adminCookie,
+        body: {
+          runnerId: runner.id,
+          agentId: defaultAgentId,
+          reviewVisitId: visit.id,
+          requirementsRevisionId: revision.id,
+          expectedReviewDispatchId: null,
+          expectedReviewAttemptId: null,
+          resolvedCommit: HEAD_1,
+        },
+      },
+    );
+    expect(confirmed.status).toBe(200);
+    trace.step("confirm", { confirmation: "Confirmed" });
+
+    await seedOpenReviewDispatch(issue.id, runner.id, "pending");
+    const stateAfterAttempt = FixCommitPreflightStateResponse.parse(
+      await (
+        await request(`/api/issues/${issue.id}/fix-commit-preflight`, { cookie: adminCookie })
+      ).json(),
+    );
+    expect(stateAfterAttempt.preflights.find((p) => p.id === first.id)?.confirmation).toBeNull();
+    trace.step("change_review_attempt", {
+      attempt_age: "AttemptChanged",
+      confirmation: "NoConfirmation",
+    });
 
     await expect(trace).toConformTo(SPEC, {
       model: "safe",

@@ -44,6 +44,7 @@ import {
   stripHarnessCatalogReviewSupport,
   pinnedCommitPreflightEligibility,
   REVIEW_PREFLIGHT_MAX_FILES,
+  reviewExpectationMatches,
   reviewInspectionEligibility,
   reviewVerificationEligibility,
   RUNNER_TARGETS_MAX_AGENTS,
@@ -4651,22 +4652,15 @@ export function createRunnersService(deps: RunnersDeps) {
         }
 
         const expectedReview = await readCurrentExpectedReviewAttempt(tx, issueId);
-        if (input.expectedReview !== undefined) {
-          const currentAttempt = expectedReview.interruption.attempt;
-          if (
-            input.expectedReview.visitId !== issue.visit.id ||
-            input.expectedReview.attemptId !== expectedReview.dispatchId ||
-            (input.expectedReview.target?.baseSha ?? null) !==
-              (currentAttempt?.target?.baseSha ?? null) ||
-            (input.expectedReview.target?.headSha ?? null) !==
-              (currentAttempt?.target?.headSha ?? null)
-          ) {
-            throw new RunnersError(
-              "fix_commit_confirmation_obsolete",
-              undefined,
-              "The open Review visit or attempt changed before starting verification.",
-            );
-          }
+        if (
+          input.expectedReview !== undefined &&
+          !reviewExpectationMatches(input.expectedReview, expectedReview.interruption)
+        ) {
+          throw new RunnersError(
+            "fix_commit_confirmation_obsolete",
+            undefined,
+            "The open Review visit or attempt changed before starting verification.",
+          );
         }
 
         let source: "handoff" | "report" | "manual";
@@ -5017,6 +5011,18 @@ export function createRunnersService(deps: RunnersDeps) {
           "read",
         );
         if (!fixCommitGateEnabled()) throw new RunnersError("send_back_redispatch_unavailable");
+        const [found] = await tx
+          .select()
+          .from(fixCommitPreflights)
+          .where(
+            and(
+              eq(fixCommitPreflights.id, preflightId),
+              eq(fixCommitPreflights.runnerId, runnerId),
+            ),
+          )
+          .limit(1);
+        if (found === undefined) throw new RunnersError("fix_commit_preflight_not_found");
+        await expireStaleFixCommitPreflights(tx, found.issueId);
         const [preflight] = await tx
           .select()
           .from(fixCommitPreflights)
