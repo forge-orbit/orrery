@@ -30,6 +30,8 @@ import { resolveCredentialedOrigin } from "./origin.ts";
 import { findBinding, readReposFile, saveBinding } from "./repos.ts";
 import { loadReviewChecksConfig, reclaimAbandonedReviewChecks } from "./review-checks.ts";
 import { ReviewAcceptanceError, verifyReviewDispatchBeforeClaim } from "./review-acceptance.ts";
+import { resolveFixCommitPreflight } from "./fix-commit-preflight.ts";
+import { detectPinnedCommitSupport, withPinnedCommitSupport } from "./pinned-commit-support.ts";
 import { resolveReviewPreflight } from "./review-preflight.ts";
 import {
   detectReviewSupport,
@@ -289,10 +291,13 @@ export async function start(options: StartOptions): Promise<void> {
       checks: loadReviewChecksConfig(),
       signal: controller.signal,
     });
+    const pinnedCommitSupport = await detectPinnedCommitSupport(repoPath);
 
-    /** Publish the catalog with the typed capability attached, in one place. */
+    /** Publish the catalog with the typed capabilities attached, in one place. */
     const publishCatalog = async (catalog: HarnessCatalog): Promise<void> => {
-      await publisher.publish(withReviewSupport(catalog, reviewSupport));
+      await publisher.publish(
+        withPinnedCommitSupport(withReviewSupport(catalog, reviewSupport), pinnedCommitSupport),
+      );
     };
 
     // Advertise the capability immediately, even when no Harness probe has
@@ -417,6 +422,7 @@ export async function start(options: StartOptions): Promise<void> {
       const activeProbes = new Set<string>();
       // A preflight resolution is cheap but must report before it is acked.
       const activeReviewPreflights = new Set<string>();
+      const activeFixCommitPreflights = new Set<string>();
       while (!controller.signal.aborted) {
         let batch: Awaited<ReturnType<OrreryClient["pollCommands"]>>;
         try {
@@ -445,6 +451,49 @@ export async function start(options: StartOptions): Promise<void> {
           if (command.seq <= afterSeq || replayed.has(command.seq)) continue;
           if (Date.parse(command.expiresAt) <= Date.now()) {
             replayed.add(command.seq);
+            continue;
+          }
+          if (command.kind === "resolve_fix_commit") {
+            const preflightId = command.payload.preflightId;
+            if (activeFixCommitPreflights.has(preflightId)) {
+              blockedSeq = Math.min(blockedSeq ?? command.seq, command.seq);
+              continue;
+            }
+            activeFixCommitPreflights.add(preflightId);
+            const commandExpiresAt = Date.parse(command.expiresAt);
+            const task = (async () => {
+              const result = await resolveFixCommitPreflight(
+                options.repoPath ?? process.cwd(),
+                command.payload,
+              );
+              for (;;) {
+                if (controller.signal.aborted) return;
+                if (Date.now() >= commandExpiresAt) return;
+                try {
+                  await client.reportFixCommitPreflightResult(runner.id, preflightId, result);
+                  write(
+                    `Fix commit preflight ${preflightId}: ${result.state}${result.state === "failed" ? ` (${result.reason})` : ""}.`,
+                  );
+                  replayed.add(command.seq);
+                  return;
+                } catch (error) {
+                  if (controller.signal.aborted) return;
+                  if (error instanceof RunnerRequestError && error.status === 401) {
+                    revoke(
+                      "Fix commit preflight result rejected (401). Stopping local operation immediately.",
+                    );
+                    return;
+                  }
+                  write(`Fix commit preflight result report failed; retrying: ${String(error)}`);
+                  await delay(1000, controller.signal, "Runner stopped.").catch(() => {});
+                }
+              }
+            })();
+            pending.add(task);
+            void task.finally(() => {
+              activeFixCommitPreflights.delete(preflightId);
+              pending.delete(task);
+            });
             continue;
           }
           if (command.kind === "resolve_review_target") {

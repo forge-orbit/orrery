@@ -13,6 +13,14 @@ import {
   CreateDeviceCodeRequest,
   CreateDispatchRequest,
   CreateReviewPreflightRequest,
+  ConfirmFixCommitPreflightRequest,
+  CreateFixCommitPreflightRequest,
+  FixCommitConfirmation,
+  FixCommitPreflight,
+  FixCommitPreflightParams,
+  FixCommitPreflightResultRequest,
+  FixCommitPreflightStateResponse,
+  RunnerFixCommitPreflightParams,
   ReviewPreflight,
   ReviewPreflightParams,
   ReviewPreflightResultRequest,
@@ -386,6 +394,93 @@ const reportReviewPreflightResult = createRoute({
     401: problem("The Runner host credential is invalid or was revoked"),
     404: problem("No such preflight exists for this Runner"),
     409: problem("The preflight already settled with a different result, or review is disabled"),
+  },
+});
+
+const getFixCommitPreflightState = createRoute({
+  method: "get",
+  path: "/api/issues/{issueId}/fix-commit-preflight",
+  summary: "Read single-commit fix preflight eligibility and state for an issue",
+  description:
+    "Requires project Read; hidden issues return 404. Controlled independently by ORRERY_SEND_BACK_REDISPATCH. Lists captured handoff and reviewed report candidates, the caller's project Runners with preflight and execution eligibility, interruption warnings and current-visit preflights. Never returns a local checkout path or mutates issue, visit or comments.",
+  request: { params: IssueParams },
+  responses: {
+    200: {
+      description: "Eligibility, candidates, Runner options and recent fix-commit preflights",
+      content: { "application/json": { schema: FixCommitPreflightStateResponse } },
+    },
+    ...reviewPreflightReadErrors,
+  },
+});
+
+const createFixCommitPreflight = createRoute({
+  method: "post",
+  path: "/api/issues/{issueId}/fix-commit-preflight",
+  summary: "Verify one starting fix commit on an eligible Runner",
+  description:
+    "Owner-only on the selected Runner and gated on ORRERY_SEND_BACK_REDISPATCH independently of AI review gates. Accepts a captured handoff, a reviewed report target or an explicit local revision without requiring a report or comparison base. Enqueues a resolve_fix_commit command only on Runners advertising pinned-commit preflight support, and leaves the issue, visit and comments unchanged.",
+  request: {
+    params: IssueParams,
+    body: {
+      content: { "application/json": { schema: CreateFixCommitPreflightRequest } },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: "The pending single-commit fix preflight",
+      content: { "application/json": { schema: FixCommitPreflight } },
+    },
+    ...reviewPreflightWriteErrors,
+  },
+});
+
+const confirmFixCommitPreflight = createRoute({
+  method: "post",
+  path: "/api/issues/{issueId}/fix-commit-preflight/{preflightId}/confirm",
+  summary: "Confirm a verified starting fix commit",
+  description:
+    "Binds the confirmation to the exact issue, Review visit, latest requirements revision, expected open review attempt, Runner, Agent, execution options and resolved commit. Refuses pending, failed, mismatched or obsolete selections. An unrelated comment alone leaves the confirmation valid.",
+  request: {
+    params: FixCommitPreflightParams,
+    body: {
+      content: { "application/json": { schema: ConfirmFixCommitPreflightRequest } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: "The immutable confirmation for the verified fix commit",
+      content: { "application/json": { schema: FixCommitConfirmation } },
+    },
+    ...reviewPreflightWriteErrors,
+  },
+});
+
+const reportFixCommitPreflightResult = createRoute({
+  method: "post",
+  path: "/api/runners/{runnerId}/fix-commit-preflights/{preflightId}/result",
+  summary: "Report one resolved or failed single-commit fix preflight",
+  description:
+    "Runner host credential only, for that Runner's own preflight. Settles a pending preflight once with the exact commit id or a stable failure reason; repeating the same result is idempotent and a different result conflicts. Never accepts a local path.",
+  request: {
+    params: RunnerFixCommitPreflightParams,
+    body: {
+      content: { "application/json": { schema: FixCommitPreflightResultRequest } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: "The settled single-commit fix preflight",
+      content: { "application/json": { schema: FixCommitPreflight } },
+    },
+    400: problem("The fix-commit preflight result is invalid"),
+    401: problem("The Runner host credential is invalid or was revoked"),
+    404: problem("No such preflight exists for this Runner"),
+    409: problem(
+      "The preflight already settled with a different result, or send-back & re-dispatch is disabled",
+    ),
   },
 });
 
@@ -838,6 +933,16 @@ const statusFor = {
   review_evidence_not_allowed: 409,
   review_evidence_conflict: 409,
   review_completion_forbidden: 409,
+  send_back_redispatch_unavailable: 409,
+  fix_commit_not_eligible: 409,
+  pinned_commit_capability_unsupported: 409,
+  fix_commit_target_unavailable: 409,
+  fix_commit_preflight_not_found: 404,
+  fix_commit_preflight_pending: 409,
+  fix_commit_preflight_failed: 409,
+  fix_commit_preflight_conflict: 409,
+  fix_commit_target_mismatch: 409,
+  fix_commit_confirmation_obsolete: 409,
 } as const satisfies Record<RunnersErrorKind, Status>;
 
 function runnersProblem<S extends Status>(c: Context, status: S, error: RunnersError) {
@@ -930,6 +1035,10 @@ export const routes = [
   createReviewPreflight,
   confirmReviewPreflight,
   reportReviewPreflightResult,
+  getFixCommitPreflightState,
+  createFixCommitPreflight,
+  confirmFixCommitPreflight,
+  reportFixCommitPreflightResult,
   readDispatchRoute,
   acceptDispatch,
   refuseDispatchRoute,
@@ -1111,6 +1220,65 @@ export function createRunnersRest(service: RunnersService, sessionReader: Sessio
       const { runnerId, preflightId } = c.req.valid("param");
       return c.json(
         await service.reportReviewPreflightResult(
+          bearer(c),
+          runnerId,
+          preflightId,
+          c.req.valid("json"),
+        ),
+        200,
+      );
+    } catch (error) {
+      return reviewPreflightFailure(c, error, isReviewPreflightResultStatus);
+    }
+  });
+
+  app.openapi(getFixCommitPreflightState, async (c) => {
+    try {
+      const { issueId } = c.req.valid("param");
+      return c.json(await service.getFixCommitPreflightState(await sessionReader(c), issueId), 200);
+    } catch (error) {
+      return reviewPreflightFailure(c, error, isReviewPreflightReadStatus);
+    }
+  });
+
+  app.openapi(createFixCommitPreflight, async (c) => {
+    try {
+      const { issueId } = c.req.valid("param");
+      return c.json(
+        await service.createFixCommitPreflight(
+          await sessionReader(c),
+          issueId,
+          c.req.valid("json"),
+        ),
+        201,
+      );
+    } catch (error) {
+      return reviewPreflightFailure(c, error, isReviewPreflightWriteStatus);
+    }
+  });
+
+  app.openapi(confirmFixCommitPreflight, async (c) => {
+    try {
+      const { issueId, preflightId } = c.req.valid("param");
+      return c.json(
+        await service.confirmFixCommitPreflight(
+          await sessionReader(c),
+          issueId,
+          preflightId,
+          c.req.valid("json"),
+        ),
+        200,
+      );
+    } catch (error) {
+      return reviewPreflightFailure(c, error, isReviewPreflightWriteStatus);
+    }
+  });
+
+  app.openapi(reportFixCommitPreflightResult, async (c) => {
+    try {
+      const { runnerId, preflightId } = c.req.valid("param");
+      return c.json(
+        await service.reportFixCommitPreflightResult(
           bearer(c),
           runnerId,
           preflightId,

@@ -71,6 +71,8 @@ export const LOCK_ORDER = [
   "issue_review_handoffs",
   "review_preflights",
   "review_preflight_confirmations",
+  "fix_commit_preflights",
+  "fix_commit_confirmations",
   "knowledge_entries",
   "project_labels",
   "questions",

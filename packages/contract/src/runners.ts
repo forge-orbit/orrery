@@ -6,7 +6,7 @@ import {
   ReviewHandoffReason,
   ReviewHandoffState,
 } from "./projects.ts";
-import { ReviewMode } from "./review.ts";
+import { ExpectedReview, ReviewInterruption, ReviewMode } from "./review.ts";
 import { Run } from "./runs.ts";
 import { DispatchState, LabelFilter, ReadyWorkFilter, WorkSession, WorkSessionPurpose } from "./sessions.ts";
 
@@ -370,6 +370,47 @@ export const HarnessCatalogEntry = z
 export type HarnessCatalogEntry = z.infer<typeof HarnessCatalogEntry>;
 
 /**
+ * Version of the typed pinned-commit capability advertised on a Runner's
+ * Harness catalog (#438/#443). Independent of AI review support so the
+ * send-back & re-dispatch flow can roll out on its own gate.
+ */
+export const PINNED_COMMIT_SUPPORT_VERSION = 1;
+
+/**
+ * One Runner-level pinned-commit capability. `preflight` proves local
+ * single-commit resolution works; `execution` is only true when the Runner can
+ * actually create a fresh implementation worktree at the pinned commit (#447).
+ */
+export const PinnedCommitCapabilitySupport = z
+  .object({
+    version: z.int().positive(),
+    supported: z.boolean(),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .meta({ id: "PinnedCommitCapabilitySupport" });
+export type PinnedCommitCapabilitySupport = z.infer<typeof PinnedCommitCapabilitySupport>;
+
+export const PinnedCommitSupport = z
+  .object({
+    version: z.int().positive(),
+    preflight: PinnedCommitCapabilitySupport,
+    execution: PinnedCommitCapabilitySupport,
+  })
+  .meta({ id: "PinnedCommitSupport" });
+export type PinnedCommitSupport = z.infer<typeof PinnedCommitSupport>;
+
+/** Why a Runner cannot offer a pinned-commit capability. Never a silent no. */
+export const PinnedCommitCapabilityRefusal = z
+  .enum([
+    "pinned_commit_support_missing",
+    "pinned_commit_support_version_unsupported",
+    "pinned_commit_preflight_unsupported",
+    "pinned_commit_execution_unsupported",
+  ])
+  .meta({ id: "PinnedCommitCapabilityRefusal" });
+export type PinnedCommitCapabilityRefusal = z.infer<typeof PinnedCommitCapabilityRefusal>;
+
+/**
  * A live Runner's locally discovered harnesses plus its typed review support,
  * published separately from heartbeats. Additive fields stay optional so an
  * older Runner's catalog still parses and an older server ignores them.
@@ -380,9 +421,84 @@ export const HarnessCatalog = z
     probedAt: Timestamp,
     /** Runner-level review support; absent on older Runners. */
     reviewSupport: ReviewSupport.optional(),
+    /** Runner-level pinned-commit preflight and execution support (#438/#443); absent on older Runners. */
+    pinnedCommitSupport: PinnedCommitSupport.optional(),
   })
   .meta({ id: "HarnessCatalog" });
 export type HarnessCatalog = z.infer<typeof HarnessCatalog>;
+
+/** Check whether a Runner can verify a single local commit (#443). Fails closed. */
+export function pinnedCommitPreflightEligibility(
+  support: PinnedCommitSupport | undefined | null,
+):
+  | { supported: true }
+  | { supported: false; reason: PinnedCommitCapabilityRefusal; detail: string } {
+  if (support === undefined || support === null) {
+    return {
+      supported: false,
+      reason: "pinned_commit_support_missing",
+      detail: "This Runner has not advertised pinned-commit support.",
+    };
+  }
+  if (
+    support.version !== PINNED_COMMIT_SUPPORT_VERSION ||
+    support.preflight.version !== PINNED_COMMIT_SUPPORT_VERSION
+  ) {
+    return {
+      supported: false,
+      reason: "pinned_commit_support_version_unsupported",
+      detail: `This server understands pinned-commit support version ${PINNED_COMMIT_SUPPORT_VERSION}, not ${support.version}/${support.preflight.version}.`,
+    };
+  }
+  if (!support.preflight.supported) {
+    return {
+      supported: false,
+      reason: "pinned_commit_preflight_unsupported",
+      detail:
+        support.preflight.reason ??
+        "This Runner cannot verify a local starting commit in its checkout.",
+    };
+  }
+  return { supported: true };
+}
+
+/**
+ * Check whether a Runner can actually start an implementation worktree at a
+ * pinned commit (#447). Fails closed; #443 never advertises execution support.
+ */
+export function pinnedCommitExecutionEligibility(
+  support: PinnedCommitSupport | undefined | null,
+):
+  | { supported: true }
+  | { supported: false; reason: PinnedCommitCapabilityRefusal; detail: string } {
+  if (support === undefined || support === null) {
+    return {
+      supported: false,
+      reason: "pinned_commit_support_missing",
+      detail: "This Runner has not advertised pinned-commit support.",
+    };
+  }
+  if (
+    support.version !== PINNED_COMMIT_SUPPORT_VERSION ||
+    support.execution.version !== PINNED_COMMIT_SUPPORT_VERSION
+  ) {
+    return {
+      supported: false,
+      reason: "pinned_commit_support_version_unsupported",
+      detail: `This server understands pinned-commit support version ${PINNED_COMMIT_SUPPORT_VERSION}, not ${support.version}/${support.execution.version}.`,
+    };
+  }
+  if (!support.execution.supported) {
+    return {
+      supported: false,
+      reason: "pinned_commit_execution_unsupported",
+      detail:
+        support.execution.reason ??
+        "This Runner cannot start an implementation worktree from a pinned commit.",
+    };
+  }
+  return { supported: true };
+}
 
 /**
  * Read one Harness's typed inspection support. An unsupported or unverified
@@ -1024,6 +1140,7 @@ export function stripHarnessCatalogReviewSupport(catalog: HarnessCatalog): Harne
     }),
   };
   delete stripped.reviewSupport;
+  delete stripped.pinnedCommitSupport;
   return stripped;
 }
 
@@ -1055,6 +1172,9 @@ export function mergeHarnessCatalog(
     ...(incoming.reviewSupport === undefined && stored.reviewSupport === undefined
       ? {}
       : { reviewSupport: incoming.reviewSupport ?? stored.reviewSupport }),
+    ...(incoming.pinnedCommitSupport === undefined && stored.pinnedCommitSupport === undefined
+      ? {}
+      : { pinnedCommitSupport: incoming.pinnedCommitSupport ?? stored.pinnedCommitSupport }),
     harnesses: incoming.harnesses.map((harness) => {
       const previous = stored.harnesses.find((item) => item.id === harness.id);
       return {
@@ -1597,6 +1717,234 @@ export const DispatchScope = z
   .meta({ id: "DispatchScope" });
 export type DispatchScope = z.infer<typeof DispatchScope>;
 
+/**
+ * Single-commit fix preflight (#438/#443). Resolves one exact local commit
+ * without requiring an AI review report or comparison base. No local checkout
+ * path is ever part of this wire shape.
+ */
+export const FixCommitPreflightSource = z
+  .enum(["handoff", "report", "manual"])
+  .meta({ id: "FixCommitPreflightSource" });
+export type FixCommitPreflightSource = z.infer<typeof FixCommitPreflightSource>;
+
+export const FixCommitPreflightState = z
+  .enum(["pending", "resolved", "failed"])
+  .meta({ id: "FixCommitPreflightState" });
+export type FixCommitPreflightState = z.infer<typeof FixCommitPreflightState>;
+
+export const FixCommitPreflightFailureReason = z
+  .enum([
+    "git_unavailable",
+    "invalid_target",
+    "target_not_found",
+    "target_not_a_commit",
+    "command_expired",
+  ])
+  .meta({ id: "FixCommitPreflightFailureReason" });
+export type FixCommitPreflightFailureReason = z.infer<typeof FixCommitPreflightFailureReason>;
+
+export const FixCommitEligibilityReason = z
+  .enum([
+    "send_back_redispatch_unavailable",
+    "not_contributor",
+    "issue_not_in_review",
+    "issue_needs_input",
+    "not_assignee",
+    "no_open_visit",
+    "active_work",
+    "uncertain_dispatch",
+    "runner_not_found",
+    "runner_not_owned",
+    "runner_unavailable",
+    "runner_wrong_project",
+    "agent_unavailable",
+    "harness_unavailable",
+    "model_unavailable",
+    "effort_unavailable",
+    "pinned_commit_support_missing",
+    "pinned_commit_support_version_unsupported",
+    "pinned_commit_preflight_unsupported",
+    "pinned_commit_execution_unsupported",
+  ])
+  .meta({ id: "FixCommitEligibilityReason" });
+export type FixCommitEligibilityReason = z.infer<typeof FixCommitEligibilityReason>;
+
+export const FixCommitEligibilityReasonDetail = z
+  .object({
+    code: FixCommitEligibilityReason,
+    message: z.string().trim().min(1).max(400),
+  })
+  .meta({ id: "FixCommitEligibilityReasonDetail" });
+export type FixCommitEligibilityReasonDetail = z.infer<typeof FixCommitEligibilityReasonDetail>;
+
+export const FixCommitPreflightEligibility = z
+  .object({
+    eligible: z.boolean(),
+    reasons: z.array(FixCommitEligibilityReasonDetail).max(24),
+  })
+  .meta({ id: "FixCommitPreflightEligibility" });
+export type FixCommitPreflightEligibility = z.infer<typeof FixCommitPreflightEligibility>;
+
+export const FixCommitCandidate = z
+  .object({
+    source: z.enum(["handoff", "report"]),
+    revision: ReviewHandoffCommit,
+    reportId: z.string().nullable(),
+    baseCommit: ReviewHandoffCommit.nullable(),
+    branchName: z.string().nullable(),
+    label: z.string().trim().min(1).max(240),
+  })
+  .meta({ id: "FixCommitCandidate" });
+export type FixCommitCandidate = z.infer<typeof FixCommitCandidate>;
+
+export const FixCommitPreflightRunnerOption = z
+  .object({
+    id: RunnerId,
+    displayName: RunnerHostDisplayName,
+    agentId: z.string(),
+    agentName: z.string(),
+    presence: RunnerPresence,
+    /** Eligible to verify a starting commit on this Runner now (#443). */
+    eligible: z.boolean(),
+    reasons: z.array(FixCommitEligibilityReasonDetail).max(24),
+    /** Eligible to actually start an implementation worktree at a pinned commit (#447). */
+    executionEligible: z.boolean(),
+    executionReasons: z.array(FixCommitEligibilityReasonDetail).max(24),
+    harnesses: z.array(HarnessCatalogEntry).max(64),
+  })
+  .meta({ id: "FixCommitPreflightRunnerOption" });
+export type FixCommitPreflightRunnerOption = z.infer<typeof FixCommitPreflightRunnerOption>;
+
+export const FixCommitPreflightTarget = z
+  .discriminatedUnion("kind", [
+    z.object({ kind: z.literal("handoff") }),
+    z.object({
+      kind: z.literal("report"),
+      reportId: z.string().trim().min(1).max(200),
+    }),
+    z.object({
+      kind: z.literal("manual"),
+      revision: ReviewRevisionInput,
+    }),
+  ])
+  .meta({ id: "FixCommitPreflightTarget" });
+export type FixCommitPreflightTarget = z.infer<typeof FixCommitPreflightTarget>;
+
+export const CreateFixCommitPreflightRequest = z
+  .object({
+    runnerId: RunnerId,
+    target: FixCommitPreflightTarget,
+    execution: DispatchOptions.optional(),
+    expectedReview: ExpectedReview.optional(),
+  })
+  .meta({ id: "CreateFixCommitPreflightRequest" });
+export type CreateFixCommitPreflightRequest = z.infer<typeof CreateFixCommitPreflightRequest>;
+
+export const FixCommitConfirmation = z
+  .object({
+    id: z.string(),
+    preflightId: z.string(),
+    issueId: z.string(),
+    reviewVisitId: z.string(),
+    requirementsRevisionId: z.string(),
+    expectedReviewDispatchId: z.string().nullable(),
+    expectedReviewAttemptId: z.string().nullable(),
+    runnerId: RunnerId,
+    agentId: z.string(),
+    harness: NullableDispatchHarness,
+    model: NullableDispatchModel,
+    effort: NullableDispatchEffort,
+    resolvedCommit: ReviewHandoffCommit,
+    confirmedByHumanId: z.string(),
+    createdAt: Timestamp,
+  })
+  .meta({ id: "FixCommitConfirmation" });
+export type FixCommitConfirmation = z.infer<typeof FixCommitConfirmation>;
+
+export const FixCommitPreflight = z
+  .object({
+    id: z.string(),
+    issueId: z.string(),
+    runnerId: RunnerId,
+    runnerDisplayName: RunnerHostDisplayName.nullable(),
+    agentId: z.string(),
+    harness: NullableDispatchHarness,
+    model: NullableDispatchModel,
+    effort: NullableDispatchEffort,
+    reviewVisitId: z.string(),
+    requirementsRevisionId: z.string(),
+    expectedReviewDispatchId: z.string().nullable(),
+    expectedReviewAttemptId: z.string().nullable(),
+    source: FixCommitPreflightSource,
+    sourceReportId: z.string().nullable(),
+    state: FixCommitPreflightState,
+    revisionInput: ReviewRevisionInput,
+    resolvedCommit: ReviewHandoffCommit.nullable(),
+    failureReason: FixCommitPreflightFailureReason.nullable(),
+    failureMessage: z.string().max(400).nullable(),
+    createdAt: Timestamp,
+    resolvedAt: Timestamp.nullable(),
+    /** Present only for a caller currently eligible to confirm it. */
+    confirmation: FixCommitConfirmation.nullable(),
+  })
+  .meta({ id: "FixCommitPreflight" });
+export type FixCommitPreflight = z.infer<typeof FixCommitPreflight>;
+
+export const FixCommitPreflightStateResponse = z
+  .object({
+    issueId: z.string(),
+    /** Controlled by ORRERY_SEND_BACK_REDISPATCH (#442), independent of AI review gates. */
+    enabled: z.boolean(),
+    openVisit: ReviewPreflightOpenVisit.nullable(),
+    interruption: ReviewInterruption,
+    eligibility: FixCommitPreflightEligibility,
+    candidates: z.array(FixCommitCandidate).max(40),
+    runners: z.array(FixCommitPreflightRunnerOption).max(64),
+    preflights: z.array(FixCommitPreflight).max(20),
+  })
+  .meta({ id: "FixCommitPreflightStateResponse" });
+export type FixCommitPreflightStateResponse = z.infer<typeof FixCommitPreflightStateResponse>;
+
+export const ConfirmFixCommitPreflightRequest = z
+  .object({
+    runnerId: RunnerId,
+    agentId: z.string().min(1).max(200),
+    reviewVisitId: z.string().min(1).max(200),
+    requirementsRevisionId: z.string().min(1).max(200),
+    expectedReviewDispatchId: z.string().min(1).max(200).nullable(),
+    expectedReviewAttemptId: z.string().min(1).max(200).nullable(),
+    harness: DispatchHarness.nullable().optional(),
+    model: DispatchModel.nullable().optional(),
+    effort: DispatchEffort.nullable().optional(),
+    resolvedCommit: ReviewHandoffCommit,
+  })
+  .meta({ id: "ConfirmFixCommitPreflightRequest" });
+export type ConfirmFixCommitPreflightRequest = z.infer<typeof ConfirmFixCommitPreflightRequest>;
+
+export const FixCommitPreflightResultRequest = z
+  .discriminatedUnion("state", [
+    z.object({
+      state: z.literal("resolved"),
+      resolvedCommit: ReviewHandoffCommit,
+    }),
+    z.object({
+      state: z.literal("failed"),
+      reason: FixCommitPreflightFailureReason,
+    }),
+  ])
+  .meta({ id: "FixCommitPreflightResultRequest" });
+export type FixCommitPreflightResultRequest = z.infer<typeof FixCommitPreflightResultRequest>;
+
+/** Verify one explicit local revision inside the Runner checkout (#443). */
+export const ResolveFixCommitCommandPayload = z
+  .object({
+    preflightId: z.string().min(1).max(200),
+    issueId: z.string().min(1).max(200),
+    revision: ReviewRevisionInput,
+  })
+  .meta({ id: "ResolveFixCommitCommandPayload" });
+export type ResolveFixCommitCommandPayload = z.infer<typeof ResolveFixCommitCommandPayload>;
+
 /** Server-to-runner control commands carried by the transactional outbox. */
 export const RunnerCommandKind = z
   .enum([
@@ -1606,6 +1954,7 @@ export const RunnerCommandKind = z
     "probe_model",
     "probe_catalog",
     "resolve_review_target",
+    "resolve_fix_commit",
   ])
   .meta({ id: "RunnerCommandKind" });
 export type RunnerCommandKind = z.infer<typeof RunnerCommandKind>;
@@ -1693,6 +2042,7 @@ export const RunnerCommandPayload = z
     ProbeModelCommandPayload,
     ProbeCatalogCommandPayload,
     ResolveReviewTargetCommandPayload,
+    ResolveFixCommitCommandPayload,
   ])
   .meta({ id: "RunnerCommandPayload" });
 export type RunnerCommandPayload = z.infer<typeof RunnerCommandPayload>;
@@ -1752,6 +2102,13 @@ export const ResolveReviewTargetRunnerCommand = z
     payload: ResolveReviewTargetCommandPayload,
   })
   .meta({ id: "ResolveReviewTargetRunnerCommand" });
+export const ResolveFixCommitRunnerCommand = z
+  .object({
+    ...probeCommandBase,
+    kind: z.literal("resolve_fix_commit"),
+    payload: ResolveFixCommitCommandPayload,
+  })
+  .meta({ id: "ResolveFixCommitRunnerCommand" });
 
 /** One durable, ordered command from a Runner's outbox. */
 export const RunnerCommand = z
@@ -1762,6 +2119,7 @@ export const RunnerCommand = z
     ProbeModelRunnerCommand,
     ProbeCatalogRunnerCommand,
     ResolveReviewTargetRunnerCommand,
+    ResolveFixCommitRunnerCommand,
   ])
   .meta({ id: "RunnerCommand" });
 export type RunnerCommand = z.infer<typeof RunnerCommand>;

@@ -5,6 +5,7 @@ import type {
   InputResolvedCommandPayload,
   ProbeCatalogCommandPayload,
   ProbeModelCommandPayload,
+  ResolveFixCommitCommandPayload,
   ResolveReviewTargetCommandPayload,
 } from "@orrery/contract";
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
@@ -64,6 +65,11 @@ export type EnqueueRunnerCommandInput = EnqueueCommon &
         dispatch?: undefined;
         kind: "resolve_review_target";
         payload: ResolveReviewTargetCommandPayload;
+      }
+    | {
+        dispatch?: undefined;
+        kind: "resolve_fix_commit";
+        payload: ResolveFixCommitCommandPayload;
       }
   );
 

@@ -330,6 +330,7 @@ export function createFeatures(
     integrationReviewAttempts: options.integrationReviewAttempts ?? false,
     reviewInspectionEnabled: config.ORRERY_REVIEW_INSPECTION,
     reviewVerificationEnabled: config.ORRERY_REVIEW_VERIFICATION,
+    sendBackRedispatchEnabled: config.ORRERY_SEND_BACK_REDISPATCH,
     notifyActivity: notifications.notifyActivity,
     onActivity: webhooks.enqueueForActivity,
     claimWorkSession: (tx, identity, input) =>

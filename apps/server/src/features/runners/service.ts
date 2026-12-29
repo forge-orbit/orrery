@@ -20,6 +20,13 @@ import type {
   HeartbeatRequest,
   ConfirmReviewPreflightRequest,
   CreateReviewPreflightRequest,
+  ConfirmFixCommitPreflightRequest,
+  CreateFixCommitPreflightRequest,
+  FixCommitConfirmation,
+  FixCommitPreflight,
+  FixCommitPreflightResultRequest,
+  FixCommitPreflightRunnerOption,
+  FixCommitPreflightStateResponse,
   ReviewEligibilityReasonDetail,
   ReviewInstructionContext,
   ReviewPreflight,
@@ -35,6 +42,7 @@ import {
   HarnessCatalog,
   mergeHarnessCatalog,
   stripHarnessCatalogReviewSupport,
+  pinnedCommitPreflightEligibility,
   REVIEW_PREFLIGHT_MAX_FILES,
   reviewInspectionEligibility,
   reviewVerificationEligibility,
@@ -101,6 +109,8 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import {
   agents,
   dispatchTokens,
+  fixCommitConfirmations,
+  fixCommitPreflights,
   humans,
   issueDependencies,
   issueLabels,
@@ -114,6 +124,7 @@ import {
   reviewPreflightConfirmations,
   reviewPreflights,
   reviewCheckReports,
+  reviewReports,
   runnerCommands,
   runnerDeviceCodeAttempts,
   runnerDeviceCodes,
@@ -152,6 +163,19 @@ import {
 } from "../work-sessions/index.ts";
 import { createCommandNotifier } from "./notifier.ts";
 import { runnerPresenceSql } from "./presence.ts";
+import {
+  assessFixCommitExecutionOptions,
+  assessFixCommitIssueEligibility,
+  assessFixCommitRunnerEligibility,
+  expectedReviewMatches,
+  fixCommitEligibilityDetail,
+  fixCommitPreflightFailureMessage,
+  fixCommitRunnerFailureCode,
+  loadFixCommitCandidates,
+  normalizeExecutionOptions,
+  readCurrentExpectedReviewAttempt,
+  type FixCommitEligibilityAssessment,
+} from "./fix-commit-preflight.ts";
 import {
   assessReviewIssueEligibility,
   assessReviewRunnerEligibility,
@@ -275,7 +299,17 @@ export type RunnersErrorKind =
   | "review_confirmation_required"
   | "review_evidence_not_allowed"
   | "review_evidence_conflict"
-  | "review_completion_forbidden";
+  | "review_completion_forbidden"
+  | "send_back_redispatch_unavailable"
+  | "fix_commit_not_eligible"
+  | "pinned_commit_capability_unsupported"
+  | "fix_commit_target_unavailable"
+  | "fix_commit_preflight_not_found"
+  | "fix_commit_preflight_pending"
+  | "fix_commit_preflight_failed"
+  | "fix_commit_preflight_conflict"
+  | "fix_commit_target_mismatch"
+  | "fix_commit_confirmation_obsolete";
 
 const messages: Record<RunnersErrorKind, string> = {
   not_signed_in: "Sign in to approve a Runner host.",
@@ -353,6 +387,22 @@ const messages: Record<RunnersErrorKind, string> = {
   review_evidence_conflict:
     "A different runner-observed check report is already recorded for this attempt.",
   review_completion_forbidden: "A review attempt can only complete by publishing a review report.",
+  send_back_redispatch_unavailable:
+    "Send back & re-dispatch is not enabled on this installation until every serving instance enforces it.",
+  fix_commit_not_eligible: "This issue is not eligible for verifying a fix commit.",
+  pinned_commit_capability_unsupported:
+    "The selected Runner does not support the requested pinned-commit capability.",
+  fix_commit_target_unavailable:
+    "That handoff or review report target is not available for this Review visit.",
+  fix_commit_preflight_not_found: "No such fix-commit preflight is accessible.",
+  fix_commit_preflight_pending: "The Runner is still verifying this fix commit.",
+  fix_commit_preflight_failed: "The Runner could not verify this fix commit.",
+  fix_commit_preflight_conflict:
+    "This fix-commit preflight already settled with a different result.",
+  fix_commit_target_mismatch:
+    "The confirmation does not match the verified commit, Runner, Agent or execution settings.",
+  fix_commit_confirmation_obsolete:
+    "This confirmation is obsolete because the Review visit, requirements, open review attempt or Runner Agent changed.",
 };
 
 export class RunnersError extends Error {
@@ -415,6 +465,8 @@ export interface RunnersDeps {
   reviewInspectionEnabled?: boolean | undefined;
   /** #417: separate production rollout guard for isolated verification (ORRERY_REVIEW_VERIFICATION). */
   reviewVerificationEnabled?: boolean | undefined;
+  /** #438/#442: separate production rollout guard for send-back & re-dispatch (ORRERY_SEND_BACK_REDISPATCH). */
+  sendBackRedispatchEnabled?: boolean | undefined;
 }
 
 const randomUserCode = () => {
@@ -933,6 +985,32 @@ async function expireStaleReviewPreflights(tx: DbTransaction, issueId: string): 
           select 1 from "runner_commands" rc
           where rc."kind" = 'resolve_review_target'
             and rc."payload" ->> 'preflightId' = ${reviewPreflights.id}
+            and rc."expires_at" <= statement_timestamp()
+        )`,
+      ),
+    );
+}
+
+/**
+ * Settle any pending single-commit fix preflight whose resolve command expired
+ * so the partial one-pending-preflight index cannot permanently block retries.
+ */
+async function expireStaleFixCommitPreflights(tx: DbTransaction, issueId: string): Promise<void> {
+  await tx
+    .update(fixCommitPreflights)
+    .set({
+      state: "failed",
+      failureReason: "command_expired",
+      resolvedAt: sql`statement_timestamp()`,
+    })
+    .where(
+      and(
+        eq(fixCommitPreflights.issueId, issueId),
+        eq(fixCommitPreflights.state, "pending"),
+        sql`exists (
+          select 1 from "runner_commands" rc
+          where rc."kind" = 'resolve_fix_commit'
+            and rc."payload" ->> 'preflightId' = ${fixCommitPreflights.id}
             and rc."expires_at" <= statement_timestamp()
         )`,
       ),
@@ -3122,6 +3200,84 @@ async function resolveIssueForHost(
 
 type ReviewPreflightRow = typeof reviewPreflights.$inferSelect;
 type ReviewConfirmationRow = typeof reviewPreflightConfirmations.$inferSelect;
+type FixCommitPreflightRow = typeof fixCommitPreflights.$inferSelect;
+type FixCommitConfirmationRow = typeof fixCommitConfirmations.$inferSelect;
+
+function toFixCommitConfirmation(row: FixCommitConfirmationRow): FixCommitConfirmation {
+  return {
+    id: row.id,
+    preflightId: row.preflightId,
+    issueId: row.issueId,
+    reviewVisitId: row.reviewVisitId,
+    requirementsRevisionId: row.requirementsRevisionId,
+    expectedReviewDispatchId: row.expectedReviewDispatchId,
+    expectedReviewAttemptId: row.expectedReviewAttemptId,
+    runnerId: row.runnerId,
+    agentId: row.agentId,
+    harness: row.harness,
+    model: row.model,
+    effort: row.effort,
+    resolvedCommit: row.resolvedCommit,
+    confirmedByHumanId: row.confirmedByHumanId,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function toFixCommitPreflight(
+  row: FixCommitPreflightRow,
+  runnerDisplayName: string | null,
+  confirmation: FixCommitConfirmationRow | undefined,
+  includeConfirmation: boolean,
+): FixCommitPreflight {
+  return {
+    id: row.id,
+    issueId: row.issueId,
+    runnerId: row.runnerId,
+    runnerDisplayName,
+    agentId: row.agentId,
+    harness: row.harness,
+    model: row.model,
+    effort: row.effort,
+    reviewVisitId: row.reviewVisitId,
+    requirementsRevisionId: row.requirementsRevisionId,
+    expectedReviewDispatchId: row.expectedReviewDispatchId,
+    expectedReviewAttemptId: row.expectedReviewAttemptId,
+    source: row.source,
+    sourceReportId: row.sourceReportId,
+    state: row.state,
+    revisionInput: row.revisionInput,
+    resolvedCommit: row.resolvedCommit,
+    failureReason: row.failureReason,
+    failureMessage: fixCommitPreflightFailureMessage(row.failureReason),
+    createdAt: row.createdAt.toISOString(),
+    resolvedAt: row.resolvedAt?.toISOString() ?? null,
+    confirmation:
+      includeConfirmation && confirmation !== undefined
+        ? toFixCommitConfirmation(confirmation)
+        : null,
+  };
+}
+
+function throwFixCommitIssueEligibilityFailure(assessment: FixCommitEligibilityAssessment): never {
+  throw new RunnersError(
+    "fix_commit_not_eligible",
+    undefined,
+    fixCommitEligibilityDetail(assessment),
+  );
+}
+
+function throwFixCommitRunnerEligibilityFailure(assessment: FixCommitEligibilityAssessment): never {
+  const kind = fixCommitRunnerFailureCode(assessment.reasons);
+  const detail = fixCommitEligibilityDetail(assessment);
+  if (
+    kind === "pinned_commit_capability_unsupported" ||
+    kind === "harness_unavailable" ||
+    kind === "fix_commit_not_eligible"
+  ) {
+    throw new RunnersError(kind, undefined, detail);
+  }
+  throw new RunnersError(kind);
+}
 
 function toReviewTargetConfirmation(row: ReviewConfirmationRow): ReviewTargetConfirmation {
   return {
@@ -3196,6 +3352,8 @@ export function createRunnersService(deps: RunnersDeps) {
     deps.reviewInspectionEnabled === true || deps.integrationReviewAttempts === true;
   const reviewVerificationGateEnabled = () =>
     deps.reviewVerificationEnabled === true && reviewGateEnabled();
+  // #442: independent of AI review gates so send-back & re-dispatch rolls out on its own flag.
+  const fixCommitGateEnabled = () => deps.sendBackRedispatchEnabled === true;
 
   /** Live host/runner/workspace/project check shared by poll and ack. */
   const readRunnerAccessForCommands = async (
@@ -4152,6 +4310,780 @@ export function createRunnersService(deps: RunnersDeps) {
           payload,
         });
         return toDispatch(row);
+      });
+    },
+
+    /**
+     * #438/#443: read single-commit fix preflight state for an issue in Review.
+     * Gated independently on `ORRERY_SEND_BACK_REDISPATCH` (#442). Leaves the
+     * issue, visit and comments unchanged.
+     */
+    async getFixCommitPreflightState(
+      account: SessionAccount | null,
+      issueId: string,
+    ): Promise<FixCommitPreflightStateResponse> {
+      const human = requireAccount(account);
+      return db.transaction(async (tx) => {
+        const issue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (issue === null) throw new RunnersError("issue_not_found");
+        await expireStaleFixCommitPreflights(tx, issueId);
+        const gateEnabled = fixCommitGateEnabled();
+        const issueAssessment = await assessFixCommitIssueEligibility(
+          tx,
+          deps,
+          human.humanId,
+          issue,
+          {
+            gateEnabled,
+          },
+        );
+        const expectedReview = await readCurrentExpectedReviewAttempt(tx, issueId);
+
+        const runnerRows = await tx
+          .select({ id: runners.id })
+          .from(runners)
+          .innerJoin(runnerHosts, eq(runners.hostId, runnerHosts.id))
+          .innerJoin(humans, eq(runnerHosts.humanId, humans.id))
+          .where(
+            and(
+              eq(runners.workspaceId, issue.workspaceId),
+              eq(runners.projectId, issue.projectId),
+              eq(runnerHosts.humanId, human.humanId),
+            ),
+          )
+          .orderBy(asc(runners.createdAt))
+          .limit(64);
+        const runnerOptions: FixCommitPreflightRunnerOption[] = [];
+        const runnerById = new Map<string, Awaited<ReturnType<typeof loadReviewRunner>>>();
+        for (const runnerRow of runnerRows) {
+          const runner = await loadReviewRunner(tx, runnerRow.id);
+          if (runner === undefined) continue;
+          runnerById.set(runner.id, runner);
+          const preflightAssessment = assessFixCommitRunnerEligibility(
+            human.humanId,
+            issue,
+            runner,
+          );
+          const executionAssessment = assessFixCommitRunnerEligibility(
+            human.humanId,
+            issue,
+            runner,
+            undefined,
+            { requireExecutionSupport: true },
+          );
+          const combinedPreflight = new Map(issueAssessment.reasons.map((r) => [r.code, r]));
+          for (const r of preflightAssessment.reasons) combinedPreflight.set(r.code, r);
+          const combinedExecution = new Map(issueAssessment.reasons.map((r) => [r.code, r]));
+          for (const r of executionAssessment.reasons) combinedExecution.set(r.code, r);
+          runnerOptions.push({
+            id: runner.id,
+            displayName: runner.displayName,
+            agentId: runner.agentId,
+            agentName: runner.agentName ?? "Unavailable Agent",
+            presence: runner.presence,
+            eligible: combinedPreflight.size === 0,
+            reasons: [...combinedPreflight.values()],
+            executionEligible: combinedExecution.size === 0,
+            executionReasons: [...combinedExecution.values()],
+            harnesses: runner.harnessCatalog?.harnesses ?? [],
+          });
+        }
+
+        let openVisit: ReviewPreflightOpenVisit | null = null;
+        let candidates: Awaited<ReturnType<typeof loadFixCommitCandidates>> = [];
+        const preflights: FixCommitPreflight[] = [];
+        if (issue.visit !== null) {
+          const requirementsChanged =
+            issue.currentRequirementsRevisionId === null ||
+            issue.visit.requirementsRevisionId !== issue.currentRequirementsRevisionId;
+          openVisit = {
+            id: issue.visit.id,
+            sequence: issue.visit.sequence,
+            requirementsRevisionId: issue.visit.requirementsRevisionId,
+            currentRequirementsRevisionId: issue.currentRequirementsRevisionId,
+            requirementsChanged,
+          };
+          candidates = await loadFixCommitCandidates(tx, issueId, issue.visit.id);
+          const rows = await tx
+            .select({ preflight: fixCommitPreflights, runnerDisplayName: runners.displayName })
+            .from(fixCommitPreflights)
+            .innerJoin(runners, eq(fixCommitPreflights.runnerId, runners.id))
+            .where(
+              and(
+                eq(fixCommitPreflights.issueId, issueId),
+                eq(fixCommitPreflights.reviewVisitId, issue.visit.id),
+              ),
+            )
+            .orderBy(desc(fixCommitPreflights.createdAt), desc(fixCommitPreflights.id))
+            .limit(20);
+          const confirmations =
+            rows.length === 0
+              ? []
+              : await tx
+                  .select()
+                  .from(fixCommitConfirmations)
+                  .where(
+                    inArray(
+                      fixCommitConfirmations.preflightId,
+                      rows.map((row) => row.preflight.id),
+                    ),
+                  );
+          const byPreflight = new Map(confirmations.map((c) => [c.preflightId, c]));
+          for (const row of rows) {
+            const runner = runnerById.get(row.preflight.runnerId);
+            const runnerStillValid =
+              runner !== undefined &&
+              runner.agentId === row.preflight.agentId &&
+              assessFixCommitRunnerEligibility(human.humanId, issue, runner, {
+                harness: row.preflight.harness,
+                model: row.preflight.model,
+                effort: row.preflight.effort,
+              }).eligible;
+            const confirmationIsCurrent =
+              issueAssessment.eligible &&
+              runnerStillValid &&
+              row.preflight.requirementsRevisionId === issue.currentRequirementsRevisionId &&
+              expectedReviewMatches(
+                {
+                  dispatchId: row.preflight.expectedReviewDispatchId,
+                  attemptId: row.preflight.expectedReviewAttemptId,
+                },
+                expectedReview,
+              );
+            preflights.push(
+              toFixCommitPreflight(
+                row.preflight,
+                row.runnerDisplayName,
+                byPreflight.get(row.preflight.id),
+                confirmationIsCurrent,
+              ),
+            );
+          }
+        }
+
+        return {
+          issueId,
+          enabled: gateEnabled,
+          openVisit,
+          interruption: expectedReview.interruption,
+          eligibility: {
+            eligible: issueAssessment.eligible,
+            reasons: issueAssessment.reasons,
+          },
+          candidates,
+          runners: runnerOptions,
+          preflights,
+        };
+      });
+    },
+
+    /**
+     * #438/#443: ask one eligible Runner to verify one local commit (captured
+     * handoff, reviewed report target, or explicit local revision) without
+     * requiring a report or comparison base. Leaves issue, visit and comments
+     * unchanged.
+     */
+    async createFixCommitPreflight(
+      account: SessionAccount | null,
+      issueId: string,
+      input: CreateFixCommitPreflightRequest,
+    ): Promise<FixCommitPreflight> {
+      const human = requireAccount(account);
+      return db.transaction(async (tx) => {
+        const visibleIssue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (visibleIssue === null) throw new RunnersError("issue_not_found");
+        const visibleRunner = await loadReviewRunner(tx, input.runnerId);
+        if (visibleRunner === undefined) throw new RunnersError("runner_not_found");
+        if (visibleRunner.hostHumanId !== human.humanId) {
+          throw new RunnersError("runner_forbidden");
+        }
+        if (!fixCommitGateEnabled()) throw new RunnersError("send_back_redispatch_unavailable");
+        if (
+          visibleRunner.hostRevokedAt !== null ||
+          visibleRunner.revokedAt !== null ||
+          visibleRunner.deactivatedAt !== null
+        ) {
+          throw new RunnersError("runner_unavailable");
+        }
+        if (
+          visibleRunner.workspaceId !== visibleIssue.workspaceId ||
+          visibleRunner.projectId !== visibleIssue.projectId
+        ) {
+          throw new RunnersError("runner_not_for_issue");
+        }
+        if (visibleRunner.agentName === null || visibleRunner.agentDeletedAt !== null) {
+          throw new RunnersError("agent_not_found");
+        }
+        const hostCeiling = await projectAccessCeiling(
+          tx,
+          visibleIssue.workspaceId,
+          human.humanId,
+          [visibleIssue.projectId],
+        );
+        if (
+          !hasAccess(hostCeiling.get(visibleIssue.projectId), "contribute", projectAccessAtLeast)
+        ) {
+          throw new RunnersError("insufficient_dispatch_access");
+        }
+        if (visibleRunner.presence === "offline") {
+          throw new RunnersError("runner_unavailable");
+        }
+        const preSupport = pinnedCommitPreflightEligibility(
+          visibleRunner.harnessCatalog?.pinnedCommitSupport,
+        );
+        if (!preSupport.supported) {
+          throw new RunnersError(
+            "pinned_commit_capability_unsupported",
+            undefined,
+            preSupport.detail,
+          );
+        }
+        const optionReasons = assessFixCommitExecutionOptions(
+          visibleRunner.harnessCatalog,
+          input.execution,
+        );
+        if (optionReasons.length > 0) {
+          throw new RunnersError(
+            "harness_unavailable",
+            undefined,
+            optionReasons.map((r) => r.message).join(" "),
+          );
+        }
+
+        // Global lock order: humans/agents -> projects -> issues -> runners.
+        const [activeHuman] = await lockRows(
+          tx,
+          tx
+            .select({ id: humans.id })
+            .from(humans)
+            .where(and(eq(humans.id, human.humanId), isNull(humans.deactivatedAt))),
+          humans,
+          { strength: "key share" },
+        );
+        if (activeHuman === undefined) throw new RunnersError("not_signed_in");
+        const [agent] = await lockRows(
+          tx,
+          tx
+            .select({ id: agents.id })
+            .from(agents)
+            .where(
+              and(
+                eq(agents.id, visibleRunner.agentId),
+                eq(agents.humanId, visibleRunner.hostHumanId),
+                isNull(agents.deletedAt),
+              ),
+            )
+            .limit(1),
+          agents,
+          { strength: "key share" },
+        );
+        if (agent === undefined) throw new RunnersError("agent_not_found");
+        const [activeProject] = await lockRows(
+          tx,
+          tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.id, visibleIssue.projectId),
+                eq(projects.workspaceId, visibleIssue.workspaceId),
+                isNull(projects.deletedAt),
+              ),
+            )
+            .limit(1),
+          projects,
+          { strength: "no key update" },
+        );
+        if (activeProject === undefined) throw new RunnersError("issue_not_found");
+        const [lockedIssue] = await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(and(eq(issues.id, issueId), isNull(issues.deletedAt)))
+            .limit(1),
+          issues,
+          { strength: "update" },
+        );
+        if (lockedIssue === undefined) throw new RunnersError("issue_not_found");
+        await expireStaleFixCommitPreflights(tx, issueId);
+        const [lockedRunner] = await lockRows(
+          tx,
+          tx
+            .select({ id: runners.id })
+            .from(runners)
+            .where(and(eq(runners.id, input.runnerId), isNull(runners.revokedAt)))
+            .limit(1),
+          runners,
+          { strength: "update" },
+        );
+        if (lockedRunner === undefined) throw new RunnersError("runner_unavailable");
+
+        const issue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (issue === null) throw new RunnersError("issue_not_found");
+        const runner = await loadReviewRunner(tx, input.runnerId);
+        if (runner === undefined) throw new RunnersError("runner_unavailable");
+        await retireExpiredWorkForIssue(tx, issueId, {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
+
+        const issueAssessment = await assessFixCommitIssueEligibility(
+          tx,
+          deps,
+          human.humanId,
+          issue,
+          {
+            gateEnabled: true,
+          },
+        );
+        if (!issueAssessment.eligible) throwFixCommitIssueEligibilityFailure(issueAssessment);
+        const execution = normalizeExecutionOptions(input.execution);
+        const runnerAssessment = assessFixCommitRunnerEligibility(
+          human.humanId,
+          issue,
+          runner,
+          execution,
+        );
+        if (!runnerAssessment.eligible) throwFixCommitRunnerEligibilityFailure(runnerAssessment);
+        if (issue.visit === null || issue.currentRequirementsRevisionId === null) {
+          throw new RunnersError("fix_commit_not_eligible");
+        }
+
+        const expectedReview = await readCurrentExpectedReviewAttempt(tx, issueId);
+        if (input.expectedReview !== undefined) {
+          const currentAttempt = expectedReview.interruption.attempt;
+          if (
+            input.expectedReview.visitId !== issue.visit.id ||
+            input.expectedReview.attemptId !== expectedReview.dispatchId ||
+            (input.expectedReview.target?.baseSha ?? null) !==
+              (currentAttempt?.target?.baseSha ?? null) ||
+            (input.expectedReview.target?.headSha ?? null) !==
+              (currentAttempt?.target?.headSha ?? null)
+          ) {
+            throw new RunnersError(
+              "fix_commit_confirmation_obsolete",
+              undefined,
+              "The open Review visit or attempt changed before starting verification.",
+            );
+          }
+        }
+
+        let source: "handoff" | "report" | "manual";
+        let sourceReportId: string | null = null;
+        let revisionInput: string;
+        if (input.target.kind === "handoff") {
+          const [handoff] = await tx
+            .select({
+              state: issueReviewHandoffs.state,
+              headCommit: issueReviewHandoffs.headCommit,
+            })
+            .from(issueReviewHandoffs)
+            .where(eq(issueReviewHandoffs.visitId, issue.visit.id))
+            .limit(1);
+          if (
+            handoff === undefined ||
+            handoff.state !== "captured" ||
+            handoff.headCommit === null
+          ) {
+            throw new RunnersError("fix_commit_target_unavailable");
+          }
+          source = "handoff";
+          revisionInput = handoff.headCommit;
+        } else if (input.target.kind === "report") {
+          const [report] = await tx
+            .select({
+              id: reviewReports.id,
+              headSha: reviewReports.headSha,
+            })
+            .from(reviewReports)
+            .where(
+              and(
+                eq(reviewReports.id, input.target.reportId),
+                eq(reviewReports.issueId, issueId),
+                eq(reviewReports.reviewVisitId, issue.visit.id),
+              ),
+            )
+            .limit(1);
+          if (report === undefined) {
+            throw new RunnersError("fix_commit_target_unavailable");
+          }
+          source = "report";
+          sourceReportId = report.id;
+          revisionInput = report.headSha;
+        } else {
+          source = "manual";
+          revisionInput = input.target.revision;
+        }
+
+        const [pending] = await tx
+          .select({ id: fixCommitPreflights.id })
+          .from(fixCommitPreflights)
+          .where(
+            and(
+              eq(fixCommitPreflights.issueId, issueId),
+              eq(fixCommitPreflights.runnerId, input.runnerId),
+              eq(fixCommitPreflights.state, "pending"),
+            ),
+          )
+          .limit(1);
+        if (pending !== undefined) throw new RunnersError("fix_commit_preflight_conflict");
+
+        const preflightId = randomUUID();
+        const [created] = await tx
+          .insert(fixCommitPreflights)
+          .values({
+            id: preflightId,
+            workspaceId: issue.workspaceId,
+            projectId: issue.projectId,
+            issueId,
+            reviewVisitId: issue.visit.id,
+            requirementsRevisionId: issue.currentRequirementsRevisionId,
+            expectedReviewDispatchId: expectedReview.dispatchId,
+            expectedReviewAttemptId: expectedReview.attemptId,
+            runnerId: input.runnerId,
+            agentId: runner.agentId,
+            harness: execution.harness,
+            model: execution.model,
+            effort: execution.effort,
+            requestedByHumanId: human.humanId,
+            source,
+            sourceReportId,
+            state: "pending",
+            revisionInput,
+          })
+          .returning();
+        if (created === undefined) throw new RunnersError("fix_commit_preflight_conflict");
+        await enqueueRunnerCommand(tx, {
+          runnerId: input.runnerId,
+          kind: "resolve_fix_commit",
+          payload: {
+            preflightId,
+            issueId,
+            revision: revisionInput,
+          },
+        });
+        return toFixCommitPreflight(created, runner.displayName, undefined, false);
+      });
+    },
+
+    /**
+     * #438/#443: confirm one resolved single-commit fix preflight. Binds to
+     * the exact issue, visit, latest requirements revision, expected review
+     * attempt, Runner, Agent, execution settings and resolved commit. An
+     * unrelated comment alone leaves the confirmation valid.
+     */
+    async confirmFixCommitPreflight(
+      account: SessionAccount | null,
+      issueId: string,
+      preflightId: string,
+      input: ConfirmFixCommitPreflightRequest,
+    ): Promise<FixCommitConfirmation> {
+      const human = requireAccount(account);
+      return db.transaction(async (tx) => {
+        const visibleIssue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (visibleIssue === null) throw new RunnersError("issue_not_found");
+        const visibleRunner = await loadReviewRunner(tx, input.runnerId);
+        if (visibleRunner === undefined) throw new RunnersError("runner_not_found");
+        if (visibleRunner.hostHumanId !== human.humanId) {
+          throw new RunnersError("runner_forbidden");
+        }
+        if (!fixCommitGateEnabled()) throw new RunnersError("send_back_redispatch_unavailable");
+
+        const [activeHuman] = await lockRows(
+          tx,
+          tx
+            .select({ id: humans.id })
+            .from(humans)
+            .where(and(eq(humans.id, human.humanId), isNull(humans.deactivatedAt))),
+          humans,
+          { strength: "key share" },
+        );
+        if (activeHuman === undefined) throw new RunnersError("not_signed_in");
+        const [agent] = await lockRows(
+          tx,
+          tx
+            .select({ id: agents.id })
+            .from(agents)
+            .where(
+              and(
+                eq(agents.id, visibleRunner.agentId),
+                eq(agents.humanId, visibleRunner.hostHumanId),
+                isNull(agents.deletedAt),
+              ),
+            )
+            .limit(1),
+          agents,
+          { strength: "key share" },
+        );
+        if (agent === undefined) throw new RunnersError("agent_not_found");
+        const [activeProject] = await lockRows(
+          tx,
+          tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.id, visibleIssue.projectId),
+                eq(projects.workspaceId, visibleIssue.workspaceId),
+                isNull(projects.deletedAt),
+              ),
+            )
+            .limit(1),
+          projects,
+          { strength: "no key update" },
+        );
+        if (activeProject === undefined) throw new RunnersError("issue_not_found");
+        const [lockedIssue] = await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(and(eq(issues.id, issueId), isNull(issues.deletedAt)))
+            .limit(1),
+          issues,
+          { strength: "update" },
+        );
+        if (lockedIssue === undefined) throw new RunnersError("issue_not_found");
+        await expireStaleFixCommitPreflights(tx, issueId);
+        const [lockedRunner] = await lockRows(
+          tx,
+          tx
+            .select({ id: runners.id })
+            .from(runners)
+            .where(and(eq(runners.id, input.runnerId), isNull(runners.revokedAt)))
+            .limit(1),
+          runners,
+          { strength: "key share" },
+        );
+        if (lockedRunner === undefined) throw new RunnersError("runner_unavailable");
+
+        const issue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (issue === null) throw new RunnersError("issue_not_found");
+        const runner = await loadReviewRunner(tx, input.runnerId);
+        if (runner === undefined) throw new RunnersError("runner_unavailable");
+        await retireExpiredWorkForIssue(tx, issueId, {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
+
+        const expectedReview = await readCurrentExpectedReviewAttempt(tx, issueId);
+        if (
+          issue.status !== "review" ||
+          issue.visit === null ||
+          issue.visit.id !== input.reviewVisitId ||
+          issue.currentRequirementsRevisionId !== input.requirementsRevisionId ||
+          !expectedReviewMatches(
+            {
+              dispatchId: input.expectedReviewDispatchId,
+              attemptId: input.expectedReviewAttemptId,
+            },
+            expectedReview,
+          )
+        ) {
+          throw new RunnersError("fix_commit_confirmation_obsolete");
+        }
+
+        const [preflight] = await tx
+          .select()
+          .from(fixCommitPreflights)
+          .where(
+            and(
+              eq(fixCommitPreflights.id, preflightId),
+              eq(fixCommitPreflights.issueId, issueId),
+              eq(fixCommitPreflights.runnerId, input.runnerId),
+            ),
+          )
+          .limit(1);
+        if (preflight === undefined) throw new RunnersError("fix_commit_preflight_not_found");
+        if (
+          preflight.reviewVisitId !== input.reviewVisitId ||
+          preflight.requirementsRevisionId !== input.requirementsRevisionId ||
+          !expectedReviewMatches(
+            {
+              dispatchId: preflight.expectedReviewDispatchId,
+              attemptId: preflight.expectedReviewAttemptId,
+            },
+            {
+              dispatchId: input.expectedReviewDispatchId,
+              attemptId: input.expectedReviewAttemptId,
+            },
+          ) ||
+          runner.agentId !== preflight.agentId
+        ) {
+          throw new RunnersError("fix_commit_confirmation_obsolete");
+        }
+        if (preflight.state === "pending") throw new RunnersError("fix_commit_preflight_pending");
+        if (preflight.state === "failed") {
+          throw new RunnersError(
+            "fix_commit_preflight_failed",
+            undefined,
+            fixCommitPreflightFailureMessage(preflight.failureReason) ?? undefined,
+          );
+        }
+        const execution = normalizeExecutionOptions(input);
+        if (
+          preflight.resolvedCommit !== input.resolvedCommit ||
+          preflight.agentId !== input.agentId ||
+          preflight.harness !== execution.harness ||
+          preflight.model !== execution.model ||
+          preflight.effort !== execution.effort
+        ) {
+          throw new RunnersError("fix_commit_target_mismatch");
+        }
+
+        const issueAssessment = await assessFixCommitIssueEligibility(
+          tx,
+          deps,
+          human.humanId,
+          issue,
+          {
+            gateEnabled: true,
+          },
+        );
+        if (!issueAssessment.eligible) {
+          if (
+            issueAssessment.reasons.some(
+              (reason) => reason.code === "no_open_visit" || reason.code === "issue_not_in_review",
+            )
+          ) {
+            throw new RunnersError(
+              "fix_commit_confirmation_obsolete",
+              undefined,
+              fixCommitEligibilityDetail(issueAssessment),
+            );
+          }
+          throwFixCommitIssueEligibilityFailure(issueAssessment);
+        }
+        const runnerAssessment = assessFixCommitRunnerEligibility(
+          human.humanId,
+          issue,
+          runner,
+          execution,
+        );
+        if (!runnerAssessment.eligible) throwFixCommitRunnerEligibilityFailure(runnerAssessment);
+
+        const [existing] = await tx
+          .select()
+          .from(fixCommitConfirmations)
+          .where(eq(fixCommitConfirmations.preflightId, preflightId))
+          .limit(1);
+        if (existing !== undefined) return toFixCommitConfirmation(existing);
+
+        const [created] = await tx
+          .insert(fixCommitConfirmations)
+          .values({
+            id: randomUUID(),
+            preflightId,
+            workspaceId: issue.workspaceId,
+            projectId: issue.projectId,
+            issueId,
+            reviewVisitId: issue.visit.id,
+            requirementsRevisionId: input.requirementsRevisionId,
+            expectedReviewDispatchId: input.expectedReviewDispatchId,
+            expectedReviewAttemptId: input.expectedReviewAttemptId,
+            runnerId: input.runnerId,
+            agentId: preflight.agentId,
+            harness: execution.harness,
+            model: execution.model,
+            effort: execution.effort,
+            confirmedByHumanId: human.humanId,
+            resolvedCommit: input.resolvedCommit,
+          })
+          .returning();
+        if (created === undefined) throw new RunnersError("fix_commit_preflight_not_found");
+        return toFixCommitConfirmation(created);
+      });
+    },
+
+    /**
+     * #438/#443: Runner host credential result report for one single-commit
+     * resolve command. Only the preflight's own Runner may settle it, once;
+     * repeating the same result is idempotent and a different result conflicts.
+     */
+    async reportFixCommitPreflightResult(
+      credential: string | undefined,
+      runnerId: string,
+      preflightId: string,
+      input: FixCommitPreflightResultRequest,
+    ): Promise<FixCommitPreflight> {
+      return db.transaction(async (tx) => {
+        const auth = await authenticateHostRunnerForDeps(
+          deps,
+          tx,
+          credential,
+          runnerId,
+          false,
+          "read",
+        );
+        if (!fixCommitGateEnabled()) throw new RunnersError("send_back_redispatch_unavailable");
+        const [preflight] = await tx
+          .select()
+          .from(fixCommitPreflights)
+          .where(
+            and(
+              eq(fixCommitPreflights.id, preflightId),
+              eq(fixCommitPreflights.runnerId, runnerId),
+            ),
+          )
+          .limit(1);
+        if (preflight === undefined) throw new RunnersError("fix_commit_preflight_not_found");
+        const settledMatches = (row: FixCommitPreflightRow): boolean => {
+          if (input.state === "failed") {
+            return row.state === "failed" && row.failureReason === input.reason;
+          }
+          return row.state === "resolved" && row.resolvedCommit === input.resolvedCommit;
+        };
+        if (preflight.state !== "pending") {
+          if (settledMatches(preflight)) {
+            return toFixCommitPreflight(preflight, auth.runner.displayName, undefined, false);
+          }
+          throw new RunnersError("fix_commit_preflight_conflict");
+        }
+        let updated: FixCommitPreflightRow | undefined;
+        if (input.state === "resolved") {
+          [updated] = await tx
+            .update(fixCommitPreflights)
+            .set({
+              state: "resolved",
+              resolvedCommit: input.resolvedCommit,
+              resolvedAt: sql`statement_timestamp()`,
+            })
+            .where(
+              and(
+                eq(fixCommitPreflights.id, preflightId),
+                eq(fixCommitPreflights.state, "pending"),
+              ),
+            )
+            .returning();
+        } else {
+          [updated] = await tx
+            .update(fixCommitPreflights)
+            .set({
+              state: "failed",
+              failureReason: input.reason,
+              resolvedAt: sql`statement_timestamp()`,
+            })
+            .where(
+              and(
+                eq(fixCommitPreflights.id, preflightId),
+                eq(fixCommitPreflights.state, "pending"),
+              ),
+            )
+            .returning();
+        }
+        if (updated === undefined) {
+          const [fresh] = await tx
+            .select()
+            .from(fixCommitPreflights)
+            .where(eq(fixCommitPreflights.id, preflightId))
+            .limit(1);
+          if (fresh !== undefined && settledMatches(fresh)) {
+            return toFixCommitPreflight(fresh, auth.runner.displayName, undefined, false);
+          }
+          throw new RunnersError("fix_commit_preflight_conflict");
+        }
+        return toFixCommitPreflight(updated, auth.runner.displayName, undefined, false);
       });
     },
 

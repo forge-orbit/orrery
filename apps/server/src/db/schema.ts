@@ -15,6 +15,9 @@ import {
   IssueReviewVisitSource,
   ReviewHandoffReason,
   ReviewHandoffState,
+  FixCommitPreflightFailureReason,
+  FixCommitPreflightSource,
+  FixCommitPreflightState,
   REVIEW_PREFLIGHT_MAX_FILES,
   ReviewPreflightFailureReason,
   type ReviewPreflightFile,
@@ -2230,7 +2233,7 @@ export const runnerCommands = pgTable(
     ),
     check(
       "runner_commands_dispatch_ids",
-      sql`(${t.kind} in ('dispatch', 'cancel', 'input_resolved') and ${t.dispatchId} is not null and ${t.dispatchAttemptId} is not null) or (${t.kind} in ('probe_model', 'probe_catalog', 'resolve_review_target') and ${t.dispatchId} is null and ${t.dispatchAttemptId} is null)`,
+      sql`(${t.kind} in ('dispatch', 'cancel', 'input_resolved') and ${t.dispatchId} is not null and ${t.dispatchAttemptId} is not null) or (${t.kind} in ('probe_model', 'probe_catalog', 'resolve_review_target', 'resolve_fix_commit') and ${t.dispatchId} is null and ${t.dispatchAttemptId} is null)`,
     ),
     check(
       "runner_commands_resolve_review_target_payload",
@@ -2244,6 +2247,18 @@ export const runnerCommands = pgTable(
         and char_length(${t.payload} ->> 'base') between 1 and 200
         and jsonb_typeof(${t.payload} -> 'head') = 'string'
         and char_length(${t.payload} ->> 'head') between 1 and 200
+      )`,
+    ),
+    check(
+      "runner_commands_resolve_fix_commit_payload",
+      sql`${t.kind} <> 'resolve_fix_commit' or (
+        jsonb_typeof(${t.payload}) = 'object'
+        and jsonb_typeof(${t.payload} -> 'preflightId') = 'string'
+        and char_length(${t.payload} ->> 'preflightId') between 1 and 200
+        and jsonb_typeof(${t.payload} -> 'issueId') = 'string'
+        and char_length(${t.payload} ->> 'issueId') between 1 and 200
+        and jsonb_typeof(${t.payload} -> 'revision') = 'string'
+        and char_length(${t.payload} ->> 'revision') between 1 and 200
       )`,
     ),
     check("runner_commands_expires_after_created", sql`${t.expiresAt} > ${t.createdAt}`),
@@ -2446,6 +2461,174 @@ export const reviewPreflightConfirmations = pgTable(
     ),
     index("review_preflight_confirmations_issue_created").on(t.issueId, t.createdAt),
     index("review_preflight_confirmations_visit_created").on(t.reviewVisitId, t.createdAt),
+  ],
+);
+
+/**
+ * One owner-only single-commit fix preflight (#438/#443). Resolves one exact
+ * local commit without requiring an AI report or comparison base; never stores
+ * a checkout path. Only a pending row may settle once, and all request and
+ * binding columns are immutable (enforced by migration triggers).
+ */
+export const fixCommitPreflights = pgTable(
+  "fix_commit_preflights",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    reviewVisitId: text("review_visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    // Plain nullable ids so cleanup can never silently rewrite an expectation to null.
+    expectedReviewDispatchId: text("expected_review_dispatch_id"),
+    expectedReviewAttemptId: text("expected_review_attempt_id"),
+    runnerId: text("runner_id")
+      .notNull()
+      .references(() => runners.id, { onDelete: "cascade" }),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    harness: text("harness"),
+    model: text("model"),
+    effort: text("effort"),
+    requestedByHumanId: text("requested_by_human_id")
+      .notNull()
+      .references(() => humans.id),
+    source: text("source").$type<FixCommitPreflightSource>().notNull(),
+    sourceReportId: text("source_report_id").references(() => reviewReports.id, {
+      onDelete: "cascade",
+    }),
+    state: text("state").$type<FixCommitPreflightState>().notNull().default("pending"),
+    revisionInput: text("revision_input").notNull(),
+    resolvedCommit: text("resolved_commit"),
+    failureReason: text("failure_reason").$type<FixCommitPreflightFailureReason>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => [
+    check(
+      "fix_commit_preflights_source",
+      sql`${t.source} in (${sql.raw(sqlLiteralList(FixCommitPreflightSource))})`,
+    ),
+    check(
+      "fix_commit_preflights_source_report",
+      sql`(${t.source} = 'report' and ${t.sourceReportId} is not null) or (${t.source} in ('handoff', 'manual') and ${t.sourceReportId} is null)`,
+    ),
+    check(
+      "fix_commit_preflights_state",
+      sql`${t.state} in (${sql.raw(sqlLiteralList(FixCommitPreflightState))})`,
+    ),
+    check(
+      "fix_commit_preflights_failure_reason",
+      sql`${t.failureReason} is null or ${t.failureReason} in (${sql.raw(
+        sqlLiteralList(FixCommitPreflightFailureReason),
+      )})`,
+    ),
+    check(
+      "fix_commit_preflights_expected_review_pair",
+      sql`(${t.expectedReviewDispatchId} is null) = (${t.expectedReviewAttemptId} is null)`,
+    ),
+    check(
+      "fix_commit_preflights_execution_bounds",
+      sql`(${t.harness} is null or char_length(${t.harness}) between 1 and 64)
+        and (${t.model} is null or char_length(${t.model}) between 1 and 200)
+        and (${t.effort} is null or char_length(${t.effort}) between 1 and 64)`,
+    ),
+    check(
+      "fix_commit_preflights_input_bounded",
+      sql`char_length(${t.revisionInput}) between 1 and 200`,
+    ),
+    check(
+      "fix_commit_preflights_commit_format",
+      sql`${t.resolvedCommit} is null or ${t.resolvedCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'`,
+    ),
+    check(
+      "fix_commit_preflights_shape",
+      sql`(${t.state} = 'pending' and ${t.resolvedCommit} is null and ${t.failureReason} is null and ${t.resolvedAt} is null)
+        or (${t.state} = 'resolved' and ${t.resolvedCommit} is not null and ${t.failureReason} is null and ${t.resolvedAt} is not null)
+        or (${t.state} = 'failed' and ${t.resolvedCommit} is null and ${t.failureReason} is not null and ${t.resolvedAt} is not null)`,
+    ),
+    uniqueIndex("one_pending_fix_commit_preflight_per_issue_runner")
+      .on(t.issueId, t.runnerId)
+      .where(sql`${t.state} = 'pending'`),
+    index("fix_commit_preflights_issue_created").on(t.issueId, t.createdAt),
+    index("fix_commit_preflights_visit_created").on(t.reviewVisitId, t.createdAt),
+    index("fix_commit_preflights_runner_created").on(t.runnerId, t.createdAt),
+  ],
+);
+
+/**
+ * A human's immutable confirmation of one resolved single-commit fix preflight
+ * (#438/#443). Bound to the exact issue, visit, latest requirements revision,
+ * expected review attempt, Runner, Agent, execution options and resolved commit.
+ */
+export const fixCommitConfirmations = pgTable(
+  "fix_commit_confirmations",
+  {
+    id: text("id").primaryKey(),
+    preflightId: text("preflight_id")
+      .notNull()
+      .references(() => fixCommitPreflights.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    reviewVisitId: text("review_visit_id")
+      .notNull()
+      .references(() => issueReviewVisits.id, { onDelete: "cascade" }),
+    requirementsRevisionId: text("requirements_revision_id")
+      .notNull()
+      .references(() => issueRequirementsRevisions.id, { onDelete: "cascade" }),
+    expectedReviewDispatchId: text("expected_review_dispatch_id"),
+    expectedReviewAttemptId: text("expected_review_attempt_id"),
+    runnerId: text("runner_id")
+      .notNull()
+      .references(() => runners.id, { onDelete: "cascade" }),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    harness: text("harness"),
+    model: text("model"),
+    effort: text("effort"),
+    confirmedByHumanId: text("confirmed_by_human_id")
+      .notNull()
+      .references(() => humans.id),
+    resolvedCommit: text("resolved_commit").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_fix_commit_confirmation_per_preflight").on(t.preflightId),
+    check(
+      "fix_commit_confirmations_expected_review_pair",
+      sql`(${t.expectedReviewDispatchId} is null) = (${t.expectedReviewAttemptId} is null)`,
+    ),
+    check(
+      "fix_commit_confirmations_execution_bounds",
+      sql`(${t.harness} is null or char_length(${t.harness}) between 1 and 64)
+        and (${t.model} is null or char_length(${t.model}) between 1 and 200)
+        and (${t.effort} is null or char_length(${t.effort}) between 1 and 64)`,
+    ),
+    check(
+      "fix_commit_confirmations_commit_format",
+      sql`${t.resolvedCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'`,
+    ),
+    index("fix_commit_confirmations_issue_created").on(t.issueId, t.createdAt),
+    index("fix_commit_confirmations_visit_created").on(t.reviewVisitId, t.createdAt),
   ],
 );
 
