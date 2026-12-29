@@ -4,8 +4,15 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, it } from "node:test";
-import { REVIEW_RELEASE_PROTOCOL_VERSION as CONTRACT_PROTOCOL } from "../packages/contract/src/health.ts";
-import { checkReviewRelease, REVIEW_RELEASE_PROTOCOL_VERSION } from "./check-review-release.mjs";
+import {
+  REVIEW_RELEASE_PROTOCOL_VERSION as CONTRACT_PROTOCOL,
+  SEND_BACK_REDISPATCH_RELEASE_PROTOCOL_VERSION as CONTRACT_REDISPATCH_PROTOCOL,
+} from "../packages/contract/src/health.ts";
+import {
+  checkReviewRelease,
+  REVIEW_RELEASE_PROTOCOL_VERSION,
+  SEND_BACK_REDISPATCH_RELEASE_PROTOCOL_VERSION,
+} from "./check-review-release.mjs";
 
 const execFileAsync = promisify(execFile);
 const script = fileURLToPath(new URL("./check-review-release.mjs", import.meta.url));
@@ -72,6 +79,44 @@ function verificationEnabled() {
 
 function legacy() {
   return { status: "ok", version: "old" };
+}
+
+function preRedispatch() {
+  return {
+    status: "ok",
+    version: "pre-442",
+    reviewRelease: {
+      protocolVersion: 1,
+      inspectionEnabled: true,
+      verificationEnabled: true,
+    },
+  };
+}
+
+function redispatchDisabled({ inspection = false, verification = false } = {}) {
+  return {
+    status: "ok",
+    version: "test",
+    reviewRelease: {
+      protocolVersion: 1,
+      inspectionEnabled: inspection,
+      verificationEnabled: verification,
+      sendBackRedispatch: { protocolVersion: 1, enabled: false },
+    },
+  };
+}
+
+function redispatchReady({ inspection = false, verification = false } = {}) {
+  return {
+    status: "ok",
+    version: "test",
+    reviewRelease: {
+      protocolVersion: 1,
+      inspectionEnabled: inspection,
+      verificationEnabled: verification,
+      sendBackRedispatch: { protocolVersion: 1, enabled: true },
+    },
+  };
 }
 
 afterEach(async () => {
@@ -204,5 +249,135 @@ describe("check-review-release", () => {
     const unknown = await runCli(["--nope"]);
     assert.equal(unknown.status, 1);
     assert.match(unknown.stderr, /unknown argument/);
+  });
+
+  it("keeps its send-back & re-dispatch protocol version in step with the shared contract", () => {
+    assert.equal(SEND_BACK_REDISPATCH_RELEASE_PROTOCOL_VERSION, CONTRACT_REDISPATCH_PROTOCOL);
+  });
+
+  it("distinguishes incompatible, disabled, ready, and unavailable instances for send-back & re-dispatch", async () => {
+    const oldPreReview = await serveHealth(legacy());
+    const oldPreRedispatch = await serveHealth(preRedispatch());
+    const futureRedispatch = await serveHealth({
+      status: "ok",
+      version: "future",
+      reviewRelease: {
+        protocolVersion: 1,
+        inspectionEnabled: false,
+        verificationEnabled: false,
+        sendBackRedispatch: { protocolVersion: 2, enabled: true },
+      },
+    });
+    const malformedEnabled = await serveHealth({
+      status: "ok",
+      version: "malformed",
+      reviewRelease: {
+        protocolVersion: 1,
+        inspectionEnabled: false,
+        verificationEnabled: false,
+        sendBackRedispatch: { protocolVersion: 1 },
+      },
+    });
+    const disabledUrl = await serveHealth(redispatchDisabled());
+    const readyUrl = await serveHealth(redispatchReady());
+    const degradedUrl = await serveHealth(redispatchReady(), 503);
+
+    const protocolCheck = await checkReviewRelease({
+      instances: [
+        oldPreReview,
+        oldPreRedispatch,
+        futureRedispatch,
+        malformedEnabled,
+        disabledUrl,
+        readyUrl,
+        degradedUrl,
+      ],
+      sendBackRedispatch: true,
+      protocolOnly: true,
+    });
+    assert.equal(protocolCheck.ok, false);
+    const byUrl = new Map(protocolCheck.results.map((entry) => [entry.instance, entry]));
+    assert.equal(byUrl.get(oldPreReview)?.sendBackRedispatchState, "incompatible");
+    assert.equal(byUrl.get(oldPreRedispatch)?.sendBackRedispatchState, "incompatible");
+    assert.equal(byUrl.get(futureRedispatch)?.sendBackRedispatchState, "incompatible");
+    assert.equal(byUrl.get(malformedEnabled)?.sendBackRedispatchState, "incompatible");
+    assert.equal(byUrl.get(disabledUrl)?.sendBackRedispatchState, "disabled");
+    assert.equal(byUrl.get(readyUrl)?.sendBackRedispatchState, "ready");
+    assert.equal(byUrl.get(degradedUrl)?.sendBackRedispatchState, "unavailable");
+
+    const problems = protocolCheck.problems.join("\n");
+    assert.match(problems, /mixed-version refusal/);
+    assert.match(problems, /protocol 2, expected 1/);
+    assert.match(problems, /enabled flag is missing or not a boolean/);
+    assert.match(problems, /healthz answered HTTP 503/);
+  });
+
+  it("allows disabled and ready fleets on --protocol-only but requires ready on every instance to open", async () => {
+    const disabledUrl = await serveHealth(redispatchDisabled());
+    const readyUrl = await serveHealth(redispatchReady());
+    const readyTwo = await serveHealth(redispatchReady());
+
+    const protoOk = await runCli([
+      "--send-back-redispatch",
+      "--protocol-only",
+      "--instance",
+      disabledUrl,
+      "--instance",
+      readyUrl,
+    ]);
+    assert.equal(protoOk.status, 0, protoOk.stderr);
+    assert.match(protoOk.stdout, /sendBackRedispatch=disabled\(1\)/);
+    assert.match(protoOk.stdout, /sendBackRedispatch=ready\(1\)/);
+    assert.match(protoOk.stdout, /for send-back & re-dispatch protocol/);
+
+    const mixedGate = await runCli([
+      "--send-back-redispatch",
+      "--instance",
+      disabledUrl,
+      "--instance",
+      readyUrl,
+    ]);
+    assert.equal(mixedGate.status, 1);
+    assert.match(mixedGate.stderr, /all-instance gate: send-back & re-dispatch is disabled/);
+    assert.match(mixedGate.stderr, new RegExp(disabledUrl.replaceAll(".", "\\.")));
+
+    const gateOk = await runCli([
+      "--send-back-redispatch",
+      "--instance",
+      readyUrl,
+      "--instance",
+      readyTwo,
+    ]);
+    assert.equal(gateOk.status, 0, gateOk.stderr);
+    assert.match(gateOk.stdout, /including send-back & re-dispatch gate/);
+  });
+
+  it("preserves inspection and verification checks while keeping send-back & re-dispatch independent", async () => {
+    const pre442Url = await serveHealth(preRedispatch());
+    const existingInspectionOk = await checkReviewRelease({ instances: [pre442Url] });
+    assert.equal(existingInspectionOk.ok, true);
+    const existingVerificationOk = await checkReviewRelease({
+      instances: [pre442Url],
+      verification: true,
+    });
+    assert.equal(existingVerificationOk.ok, true);
+
+    const redispatchOnly = await serveHealth(redispatchReady());
+    const inspectionClosed = await checkReviewRelease({ instances: [redispatchOnly] });
+    assert.equal(inspectionClosed.ok, false);
+    assert.match(inspectionClosed.problems.join("\n"), /review inspection is disabled/);
+
+    const bothRequested = await checkReviewRelease({
+      instances: [redispatchOnly],
+      verification: true,
+      sendBackRedispatch: true,
+    });
+    assert.equal(bothRequested.ok, false);
+    assert.match(bothRequested.problems.join("\n"), /review verification is disabled/);
+
+    const allOpen = await serveHealth(redispatchReady({ inspection: true, verification: true }));
+    const allOk = await runCli(["--verification", "--send-back-redispatch", "--instance", allOpen]);
+    assert.equal(allOk.status, 0, allOk.stderr);
+    assert.match(allOk.stdout, /verification gate and send-back & re-dispatch gate/);
   });
 });
