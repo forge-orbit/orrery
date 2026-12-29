@@ -38,6 +38,37 @@ function childExited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null;
 }
 
+function exitDescription(child: ChildProcess): string {
+  return child.exitCode !== null
+    ? `code ${child.exitCode}`
+    : `signal ${child.signalCode ?? "unknown"}`;
+}
+
+function resolveHarnessModel(harness: Record<string, unknown> | undefined): {
+  modelId: string;
+  modelLabel: string;
+} {
+  const models = list(field(harness, "models"));
+  const defaultModelId = stringOr(field(harness, "defaultModel"));
+  const modelEntry = recordOf(
+    models.find((model) => field(model, "id") === defaultModelId) ?? models[0],
+  );
+  const modelId = defaultModelId !== "" ? defaultModelId : stringOr(field(modelEntry, "id"));
+  const modelLabelValue = stringOr(field(modelEntry, "label"));
+  return {
+    modelId,
+    modelLabel: modelLabelValue !== "" ? modelLabelValue : modelId,
+  };
+}
+
+async function revokeHostBestEffort(admin: APIRequestContext, hostId: string): Promise<void> {
+  try {
+    await admin.post(`/api/runner-hosts/${encodeURIComponent(hostId)}/revoke`, { data: {} });
+  } catch {
+    // Cleanup best-effort: tests may already have revoked the host or closed the server.
+  }
+}
+
 /** SIGTERM, then SIGKILL after the grace period, always waiting for the exit. */
 async function terminateChild(child: ChildProcess, graceMs = 10_000): Promise<void> {
   if (childExited(child)) return;
@@ -262,6 +293,10 @@ async function spawnRunnerProcess(config: RunnerLaunchConfig): Promise<SpawnedRu
     },
   );
   let output = "";
+  let spawnError: Error | undefined;
+  child.on("error", (error) => {
+    spawnError = error;
+  });
   child.stdout?.setEncoding("utf8");
   child.stderr?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => {
@@ -270,13 +305,15 @@ async function spawnRunnerProcess(config: RunnerLaunchConfig): Promise<SpawnedRu
   child.stderr?.on("data", (chunk: string) => {
     output += chunk;
   });
-  const exitDescription = () =>
-    child.exitCode !== null ? `code ${child.exitCode}` : `signal ${child.signalCode ?? "unknown"}`;
   const deadline = Date.now() + 120_000;
   let runnerId = "";
   while (runnerId === "") {
+    if (spawnError !== undefined) {
+      await terminateChild(child, 2_000);
+      throw new Error(`review runner failed to spawn: ${spawnError.message}\n${output}`);
+    }
     if (childExited(child)) {
-      throw new Error(`review runner exited early (${exitDescription()})\n${output}`);
+      throw new Error(`review runner exited early (${exitDescription(child)})\n${output}`);
     }
     runnerId = /Runner (\S+) registered/.exec(output)?.[1] ?? "";
     if (runnerId === "") {
@@ -314,14 +351,10 @@ async function waitForOnlineCatalog(
   options: { withChecks: boolean; requireImplHarness: boolean },
 ): Promise<OnlineCatalogSummary> {
   const deadline = Date.now() + 120_000;
-  const exitDescription = () =>
-    spawned.child.exitCode !== null
-      ? `code ${spawned.child.exitCode}`
-      : `signal ${spawned.child.signalCode ?? "unknown"}`;
   for (;;) {
     if (childExited(spawned.child)) {
       throw new Error(
-        `review runner exited before advertising support (${exitDescription()})\n${spawned.output()}`,
+        `review runner exited before advertising support (${exitDescription(spawned.child)})\n${spawned.output()}`,
       );
     }
     if (Date.now() > deadline) {
@@ -349,14 +382,7 @@ async function waitForOnlineCatalog(
           label: stringOr(field(entry, "label")),
         }));
         const catalogRevision = stringOr(field(verification, "catalogRevision"));
-        const models = list(field(harness, "models"));
-        const defaultModelId = stringOr(field(harness, "defaultModel"));
-        const modelEntry = recordOf(
-          models.find((model) => field(model, "id") === defaultModelId) ?? models[0],
-        );
-        const modelId = defaultModelId !== "" ? defaultModelId : stringOr(field(modelEntry, "id"));
-        const modelLabelValue = stringOr(field(modelEntry, "label"));
-        const modelLabel = modelLabelValue !== "" ? modelLabelValue : modelId;
+        const { modelId, modelLabel } = resolveHarnessModel(harness);
         const verificationReady =
           field(verification, "supported") === true &&
           field(verification, "denialVerified") === true &&
@@ -368,15 +394,8 @@ async function waitForOnlineCatalog(
         const implHarness = recordOf(
           harnesses.find((entry) => field(entry, "id") === IMPL_HARNESS_ID),
         );
-        const implModels = list(field(implHarness, "models"));
-        const implDefaultModel = stringOr(field(implHarness, "defaultModel"));
-        const implModelEntry = recordOf(
-          implModels.find((model) => field(model, "id") === implDefaultModel) ?? implModels[0],
-        );
-        const implModelId =
-          implDefaultModel !== "" ? implDefaultModel : stringOr(field(implModelEntry, "id"));
-        const implModelLabelValue = stringOr(field(implModelEntry, "label"));
-        const implModelLabel = implModelLabelValue !== "" ? implModelLabelValue : implModelId;
+        const { modelId: implModelId, modelLabel: implModelLabel } =
+          resolveHarnessModel(implHarness);
         const implInspection = recordOf(
           field(recordOf(field(implHarness, "reviewSupport")), "inspection"),
         );
@@ -655,9 +674,10 @@ export interface ManagedRunnerHandle {
   git(args: readonly string[]): string;
   records(): Promise<ImplRecordEvent[]>;
   /**
-   * Stop the production CLI process while keeping its enrollment intact. For
-   * up to 120s the server considers it online and queues dispatches as pending
-   * in the outbox until `resumePickup()` restarts the same runner.
+   * Stop the production CLI process while keeping its enrollment intact. Must
+   * be called while the runner is idle (SIGTERM cancels active work) and
+   * resumed within the server's 120s online window (`RUNNER_ONLINE_WINDOW_SECONDS`)
+   * so queued dispatches stay pending until `resumePickup()` restarts the same runner.
    */
   pausePickup(): Promise<void>;
   /** Restart the same enrolled runner process after `pausePickup()`. */
@@ -805,15 +825,15 @@ export async function startTwoRunnerReviewFixture(
   const featureBranch = options.featureBranch ?? DEFAULT_FEATURE_BRANCH;
   const withChecks = options.checks === true;
 
-  const primaryRoot = await mkdtemp(join(tmpdir(), "orrery-e2e-runner-a-"));
-  const peerRoot = await mkdtemp(join(tmpdir(), "orrery-e2e-runner-b-"));
   const cleanups: Array<() => Promise<void>> = [];
-
   try {
+    const primaryRoot = await mkdtemp(join(tmpdir(), "orrery-e2e-runner-a-"));
+    cleanups.push(() => rm(primaryRoot, { recursive: true, force: true }));
+    const peerRoot = await mkdtemp(join(tmpdir(), "orrery-e2e-runner-b-"));
+    cleanups.push(() => rm(peerRoot, { recursive: true, force: true }));
+
     const primaryDirs = await setupRunnerDirs(primaryRoot);
     const peerDirs = await setupRunnerDirs(peerRoot);
-    cleanups.push(() => rm(peerRoot, { recursive: true, force: true }));
-    cleanups.push(() => rm(primaryRoot, { recursive: true, force: true }));
 
     // Build shared base commit in primary, clone into peer, detach origin so no
     // implicit fetch can ever bridge objects between checkouts.
@@ -879,6 +899,7 @@ export async function startTwoRunnerReviewFixture(
       const agentId = text(field(await agent.json(), "id"), "agent id");
       const hostDisplayName = runnerOptions.hostDisplayName ?? `e2e-${role}-host-${suffix}`;
       const { hostId, credential } = await enrollHost(admin, hostDisplayName);
+      cleanups.unshift(() => revokeHostBestEffort(admin, hostId));
       await writeFile(
         dirs.credentialPath,
         JSON.stringify({
@@ -940,6 +961,8 @@ export async function startTwoRunnerReviewFixture(
       const startSameEnrollment = async (overrides?: {
         autoClaim?: AutoClaimConfig | undefined;
       }): Promise<void> => {
+        // Never overwrite a live child handle outside `cleanups`.
+        await stopCurrent();
         if (overrides !== undefined && "autoClaim" in overrides) {
           currentAutoClaim = overrides.autoClaim;
         }
@@ -1008,8 +1031,9 @@ export async function startTwoRunnerReviewFixture(
         },
         stop: stopCurrent,
         async cleanup() {
-          await rm(dirs.gateFile, { force: true }).catch(() => {});
           await stopCurrent();
+          await revokeHostBestEffort(admin, hostId);
+          await rm(dirs.gateFile, { force: true }).catch(() => {});
           await rm(dirs.root, { recursive: true, force: true });
         },
       };

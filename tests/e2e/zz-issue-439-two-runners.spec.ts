@@ -25,6 +25,10 @@ const text = (value: unknown, what: string): string => {
   if (typeof value !== "string" || value === "") throw new Error(`missing ${what}`);
   return value;
 };
+const arrayOf = (value: unknown, what: string): unknown[] => {
+  if (!Array.isArray(value)) throw new Error(`expected array for ${what}`);
+  return value;
+};
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null
@@ -48,11 +52,13 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  if (fixture !== undefined) {
-    await fixture.stop();
-    await fixture.cleanup();
+  try {
+    if (fixture !== undefined) {
+      await fixture.cleanup();
+    }
+  } finally {
+    await admin?.dispose();
   }
-  await admin?.dispose();
 });
 
 async function ensureFixture(): Promise<TwoRunnerReviewFixture> {
@@ -113,19 +119,23 @@ async function issueStatus(issueId: string): Promise<string> {
 async function dispatchesOf(issueId: string): Promise<Array<Record<string, unknown>>> {
   const response = await admin.get(`/api/issues/${issueId}/dispatches`);
   expect(response.status(), await response.text()).toBe(200);
-  return list(field(await response.json(), "dispatches")).map((item) => recordOf(item) ?? {});
+  return arrayOf(field(await response.json(), "dispatches"), "dispatches").map(
+    (item) => recordOf(item) ?? {},
+  );
 }
 
 async function sessionsOf(issueId: string): Promise<Array<Record<string, unknown>>> {
   const response = await admin.get(`/api/issues/${issueId}/work-sessions/all`);
   expect(response.status(), await response.text()).toBe(200);
-  return list(await response.json()).map((item) => recordOf(item) ?? {});
+  return arrayOf(await response.json(), "work sessions").map((item) => recordOf(item) ?? {});
 }
 
 async function fleetHosts(workspaceId: string): Promise<Array<Record<string, unknown>>> {
   const response = await admin.get(`/api/workspaces/${workspaceId}/runners`);
   expect(response.status(), await response.text()).toBe(200);
-  return list(field(await response.json(), "hosts")).map((item) => recordOf(item) ?? {});
+  return arrayOf(field(await response.json(), "hosts"), "fleet hosts").map(
+    (item) => recordOf(item) ?? {},
+  );
 }
 
 async function waitForCompleted(

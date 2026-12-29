@@ -109,19 +109,17 @@ async function onPrompt(id: unknown, promptText: string): Promise<void> {
     feedback,
   });
 
-  const holdByPrompt = /\bIMPL_BEHAVIOR:hold\b/i.test(promptText);
-  const holdByGate = gateFile !== undefined && gateFile !== "" && existsSync(gateFile);
-  if (holdByPrompt || holdByGate) {
+  const activeGateFile = gateFile !== undefined && gateFile !== "" ? gateFile : undefined;
+  if (activeGateFile !== undefined && existsSync(activeGateFile)) {
     record({
       event: "held",
       issueId,
       dispatchAttemptId,
       startBranch,
       startCommit,
-      reason: holdByGate ? "gate_file" : "prompt_directive",
+      reason: "gate_file",
     });
-    while (!isCancelled()) {
-      if (!holdByPrompt && gateFile !== undefined && !existsSync(gateFile)) break;
+    while (!isCancelled() && existsSync(activeGateFile)) {
       await wait(50);
     }
     if (isCancelled()) {
@@ -132,47 +130,42 @@ async function onPrompt(id: unknown, promptText: string): Promise<void> {
     }
   }
 
-  let commitSha: string | null = null;
-  let commitFile: string | null = null;
-  const skipCommit = /\bIMPL_BEHAVIOR:no-commit\b/i.test(promptText);
-  if (!skipCommit) {
-    const slugSource = dispatchAttemptId ?? issueId ?? "run";
-    const slug = slugSource.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 24) || "run";
-    commitFile = `impl-follow-up-${slug}.txt`;
-    const body = [
-      `issueId: ${issueId ?? ""}`,
-      `runId: ${runId ?? ""}`,
-      `workSessionId: ${workSessionId ?? ""}`,
-      `dispatchAttemptId: ${dispatchAttemptId ?? ""}`,
-      `startCommit: ${startCommit}`,
-      `startBranch: ${startBranch}`,
-      feedback === null ? "feedback: (none)" : `feedback:\n${feedback}`,
-    ].join("\n");
-    writeFileSync(join(cwd, commitFile), `${body}\n`, "utf8");
-    git(cwd, ["add", commitFile]);
-    git(cwd, [
-      "-c",
-      "user.email=impl-e2e@example.com",
-      "-c",
-      "user.name=Impl E2E",
-      "commit",
-      "-qm",
-      `Follow-up commit for ${issueId ?? "issue"}`,
-    ]);
-    commitSha = git(cwd, ["rev-parse", "HEAD"]);
-    record({
-      event: "committed",
-      issueId,
-      runId,
-      workSessionId,
-      dispatchAttemptId,
-      cwd,
-      startBranch,
-      startCommit,
-      commitSha,
-      file: commitFile,
-    });
-  }
+  const slugSource = dispatchAttemptId ?? issueId ?? "run";
+  const slug = slugSource.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 24) || "run";
+  const commitFile = `impl-follow-up-${slug}.txt`;
+  const body = [
+    `issueId: ${issueId ?? ""}`,
+    `runId: ${runId ?? ""}`,
+    `workSessionId: ${workSessionId ?? ""}`,
+    `dispatchAttemptId: ${dispatchAttemptId ?? ""}`,
+    `startCommit: ${startCommit}`,
+    `startBranch: ${startBranch}`,
+    feedback === null ? "feedback: (none)" : `feedback:\n${feedback}`,
+  ].join("\n");
+  writeFileSync(join(cwd, commitFile), `${body}\n`, "utf8");
+  git(cwd, ["add", commitFile]);
+  git(cwd, [
+    "-c",
+    "user.email=impl-e2e@example.com",
+    "-c",
+    "user.name=Impl E2E",
+    "commit",
+    "-qm",
+    `Follow-up commit for ${issueId ?? "issue"}`,
+  ]);
+  const commitSha = git(cwd, ["rev-parse", "HEAD"]);
+  record({
+    event: "committed",
+    issueId,
+    runId,
+    workSessionId,
+    dispatchAttemptId,
+    cwd,
+    startBranch,
+    startCommit,
+    commitSha,
+    file: commitFile,
+  });
 
   send({
     jsonrpc: "2.0",
@@ -183,10 +176,7 @@ async function onPrompt(id: unknown, promptText: string): Promise<void> {
         sessionUpdate: "agent_message_chunk",
         content: {
           type: "text",
-          text:
-            commitSha === null
-              ? `Completed without commit from ${startCommit}.`
-              : `Committed ${commitSha} (${commitFile}) from ${startCommit}.`,
+          text: `Committed ${commitSha} (${commitFile}) from ${startCommit}.`,
         },
       },
     },
