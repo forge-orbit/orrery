@@ -360,6 +360,7 @@ function observeDispatchTrace(row: Record<string, unknown>) {
     accepted_at: field(row, "acceptedAt") !== null,
     ended_at: field(row, "endedAt") !== null,
     token: "NoToken",
+    command_expired: false,
   };
 }
 

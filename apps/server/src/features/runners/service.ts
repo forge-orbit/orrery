@@ -90,6 +90,7 @@ import {
   lt,
   lte,
   ne,
+  not,
   notExists,
   notInArray,
   or,
@@ -386,7 +387,7 @@ export type ProjectAccessAtLeast = (
 export type ClaimWorkSession = (
   tx: DbTransaction,
   identity: AgentIdentity,
-  input: { issueId: string; runId: string; purpose: WorkSessionPurpose },
+  input: { issueId: string; runId: string; purpose: WorkSessionPurpose; dispatchId?: string },
 ) => Promise<WorkSession>;
 
 export interface RunnersDeps {
@@ -837,6 +838,21 @@ async function endDispatchesWithoutLiveSession(
       notify: options.notifyActivity,
       onActivity: options.onActivity,
     });
+  }
+  const expiredOrdinaryPendingIds = due
+    .filter((row) => row.purpose !== WorkSessionPurpose.enum.review && row.state === "pending")
+    .map((row) => row.id);
+  if (expiredOrdinaryPendingIds.length > 0) {
+    await tx
+      .update(runnerCommands)
+      .set({ ackedAt: sql`statement_timestamp()` })
+      .where(
+        and(
+          inArray(runnerCommands.dispatchId, expiredOrdinaryPendingIds),
+          eq(runnerCommands.kind, "dispatch"),
+          isNull(runnerCommands.ackedAt),
+        ),
+      );
   }
   await tx
     .update(runnerDispatches)
@@ -4851,6 +4867,7 @@ export function createRunnersService(deps: RunnersDeps) {
               and(
                 eq(runnerDispatches.issueId, issues.id),
                 inArray(runnerDispatches.state, ["pending", "active", "uncertain"]),
+                not(dispatchWithoutLiveSessionCondition()),
               ),
             ),
         );
@@ -5700,6 +5717,26 @@ export function createRunnersService(deps: RunnersDeps) {
           if (dispatch.purpose !== WorkSessionPurpose.enum.implementation && !reviewGateEnabled()) {
             throw new RunnersError("review_unavailable");
           }
+          if (dispatch.state === "pending") {
+            const [expiredCommand] = await tx
+              .select({ id: runnerCommands.id })
+              .from(runnerCommands)
+              .where(
+                and(
+                  eq(runnerCommands.dispatchId, dispatchId),
+                  eq(runnerCommands.kind, "dispatch"),
+                  lte(runnerCommands.expiresAt, sql`statement_timestamp()`),
+                ),
+              )
+              .limit(1);
+            if (expiredCommand !== undefined) {
+              await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.id, dispatchId), {
+                notifyActivity: deps.notifyActivity,
+                onActivity: deps.onActivity,
+              });
+              return { error: new RunnersError("dispatch_not_pending") };
+            }
+          }
           const rejectReviewAcceptance = async (
             row: NonNullable<typeof dispatch>,
             kind: RunnersErrorKind,
@@ -6040,6 +6077,7 @@ export function createRunnersService(deps: RunnersDeps) {
               issueId: dispatch.issueId,
               runId: runRow.id,
               purpose: dispatch.purpose,
+              dispatchId,
             });
           } catch (error) {
             if (error instanceof SessionsError) {
@@ -6434,6 +6472,7 @@ export function createRunnersService(deps: RunnersDeps) {
           issueId: input.issueId,
           runId,
           purpose: WorkSessionPurpose.enum.review,
+          dispatchId,
         });
         const scope: AttemptTokenScope = {
           runnerHostId: joined.runner.hostId,

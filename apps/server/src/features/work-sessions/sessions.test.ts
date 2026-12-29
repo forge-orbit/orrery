@@ -26,6 +26,7 @@ import {
   projectAccessGrants,
   projectActivity,
   projects,
+  runnerCommands,
   runnerDispatches,
   runnerHosts,
   runners,
@@ -3433,5 +3434,337 @@ describe("cumulative session telemetry and v1 activity blocks (#96)", () => {
       "issue_blocked",
     );
     expect(await activeCount(issue.id)).toBe(1);
+  });
+});
+
+async function insertOrdinaryDispatch(
+  f: { humanId: string; workspaceId: string; projectId: string; agentId: string },
+  issueId: string,
+  opts: {
+    state?: "pending" | "active" | "uncertain";
+    commandExpired?: boolean;
+    purpose?: "implementation" | "review";
+    workSessionId?: string;
+    runId?: string;
+  } = {},
+) {
+  const state = opts.state ?? "pending";
+  const hostId = randomUUID();
+  const runnerId = randomUUID();
+  const dispatchId = randomUUID();
+  const dispatchAttemptId = randomUUID();
+  await database.db.insert(runnerHosts).values({
+    id: hostId,
+    humanId: f.humanId,
+    displayName: "Reservation host",
+    platform: "linux",
+    credentialHash: tokenHash(`host-${hostId}`),
+  });
+  await database.db.insert(runners).values({
+    id: runnerId,
+    hostId,
+    workspaceId: f.workspaceId,
+    projectId: f.projectId,
+    agentId: f.agentId,
+    displayName: "Reservation runner",
+    repoFingerprint: tokenHash(`/tmp/repo-${runnerId}`),
+    capabilities: ["opencode"],
+  });
+  await database.db.insert(runnerDispatches).values({
+    id: dispatchId,
+    runnerId,
+    workspaceId: f.workspaceId,
+    projectId: f.projectId,
+    issueId,
+    requestedByHumanId: f.humanId,
+    agentId: f.agentId,
+    dispatchAttemptId,
+    purpose: opts.purpose ?? "implementation",
+    state,
+    ...(state === "pending"
+      ? {}
+      : {
+          runId: opts.runId ?? null,
+          workSessionId: opts.workSessionId ?? null,
+          acceptedAt: sql`statement_timestamp()`,
+          needsHumanResolution: state === "uncertain",
+        }),
+  });
+  await database.db.insert(runnerCommands).values({
+    id: randomUUID(),
+    runnerId,
+    dispatchId,
+    dispatchAttemptId,
+    seq: 1,
+    kind: "dispatch",
+    payload: {
+      dispatchId,
+      dispatchAttemptId,
+      issueId,
+      projectId: f.projectId,
+      workspaceId: f.workspaceId,
+      agentId: f.agentId,
+      purpose: opts.purpose ?? "implementation",
+    },
+    createdAt: sql`statement_timestamp() - interval '2 hours'`,
+    expiresAt: opts.commandExpired
+      ? sql`statement_timestamp() - interval '1 second'`
+      : sql`statement_timestamp() + interval '1 hour'`,
+  });
+  return { hostId, runnerId, dispatchId, dispatchAttemptId };
+}
+
+describe("pending and uncertain dispatch reservations (#441)", () => {
+  it("excludes pending ordinary dispatches from REST/MCP ready work, direct claim and reacquire", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Reserved todo");
+    const runId = await newRun(identity);
+
+    // Give this run an expired prior session so reacquire would otherwise succeed.
+    const prior = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: issue.id, runId },
+    );
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.id, prior.id));
+    await database.db
+      .update(issues)
+      .set({ status: "todo", assigneeHumanId: f.humanId })
+      .where(eq(issues.id, issue.id));
+
+    await insertOrdinaryDispatch(f, issue.id, { state: "pending" });
+
+    // REST ready work omits the reserved issue.
+    const restReady = await app.request(`/api/projects/${f.projectId}/ready-work`, {
+      headers: { authorization: `Bearer ${f.secret}` },
+    });
+    expect(restReady.status).toBe(200);
+    expect(IssuesResponse.parse(await restReady.json())).toEqual([]);
+
+    // MCP ready_work omits the reserved issue.
+    const handlers = new Map<string, ToolHandler>();
+    const tools: ToolRegistrar = {
+      registerTool(tool, handler) {
+        handlers.set(tool.name, handler);
+      },
+    };
+    sessionsFeatureForApp.registerTools?.(
+      tools,
+      new Request(`${PUBLIC_URL}/mcp`, {
+        headers: { authorization: `Bearer ${f.secret}` },
+      }),
+    );
+    const readyTool = handlers.get("ready_work");
+    if (readyTool === undefined) throw new Error("ready_work was not registered");
+    const mcpReady = await readyTool({ projectId: f.projectId });
+    expect(mcpReady.isError).not.toBe(true);
+    expect(IssuesResponse.parse(field(mcpReady.structuredContent, "issues"))).toEqual([]);
+
+    // Direct claim and reacquire both fail with 409 issue_claimed.
+    await expectProblem(
+      await postJson(`/api/issues/${issue.id}/work-sessions`, { runId }, undefined, f.secret),
+      409,
+      "issue_claimed",
+    );
+    await expectProblem(
+      await postJson(
+        `/api/issues/${issue.id}/work-sessions/reacquire`,
+        { runId },
+        undefined,
+        f.secret,
+      ),
+      409,
+      "issue_claimed",
+    );
+
+    // Assignee and Todo status remain intact while pending.
+    const [fresh] = await database.db
+      .select({ status: issues.status, assigneeHumanId: issues.assigneeHumanId })
+      .from(issues)
+      .where(eq(issues.id, issue.id));
+    expect(fresh).toEqual({ status: "todo", assigneeHumanId: f.humanId });
+  });
+
+  it("keeps an uncertain dispatch protected after lease expiry while preserving repeated live run requests", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Uncertain protected");
+    const runId = await newRun(identity);
+
+    const liveSession = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: issue.id, runId },
+    );
+    await insertOrdinaryDispatch(f, issue.id, {
+      state: "uncertain",
+      workSessionId: liveSession.id,
+      runId,
+    });
+
+    // Repeated claim/reacquire by the SAME live run still returns the live session.
+    const repeatedClaim = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: issue.id, runId },
+    );
+    expect(repeatedClaim.id).toBe(liveSession.id);
+    const repeatedReacquire = await sessionsService.reacquire(
+      { kind: "agent", identity },
+      { issueId: issue.id, runId },
+    );
+    expect(repeatedReacquire.id).toBe(liveSession.id);
+
+    // Now lapse the lease; the uncertain dispatch must stay protected.
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.id, liveSession.id));
+
+    const restReady = await app.request(`/api/projects/${f.projectId}/ready-work`, {
+      headers: { authorization: `Bearer ${f.secret}` },
+    });
+    expect(restReady.status).toBe(200);
+    expect(IssuesResponse.parse(await restReady.json())).toEqual([]);
+
+    // Same run cannot reacquire or claim past an uncertain dispatch.
+    await expectProblem(
+      await postJson(
+        `/api/issues/${issue.id}/work-sessions/reacquire`,
+        { runId },
+        undefined,
+        f.secret,
+      ),
+      409,
+      "issue_claimed",
+    );
+    await expectProblem(
+      await postJson(`/api/issues/${issue.id}/work-sessions`, { runId }, undefined, f.secret),
+      409,
+      "issue_claimed",
+    );
+
+    const [dispatchRow] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.issueId, issue.id));
+    expect(dispatchRow?.state).toBe("uncertain");
+  });
+
+  it("settles an expired ordinary pending command before admitting a competing claim or listing ready work", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Expired pending command");
+    const runId = await newRun(identity);
+    const { dispatchId } = await insertOrdinaryDispatch(f, issue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+
+    // Claim settles the expired pending dispatch and retires its command before claiming.
+    const claimed = await postJson(
+      `/api/issues/${issue.id}/work-sessions`,
+      { runId },
+      undefined,
+      f.secret,
+    );
+    expect(claimed.status).toBe(201);
+
+    const [dispatchRow] = await database.db
+      .select({ state: runnerDispatches.state, endedAt: runnerDispatches.endedAt })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, dispatchId));
+    expect(dispatchRow?.state).toBe("ended");
+    expect(dispatchRow?.endedAt).not.toBeNull();
+
+    const [cmdRow] = await database.db
+      .select({ ackedAt: runnerCommands.ackedAt })
+      .from(runnerCommands)
+      .where(eq(runnerCommands.dispatchId, dispatchId));
+    expect(cmdRow?.ackedAt).not.toBeNull();
+  });
+
+  it("enforces assignee, needsInput and blocker rules after an expired pending command settles", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const runId = await newRun(identity);
+
+    // Needs input issue: settles expired pending, refuses claim with issue_needs_input, hidden from ready work.
+    const needsInputIssue = await humanIssue(f, "Expired needs input");
+    await database.db
+      .update(issues)
+      .set({ needsInput: true })
+      .where(eq(issues.id, needsInputIssue.id));
+    const needsInputDispatch = await insertOrdinaryDispatch(f, needsInputIssue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+    await expectProblem(
+      await postJson(
+        `/api/issues/${needsInputIssue.id}/work-sessions`,
+        { runId },
+        undefined,
+        f.secret,
+      ),
+      409,
+      "issue_needs_input",
+    );
+    const [settledNeedsInput] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, needsInputDispatch.dispatchId));
+    expect(settledNeedsInput?.state).toBe("ended");
+
+    // Assigned to another human: settles expired pending, refuses claim with issue_assigned_to_other_human.
+    const otherHumanId = randomUUID();
+    await database.db.insert(humans).values({
+      id: otherHumanId,
+      email: `other-${otherHumanId}@example.com`,
+      handle: `other-${otherHumanId.slice(0, 8)}`,
+      displayName: "Other human",
+      passwordHash: "unused",
+    });
+    const otherAssigned = await humanIssue(f, "Expired other assignee");
+    await database.db
+      .update(issues)
+      .set({ assigneeHumanId: otherHumanId })
+      .where(eq(issues.id, otherAssigned.id));
+    const otherDispatch = await insertOrdinaryDispatch(f, otherAssigned.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+    await expectProblem(
+      await postJson(
+        `/api/issues/${otherAssigned.id}/work-sessions`,
+        { runId },
+        undefined,
+        f.secret,
+      ),
+      409,
+      "issue_assigned_to_other_human",
+    );
+    const [settledOther] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, otherDispatch.dispatchId));
+    expect(settledOther?.state).toBe("ended");
+
+    // Ready work settles expired pending commands and returns only unblocked, unassigned/own, non-needs-input issues.
+    const readyIssue = await humanIssue(f, "Expired now ready");
+    const readyDispatch = await insertOrdinaryDispatch(f, readyIssue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+    const readyRes = await app.request(`/api/projects/${f.projectId}/ready-work`, {
+      headers: { authorization: `Bearer ${f.secret}` },
+    });
+    expect(readyRes.status).toBe(200);
+    expect(IssuesResponse.parse(await readyRes.json()).map((i) => i.id)).toEqual([readyIssue.id]);
+    const [settledReady] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, readyDispatch.dispatchId));
+    expect(settledReady?.state).toBe("ended");
   });
 });
