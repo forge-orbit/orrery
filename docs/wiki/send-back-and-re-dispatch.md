@@ -34,11 +34,11 @@ only existed on the reviewed worktree branch.
   and proposed [ADR-0017](../adr/0017-send-back-and-re-dispatch.md) kept plain **Send back**
   available without runner selection or fleet queries, while adding opt-in
   **Send back & re-dispatch** across Issue Detail, the Review queue and the command palette.
-- **Pin and verify the starting commit locally.** Proposed
+- **Pin and verify the starting commit locally.** On 2026-12-29,
   [ADR-0017](../adr/0017-send-back-and-re-dispatch.md) proposed resolving the reviewed commit,
-  captured handoff head or explicit local revision on the chosen runner before confirmation,
-  bound to the human, issue, visit, requirements revision, expected review attempt, runner and
-  exact Git object ID, without fetching, committing or rewriting dirty worktrees.
+  captured handoff head or explicit local revision on the chosen runner before confirmation and
+  binding it to the exact selection and Git object ID, without fetching, committing or rewriting
+  dirty worktrees.
 - **Save feedback and reserve the runner atomically.** On 2026-12-29,
   [#438](https://github.com/forge-orbit/orrery/issues/438) required posting the comment, closing
   the visit, cancelling any confirmed review attempt, moving Review to Todo, creating one pending
@@ -50,13 +50,14 @@ only existed on the reviewed worktree branch.
   or expiry before acceptance transitions an unchanged, unclaimed, live Todo issue to Backlog in
   the same transaction; after acceptance, existing release and lease-expiry rules from
   [ADR-0005](../adr/0005-issue-workflow-and-derived-needs-input.md) and
-  [ADR-0010](../adr/0010-local-agent-runner-and-live-streaming.md) remain in effect.
+  [ADR-0010](../adr/0010-local-agent-runner-and-live-streaming.md) remained in effect.
 - **Keep full feedback separate from instructions and base separate from fix start.** On
-  2026-12-29, [#438](https://github.com/forge-orbit/orrery/issues/438) preserved 20,000-character
-  comment feedback separately from 16,000-character dispatch instructions under
-  [ADR-0011](../adr/0011-runner-harness-catalog-and-dispatch-options.md), and separated the fix
-  starting commit from the original comparison base so a fix from B to C on an A-to-B change
-  defaults the next review to A-to-C while retaining B-to-C.
+  2026-12-29, [#438](https://github.com/forge-orbit/orrery/issues/438) kept full posted comment
+  feedback distinct from optional dispatch instructions under
+  [ADR-0011](../adr/0011-runner-harness-catalog-and-dispatch-options.md) and stored the fix
+  starting commit separately from the original comparison base so the next review could inspect
+  either the full change or the incremental fix (details in proposed
+  [ADR-0017](../adr/0017-send-back-and-re-dispatch.md)).
 - **Roll out behind fleet readiness.** On 2026-12-29,
   [#438](https://github.com/forge-orbit/orrery/issues/438) deferred enabling the combined action
   until every serving instance enforces reservation and recovery rules and older instances drain,
@@ -67,10 +68,10 @@ only existed on the reviewed worktree branch.
 - Splitting **Send back** and **Re-dispatch** into separate glossary entries on 2026-12-29
   preserves the rule that returning work from Review never requires choosing an implementer, and
   that re-dispatch always starts a fresh work session instead of resuming an old conversation.
-- Post-acceptance recovery carries an accepted risk documented in
-  [#438](https://github.com/forge-orbit/orrery/issues/438): once an accepted fix run releases or
-  expires, ordinary Todo work can be claimed on another checkout without the original commit or
-  partial fixes; the Backlog safeguard covers pre-acceptance refusal and expiry only.
+- On 2026-12-29, post-acceptance recovery carried an accepted risk documented in
+  [#438](https://github.com/forge-orbit/orrery/issues/438): once an accepted fix run released or
+  expired, ordinary Todo work could be claimed on another checkout without the original commit or
+  partial fixes; the Backlog safeguard covered pre-acceptance refusal and expiry only.
 - On 2026-12-29, GitHub's native dependency graph broke the fourteen slices into four parallel
   roots (`#439`, `#440`, `#441`, `#442`) converging through `#443`–`#451` onto `#452`, letting
   baseline fixtures, ordinary Send back sharing, claim reservation and rollout checks proceed
@@ -89,7 +90,7 @@ summarizes problem → decision → lesson in this page's words.
   real-process multi-runner baselines catch isolation gaps before new protocol code lands.
 - [Slice 02 (#440)](https://github.com/forge-orbit/orrery/issues/440) — **Blocked by:** none.
   **Blocks:** [#444](https://github.com/forge-orbit/orrery/issues/444). Divergent Send back flows
-  across review entry points risk losing drafts or inconsistent warnings → share one ordinary Send
+  across review entry points risked losing drafts or inconsistent warnings → share one ordinary Send
   back interaction across Issue Detail, command palette and Review queue without changing HTTP
   contracts → unify plain feedback UX before layering optional delegation on top.
 - [Slice 03 (#441)](https://github.com/forge-orbit/orrery/issues/441) — **Blocked by:** none.
@@ -189,5 +190,6 @@ summarizes problem → decision → lesson in this page's words.
   remained open on 2026-12-29.
 - No slice implementation had been merged onto `feat/438-redispatch` as of
   [`forge-orbit/orrery@daa8270`](https://github.com/forge-orbit/orrery/commit/daa8270018dd22237d80849cc9ee9ce1a8e9d04d).
-  [#452](https://github.com/forge-orbit/orrery/issues/452) owns aligning the proposed ADR and
-  glossary with delivered behaviour and publishing the operator guide before release.
+  On 2026-12-29, [#452](https://github.com/forge-orbit/orrery/issues/452) owned aligning the
+  proposed ADR and glossary with delivered behaviour and publishing the operator guide before
+  release.

@@ -4,7 +4,8 @@ status: proposed
 
 # Queue a fix from Send back
 
-[Roadmap #369](https://github.com/forge-orbit/orrery/issues/369) proposes that a human can send
+[Roadmap #369](https://github.com/forge-orbit/orrery/issues/369) and
+[Spec #438](https://github.com/forge-orbit/orrery/issues/438) propose that a human can send
 an issue back and delegate the fix in one action. A separate delegation after Send back exposes
 the issue to other agents in Todo. A fresh worktree based on the runner's current checkout can
 also omit the very changes the human reviewed.
@@ -42,8 +43,9 @@ on failure. A slow runner must never delay ordinary Send back.
 ## Queueing and claiming
 
 A successful confirmation means the fix is queued. Write the pending dispatch, runner command,
-activity and notification intent with the issue change. If enqueueing fails, roll back the whole
-action, including any review cancellation. Advance the Review queue only after confirmed success.
+activity, webhook and notification intent with the issue change. If enqueueing fails, roll back the
+whole action, including any review cancellation. Advance the Review queue only after confirmed
+success.
 
 Give each confirmation an operation ID scoped to the human and issue. After a lost response,
 reconcile the same operation with live access checks. An identical request returns the original
@@ -60,7 +62,7 @@ competing claims. Keep the [single claim per issue](0005-issue-workflow-and-deri
 
 Recheck the commit and capabilities before acceptance. Refuse missing objects or unsupported
 options explicitly. Start a fresh implementation run in a new worktree at the confirmed commit.
-Never fetch, reuse a dirty worktree or substitute the runner's current `HEAD` automatically.
+Never fetch, reuse a preserved worktree or substitute the runner's current `HEAD` automatically.
 
 Link the dispatch to the posted comment. Deliver its full text as feedback, separate from optional
 [dispatch instructions](0011-runner-harness-catalog-and-dispatch-options.md). Feedback can contain
@@ -80,9 +82,10 @@ require explicit selection for an unavailable comparison. Never guess a base.
   live issue. Preserve intervening decisions such as a reassignment, status change, replacement
   dispatch or move to Trash. A different runner picking up ordinary Todo work might lack the
   unpushed commit. Backlog makes the need for human intervention visible without a hidden hold.
-- **Retry from Backlog.** Keep the posted feedback. Record the failure and notify the requester
-  and current assignee once each, subject to live access. Offer eligible humans a fresh
-  confirmation with the original, unchanged comment and a new local commit check. If the
+  Keep the posted feedback, record the failure and notify the requester and current assignee once
+  each, subject to live access.
+- **Retry from Backlog.** Offer eligible humans a fresh confirmation with the original, unchanged
+  comment and a new local commit check. If the
   comment is missing, changed or inaccessible, refuse retry. Move to Todo and queue the retry
   together. A failed retry request leaves the issue in Backlog. Choosing **Move to Todo**
   separately releases the issue to ordinary work without a guaranteed starting commit.
@@ -95,7 +98,8 @@ require explicit selection for an unavailable comparison. Never guess a base.
 
 ## Rollout and verification
 
-Enable this action once every serving instance enforces the claim and recovery rules. Require
+Enable this action once every serving instance enforces the claim and recovery rules and older
+serving instances have drained. Require
 explicit runner support for starting at a pinned commit. Older runners remain eligible for
 ordinary implementation. Preserve ordinary Send back for existing clients.
 
