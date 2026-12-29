@@ -2,11 +2,13 @@
 /**
  * Delegated-review and send-back & re-dispatch release check (#415, #417, #442).
  *
- * Queries `/healthz` on every serving instance and refuses unless the whole
- * fleet reports the same release protocol and -- unless `--protocol-only` is
- * given -- has the requested rollout gate enabled on every instance. An older
- * server omits `reviewRelease` (or `reviewRelease.sendBackRedispatch`), so a
- * mixed-version fleet is refused before operators open a gate.
+ * Queries `/healthz` (or `/readyz` when `--send-back-redispatch` is given, so
+ * degraded Postgres or storage fails closed) on every serving instance and
+ * refuses unless the whole fleet reports the same release protocol and --
+ * unless `--protocol-only` is given -- has the requested rollout gate enabled
+ * on every instance. An older server omits `reviewRelease` (or
+ * `reviewRelease.sendBackRedispatch`), so a mixed-version fleet is refused
+ * before operators open a gate.
  */
 export const REVIEW_RELEASE_PROTOCOL_VERSION = 1;
 export const SEND_BACK_REDISPATCH_RELEASE_PROTOCOL_VERSION = 1;
@@ -45,13 +47,15 @@ async function inspectInstance(raw, options) {
     problems: [],
   };
   if (invalid !== undefined) return { ...baseResult, problems: [invalid] };
+  const endpoint = options.sendBackRedispatch ? "/readyz" : "/healthz";
+  const endpointName = endpoint.slice(1);
   try {
-    const response = await options.fetchImpl(`${base}/healthz`, {
+    const response = await options.fetchImpl(`${base}${endpoint}`, {
       headers: { accept: "application/json" },
       signal: AbortSignal.timeout(options.timeoutMs),
     });
     if (!response.ok) {
-      return { ...baseResult, problems: [`healthz answered HTTP ${response.status}`] };
+      return { ...baseResult, problems: [`${endpointName} answered HTTP ${response.status}`] };
     }
     const body = await response.json();
     const release =
@@ -114,7 +118,7 @@ async function inspectInstance(raw, options) {
           : sendBackRedispatchEnabled
             ? "ready"
             : "disabled";
-    if (options.sendBackRedispatch && reviewProtocolCompatible) {
+    if (options.sendBackRedispatch && status === "ok" && reviewProtocolCompatible) {
       if (!hasRedispatchObject || sendBackRedispatchProtocolVersion === null) {
         problems.push(
           "mixed-version refusal: send-back & re-dispatch release protocol is missing (an older server is still serving)",

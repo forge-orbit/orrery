@@ -311,11 +311,13 @@ payload and `scripts/check-review-release.mjs` with a separate default-off gate:
   re-dispatch from a confirmed local commit without an AI review. Existing `--instance`,
   `--protocol-only`, and `--verification` checks keep their exact behaviour.
 - **Health contract:** `reviewRelease.protocolVersion` remains `1`. Newer servers add the
-  optional field `reviewRelease.sendBackRedispatch: { "protocolVersion": 1, "enabled": <bool> }`.
+  optional field `reviewRelease.sendBackRedispatch: { "protocolVersion": 1, "enabled": <bool> }`
+  on both `/healthz` and `/readyz`. `--send-back-redispatch` probes `/readyz` (not `/healthz`)
+  so an instance whose Postgres or object storage is unavailable fails closed as `unavailable`.
   Because the field has no default, pre-#442 protocol-1 servers remain distinguishable from
   servers with the gate off:
 
-| Instance state | `/healthz` observation | `sendBackRedispatch` check state |
+| Instance state | `/readyz` observation | `sendBackRedispatch` check state |
 | --- | --- | --- |
 | Unreachable, non-200, or `status !== "ok"` | probe fails or degraded | `unavailable` (fails protocol and gate checks) |
 | Missing `reviewRelease`, missing/invalid `sendBackRedispatch`, wrong `protocolVersion`, or non-boolean `enabled` | pre-#415, pre-#442, or incompatible build | `incompatible` (`mixed-version refusal`; fails protocol and gate checks) |

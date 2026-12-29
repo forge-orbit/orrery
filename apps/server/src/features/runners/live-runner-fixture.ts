@@ -462,7 +462,7 @@ export class LiveServerInstance {
   static async start(options: LiveServerInstanceOptions): Promise<LiveServerInstance> {
     const port = await freePort();
     const instance = new LiveServerInstance(port, options);
-    await instance.boot();
+    await instance.boot(options.policy);
     return instance;
   }
 
@@ -488,7 +488,7 @@ export class LiveServerInstance {
     return this.active.features;
   }
 
-  private async boot(): Promise<void> {
+  private async boot(policy: LiveRolloutPolicy): Promise<void> {
     let database: Database | undefined;
     let features: Feature[] | undefined;
     let server: ReturnType<typeof serve> | undefined;
@@ -500,9 +500,9 @@ export class LiveServerInstance {
         LOG_LEVEL: "error",
         // Keep local object storage out of the repository checkout.
         ORRERY_DATA_DIR: this.storageDir,
-        ...(this.currentPolicy.reviewInspection ? { ORRERY_REVIEW_INSPECTION: "true" } : {}),
-        ...(this.currentPolicy.reviewVerification ? { ORRERY_REVIEW_VERIFICATION: "true" } : {}),
-        ...(this.currentPolicy.sendBackRedispatch ? { ORRERY_SEND_BACK_REDISPATCH: "true" } : {}),
+        ...(policy.reviewInspection ? { ORRERY_REVIEW_INSPECTION: "true" } : {}),
+        ...(policy.reviewVerification ? { ORRERY_REVIEW_VERIFICATION: "true" } : {}),
+        ...(policy.sendBackRedispatch ? { ORRERY_SEND_BACK_REDISPATCH: "true" } : {}),
       });
       database = createDb(config.DATABASE_URL);
       await migrate(database.sql, MIGRATIONS);
@@ -526,12 +526,15 @@ export class LiveServerInstance {
           return undefined;
         }
       });
+      this.currentPolicy = { ...policy };
     } catch (error) {
       this.active = undefined;
       if (server !== undefined) {
         await closeHttpServer(server).catch(() => {});
       }
-      if (features !== undefined) await stopFeatures(features);
+      if (features !== undefined) {
+        await stopFeatures(features).catch(() => {});
+      }
       await database?.sql.end({ timeout: 5 }).catch(() => {});
       throw error;
     }
@@ -542,21 +545,40 @@ export class LiveServerInstance {
     const active = this.active;
     if (active === undefined) return;
     this.active = undefined;
+    let firstError: unknown = undefined;
+    let hasError = false;
+    const capture = (error: unknown) => {
+      if (!hasError) {
+        hasError = true;
+        firstError = error;
+      }
+    };
     try {
       await closeHttpServer(active.server);
-    } finally {
-      await stopFeatures(active.features);
-      await active.database.sql.end({ timeout: 5 }).catch(() => {});
+    } catch (error) {
+      capture(error);
     }
+    try {
+      await stopFeatures(active.features);
+    } catch (error) {
+      capture(error);
+    }
+    try {
+      await active.database.sql.end({ timeout: 5 });
+    } catch (error) {
+      capture(error);
+    }
+    if (hasError) throw firstError;
   }
 
   /** Stop (if running), optionally update rollout policy, and restart on the same port. */
   async restart(policyOverrides?: Partial<LiveRolloutPolicy>): Promise<void> {
     await this.stop();
-    if (policyOverrides !== undefined) {
-      this.currentPolicy = { ...this.currentPolicy, ...policyOverrides };
-    }
-    await this.boot();
+    const nextPolicy: LiveRolloutPolicy =
+      policyOverrides === undefined
+        ? this.currentPolicy
+        : { ...this.currentPolicy, ...policyOverrides };
+    await this.boot(nextPolicy);
   }
 
   async api(path: string, options: LiveApiOptions = {}): Promise<LiveApiResponse> {
@@ -574,9 +596,7 @@ export class LiveServerInstance {
   }
 
   async health(path: "/healthz" | "/readyz" = "/healthz"): Promise<LiveApiResponse> {
-    const response = await fetch(`${this.baseUrl}${path}`);
-    const body: unknown = await response.json().catch(() => ({}));
-    return { status: response.status, body };
+    return await this.api(path);
   }
 
   async fleet(workspaceId: string, cookie: string): Promise<Array<Record<string, unknown>>> {
@@ -591,23 +611,30 @@ export class LiveServerInstance {
 }
 
 async function stopFeatures(features: readonly Feature[]): Promise<void> {
+  let firstError: unknown = undefined;
+  let hasError = false;
   for (const feature of features) {
     try {
       await feature.stop?.();
-    } catch {
-      // Teardown is best-effort so remaining features and DB pools still close.
+    } catch (error) {
+      if (!hasError) {
+        hasError = true;
+        firstError = error;
+      }
     }
   }
+  if (hasError) throw firstError;
 }
 
-async function closeHttpServer(server: ReturnType<typeof serve>): Promise<void> {
+export async function closeHttpServer(server: {
+  close(callback: () => void): unknown;
+  closeAllConnections?: () => void;
+}): Promise<void> {
   await new Promise<void>((resolve) => {
     server.close(() => {
       resolve();
     });
-    if ("closeAllConnections" in server && typeof server.closeAllConnections === "function") {
-      server.closeAllConnections();
-    }
+    server.closeAllConnections?.();
   });
 }
 
@@ -1145,11 +1172,14 @@ export class LiveRunnerWorld {
   }
 
   async close(): Promise<void> {
-    for (const runner of this.processes) await runner.stop();
-    for (const instance of this.instances.toReversed()) {
-      await instance.stop().catch(() => {});
+    try {
+      for (const runner of this.processes) await runner.stop().catch(() => {});
+    } finally {
+      for (const instance of this.instances.toReversed()) {
+        await instance.stop().catch(() => {});
+      }
+      await this.pg.stop().catch(() => {});
+      await rm(this.root, { recursive: true, force: true }).catch(() => {});
     }
-    await this.pg.stop();
-    await rm(this.root, { recursive: true, force: true });
   }
 }

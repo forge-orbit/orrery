@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { LEGACY_PROTOCOL_REVISION, LegacyRunnerClient } from "./legacy-runner-fixture.ts";
 import {
+  closeHttpServer,
   field,
   list,
   LiveRunnerWorld,
@@ -107,17 +108,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await Promise.all(
-    compatStubs.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.close(() => {
-            resolve();
-          });
-          server.closeAllConnections();
-        }),
-    ),
-  );
+  await Promise.all(compatStubs.splice(0).map((server) => closeHttpServer(server)));
   await world?.close();
 });
 
@@ -428,5 +419,30 @@ describe("send-back & re-dispatch staged upgrade baseline (#442)", { timeout: 18
     expect(rolledBack.status).toBe(1);
     expect(rolledBack.stderr).toContain(primaryUrl);
     expect(rolledBack.stderr).toContain("all-instance gate: send-back & re-dispatch is disabled");
+
+    // Step 5: a failed restart preserves the last successfully booted policy.
+    await secondary.stop();
+    const portBlocker = createServer((_, res) => {
+      res.writeHead(503).end();
+    });
+    await new Promise<void>((resolve) => {
+      portBlocker.listen(secondary.port, "127.0.0.1", () => {
+        resolve();
+      });
+    });
+    try {
+      await expect(secondary.restart({ sendBackRedispatch: false })).rejects.toThrow(
+        /EADDRINUSE|in use/i,
+      );
+      expect(secondary.running).toBe(false);
+      expect(secondary.policy.sendBackRedispatch).toBe(true);
+    } finally {
+      await closeHttpServer(portBlocker);
+    }
+    await secondary.restart();
+    expect(secondary.running).toBe(true);
+    expect((await secondary.health("/readyz")).body).toMatchObject({
+      reviewRelease: { sendBackRedispatch: { protocolVersion: 1, enabled: true } },
+    });
   });
 });

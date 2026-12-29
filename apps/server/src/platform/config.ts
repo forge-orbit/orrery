@@ -51,8 +51,8 @@ const Env = z
     // Separate rollout gate for Send back & re-dispatch (#438/#442). Default
     // off: independent of delegated review inspection/verification so manual
     // handoffs do not require an AI review. Enable only after every serving
-    // instance reports sendBackRedispatch protocolVersion 1 on /healthz.
-    // See docs/guides/delegated-review-rollout.md#send-back--re-dispatch-rollout.
+    // instance reports sendBackRedispatch protocolVersion 1 on /readyz.
+    // See docs/guides/delegated-review-rollout.md#6-send-back--re-dispatch-rollout.
     ORRERY_SEND_BACK_REDISPATCH: z
       .enum(["true", "false"])
       .default("false")

@@ -309,7 +309,61 @@ describe("check-review-release", () => {
     assert.match(problems, /mixed-version refusal/);
     assert.match(problems, /protocol 2, expected 1/);
     assert.match(problems, /enabled flag is missing or not a boolean/);
-    assert.match(problems, /healthz answered HTTP 503/);
+    assert.match(problems, /readyz answered HTTP 503/);
+  });
+
+  it("fails send-back & re-dispatch when /readyz is degraded even if /healthz is ok", async () => {
+    const server = createServer((request, response) => {
+      if (request.url === "/healthz") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify(redispatchReady({ inspection: true })));
+        return;
+      }
+      if (request.url === "/readyz") {
+        response.writeHead(503, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            ...redispatchReady({ inspection: true }),
+            status: "degraded",
+          }),
+        );
+        return;
+      }
+      response.writeHead(404).end();
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    servers.push(server);
+    const url = `http://127.0.0.1:${server.address().port}`;
+
+    // Existing inspection check still probes /healthz.
+    const inspection = await checkReviewRelease({ instances: [url] });
+    assert.equal(inspection.ok, true);
+
+    // Send-back & re-dispatch probes /readyz and fails closed on degraded storage/DB.
+    const redispatch = await checkReviewRelease({ instances: [url], sendBackRedispatch: true });
+    assert.equal(redispatch.ok, false);
+    assert.equal(redispatch.results[0]?.sendBackRedispatchState, "unavailable");
+    assert.match(redispatch.problems.join("\n"), /readyz answered HTTP 503/);
+
+    // HTTP 200 with status:"degraded" reports unavailable without a misleading disabled-gate error.
+    const degraded200 = await serveHealth({
+      status: "degraded",
+      version: "test",
+      reviewRelease: {
+        protocolVersion: 1,
+        inspectionEnabled: false,
+        verificationEnabled: false,
+        sendBackRedispatch: { protocolVersion: 1, enabled: false },
+      },
+    });
+    const degradedResult = await checkReviewRelease({
+      instances: [degraded200],
+      sendBackRedispatch: true,
+    });
+    assert.equal(degradedResult.ok, false);
+    assert.equal(degradedResult.results[0]?.sendBackRedispatchState, "unavailable");
+    assert.match(degradedResult.problems.join("\n"), /health status is "degraded"/);
+    assert.doesNotMatch(degradedResult.problems.join("\n"), /all-instance gate/);
   });
 
   it("allows disabled and ready fleets on --protocol-only but requires ready on every instance to open", async () => {
