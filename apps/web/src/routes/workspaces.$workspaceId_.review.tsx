@@ -10,7 +10,6 @@ import {
   ReviewQueueLoadingState,
   reviewQueueQuery,
   ReviewQueueView,
-  sendBackIssue,
 } from "../features/review-queue/index.ts";
 import { writeLastWorkspaceId } from "../features/shell/index.ts";
 import { workspaceQuery } from "../features/workspaces/index.ts";
@@ -90,29 +89,12 @@ function WorkspaceReviewQueuePage() {
     }
   }
 
-  async function handleSendBackIssue(issueId: string, body: string) {
-    try {
-      const updated = await sendBackIssue(issueId, {
-        body,
-        expectedReview: expectedReviewForIssue(issueId),
-      });
-      await invalidateAfterMutation([updated.id]);
-      toast({ body: `Sent ${updated.identifier} back to Todo.` });
-    } catch (cause) {
-      if (cause instanceof ApiProblemError && cause.code === "review_conflict") {
-        await invalidateAfterMutation([issueId]);
-      }
-      throw cause;
-    }
-  }
-
   return (
     <ReviewQueueView
       workspaceId={workspaceId}
       workspaceName={workspace.data?.name}
       queue={queueData}
       onAcceptIssues={handleAcceptIssues}
-      onSendBackIssue={handleSendBackIssue}
     />
   );
 }

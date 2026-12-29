@@ -1431,6 +1431,7 @@ export function SearchPalette({
       {decision.dialog}
       {sendBackTarget !== null && (
         <SendBackDialog
+          key={sendBackTarget.id}
           isOpen
           onOpenChange={(open) => {
             if (!open) setSendBackTarget(null);

@@ -14,6 +14,7 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProblemError } from "../../lib/api.ts";
+import { SendBackDialog as SharedSendBackDialog } from "../projects/index.ts";
 import {
   canInspectShortcutTarget,
   formatBulkAcceptLabel,
@@ -469,7 +470,6 @@ describe("ReviewQueueView rendering", () => {
         workspaceName="Forge Orbit"
         queue={queue}
         onAcceptIssues={async () => {}}
-        onSendBackIssue={async () => {}}
       />,
     );
 
@@ -623,7 +623,6 @@ describe("ReviewQueueView rendering", () => {
           totalCount: 0,
         }}
         onAcceptIssues={async () => {}}
-        onSendBackIssue={async () => {}}
       />,
     );
     expect(emptyHtml).toContain("All caught up");
@@ -700,25 +699,27 @@ describe("ReviewQueueView rendering", () => {
     expect(errorHtml).toContain("Retry");
   });
 
-  it("renders SendBackDialog referencing Todo and never In Progress", () => {
+  it("re-exports and renders the shared SendBackDialog referencing Todo and never In Progress", () => {
+    expect(SendBackDialog).toBe(SharedSendBackDialog);
     const html = renderToStaticMarkup(
       <QueryClientProvider client={new QueryClient()}>
         <SendBackDialog
-          item={makeItem({ id: "issue-96", identifier: "OJ-96" })}
-          comment=""
-          onCommentChange={() => {}}
-          fieldError={null}
-          error={null}
-          isSubmitting={false}
+          isOpen
           onOpenChange={() => {}}
-          onSubmit={() => {}}
+          issue={{ id: "issue-96", projectId: "proj-1", identifier: "OJ-96" }}
+          agentName="Claude Code"
+          expectedReview={{ visitId: null, target: null, attemptId: null }}
+          interruption={null}
         />
       </QueryClientProvider>,
     );
 
     expect(html).toContain('data-overlay-dialog=""');
+    expect(html).toContain('data-send-back-form=""');
     expect(html).toContain("Send OJ-96 back for changes");
-    expect(html).toContain("Tell Claude Code what needs fixing before it moves back to Todo.");
+    expect(html).toContain(
+      "Tell Claude Code what needs to change before this issue moves back to Todo.",
+    );
     expect(html).not.toMatch(/in progress/i);
     expect(html).toContain("Feedback");
     expect(html).toContain("0 / 20,000 characters");
@@ -792,12 +793,7 @@ describe("ReviewQueueView rendering", () => {
     };
 
     const html = renderToStaticMarkup(
-      <ReviewQueueView
-        workspaceId="ws-1"
-        queue={queue}
-        onAcceptIssues={async () => {}}
-        onSendBackIssue={async () => {}}
-      />,
+      <ReviewQueueView workspaceId="ws-1" queue={queue} onAcceptIssues={async () => {}} />,
     );
 
     expect(html).toContain('data-review-queue-latest-attempt="running"');
@@ -970,19 +966,18 @@ describe("ReviewQueueView rendering", () => {
     const html = renderToStaticMarkup(
       <QueryClientProvider client={new QueryClient()}>
         <SendBackDialog
-          item={item}
-          comment=""
-          onCommentChange={() => {}}
-          fieldError={null}
-          error={null}
-          isSubmitting={false}
+          isOpen
           onOpenChange={() => {}}
-          onSubmit={() => {}}
+          issue={{ id: item.id, projectId: item.projectId, identifier: item.identifier }}
+          agentName={item.actor?.displayName ?? item.assignee?.displayName}
+          expectedReview={{ visitId: "visit-1", target: null, attemptId: "attempt-sb" }}
+          interruption={item.interruption}
         />
       </QueryClientProvider>,
     );
     expect(html).toContain('data-review-interruption="uncertain"');
     expect(html).toContain('data-review-interruption-dispatch="dispatch-sb"');
     expect(html).toContain("A review attempt is uncertain. Acting now will cancel it.");
+    expect(html).toContain("Send back and cancel review");
   });
 });

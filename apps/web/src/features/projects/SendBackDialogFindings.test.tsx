@@ -1,4 +1,4 @@
-import type { ReviewInterruption, ReviewReport } from "@orrery/contract";
+import type { ExpectedReview, ReviewInterruption, ReviewReport } from "@orrery/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -64,7 +64,11 @@ const runningInterruption: ReviewInterruption = {
 
 function renderDialog(
   reports: readonly ReviewReport[],
-  options: { interruption?: ReviewInterruption | null } = {},
+  options: {
+    interruption?: ReviewInterruption | null;
+    agentName?: string;
+    expectedReview?: ExpectedReview | undefined;
+  } = {},
 ): string {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
@@ -78,6 +82,8 @@ function renderDialog(
         isOpen
         onOpenChange={() => {}}
         issue={{ id: "issue-1", projectId: "project-1", identifier: "OR-412" }}
+        agentName={options.agentName}
+        expectedReview={options.expectedReview}
         interruption={options.interruption}
       />
     </QueryClientProvider>,
@@ -98,11 +104,32 @@ describe("SendBackDialog findings and interruption (#412)", () => {
   });
 
   it("keeps the existing editable free-text feedback when there are no findings", () => {
-    const html = renderDialog([], { interruption: null });
+    const html = renderDialog([], {
+      interruption: null,
+      expectedReview: { visitId: "visit-a", target: null, attemptId: null },
+    });
     expect(html).toContain("Feedback");
     expect(html).toContain("data-send-back-form");
+    expect(html).toContain("0 / 20,000 characters");
+    expect(html).toContain(">Send back<");
+    expect(html).not.toContain("Waiting for review status. Your draft will stay here.");
     expect(html).not.toContain("Review findings");
     expect(html).not.toContain("data-review-interruption");
+  });
+
+  it("shows waiting status when expectedReview is unavailable and uses cancel label for an open attempt", () => {
+    const waitingHtml = renderDialog([], { interruption: null, expectedReview: undefined });
+    expect(waitingHtml).toContain("Waiting for review status. Your draft will stay here.");
+
+    const interruptHtml = renderDialog([], {
+      agentName: "Claude Code",
+      expectedReview: { visitId: "visit-a", target: null, attemptId: null },
+      interruption: runningInterruption,
+    });
+    expect(interruptHtml).toContain(
+      "Tell Claude Code what needs to change before this issue moves back to Todo.",
+    );
+    expect(interruptHtml).toContain("Send back and cancel review");
   });
 
   it("extracts the current interruption from a review conflict Problem", () => {
