@@ -266,6 +266,7 @@ type DispatchTraceState = {
   accepted_at: boolean;
   ended_at: boolean;
   token: "NoToken" | "ActiveToken" | "RevokedToken";
+  command_expired: boolean;
 };
 
 async function observeDispatch(dispatchId: string): Promise<DispatchTraceState> {
@@ -278,14 +279,29 @@ async function observeDispatch(dispatchId: string): Promise<DispatchTraceState> 
     .select({ revokedAt: dispatchTokens.revokedAt })
     .from(dispatchTokens)
     .where(eq(dispatchTokens.dispatchId, dispatchId));
+  const [expiredCommand] = await database.db
+    .select({ id: runnerCommands.id })
+    .from(runnerCommands)
+    .where(
+      and(
+        eq(runnerCommands.dispatchId, dispatchId),
+        eq(runnerCommands.kind, "dispatch"),
+        sql`${runnerCommands.expiresAt} <= statement_timestamp()`,
+      ),
+    )
+    .limit(1);
   const states: Record<string, DispatchTraceState["dispatch_state"]> = {
     pending: "Pending",
     active: "Active",
     uncertain: "Uncertain",
     ended: "Ended",
   };
+  const dispatchState = states[row.state];
+  if (dispatchState === undefined) {
+    throw new Error(`unexpected trace dispatch state: ${row.state}`);
+  }
   return {
-    dispatch_state: states[row.state] ?? "Ended",
+    dispatch_state: dispatchState,
     accepted_at: row.acceptedAt !== null,
     ended_at: row.endedAt !== null,
     token:
@@ -294,6 +310,9 @@ async function observeDispatch(dispatchId: string): Promise<DispatchTraceState> 
         : tokens.some((token) => token.revokedAt === null)
           ? "ActiveToken"
           : "RevokedToken",
+    command_expired:
+      (row.state === "pending" || (row.state === "ended" && row.acceptedAt === null)) &&
+      expiredCommand !== undefined,
   };
 }
 
@@ -1332,6 +1351,32 @@ describe("structured stream ingestion and ObjectStore rollup (#199)", () => {
     });
     expect(revoked.status).toBe(200);
     trace.step("cancel_active", await observeDispatch(dispatch.id));
+
+    await expect(trace).toConformTo("spec/runner_dispatch.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("conforms to runner dispatch expire_pending trace (spock trace, #441)", async () => {
+    const { host, runner, dispatch } = await pendingDispatch();
+    const trace = createTrace(await observeDispatch(dispatch.id));
+
+    await database.db
+      .update(runnerCommands)
+      .set({
+        createdAt: sql`statement_timestamp() - interval '2 hours'`,
+        expiresAt: sql`statement_timestamp() - interval '1 second'`,
+      })
+      .where(and(eq(runnerCommands.dispatchId, dispatch.id), eq(runnerCommands.kind, "dispatch")));
+    trace.step("command_expires", await observeDispatch(dispatch.id));
+
+    const accepted = await request(`/api/runners/${runner.id}/dispatches/${dispatch.id}/accept`, {
+      method: "POST",
+      token: host.credential,
+    });
+    expect(accepted.status).toBe(409);
+    trace.step("expire_pending", await observeDispatch(dispatch.id));
 
     await expect(trace).toConformTo("spec/runner_dispatch.spock", {
       model: "safe",

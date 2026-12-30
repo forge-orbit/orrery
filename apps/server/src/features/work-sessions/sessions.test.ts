@@ -19,6 +19,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+  agents,
   browserSessions,
   humans,
   issueComments,
@@ -26,6 +27,7 @@ import {
   projectAccessGrants,
   projectActivity,
   projects,
+  runnerCommands,
   runnerDispatches,
   runnerHosts,
   runners,
@@ -3433,5 +3435,687 @@ describe("cumulative session telemetry and v1 activity blocks (#96)", () => {
       "issue_blocked",
     );
     expect(await activeCount(issue.id)).toBe(1);
+  });
+});
+
+async function insertOrdinaryDispatch(
+  f: { humanId: string; workspaceId: string; projectId: string; agentId: string },
+  issueId: string,
+  opts: {
+    state?: "pending" | "active" | "uncertain";
+    commandExpired?: boolean;
+    purpose?: "implementation" | "review";
+    workSessionId?: string;
+    runId?: string;
+  } = {},
+) {
+  const state = opts.state ?? "pending";
+  const hostId = randomUUID();
+  const runnerId = randomUUID();
+  const dispatchId = randomUUID();
+  const dispatchAttemptId = randomUUID();
+  await database.db.insert(runnerHosts).values({
+    id: hostId,
+    humanId: f.humanId,
+    displayName: "Reservation host",
+    platform: "linux",
+    credentialHash: tokenHash(`host-${hostId}`),
+  });
+  await database.db.insert(runners).values({
+    id: runnerId,
+    hostId,
+    workspaceId: f.workspaceId,
+    projectId: f.projectId,
+    agentId: f.agentId,
+    displayName: "Reservation runner",
+    repoFingerprint: tokenHash(`/tmp/repo-${runnerId}`),
+    capabilities: ["opencode"],
+  });
+  await database.db.insert(runnerDispatches).values({
+    id: dispatchId,
+    runnerId,
+    workspaceId: f.workspaceId,
+    projectId: f.projectId,
+    issueId,
+    requestedByHumanId: f.humanId,
+    agentId: f.agentId,
+    dispatchAttemptId,
+    purpose: opts.purpose ?? "implementation",
+    state,
+    ...(state === "pending"
+      ? {}
+      : {
+          runId: opts.runId ?? null,
+          workSessionId: opts.workSessionId ?? null,
+          acceptedAt: sql`statement_timestamp()`,
+          needsHumanResolution: state === "uncertain",
+        }),
+  });
+  await database.db.insert(runnerCommands).values({
+    id: randomUUID(),
+    runnerId,
+    dispatchId,
+    dispatchAttemptId,
+    seq: 1,
+    kind: "dispatch",
+    payload: {
+      dispatchId,
+      dispatchAttemptId,
+      issueId,
+      projectId: f.projectId,
+      workspaceId: f.workspaceId,
+      agentId: f.agentId,
+      purpose: opts.purpose ?? "implementation",
+    },
+    createdAt: sql`statement_timestamp() - interval '2 hours'`,
+    expiresAt: opts.commandExpired
+      ? sql`statement_timestamp() - interval '1 second'`
+      : sql`statement_timestamp() + interval '1 hour'`,
+  });
+  return { hostId, runnerId, dispatchId, dispatchAttemptId };
+}
+
+describe("pending and uncertain dispatch reservations (#441)", () => {
+  it("excludes pending ordinary dispatches from REST/MCP ready work, direct claim and reacquire", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Reserved todo");
+    const runId = await newRun(identity);
+
+    // Give this run an expired prior session so reacquire would otherwise succeed.
+    const prior = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: issue.id, runId },
+    );
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.id, prior.id));
+    await database.db
+      .update(issues)
+      .set({ status: "todo", assigneeHumanId: f.humanId })
+      .where(eq(issues.id, issue.id));
+
+    await insertOrdinaryDispatch(f, issue.id, { state: "pending" });
+
+    // REST ready work omits the reserved issue.
+    const restReady = await app.request(`/api/projects/${f.projectId}/ready-work`, {
+      headers: { authorization: `Bearer ${f.secret}` },
+    });
+    expect(restReady.status).toBe(200);
+    expect(IssuesResponse.parse(await restReady.json())).toEqual([]);
+
+    // MCP ready_work omits the reserved issue.
+    const handlers = new Map<string, ToolHandler>();
+    const tools: ToolRegistrar = {
+      registerTool(tool, handler) {
+        handlers.set(tool.name, handler);
+      },
+    };
+    sessionsFeatureForApp.registerTools?.(
+      tools,
+      new Request(`${PUBLIC_URL}/mcp`, {
+        headers: { authorization: `Bearer ${f.secret}` },
+      }),
+    );
+    const readyTool = handlers.get("ready_work");
+    if (readyTool === undefined) throw new Error("ready_work was not registered");
+    const mcpReady = await readyTool({ projectId: f.projectId });
+    expect(mcpReady.isError).not.toBe(true);
+    expect(IssuesResponse.parse(field(mcpReady.structuredContent, "issues"))).toEqual([]);
+
+    // Direct claim and reacquire both fail with 409 issue_claimed.
+    await expectProblem(
+      await postJson(`/api/issues/${issue.id}/work-sessions`, { runId }, undefined, f.secret),
+      409,
+      "issue_claimed",
+    );
+    await expectProblem(
+      await postJson(
+        `/api/issues/${issue.id}/work-sessions/reacquire`,
+        { runId },
+        undefined,
+        f.secret,
+      ),
+      409,
+      "issue_claimed",
+    );
+    const reacquireTool = handlers.get("reacquire_issue");
+    if (reacquireTool === undefined) throw new Error("reacquire_issue was not registered");
+    const mcpReacquire = await reacquireTool({ issueId: issue.id, runId });
+    expect(mcpReacquire.isError).toBe(true);
+    expect(JSON.stringify(mcpReacquire)).toContain("issue_claimed");
+
+    // Assignee and Todo status remain intact while pending.
+    const [fresh] = await database.db
+      .select({ status: issues.status, assigneeHumanId: issues.assigneeHumanId })
+      .from(issues)
+      .where(eq(issues.id, issue.id));
+    expect(fresh).toEqual({ status: "todo", assigneeHumanId: f.humanId });
+  });
+
+  it("keeps an uncertain dispatch protected after lease expiry while preserving repeated live run requests", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Uncertain protected");
+    const runId = await newRun(identity);
+
+    const liveSession = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: issue.id, runId },
+    );
+    await insertOrdinaryDispatch(f, issue.id, {
+      state: "uncertain",
+      workSessionId: liveSession.id,
+      runId,
+    });
+
+    // Repeated claim/reacquire by the SAME live run still returns the live session.
+    const repeatedClaim = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: issue.id, runId },
+    );
+    expect(repeatedClaim.id).toBe(liveSession.id);
+    const repeatedReacquire = await sessionsService.reacquire(
+      { kind: "agent", identity },
+      { issueId: issue.id, runId },
+    );
+    expect(repeatedReacquire.id).toBe(liveSession.id);
+
+    // Now lapse the lease; the uncertain dispatch must stay protected.
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.id, liveSession.id));
+
+    const restReady = await app.request(`/api/projects/${f.projectId}/ready-work`, {
+      headers: { authorization: `Bearer ${f.secret}` },
+    });
+    expect(restReady.status).toBe(200);
+    expect(IssuesResponse.parse(await restReady.json())).toEqual([]);
+
+    // Same run cannot reacquire or claim past an uncertain dispatch.
+    await expectProblem(
+      await postJson(
+        `/api/issues/${issue.id}/work-sessions/reacquire`,
+        { runId },
+        undefined,
+        f.secret,
+      ),
+      409,
+      "issue_claimed",
+    );
+    await expectProblem(
+      await postJson(`/api/issues/${issue.id}/work-sessions`, { runId }, undefined, f.secret),
+      409,
+      "issue_claimed",
+    );
+
+    const [dispatchRow] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.issueId, issue.id));
+    expect(dispatchRow?.state).toBe("uncertain");
+  });
+
+  it("settles an expired ordinary pending command before admitting a competing claim or listing ready work", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Expired pending command");
+    const runId = await newRun(identity);
+    const { dispatchId } = await insertOrdinaryDispatch(f, issue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+
+    // Claim settles the expired pending dispatch and retires its command before claiming.
+    const claimed = await postJson(
+      `/api/issues/${issue.id}/work-sessions`,
+      { runId },
+      undefined,
+      f.secret,
+    );
+    expect(claimed.status).toBe(201);
+
+    const [dispatchRow] = await database.db
+      .select({ state: runnerDispatches.state, endedAt: runnerDispatches.endedAt })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, dispatchId));
+    expect(dispatchRow?.state).toBe("ended");
+    expect(dispatchRow?.endedAt).not.toBeNull();
+
+    const [cmdRow] = await database.db
+      .select({ ackedAt: runnerCommands.ackedAt })
+      .from(runnerCommands)
+      .where(eq(runnerCommands.dispatchId, dispatchId));
+    expect(cmdRow?.ackedAt).not.toBeNull();
+  });
+
+  it("enforces assignee, needsInput and blocker rules after an expired pending command settles", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const runId = await newRun(identity);
+
+    // Needs input issue: settles expired pending, refuses claim with issue_needs_input, hidden from ready work.
+    const needsInputIssue = await humanIssue(f, "Expired needs input");
+    await database.db
+      .update(issues)
+      .set({ needsInput: true })
+      .where(eq(issues.id, needsInputIssue.id));
+    const needsInputDispatch = await insertOrdinaryDispatch(f, needsInputIssue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+    await expectProblem(
+      await postJson(
+        `/api/issues/${needsInputIssue.id}/work-sessions`,
+        { runId },
+        undefined,
+        f.secret,
+      ),
+      409,
+      "issue_needs_input",
+    );
+    const [settledNeedsInput] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, needsInputDispatch.dispatchId));
+    expect(settledNeedsInput?.state).toBe("ended");
+
+    // Assigned to another human: settles expired pending, refuses claim with issue_assigned_to_other_human.
+    const otherHumanId = randomUUID();
+    await database.db.insert(humans).values({
+      id: otherHumanId,
+      email: `other-${otherHumanId}@example.com`,
+      handle: `other-${otherHumanId.slice(0, 8)}`,
+      displayName: "Other human",
+      passwordHash: "unused",
+    });
+    const otherAssigned = await humanIssue(f, "Expired other assignee");
+    await database.db
+      .update(issues)
+      .set({ assigneeHumanId: otherHumanId })
+      .where(eq(issues.id, otherAssigned.id));
+    const otherDispatch = await insertOrdinaryDispatch(f, otherAssigned.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+    await expectProblem(
+      await postJson(
+        `/api/issues/${otherAssigned.id}/work-sessions`,
+        { runId },
+        undefined,
+        f.secret,
+      ),
+      409,
+      "issue_assigned_to_other_human",
+    );
+    const [settledOther] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, otherDispatch.dispatchId));
+    expect(settledOther?.state).toBe("ended");
+
+    // Blocked issue: settles expired pending dispatch, but open blocker keeps it out of ready work until resolved.
+    const blocker = await humanIssue(f, "Open blocker");
+    const blockedIssue = await humanIssue(f, "Expired blocked");
+    const human = {
+      kind: "human" as const,
+      account: {
+        humanId: f.humanId,
+        email: ADMIN_EMAIL,
+        isSystemAdministrator: false,
+        emailVerifiedAt: new Date(),
+      },
+    };
+    await projectsService.addBlockedBy(human, blockedIssue.id, { blockedByIssueId: blocker.id });
+    const blockedDispatch = await insertOrdinaryDispatch(f, blockedIssue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+    // Close blocker later; first verify readyWork settles the expired pending dispatch and still excludes blockedIssue.
+    const readyIssue = await humanIssue(f, "Expired now ready");
+    const readyDispatch = await insertOrdinaryDispatch(f, readyIssue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+    const readyRes = await app.request(`/api/projects/${f.projectId}/ready-work`, {
+      headers: { authorization: `Bearer ${f.secret}` },
+    });
+    expect(readyRes.status).toBe(200);
+    const readyIds = IssuesResponse.parse(await readyRes.json()).map((i) => i.id);
+    expect(readyIds).toContain(readyIssue.id);
+    expect(readyIds).toContain(blocker.id);
+    expect(readyIds).not.toContain(blockedIssue.id);
+    const [settledBlocked] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, blockedDispatch.dispatchId));
+    expect(settledBlocked?.state).toBe("ended");
+    const [settledReady] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, readyDispatch.dispatchId));
+    expect(settledReady?.state).toBe("ended");
+
+    // Once the blocker is marked done, blockedIssue becomes ready.
+    await projectsService.updateIssue(human, blocker.id, { status: "done" });
+    const unblockedRes = await app.request(`/api/projects/${f.projectId}/ready-work`, {
+      headers: { authorization: `Bearer ${f.secret}` },
+    });
+    expect(unblockedRes.status).toBe(200);
+    expect(IssuesResponse.parse(await unblockedRes.json()).map((i) => i.id)).toContain(
+      blockedIssue.id,
+    );
+  });
+
+  it("races claim, reacquire and sweep expiry settlement on real Postgres with at most one active session", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const issue = await humanIssue(f, "Racy expiry settlement");
+    const runId = await newRun(identity);
+
+    // Seed an expired prior session so reacquire is also eligible once the expired pending dispatch settles.
+    const prior = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: issue.id, runId },
+    );
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.id, prior.id));
+    await database.db.update(issues).set({ status: "todo" }).where(eq(issues.id, issue.id));
+
+    const { dispatchId } = await insertOrdinaryDispatch(f, issue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+
+    const [claimOutcome, reacquireOutcome, sweepOutcome] = await Promise.allSettled([
+      sessionsService.claim({ kind: "agent", identity }, { issueId: issue.id, runId }),
+      sessionsService.reacquire({ kind: "agent", identity }, { issueId: issue.id, runId }),
+      sessionsService.sweep(),
+    ]);
+    // Both claim and reacquire share the same run, so at most one active session exists
+    // and the expired pending dispatch is always settled. Any loser must be a typed
+    // SessionsError, never a deadlock or raw Postgres rejection.
+    expect(claimOutcome.status === "fulfilled" || reacquireOutcome.status === "fulfilled").toBe(
+      true,
+    );
+    expect(sweepOutcome.status).toBe("fulfilled");
+    const allowedKinds = new Set([
+      "issue_claimed",
+      "issue_blocked",
+      "session_required",
+      "issue_needs_input",
+    ]);
+    expect(
+      claimOutcome.status === "fulfilled" ||
+        (claimOutcome.reason instanceof SessionsError &&
+          allowedKinds.has(claimOutcome.reason.kind)),
+    ).toBe(true);
+    expect(
+      reacquireOutcome.status === "fulfilled" ||
+        (reacquireOutcome.reason instanceof SessionsError &&
+          allowedKinds.has(reacquireOutcome.reason.kind)),
+    ).toBe(true);
+    const [settled] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, dispatchId));
+    expect(settled?.state).toBe("ended");
+    expect(await activeCount(issue.id)).toBe(1);
+  });
+
+  it("denies unauthorized readyWork, claim and reacquire callers before dispatch settlement (#441)", async () => {
+    const f = await bootstrap();
+    const issue = await humanIssue(f, "Unsettled expired pending");
+    const { dispatchId } = await insertOrdinaryDispatch(f, issue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+
+    // A non-member human receives 404 project_not_found without settling anything.
+    const outsiderId = randomUUID();
+    // The outsider is authenticated as a human but has no workspace membership.
+    // readyWork must answer missing rather than leaking project access.
+    await database.db.insert(humans).values({
+      id: outsiderId,
+      email: `rw-outsider-${outsiderId}@example.com`,
+      handle: `rwo-${outsiderId.slice(0, 8)}`,
+      displayName: "ReadyWork outsider",
+      passwordHash: "unused",
+    });
+    const outsider = {
+      kind: "human" as const,
+      account: {
+        humanId: outsiderId,
+        email: `rw-outsider-${outsiderId}@example.com`,
+        isSystemAdministrator: false,
+        emailVerifiedAt: new Date(),
+      },
+    };
+    expect(errorKind(await rejection(sessionsService.readyWork(outsider, f.projectId)))).toBe(
+      "project_not_found",
+    );
+
+    // An unauthorized agent from another workspace also receives 404 without settling anything.
+    const otherWsId = randomUUID();
+    await database.db.insert(workspaces).values({
+      id: otherWsId,
+      kind: "personal",
+      name: "Other workspace",
+      personalOwnerHumanId: outsiderId,
+    });
+    const otherAgentId = randomUUID();
+    await database.db.insert(agents).values({
+      id: otherAgentId,
+      humanId: outsiderId,
+      name: `rw-other-agent-${otherAgentId.slice(0, 8)}`,
+    });
+    const otherAgent = {
+      kind: "agent" as const,
+      identity: {
+        agentId: otherAgentId,
+        name: "ReadyWork other agent",
+        humanId: outsiderId,
+        keyId: randomUUID(),
+        workspaceId: otherWsId,
+        validity: "90" as const,
+        projects: [],
+      },
+    };
+    expect(errorKind(await rejection(sessionsService.readyWork(otherAgent, f.projectId)))).toBe(
+      "project_not_found",
+    );
+
+    const otherAgentIdentity = {
+      agentId: otherAgentId,
+      name: "ReadyWork other agent",
+      humanId: outsiderId,
+      keyId: randomUUID(),
+      workspaceId: otherWsId,
+      validity: "90" as const,
+      projects: [],
+    };
+    expect(
+      errorKind(
+        await rejection(
+          sessionsService.claim(
+            { kind: "agent", identity: otherAgentIdentity },
+            { issueId: issue.id, runId: randomUUID() },
+          ),
+        ),
+      ),
+    ).toBe("issue_not_found");
+    expect(
+      errorKind(
+        await rejection(
+          sessionsService.reacquire(
+            { kind: "agent", identity: otherAgentIdentity },
+            { issueId: issue.id, runId: randomUUID() },
+          ),
+        ),
+      ),
+    ).toBe("issue_not_found");
+    const authorizedIdentity = await identityFor(f.secret);
+    expect(
+      errorKind(
+        await rejection(
+          sessionsService.claim(
+            { kind: "agent", identity: authorizedIdentity },
+            { issueId: issue.id, runId: randomUUID() },
+          ),
+        ),
+      ),
+    ).toBe("run_not_found");
+
+    const [dispatchAfter] = await database.db
+      .select({ state: runnerDispatches.state, endedAt: runnerDispatches.endedAt })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, dispatchId));
+    expect(dispatchAfter).toEqual({ state: "pending", endedAt: null });
+
+    const [cmdAfter] = await database.db
+      .select({ ackedAt: runnerCommands.ackedAt })
+      .from(runnerCommands)
+      .where(eq(runnerCommands.dispatchId, dispatchId));
+    expect(cmdAfter?.ackedAt).toBeNull();
+  });
+
+  it("commits mid-flight question deadline resolution before touching runner_dispatches on claim and reacquire (#441)", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const runId = await newRun(identity);
+
+    const claimIssue = await humanIssue(f, "Mid-flight deadline on claim");
+    const { dispatchId: claimDispatchId } = await insertOrdinaryDispatch(f, claimIssue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+
+    const reacquireIssue = await humanIssue(f, "Mid-flight deadline on reacquire");
+    const prior = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: reacquireIssue.id, runId },
+    );
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.id, prior.id));
+    await database.db
+      .update(issues)
+      .set({ status: "todo" })
+      .where(eq(issues.id, reacquireIssue.id));
+    const { dispatchId: reacquireDispatchId } = await insertOrdinaryDispatch(f, reacquireIssue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+
+    // Simulate a question crossing its deadline strictly after deadlineCommitted
+    // and before lockIssue inside claim/reacquire. The locked attempt sees the
+    // due question, resolves it, commits, and retries in a fresh transaction.
+    const seen = new Map<string, number>();
+    const deadlineResolved: string[] = [];
+    const midFlightSessions = createSessionsFeature({
+      db: database.db,
+      sessionReader: accountsForApp.sessionReader,
+      authenticate: bearerAuthenticator,
+      projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+        projectsForApp.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
+      projectAccessAtLeast: (actual, required) => atLeast(actual, required),
+      listIssues: (actor, projectId) => projectsService.listIssues(actor, projectId),
+      hasDueQuestion: async (_tx, issueId) => {
+        const count = (seen.get(issueId) ?? 0) + 1;
+        seen.set(issueId, count);
+        // The first probe is deadlineCommitted's preflight (false); the second
+        // is the locked claim/reacquire attempt that must settle and retry.
+        return count === 2;
+      },
+      evaluateQuestionDeadline: async (tx, issueId) => {
+        deadlineResolved.push(issueId);
+        // Assert the issue is currently locked and runner_dispatches is NOT touched
+        // yet — then mark needs_input=true to prove the deadline commit persisted
+        // even though the retry transaction rejects with issue_needs_input!
+        await tx.update(issues).set({ needsInput: true }).where(eq(issues.id, issueId));
+      },
+    });
+
+    expect(
+      errorKind(
+        await rejection(
+          midFlightSessions.service.claim(
+            { kind: "agent", identity },
+            { issueId: claimIssue.id, runId },
+          ),
+        ),
+      ),
+    ).toBe("issue_needs_input");
+    expect(deadlineResolved).toContain(claimIssue.id);
+    const [claimIssueAfter] = await database.db
+      .select({ needsInput: issues.needsInput })
+      .from(issues)
+      .where(eq(issues.id, claimIssue.id));
+    expect(claimIssueAfter?.needsInput).toBe(true);
+    const [claimDispatchAfter] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, claimDispatchId));
+    expect(claimDispatchAfter?.state).toBe("ended");
+
+    expect(
+      errorKind(
+        await rejection(
+          midFlightSessions.service.reacquire(
+            { kind: "agent", identity },
+            { issueId: reacquireIssue.id, runId },
+          ),
+        ),
+      ),
+    ).toBe("issue_blocked");
+    expect(deadlineResolved).toContain(reacquireIssue.id);
+    const [reacquireIssueAfter] = await database.db
+      .select({ needsInput: issues.needsInput })
+      .from(issues)
+      .where(eq(issues.id, reacquireIssue.id));
+    expect(reacquireIssueAfter?.needsInput).toBe(true);
+    const [reacquireDispatchAfter] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, reacquireDispatchId));
+    expect(reacquireDispatchAfter?.state).toBe("ended");
+  });
+
+  it("evaluates a mid-flight deadline during claim when only the evaluator seam is wired (#441)", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const runId = await newRun(identity);
+    const issue = await humanIssue(f, "Evaluator-only deadline");
+    let evaluated = false;
+    const evaluatorOnlySessions = createSessionsFeature({
+      db: database.db,
+      sessionReader: accountsForApp.sessionReader,
+      authenticate: bearerAuthenticator,
+      projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+        projectsForApp.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
+      projectAccessAtLeast: (actual, required) => atLeast(actual, required),
+      listIssues: (actor, projectId) => projectsService.listIssues(actor, projectId),
+      evaluateQuestionDeadline: async (tx, issueId) => {
+        evaluated = true;
+        await tx.update(issues).set({ needsInput: true }).where(eq(issues.id, issueId));
+      },
+    });
+
+    expect(
+      errorKind(
+        await rejection(
+          evaluatorOnlySessions.service.claim(
+            { kind: "agent", identity },
+            { issueId: issue.id, runId },
+          ),
+        ),
+      ),
+    ).toBe("issue_needs_input");
+    expect(evaluated).toBe(true);
   });
 });

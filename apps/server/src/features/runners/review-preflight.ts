@@ -8,7 +8,7 @@ import type {
   RunnerPresence,
 } from "@orrery/contract";
 import { reviewTargetResolutionEligibility } from "@orrery/contract";
-import { and, desc, eq, gt, inArray, isNull, ne, not, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, ne, not, sql } from "drizzle-orm";
 import {
   agents,
   humans,
@@ -18,7 +18,6 @@ import {
   projects,
   reviewPreflightConfirmations,
   reviewPreflights,
-  runnerCommands,
   runnerDispatches,
   runnerHosts,
   runners,
@@ -27,6 +26,7 @@ import {
   workspaces,
 } from "../../db/schema.ts";
 import type { DbTransaction } from "../../platform/db.ts";
+import { dispatchDueCondition } from "../work-sessions/index.ts";
 import { runnerPresenceSql } from "./presence.ts";
 
 /**
@@ -287,22 +287,6 @@ export async function loadReviewIssueForHuman(
  * acceptance. A caller with only Read access was already filtered out as a
  * missing issue; Read-only project members see the refusal here.
  */
-/** Shared predicate for a Dispatch that lazily settles without a live session. */
-export function dispatchWithoutLiveSessionCondition(): SQL {
-  const condition = or(
-    and(
-      eq(runnerDispatches.state, "active"),
-      sql`not exists (select 1 from ${workSessions} ws where ws.id = ${runnerDispatches.workSessionId} and ws.status = 'active' and ws.lease_expires_at > statement_timestamp())`,
-    ),
-    and(
-      eq(runnerDispatches.state, "pending"),
-      sql`exists (select 1 from ${runnerCommands} rc where rc.dispatch_id = ${runnerDispatches.id} and rc.kind = 'dispatch' and rc.expires_at <= statement_timestamp())`,
-    ),
-  );
-  if (condition === undefined) throw new Error("dispatch due condition is empty");
-  return condition;
-}
-
 export async function assessReviewIssueEligibility(
   tx: DbTransaction,
   deps: ReviewEligibilityDeps,
@@ -365,7 +349,7 @@ export async function assessReviewIssueEligibility(
         and(
           eq(runnerDispatches.issueId, issue.id),
           inArray(runnerDispatches.state, ["pending", "active"]),
-          not(dispatchWithoutLiveSessionCondition()),
+          not(dispatchDueCondition()),
           ...(options.ignoreDispatchId === undefined
             ? []
             : [ne(runnerDispatches.id, options.ignoreDispatchId)]),

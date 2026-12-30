@@ -21,9 +21,9 @@ import {
   workSessions,
 } from "../../db/schema.ts";
 import type { DbTransaction } from "../../platform/db.ts";
+import { dispatchDueCondition } from "../work-sessions/index.ts";
 import { readReviewInterruptions } from "./review-interruption.ts";
 import {
-  dispatchWithoutLiveSessionCondition,
   loadReviewIssueForHuman,
   loadReviewRunner,
   type ReviewEligibilityDeps,
@@ -237,7 +237,7 @@ export async function assessFixCommitIssueEligibility(
           eq(runnerDispatches.issueId, issue.id),
           ne(runnerDispatches.purpose, "review"),
           inArray(runnerDispatches.state, ["pending", "active"]),
-          not(dispatchWithoutLiveSessionCondition()),
+          not(dispatchDueCondition()),
           ...(options.ignoreDispatchId === undefined
             ? []
             : [ne(runnerDispatches.id, options.ignoreDispatchId)]),

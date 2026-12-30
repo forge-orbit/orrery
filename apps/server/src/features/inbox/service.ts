@@ -104,6 +104,7 @@ export interface InboxService {
   issueHistory(actor: WorkActor | null, issueId: string): Promise<Question[]>;
 
   questionDeadline(tx: DbTransaction, issueId: string): Promise<Date | null>;
+  hasDueQuestion(tx: DbTransaction, issueId: string): Promise<boolean>;
   evaluateDeadline(tx: DbTransaction, issueId: string): Promise<void>;
   findDueQuestionIssueIds(): Promise<string[]>;
 }
@@ -348,6 +349,13 @@ function requireAgent(actor: AgentActor | null): AgentIdentity {
   return actor.identity;
 }
 
+const dueQuestionCondition = (issueId: string) =>
+  and(
+    eq(questions.issueId, issueId),
+    eq(questions.status, "open"),
+    lte(questions.responseDeadlineAt, sql`statement_timestamp()`),
+  );
+
 const evaluateDeadline = async (
   tx: DbTransaction,
   issueId: string,
@@ -358,13 +366,7 @@ const evaluateDeadline = async (
   const [due] = await tx
     .select({ id: questions.id })
     .from(questions)
-    .where(
-      and(
-        eq(questions.issueId, issueId),
-        eq(questions.status, "open"),
-        lte(questions.responseDeadlineAt, sql`statement_timestamp()`),
-      ),
-    )
+    .where(dueQuestionCondition(issueId))
     .limit(1);
   if (due === undefined) return;
   const effectivePolicy = await effectiveFallbackPolicy(tx, issueId);
@@ -383,6 +385,16 @@ const evaluateDeadline = async (
       .returning();
     if (used === undefined) return;
 
+    // Enqueue runner command BEFORE locking work_sessions to preserve
+    // canonical lock order: questions -> runners -> runner_dispatches ->
+    // runner_commands -> dispatch_tokens -> work_sessions.
+    await onRunnerCommand?.(tx, {
+      issueId,
+      kind: "input_resolved",
+      resolution: "fallback_used",
+      answer: used.proposedFallback,
+      questionId: used.id,
+    });
     await tx
       .update(issues)
       .set({ needsInput: false, updatedAt: sql`statement_timestamp()` })
@@ -430,13 +442,6 @@ const evaluateDeadline = async (
       notify,
       onActivity,
     );
-    await onRunnerCommand?.(tx, {
-      issueId,
-      kind: "input_resolved",
-      resolution: "fallback_used",
-      answer: used.proposedFallback,
-      questionId: used.id,
-    });
     return;
   }
 
@@ -448,6 +453,14 @@ const evaluateDeadline = async (
     .returning();
   if (paused === undefined) return;
 
+  // A require_human deadline releases the claim: enqueue cancel BEFORE locking
+  // work_sessions to preserve canonical lock order: questions -> runners ->
+  // runner_dispatches -> runner_commands -> dispatch_tokens -> work_sessions.
+  await onRunnerCommand?.(tx, {
+    issueId,
+    kind: "cancel",
+    reason: "question_paused",
+  });
   await tx
     .update(workSessions)
     .set({
@@ -497,12 +510,15 @@ const evaluateDeadline = async (
     notify,
     onActivity,
   );
-  // A require_human deadline releases the claim: notify the runner to park.
-  await onRunnerCommand?.(tx, {
-    issueId,
-    kind: "cancel",
-    reason: "question_paused",
-  });
+};
+
+const hasDueQuestion: InboxService["hasDueQuestion"] = async (tx, issueId) => {
+  const [due] = await tx
+    .select({ id: questions.id })
+    .from(questions)
+    .where(dueQuestionCondition(issueId))
+    .limit(1);
+  return due !== undefined;
 };
 
 const questionDeadline: InboxService["questionDeadline"] = async (tx, issueId) => {
@@ -985,6 +1001,7 @@ export function createInboxService(deps: InboxDeps): InboxService {
     },
 
     questionDeadline,
+    hasDueQuestion,
     evaluateDeadline: (tx, issueId) =>
       evaluateDeadline(tx, issueId, deps.notifyActivity, deps.onActivity, deps.onRunnerCommand),
 

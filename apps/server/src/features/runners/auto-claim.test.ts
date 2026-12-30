@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   humans,
@@ -15,6 +15,7 @@ import {
   issues,
   projectAccessGrants,
   projects,
+  runnerCommands,
   runnerDispatches,
   runners,
   workSessions,
@@ -1240,5 +1241,307 @@ describe("Runner --auto-claim and one-shot work (#202)", { timeout: 180_000 }, (
       .where(eq(runners.id, dispatchRow[0]?.runnerId ?? ""))
       .limit(1);
     expect(runnerRow[0]?.revokedAt).not.toBeNull();
+  });
+
+  it("respects pending dispatch reservations, settles expired pending commands across runners, and protects expired uncertain dispatches (#441)", async () => {
+    const labelName = `ready-441-${randomUUID().slice(0, 8)}`;
+    const readyLabel = await createLabel(world.projectA, labelName);
+    // Register a second runner for the same host/human on a distinct agent.
+    const runnerBRes = await api("/api/runners/register", {
+      method: "POST",
+      token: world.credential,
+      body: {
+        workspaceId: world.workspaceA,
+        projectId: world.projectA,
+        agentId: world.otherAgentId,
+        repoFingerprint: createHash("sha256").update("runner-b-441").digest("hex"),
+      },
+    });
+    expect(runnerBRes.status).toBe(201);
+    const runnerBId = str(field(runnerBRes.body, "id"));
+
+    // 1. Live pending dispatch on runner A excludes the issue from runner B's auto-claim.
+    const pendingIssue = await makeIssue("auto-claim pending reserved", {
+      assigneeHumanId: world.humanId,
+    });
+    await attachLabel(pendingIssue.id, readyLabel);
+    const pendingCreate = await api(`/api/runners/${world.testRunnerId}/dispatches`, {
+      method: "POST",
+      token: world.credential,
+      body: { issueId: pendingIssue.id },
+    });
+    expect(pendingCreate.status).toBe(201);
+    const pendingDispatchId = str(field(pendingCreate.body, "id"));
+
+    const blockedPendingAuto = await api(`/api/runners/${runnerBId}/auto-claim`, {
+      method: "POST",
+      token: world.credential,
+      body: { filter: "assignedToMe", labels: [labelName] },
+    });
+    expect(blockedPendingAuto.status).toBe(200);
+    expect(field(blockedPendingAuto.body, "dispatch")).toBeNull();
+
+    // 2. Expiring runner A's pending command allows runner B to settle it and claim immediately on the very first poll.
+    await database.db
+      .update(runnerCommands)
+      .set({
+        createdAt: sql`statement_timestamp() - interval '2 hours'`,
+        expiresAt: sql`statement_timestamp() - interval '1 second'`,
+      })
+      .where(
+        and(eq(runnerCommands.dispatchId, pendingDispatchId), eq(runnerCommands.kind, "dispatch")),
+      );
+
+    const claimedAuto = await api(`/api/runners/${runnerBId}/auto-claim`, {
+      method: "POST",
+      token: world.credential,
+      body: { filter: "assignedToMe", labels: [labelName] },
+    });
+    expect(claimedAuto.status).toBe(200);
+    const claimedDispatch = recordOf(field(claimedAuto.body, "dispatch"));
+    expect(claimedDispatch).toBeDefined();
+    expect(field(claimedDispatch, "issueId")).toBe(pendingIssue.id);
+    expect(field(claimedDispatch, "runnerId")).toBe(runnerBId);
+
+    const [settledOld] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, pendingDispatchId));
+    expect(settledOld?.state).toBe("ended");
+
+    // 3. Complete pendingIssue and settle runner B's new pending dispatch, then verify
+    // an uncertain dispatch whose lease expired stays excluded from auto-claim.
+    await database.db
+      .update(runnerDispatches)
+      .set({ state: "ended", endedAt: sql`statement_timestamp()` })
+      .where(eq(runnerDispatches.id, str(field(claimedDispatch, "id"))));
+    await database.db
+      .update(issues)
+      .set({ status: "done", closedAt: sql`statement_timestamp()` })
+      .where(eq(issues.id, pendingIssue.id));
+
+    const uncertainIssue = await makeIssue("auto-claim uncertain lapsed", {
+      assigneeHumanId: world.humanId,
+    });
+    await attachLabel(uncertainIssue.id, readyLabel);
+    const uncertainCreate = await api(`/api/runners/${world.testRunnerId}/dispatches`, {
+      method: "POST",
+      token: world.credential,
+      body: { issueId: uncertainIssue.id },
+    });
+    expect(uncertainCreate.status).toBe(201);
+    const uncertainDispatchId = str(field(uncertainCreate.body, "id"));
+    const uncertainAccept = await api(
+      `/api/runners/${world.testRunnerId}/dispatches/${uncertainDispatchId}/accept`,
+      { method: "POST", token: world.credential },
+    );
+    expect(uncertainAccept.status).toBe(200);
+    const uncertainSessionId = str(field(field(uncertainAccept.body, "session"), "id"));
+    await database.db
+      .update(runnerDispatches)
+      .set({ state: "uncertain", needsHumanResolution: true })
+      .where(eq(runnerDispatches.id, uncertainDispatchId));
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.id, uncertainSessionId));
+
+    const uncertainAuto = await api(`/api/runners/${runnerBId}/auto-claim`, {
+      method: "POST",
+      token: world.credential,
+      body: { filter: "assignedToMe", labels: [labelName] },
+    });
+    expect(uncertainAuto.status).toBe(200);
+    expect(field(uncertainAuto.body, "dispatch")).toBeNull();
+
+    // 4. An expired pending dispatch on a blocked issue stays excluded from auto-claim.
+    const blockerIssue = await makeIssue("auto-claim blocker 441", {
+      assigneeHumanId: world.humanId,
+    });
+    const blockedIssue = await makeIssue("auto-claim blocked expired 441", {
+      assigneeHumanId: world.humanId,
+      blockedBy: blockerIssue.id,
+    });
+    await attachLabel(blockedIssue.id, readyLabel);
+    const blockedCreate = await api(`/api/issues/${blockedIssue.id}/dispatches`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { runnerId: world.testRunnerId },
+    });
+    expect(blockedCreate.status).toBe(201);
+    const blockedDispatchId = str(field(blockedCreate.body, "id"));
+    await database.db
+      .update(runnerCommands)
+      .set({
+        createdAt: sql`statement_timestamp() - interval '2 hours'`,
+        expiresAt: sql`statement_timestamp() - interval '1 second'`,
+      })
+      .where(
+        and(eq(runnerCommands.dispatchId, blockedDispatchId), eq(runnerCommands.kind, "dispatch")),
+      );
+    const blockedDependencyAuto = await api(`/api/runners/${runnerBId}/auto-claim`, {
+      method: "POST",
+      token: world.credential,
+      body: { filter: "assignedToMe", labels: [labelName] },
+    });
+    expect(blockedDependencyAuto.status).toBe(200);
+    expect(field(blockedDependencyAuto.body, "dispatch")).toBeNull();
+
+    // 5. Racing auto-claim calls from runner A and runner B on an expired pending dispatch
+    // yield exactly one new dispatch and settle the expired one.
+    const raceIssue = await makeIssue("auto-claim expiry race 441", {
+      assigneeHumanId: world.humanId,
+    });
+    await attachLabel(raceIssue.id, readyLabel);
+    const raceCreate = await api(`/api/runners/${world.testRunnerId}/dispatches`, {
+      method: "POST",
+      token: world.credential,
+      body: { issueId: raceIssue.id },
+    });
+    expect(raceCreate.status).toBe(201);
+    const raceOldDispatchId = str(field(raceCreate.body, "id"));
+    await database.db
+      .update(runnerCommands)
+      .set({
+        createdAt: sql`statement_timestamp() - interval '2 hours'`,
+        expiresAt: sql`statement_timestamp() - interval '1 second'`,
+      })
+      .where(
+        and(eq(runnerCommands.dispatchId, raceOldDispatchId), eq(runnerCommands.kind, "dispatch")),
+      );
+
+    const [raceA, raceB] = await Promise.all([
+      api(`/api/runners/${world.testRunnerId}/auto-claim`, {
+        method: "POST",
+        token: world.credential,
+        body: { filter: "assignedToMe", labels: [labelName] },
+      }),
+      api(`/api/runners/${runnerBId}/auto-claim`, {
+        method: "POST",
+        token: world.credential,
+        body: { filter: "assignedToMe", labels: [labelName] },
+      }),
+    ]);
+    expect(raceA.status).toBe(200);
+    expect(raceB.status).toBe(200);
+    const winners = [field(raceA.body, "dispatch"), field(raceB.body, "dispatch")].filter(
+      (d) => d !== null,
+    );
+    expect(winners).toHaveLength(1);
+    const [oldSettled] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, raceOldDispatchId));
+    expect(oldSettled?.state).toBe("ended");
+  });
+
+  it("never locks a newly expired dispatch issue after the runner row in auto-claim (#441)", async () => {
+    const { projectId, runnerId } = await projectWithRunner(2);
+    const labelName = `race-lock-441-${randomUUID().slice(0, 8)}`;
+    const readyLabel = await createLabel(projectId, labelName);
+    const candidate = await makeIssue("auto-claim lock candidate", {
+      projectId,
+      assigneeHumanId: world.humanId,
+    });
+    await attachLabel(candidate.id, readyLabel);
+    const expiring = await makeIssue("auto-claim lock expiring", {
+      projectId,
+      assigneeHumanId: world.humanId,
+    });
+    const created = await api(`/api/issues/${expiring.id}/dispatches`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { runnerId },
+    });
+    expect(created.status).toBe(201);
+    const expiringDispatchId = str(field(created.body, "id"));
+
+    let markRunnerLocked!: () => void;
+    const runnerLocked = new Promise<void>((resolve) => {
+      markRunnerLocked = resolve;
+    });
+    let releaseRunner!: () => void;
+    const runnerGate = new Promise<void>((resolve) => {
+      releaseRunner = resolve;
+    });
+    const runnerHolder = database.sql.begin(async (tx) => {
+      await tx`select id from runners where id = ${runnerId} for update`;
+      markRunnerLocked();
+      await runnerGate;
+    });
+
+    let markIssueLocked!: () => void;
+    const issueLocked = new Promise<void>((resolve) => {
+      markIssueLocked = resolve;
+    });
+    let releaseIssue!: () => void;
+    const issueGate = new Promise<void>((resolve) => {
+      releaseIssue = resolve;
+    });
+    const issueHolder = database.sql.begin(async (tx) => {
+      await tx`select id from issues where id = ${expiring.id} for update`;
+      markIssueLocked();
+      await issueGate;
+    });
+
+    let autoClaim: ReturnType<typeof api> | undefined;
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      await Promise.all([runnerLocked, issueLocked]);
+      const pendingClaim = api(`/api/runners/${runnerId}/auto-claim`, {
+        method: "POST",
+        token: world.credential,
+        body: { filter: "assignedToMe", labels: [labelName] },
+      });
+      autoClaim = pendingClaim;
+      await until(async () => {
+        const [row] = await database.sql<{ count: number }[]>`
+          select count(*)::int as count
+          from pg_stat_activity
+          where wait_event_type = 'Lock'
+            and query ilike '%runners%'
+            and pid <> pg_backend_pid()
+        `;
+        return (row?.count ?? 0) > 0 ? true : undefined;
+      }, 10_000);
+      await database.db
+        .update(runnerCommands)
+        .set({
+          createdAt: sql`statement_timestamp() - interval '2 hours'`,
+          expiresAt: sql`statement_timestamp() - interval '1 second'`,
+        })
+        .where(eq(runnerCommands.dispatchId, expiringDispatchId));
+      releaseRunner();
+      const result = await Promise.race([
+        pendingClaim,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  "auto-claim attempted to lock a newly expired issue after the runner row",
+                ),
+              ),
+            5_000,
+          );
+        }),
+      ]);
+      expect(result.status).toBe(200);
+      const claimed = recordOf(field(result.body, "dispatch"));
+      expect(claimed).toBeDefined();
+      expect(field(claimed, "issueId")).toBe(candidate.id);
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+      releaseRunner();
+      releaseIssue();
+      await Promise.all([runnerHolder.catch(() => {}), issueHolder.catch(() => {})]);
+      if (autoClaim !== undefined) await autoClaim.catch(() => {});
+    }
+
+    const [stillPending] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, expiringDispatchId));
+    expect(stillPending?.state).toBe("pending");
   });
 });

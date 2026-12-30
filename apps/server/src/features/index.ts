@@ -124,10 +124,15 @@ export function createFeatures(
   let questionLeaseDeadline:
     | ((tx: DbTransaction, issueId: string) => Promise<Date | null>)
     | undefined;
+  let questionHasDue: ((tx: DbTransaction, issueId: string) => Promise<boolean>) | undefined;
   let questionEvaluateDeadline: ((tx: DbTransaction, issueId: string) => Promise<void>) | undefined;
   const leaseDeadline = (tx: DbTransaction, issueId: string): Promise<Date | null> => {
     if (questionLeaseDeadline === undefined) throw new Error("question deadline is not wired");
     return questionLeaseDeadline(tx, issueId);
+  };
+  const hasDueQuestion = (tx: DbTransaction, issueId: string): Promise<boolean> => {
+    if (questionHasDue === undefined) throw new Error("question deadline probe is not wired");
+    return questionHasDue(tx, issueId);
   };
   const evaluateDeadline = (tx: DbTransaction, issueId: string): Promise<void> => {
     if (questionEvaluateDeadline === undefined) throw new Error("question deadline is not wired");
@@ -284,6 +289,7 @@ export function createFeatures(
     projectAccessAtLeast,
     listIssues: (actor, projectId) => projects.service.listIssues(actor, projectId),
     questionLeaseDeadline: leaseDeadline,
+    hasDueQuestion,
     evaluateQuestionDeadline: evaluateDeadline,
     dueQuestionIssueIds: sweepDueQuestions,
     notifyActivity: notifications.notifyActivity,
@@ -314,6 +320,7 @@ export function createFeatures(
     onRunnerCommand: enqueueRunnerCommandForIssue,
   });
   questionLeaseDeadline = (tx, issueId) => inbox.questionDeadline(tx, issueId);
+  questionHasDue = (tx, issueId) => inbox.hasDueQuestion(tx, issueId);
   questionEvaluateDeadline = (tx, issueId) => inbox.evaluateDeadline(tx, issueId);
   dueQuestionIssueIds = () => inbox.findDueQuestionIssueIds();
 
@@ -333,11 +340,14 @@ export function createFeatures(
     sendBackRedispatchEnabled: config.ORRERY_SEND_BACK_REDISPATCH,
     notifyActivity: notifications.notifyActivity,
     onActivity: webhooks.enqueueForActivity,
+    hasDueQuestion,
+    evaluateQuestionDeadline: evaluateDeadline,
     claimWorkSession: (tx, identity, input) =>
       claimInTransaction(tx, identity, input, {
         projectAccessCeiling: (t, wid, hid, pids) =>
           projects.projectAccessCeiling(t, wid, hid, pids),
         projectAccessAtLeast,
+        hasDueQuestion,
         evaluateQuestionDeadline: evaluateDeadline,
         notifyActivity: notifications.notifyActivity,
         onActivity: webhooks.enqueueForActivity,
