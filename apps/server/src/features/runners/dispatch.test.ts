@@ -2550,11 +2550,14 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
     expect(accepted.status).toBe(200);
     trace.step("accept_reserved", await observeIssue());
 
-    // Mark uncertain and expire lease — reservation stays protected until human resolves.
-    await database.db
-      .update(runnerDispatches)
-      .set({ state: "uncertain", needsHumanResolution: true })
-      .where(eq(runnerDispatches.id, dispatch.id));
+    // Mark uncertain through the real reconnect transition and expire the lease —
+    // reservation stays protected until human resolves.
+    const reconnected = await request(`/api/runners/${runner.id}/reconnect`, {
+      method: "POST",
+      token: host.credential,
+      body: { activeAttempts: [] },
+    });
+    expect(reconnected.status).toBe(200);
     trace.step("mark_uncertain", await observeIssue());
 
     await database.db

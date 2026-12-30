@@ -749,16 +749,8 @@ async function endDispatchesWithoutLiveSession(
 ): Promise<void> {
   await settleDispatchesWithoutLiveSession(tx, where, {
     dueCondition: dispatchWithoutLiveSessionCondition(),
-    lockReviewIssues: true,
     notifyActivity: options.notifyActivity,
     onActivity: options.onActivity,
-    reviewTerminationReason: (row) =>
-      reviewTerminationReasonForSession(
-        row.sessionStatus === null
-          ? null
-          : { status: row.sessionStatus, live: row.sessionLive === true },
-        { queuedCommandExpired: row.state === "pending" },
-      ),
   });
 }
 
@@ -4805,17 +4797,13 @@ export function createRunnersService(deps: RunnersDeps) {
         );
         if (activeProject === undefined) return { dispatch: null };
 
-        // Include issues with due review retirements so the cleanup below never
+        // Include issues with any due retirement so the cleanup below never
         // locks an issue after the runner lock (canonical issues -> runners).
-        const dueReviewIssues = await tx
+        const dueIssues = await tx
           .selectDistinct({ issueId: runnerDispatches.issueId })
           .from(runnerDispatches)
           .where(
-            and(
-              eq(runnerDispatches.runnerId, runnerId),
-              eq(runnerDispatches.purpose, WorkSessionPurpose.enum.review),
-              dispatchWithoutLiveSessionCondition(),
-            ),
+            and(eq(runnerDispatches.runnerId, runnerId), dispatchWithoutLiveSessionCondition()),
           );
         const locked = await lockRows(
           tx,
@@ -4827,7 +4815,7 @@ export function createRunnersService(deps: RunnersDeps) {
                 issues.id,
                 sortedLockIds([
                   ...candidates.map((row) => row.id),
-                  ...dueReviewIssues.map((row) => row.issueId),
+                  ...dueIssues.map((row) => row.issueId),
                 ]),
               ),
             ),
@@ -5569,8 +5557,18 @@ export function createRunnersService(deps: RunnersDeps) {
           // Resolve any overdue question BEFORE locking runners / runner_dispatches
           // and commit immediately so questions (45) -> runners (46) ->
           // runner_dispatches (48) -> work_sessions (54) is never inverted.
-          if (deps.hasDueQuestion !== undefined && (await deps.hasDueQuestion(tx, peek.issueId))) {
-            await deps.evaluateQuestionDeadline?.(tx, peek.issueId);
+          const deadlineProbe = deps.hasDueQuestion;
+          const deadlineEvaluator = deps.evaluateQuestionDeadline;
+          if (deadlineProbe !== undefined && deadlineEvaluator === undefined) {
+            throw new Error("question deadline evaluator is not wired");
+          }
+          const prechecksDeadline = deadlineProbe !== undefined && deadlineEvaluator !== undefined;
+          if (
+            deadlineProbe !== undefined &&
+            deadlineEvaluator !== undefined &&
+            (await deadlineProbe(tx, peek.issueId))
+          ) {
+            await deadlineEvaluator(tx, peek.issueId);
             return { retryDeadline: true };
           }
           // Lock the runner in global projects -> issues -> runners ->
@@ -5965,7 +5963,7 @@ export function createRunnersService(deps: RunnersDeps) {
               runId: runRow.id,
               purpose: dispatch.purpose,
               dispatchId,
-              skipQuestionDeadline: true,
+              skipQuestionDeadline: prechecksDeadline,
             });
           } catch (error) {
             if (error instanceof SessionsError) {

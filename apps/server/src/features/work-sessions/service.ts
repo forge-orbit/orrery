@@ -1721,27 +1721,10 @@ export function dispatchDueCondition(): SQL {
   return condition;
 }
 
-export interface SettleDispatchesCandidate {
-  id: string;
-  issueId: string;
-  runnerId: string;
-  dispatchAttemptId: string;
-  purpose: WorkSessionPurpose;
-  state: "pending" | "active" | "uncertain" | "ended";
-  workSessionId: string | null;
-  agentId: string;
-  sessionStatus: string | null;
-  sessionLive: boolean | null;
-}
-
 export interface SettleDispatchesOptions {
   dueCondition?: SQL | undefined;
-  lockReviewIssues?: boolean | undefined;
   notifyActivity?: NotifyActivity | undefined;
   onActivity?: EnqueueWebhookActivity | undefined;
-  reviewTerminationReason?:
-    | ((row: SettleDispatchesCandidate) => ReviewTerminationReason)
-    | undefined;
 }
 
 /**
@@ -1779,24 +1762,16 @@ export async function settleDispatchesWithoutLiveSession(
     .orderBy(asc(runnerDispatches.id));
   if (candidates.length === 0) return;
 
-  if (options.lockReviewIssues === true) {
-    const reviewIssueIds = sortedLockIds([
-      ...new Set(
-        candidates
-          .filter((row) => row.purpose === WorkSessionPurpose.enum.review)
-          .map((row) => row.issueId),
-      ),
-    ]);
-    if (reviewIssueIds.length > 0) {
-      await lockRows(
-        tx,
-        tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, reviewIssueIds)),
-        issues,
-        { strength: "update" },
-      );
-    }
-  }
-
+  // Lock the full sorted union in canonical order: issues -> runner_dispatches
+  // -> runner_commands -> dispatch_tokens. Every caller either already holds
+  // the issue lock or reaches this helper before any later-ranked table.
+  const candidateIssueIds = sortedLockIds(candidates.map((row) => row.issueId));
+  await lockRows(
+    tx,
+    tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, candidateIssueIds)),
+    issues,
+    { strength: "update" },
+  );
   await lockRows(
     tx,
     tx
@@ -1837,17 +1812,60 @@ export async function settleDispatchesWithoutLiveSession(
     )
     .orderBy(asc(runnerDispatches.id));
   if (due.length === 0) return;
+  const dueIds = due.map((row) => row.id);
+  const commandIds = sortedLockIds(
+    (
+      await tx
+        .select({ id: runnerCommands.id })
+        .from(runnerCommands)
+        .where(
+          and(
+            inArray(runnerCommands.dispatchId, dueIds),
+            eq(runnerCommands.kind, "dispatch"),
+            isNull(runnerCommands.ackedAt),
+          ),
+        )
+    ).map((row) => row.id),
+  );
+  if (commandIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: runnerCommands.id })
+        .from(runnerCommands)
+        .where(inArray(runnerCommands.id, commandIds)),
+      runnerCommands,
+      { strength: "update" },
+    );
+  }
+  const tokenIds = sortedLockIds(
+    (
+      await tx
+        .select({ id: dispatchTokens.id })
+        .from(dispatchTokens)
+        .where(and(inArray(dispatchTokens.dispatchId, dueIds), isNull(dispatchTokens.revokedAt)))
+    ).map((row) => row.id),
+  );
+  if (tokenIds.length > 0) {
+    await lockRows(
+      tx,
+      tx
+        .select({ id: dispatchTokens.id })
+        .from(dispatchTokens)
+        .where(inArray(dispatchTokens.id, tokenIds)),
+      dispatchTokens,
+      { strength: "update" },
+    );
+  }
 
   for (const row of due) {
     if (row.purpose !== WorkSessionPurpose.enum.review) continue;
-    const reason =
-      options.reviewTerminationReason?.(row) ??
-      reviewTerminationReasonForSession(
-        row.sessionStatus === null
-          ? null
-          : { status: row.sessionStatus, live: row.sessionLive === true },
-        { queuedCommandExpired: row.state === "pending" },
-      );
+    const reason = reviewTerminationReasonForSession(
+      row.sessionStatus === null
+        ? null
+        : { status: row.sessionStatus, live: row.sessionLive === true },
+      { queuedCommandExpired: row.state === "pending" },
+    );
     await settleReviewAttempt(tx, {
       dispatchId: row.id,
       issueId: row.issueId,
@@ -1884,7 +1902,6 @@ export async function settleDispatchesWithoutLiveSession(
       );
   }
 
-  const dueIds = due.map((row) => row.id);
   await tx
     .update(runnerDispatches)
     .set({ state: "ended", endedAt: sql`statement_timestamp()` })
@@ -2191,7 +2208,7 @@ export function createSessionsService({
     const dueIssues = await db.transaction(
       async (tx) => {
         const rows = await tx
-          .select({ issueId: runnerDispatches.issueId })
+          .selectDistinct({ issueId: runnerDispatches.issueId })
           .from(runnerDispatches)
           .innerJoin(issues, eq(runnerDispatches.issueId, issues.id))
           .innerJoin(projects, eq(issues.projectId, projects.id))
@@ -2205,7 +2222,7 @@ export function createSessionsService({
           )
           .orderBy(asc(runnerDispatches.issueId))
           .limit(100);
-        return [...new Set(rows.map((row) => row.issueId))];
+        return rows.map((row) => row.issueId);
       },
       { accessMode: "read only" },
     );
@@ -3590,7 +3607,7 @@ export function createSessionsService({
       const dueDispatches = await db.transaction(
         async (tx) => {
           const rows = await tx
-            .select({ issueId: runnerDispatches.issueId })
+            .selectDistinct({ issueId: runnerDispatches.issueId })
             .from(runnerDispatches)
             .innerJoin(issues, eq(runnerDispatches.issueId, issues.id))
             .innerJoin(projects, eq(issues.projectId, projects.id))
@@ -3599,7 +3616,7 @@ export function createSessionsService({
             )
             .orderBy(runnerDispatches.issueId)
             .limit(100);
-          return [...new Set(rows.map((row) => row.issueId))];
+          return rows.map((row) => row.issueId);
         },
         { accessMode: "read only" },
       );

@@ -34,7 +34,6 @@ export type {
   ReviewCancelOptions,
   ReviewCancelCommand,
   ReviewSessionFacts,
-  SettleDispatchesCandidate,
   SettleDispatchesOptions,
   SessionsErrorKind,
   SessionsService,

@@ -131,7 +131,7 @@ export function createFeatures(
     return questionLeaseDeadline(tx, issueId);
   };
   const hasDueQuestion = (tx: DbTransaction, issueId: string): Promise<boolean> => {
-    if (questionHasDue === undefined) throw new Error("question deadline is not wired");
+    if (questionHasDue === undefined) throw new Error("question deadline probe is not wired");
     return questionHasDue(tx, issueId);
   };
   const evaluateDeadline = (tx: DbTransaction, issueId: string): Promise<void> => {

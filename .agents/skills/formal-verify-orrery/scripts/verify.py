@@ -3770,6 +3770,16 @@ def extract_code_facts() -> dict[str, Any]:
         "export function dispatchWithoutLiveSessionCondition(",
         "export async function assessReviewIssueEligibility(",
     )
+    m45_shared_due_fn = slice_between(
+        sess_src,
+        "export function dispatchDueCondition(): SQL {",
+        "export interface SettleDispatchesOptions",
+    )
+    m45_shared_settle_fn = slice_between(
+        sess_src,
+        "export async function settleDispatchesWithoutLiveSession(",
+        "async function settleDueDispatchesForIssue(",
+    )
     m45_rollup_sweep_fn = slice_between(runners_src, "async function rollUp(limit", "  return {")
     m45_migration = read_text("db/migrations/0053_early_tyrannus.sql")
 
@@ -3802,8 +3812,9 @@ def extract_code_facts() -> dict[str, Any]:
         and "lastUpSeq: sql`greatest(" not in m45_reconnect_fn
     )
     m45_no_auto_settle = (
-        'eq(runnerDispatches.state, "active")' in m45_due_fn
-        and 'inArray(runnerDispatches.state, ["active", "uncertain"])' not in m45_due_fn
+        'eq(runnerDispatches.state, "active")' in m45_shared_due_fn
+        and 'inArray(runnerDispatches.state, ["active", "uncertain"])' not in m45_shared_due_fn
+        and "return dispatchDueCondition();" in m45_due_fn
         and "dispatchWithoutLiveSessionCondition()" in m45_settle_fn
         and 'if (dispatch.state !== "uncertain")' in m45_resolve_fn
         and m45_resolve_fn.find("dispatch_not_found") < m45_resolve_fn.find("dispatch_not_uncertain")
@@ -5749,7 +5760,7 @@ def extract_code_facts() -> dict[str, Any]:
         and "releaseOwnedAgentWorkSessions" in sess_src
         and "queuedCommandExpired" in m58_reason_fn
         and 'if (options.queuedCommandExpired === true) return "expired";' in m58_reason_fn
-        and 'queuedCommandExpired: row.state === "pending"' in m45_settle_fn
+        and 'queuedCommandExpired: row.state === "pending"' in m45_shared_settle_fn
         and "if (issueRow === undefined || issueRow.purgedAt !== null) return false;" in m58_end_fn
         and "isNull(issues.purgedAt)" in runners_src
         and "settleReviewAttempt(tx, {" in m54_accept_fn
