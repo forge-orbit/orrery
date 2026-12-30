@@ -1669,7 +1669,11 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     expect(restoredReplay.status).toBe(201);
     expect(QueueFixResult.parse(await restoredReplay.json())).toEqual(originalResult);
 
-    await request(`/api/issues/${issue.id}`, { method: "DELETE", cookie: adminCookie });
+    const trashedAgain = await request(`/api/issues/${issue.id}`, {
+      method: "DELETE",
+      cookie: adminCookie,
+    });
+    expect(trashedAgain.status).toBe(204);
     const purged = await request(`/api/issues/${issue.id}/purge`, {
       method: "POST",
       cookie: adminCookie,
