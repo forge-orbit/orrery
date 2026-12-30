@@ -3812,6 +3812,9 @@ def extract_code_facts() -> dict[str, Any]:
     )
     m45_no_auto_settle = (
         'eq(runnerDispatches.state, "active")' in m45_shared_due_fn
+        and 'eq(runnerDispatches.state, "pending")' in m45_shared_due_fn
+        and "runnerCommands" in m45_shared_due_fn
+        and "rc.expires_at <= statement_timestamp()" in m45_shared_due_fn
         and 'inArray(runnerDispatches.state, ["active", "uncertain"])' not in m45_shared_due_fn
         and "settleDispatchesWithoutLiveSession(tx, where," in m45_settle_fn
         and 'inArray(runnerDispatches.state, ["pending", "active"])' in m45_shared_settle_fn

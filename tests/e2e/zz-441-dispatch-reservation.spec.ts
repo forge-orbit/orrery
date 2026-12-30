@@ -342,7 +342,8 @@ test("reserves pending and uncertain dispatches across public REST and HTTP /mcp
     const claimAfterResolve = await callMcp(compMcp, "claim_issue", { issueId, runId: compRunId });
     expect(claimAfterResolve.isError).toBe(false);
 
-    // 7. Host revocation cancels a pending dispatch, but still enforces needsInput.
+    // 7. Host revocation cancels a pending dispatch and releases that issue; a
+    // separate Needs input issue stays hidden from ready work.
     const revHost = await enrollHost();
     const revRunnerId = await registerRunner(revHost.credential, {
       workspaceId,
@@ -350,7 +351,7 @@ test("reserves pending and uncertain dispatches across public REST and HTTP /mcp
       agentId: runnerAgent.agentId,
     });
     const needsIssueRes = await admin.post(`/api/projects/${projectId}/issues`, {
-      data: { title: "Revoke while needsInput" },
+      data: { title: "Cancelled reservation" },
     });
     expect(needsIssueRes.status()).toBe(201);
     const needsIssueId = requiredText(field(await needsIssueRes.json(), "id"), "needs issue id");
@@ -362,8 +363,6 @@ test("reserves pending and uncertain dispatches across public REST and HTTP /mcp
 
     const askMcp = await connectMcp(competitor.secret);
     try {
-      // Mark needsInput directly through REST update or question? Use a second issue
-      // with a live session + question so needsInput is set cleanly via public API.
       const qIssueRes = await admin.post(`/api/projects/${projectId}/issues`, {
         data: { title: "Needs input via question" },
       });
@@ -382,6 +381,13 @@ test("reserves pending and uncertain dispatches across public REST and HTTP /mcp
       });
       expect(askRes.status()).toBe(201);
 
+      const pendingReady = await callMcp(compMcp, "ready_work", { projectId });
+      const pendingReadyIds = asArray(field(pendingReady.data, "issues")).map((i) =>
+        field(i, "id"),
+      );
+      expect(pendingReadyIds).not.toContain(needsIssueId);
+      expect(pendingReadyIds).not.toContain(qIssueId);
+
       const revokeRes = await admin.post(`/api/runner-hosts/${revHost.hostId}/revoke`);
       expect(revokeRes.status()).toBe(200);
       const revDispatchAfter = await (
@@ -389,14 +395,12 @@ test("reserves pending and uncertain dispatches across public REST and HTTP /mcp
       ).json();
       expect(field(revDispatchAfter, "state")).toBe("ended");
 
-      // needsInput issue stays hidden from HTTP /mcp ready_work and rejects claims.
+      // Cancellation releases the reserved issue, while Needs input keeps the
+      // other issue out of ready work.
       const qReady = await callMcp(compMcp, "ready_work", { projectId });
-      expect(asArray(field(qReady.data, "issues")).map((i) => field(i, "id"))).not.toContain(
-        qIssueId,
-      );
-      expect(asArray(field(qReady.data, "issues")).map((i) => field(i, "id"))).toContain(
-        needsIssueId,
-      );
+      const readyIds = asArray(field(qReady.data, "issues")).map((i) => field(i, "id"));
+      expect(readyIds).not.toContain(qIssueId);
+      expect(readyIds).toContain(needsIssueId);
     } finally {
       await askMcp.close();
     }

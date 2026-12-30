@@ -296,8 +296,12 @@ async function observeDispatch(dispatchId: string): Promise<DispatchTraceState> 
     uncertain: "Uncertain",
     ended: "Ended",
   };
+  const dispatchState = states[row.state];
+  if (dispatchState === undefined) {
+    throw new Error(`unexpected trace dispatch state: ${row.state}`);
+  }
   return {
-    dispatch_state: states[row.state] ?? "Ended",
+    dispatch_state: dispatchState,
     accepted_at: row.acceptedAt !== null,
     ended_at: row.endedAt !== null,
     token:

@@ -3831,16 +3831,34 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
       commandExpired: true,
     });
 
-    const [claimOutcome, reacquireOutcome] = await Promise.allSettled([
+    const [claimOutcome, reacquireOutcome, sweepOutcome] = await Promise.allSettled([
       sessionsService.claim({ kind: "agent", identity }, { issueId: issue.id, runId }),
       sessionsService.reacquire({ kind: "agent", identity }, { issueId: issue.id, runId }),
       sessionsService.sweep(),
     ]);
     // Both claim and reacquire share the same run, so at most one active session exists
-    // and the expired pending dispatch is always settled.
+    // and the expired pending dispatch is always settled. Any loser must be a typed
+    // SessionsError, never a deadlock or raw Postgres rejection.
     expect(claimOutcome.status === "fulfilled" || reacquireOutcome.status === "fulfilled").toBe(
       true,
     );
+    expect(sweepOutcome.status).toBe("fulfilled");
+    const allowedKinds = new Set([
+      "issue_claimed",
+      "issue_blocked",
+      "session_required",
+      "issue_needs_input",
+    ]);
+    expect(
+      claimOutcome.status === "fulfilled" ||
+        (claimOutcome.reason instanceof SessionsError &&
+          allowedKinds.has(claimOutcome.reason.kind)),
+    ).toBe(true);
+    expect(
+      reacquireOutcome.status === "fulfilled" ||
+        (reacquireOutcome.reason instanceof SessionsError &&
+          allowedKinds.has(reacquireOutcome.reason.kind)),
+    ).toBe(true);
     const [settled] = await database.db
       .select({ state: runnerDispatches.state })
       .from(runnerDispatches)

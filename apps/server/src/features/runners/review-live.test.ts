@@ -30,6 +30,7 @@ import {
   reviewAttemptTerminations,
   reviewPreflightConfirmations,
   runnerCommands,
+  runnerDispatches,
   workSessions,
 } from "../../db/schema.ts";
 import {
@@ -349,6 +350,26 @@ async function settleFakePreflight(
 
 async function observeDispatchTrace(row: Record<string, unknown>) {
   const dispatchId = str(field(row, "id"));
+  const [stored] = await world.database.db
+    .select({
+      state: runnerDispatches.state,
+      acceptedAt: runnerDispatches.acceptedAt,
+      endedAt: runnerDispatches.endedAt,
+    })
+    .from(runnerDispatches)
+    .where(eq(runnerDispatches.id, dispatchId))
+    .limit(1);
+  if (stored === undefined) throw new Error(`trace dispatch missing: ${dispatchId}`);
+  const states: Record<string, string> = {
+    pending: "Pending",
+    active: "Active",
+    uncertain: "Uncertain",
+    ended: "Ended",
+  };
+  const dispatchState = states[stored.state];
+  if (dispatchState === undefined) {
+    throw new Error(`unexpected trace dispatch state: ${stored.state}`);
+  }
   const [expiredCommand] = await world.database.db
     .select({ id: runnerCommands.id })
     .from(runnerCommands)
@@ -360,21 +381,22 @@ async function observeDispatchTrace(row: Record<string, unknown>) {
       ),
     )
     .limit(1);
+  const tokens = await world.database.db
+    .select({ revokedAt: dispatchTokens.revokedAt })
+    .from(dispatchTokens)
+    .where(eq(dispatchTokens.dispatchId, dispatchId));
   return {
-    dispatch_state:
-      str(field(row, "state")) === "pending"
-        ? "Pending"
-        : str(field(row, "state")) === "active"
-          ? "Active"
-          : str(field(row, "state")) === "uncertain"
-            ? "Uncertain"
-            : "Ended",
-    accepted_at: field(row, "acceptedAt") !== null,
-    ended_at: field(row, "endedAt") !== null,
-    token: "NoToken",
+    dispatch_state: dispatchState,
+    accepted_at: stored.acceptedAt !== null,
+    ended_at: stored.endedAt !== null,
+    token:
+      tokens.length === 0
+        ? "NoToken"
+        : tokens.some((token) => token.revokedAt === null)
+          ? "ActiveToken"
+          : "RevokedToken",
     command_expired:
-      (str(field(row, "state")) === "pending" ||
-        (str(field(row, "state")) === "ended" && field(row, "acceptedAt") === null)) &&
+      (stored.state === "pending" || (stored.state === "ended" && stored.acceptedAt === null)) &&
       expiredCommand !== undefined,
   };
 }
