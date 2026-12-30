@@ -918,6 +918,76 @@ export async function scrubFixFeedbackForIssues(
 }
 
 /**
+ * #445: restore re-arms undelivered pending fix dispatch commands hidden while
+ * the issue was in Trash. Re-sequencing above the Runner's prior cursor keeps
+ * the command deliverable even when later commands advanced that cursor; the
+ * caller already holds the restored issue row lock.
+ */
+export async function restoreFixDispatchCommandsForIssues(
+  tx: DbTransaction,
+  issueIds: readonly string[],
+): Promise<void> {
+  if (issueIds.length === 0) return;
+  const pendingFixCommandIds = new Set<string>();
+  const pendingFixCommands = () =>
+    tx
+      .select({
+        commandId: runnerCommands.id,
+        dispatchId: runnerDispatches.id,
+        runnerId: runnerDispatches.runnerId,
+      })
+      .from(runnerCommands)
+      .innerJoin(runnerDispatches, eq(runnerDispatches.id, runnerCommands.dispatchId))
+      .where(
+        and(
+          inArray(runnerDispatches.issueId, [...issueIds]),
+          eq(runnerDispatches.state, "pending"),
+          eq(runnerCommands.kind, "dispatch"),
+          isNull(runnerCommands.ackedAt),
+          gt(runnerCommands.expiresAt, sql`statement_timestamp()`),
+          sql`${runnerCommands.payload} ? 'feedback'`,
+          pendingFixCommandIds.size === 0
+            ? undefined
+            : inArray(runnerCommands.id, sortedLockIds([...pendingFixCommandIds])),
+        ),
+      );
+  const probe = await pendingFixCommands();
+  if (probe.length === 0) return;
+  const seqs = await allocateCommandSeqs(
+    tx,
+    sortedLockIds([...new Set(probe.map((row) => row.runnerId))]),
+  );
+  for (const row of probe) pendingFixCommandIds.add(row.commandId);
+  const targets = await pendingFixCommands();
+  if (targets.length === 0) return;
+  await lockDispatchRows(tx, sortedLockIds([...new Set(targets.map((row) => row.dispatchId))]));
+  await lockRows(
+    tx,
+    tx
+      .select({ id: runnerCommands.id })
+      .from(runnerCommands)
+      .where(inArray(runnerCommands.id, sortedLockIds(targets.map((row) => row.commandId)))),
+    runnerCommands,
+    { strength: "update" },
+  );
+  const locked = await pendingFixCommands();
+  if (locked.length === 0) return;
+  const runnerIds = new Set<string>();
+  for (const row of locked) {
+    const seq = seqs.next(row.runnerId);
+    await tx.update(runnerCommands).set({ seq }).where(eq(runnerCommands.id, row.commandId));
+    await tx
+      .update(runnerDispatches)
+      .set({ lastDownSeq: sql`greatest(${runnerDispatches.lastDownSeq}, ${seq})` })
+      .where(eq(runnerDispatches.id, row.dispatchId));
+    runnerIds.add(row.runnerId);
+  }
+  for (const runnerId of sortedLockIds([...runnerIds])) {
+    await tx.execute(sql`select pg_notify('runner_commands', ${runnerId})`);
+  }
+}
+
+/**
  * A resolve command is hidden from the poll after its expiry. Settle any such
  * pending preflight as failed in the same transaction so the partial
  * one-pending-preflight index cannot permanently block a retry.
@@ -1329,6 +1399,25 @@ async function revokeLockedRunners(
     .where(and(inArray(dispatchTokens.runnerId, ids), isNull(dispatchTokens.revokedAt)));
 }
 
+/**
+ * Commands visible to Runner polling: Trash hides only fix feedback copied
+ * into a queued dispatch command, never ordinary cancel/input commands.
+ */
+function commandVisibleCondition(): SQL {
+  const condition = or(
+    sql`${runnerCommands.kind} <> 'dispatch' or not (${runnerCommands.payload} ? 'feedback')`,
+    sql`not exists (
+      select 1 from ${runnerDispatches}
+      inner join ${issues} on ${issues.id} = ${runnerDispatches.issueId}
+      inner join ${projects} on ${projects.id} = ${runnerDispatches.projectId}
+      where ${runnerDispatches.id} = ${runnerCommands.dispatchId}
+        and (${issues.deletedAt} is not null or ${issues.purgedAt} is not null or ${projects.deletedAt} is not null)
+    )`,
+  );
+  if (condition === undefined) throw new Error("command visibility condition is empty");
+  return condition;
+}
+
 /** One ack write shared by implicit cursor advance and the explicit ack route. */
 async function acknowledgeCommands(tx: DbTransaction, runnerId: string, upToSeq: number) {
   await tx
@@ -1339,6 +1428,7 @@ async function acknowledgeCommands(tx: DbTransaction, runnerId: string, upToSeq:
         eq(runnerCommands.runnerId, runnerId),
         lte(runnerCommands.seq, upToSeq),
         isNull(runnerCommands.ackedAt),
+        commandVisibleCondition(),
       ),
     );
 }
@@ -8427,20 +8517,7 @@ export function createRunnersService(deps: RunnersDeps) {
                 gt(runnerCommands.seq, afterSeq),
                 isNull(runnerCommands.ackedAt),
                 gt(runnerCommands.expiresAt, sql`statement_timestamp()`),
-                // #445: Trash hides only fix feedback copied into a queued
-                // command, never ordinary cancel/input commands. Drizzle has
-                // no joined correlated EXISTS for a runner_commands predicate,
-                // so keep this one atomic SQL condition with table references.
-                or(
-                  sql`${runnerCommands.kind} <> 'dispatch' or not (${runnerCommands.payload} ? 'feedback')`,
-                  sql`not exists (
-                    select 1 from ${runnerDispatches}
-                    inner join ${issues} on ${issues.id} = ${runnerDispatches.issueId}
-                    inner join ${projects} on ${projects.id} = ${runnerDispatches.projectId}
-                    where ${runnerDispatches.id} = ${runnerCommands.dispatchId}
-                      and (${issues.deletedAt} is not null or ${issues.purgedAt} is not null or ${projects.deletedAt} is not null)
-                  )`,
-                ),
+                commandVisibleCondition(),
               ),
             )
             .orderBy(asc(runnerCommands.seq))

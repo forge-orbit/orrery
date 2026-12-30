@@ -245,14 +245,15 @@ impl State {
     }
 
     // #445: one atomic transaction posts feedback, closes the visit, moves
-    // Review to Todo and reserves the confirmed implementation Dispatch. No
-    // intermediate Todo state without the pending reservation is exposed.
+    // Review to Todo and reserves the confirmed implementation Dispatch. A
+    // refreshed confirmation binds the current requirements revision, so a
+    // stale visit capture alone does not block queueing. No intermediate Todo
+    // state without the pending reservation is exposed.
     action queue_fix(self) -> State {
         require self.status == Review;
         require !self.trashed && !self.purged;
         require self.session == NoSession;
         require self.reservation == NoReservation;
-        require self.requirements_fresh;
         Self {
             ..self,
             status: Todo,

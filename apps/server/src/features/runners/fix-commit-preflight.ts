@@ -348,6 +348,10 @@ export function assessFixCommitRunnerEligibility(
     runner.presence === "offline"
   ) {
     reasons.push(fixCommitEligibilityReasonDetail("runner_unavailable"));
+  } else if (runner.activeSlotCount >= runner.maxConcurrency) {
+    reasons.push(
+      fixCommitEligibilityReasonDetail("runner_unavailable", "This Runner is at capacity."),
+    );
   }
   if (runner.workspaceId !== issue.workspaceId || runner.projectId !== issue.projectId) {
     reasons.push(fixCommitEligibilityReasonDetail("runner_wrong_project"));

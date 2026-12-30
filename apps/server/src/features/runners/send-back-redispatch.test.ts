@@ -264,6 +264,7 @@ async function enrollRunner(
     agentId?: string;
     catalog?: HarnessCatalog;
     capable?: boolean;
+    maxConcurrency?: number;
   } = {},
 ) {
   const verifier = randomBytes(24).toString("base64url");
@@ -301,7 +302,7 @@ async function enrollRunner(
       repoFingerprint: tokenHash(`repo:${randomUUID()}`),
       displayName: opts.name ?? "controlled-host",
       capabilities: ["coding"],
-      maxConcurrency: 2,
+      maxConcurrency: opts.maxConcurrency ?? 2,
       harnessCatalog: opts.catalog ?? preflightOnlyCatalog,
     },
   });
@@ -1356,6 +1357,40 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     expect(beforeStaleQueue.comments).toBe(baseline.comments);
   });
 
+  it("rejects queueing when the Runner is at capacity without partial writes", async () => {
+    const { runner, credential } = await enrollRunner(adminCookie, {
+      name: "capacity-runner",
+      capable: true,
+      maxConcurrency: 1,
+    });
+    const { issue, visit } = await createIssueInReview("queue-capacity");
+    const confirmation = await confirmFix({
+      issueId: issue.id,
+      visitId: visit.id,
+      runnerId: runner.id,
+      credential,
+      target: { kind: "manual", revision: HEAD_1 },
+      resolvedCommit: HEAD_1,
+    });
+    const before = await countsForIssue(issue.id);
+    const heartbeat = await request(`/api/runners/${runner.id}/heartbeat`, {
+      method: "POST",
+      token: credential,
+      body: { activeSlotCount: 1 },
+    });
+    expect(heartbeat.status).toBe(200);
+    await expectProblem(
+      await queueFix(issue.id, adminCookie, {
+        confirmationId: confirmation.id,
+        body: "Capacity refusal.",
+      }),
+      409,
+      "runner_unavailable",
+    );
+    expect(await countsForIssue(issue.id)).toEqual(before);
+    expect(before.comments).toBe(0);
+  });
+
   it("rejects reassignment, active work and an open review attempt appearing after confirmation without partial writes", async () => {
     const other = await createHuman("Other Assignee");
     const { runner, credential } = await enrollRunner(adminCookie, {
@@ -1746,11 +1781,39 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     ).toBe(true);
     expect(JSON.stringify(trashedCommands)).not.toContain(body);
     expect(JSON.stringify(trashedCommands)).not.toContain(instructions);
+    const laterSeq = (maxSeqRow?.maxSeq ?? 0) + 2;
+    const acked = await request(`/api/runners/${runner.id}/commands/ack`, {
+      method: "POST",
+      token: credential,
+      body: { upToSeq: laterSeq },
+    });
+    expect(acked.status).toBe(200);
+    const [hiddenFixCommand] = await database.db
+      .select({ ackedAt: runnerCommands.ackedAt })
+      .from(runnerCommands)
+      .where(
+        and(
+          eq(runnerCommands.dispatchId, originalResult.dispatch.id),
+          eq(runnerCommands.kind, "dispatch"),
+        ),
+      );
+    expect(hiddenFixCommand?.ackedAt).toBeNull();
     const restored = await request(`/api/issues/${issue.id}/restore`, {
       method: "POST",
       cookie: adminCookie,
     });
     expect(restored.status).toBe(200);
+    const restoredPoll = await request(`/api/runners/${runner.id}/commands?afterSeq=${laterSeq}`, {
+      token: credential,
+    });
+    expect(restoredPoll.status).toBe(200);
+    const restoredCommands = RunnerCommandsResponse.parse(await restoredPoll.json()).commands;
+    const restoredFixCommand = restoredCommands.find(
+      (command) => command.kind === "dispatch" && command.dispatchId === originalResult.dispatch.id,
+    );
+    expect(restoredFixCommand).toBeDefined();
+    expect(restoredFixCommand?.seq).toBeGreaterThan(laterSeq);
+    expect(JSON.stringify(restoredFixCommand?.payload)).toContain(body);
     const restoredReplay = await queueFix(issue.id, owner.cookie, {
       confirmationId: confirmation.id,
       body,
@@ -1994,6 +2057,13 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     });
     expect(moved.status).toBe(200);
     issueTrace.step("manual_review", await observeIssue());
+    const edited = await request(`/api/issues/${issue.id}`, {
+      method: "PATCH",
+      cookie: adminCookie,
+      body: { body: "Updated requirements after entering review." },
+    });
+    expect(edited.status).toBe(200);
+    issueTrace.step("edit_requirements", await observeIssue());
     const [visit] = await database.db
       .select()
       .from(issueReviewVisits)

@@ -45,6 +45,7 @@ import {
   readReviewInterruptions,
   enqueueCancelForDispatch,
   revokeWorkspaceRunnersForMember,
+  restoreFixDispatchCommandsForIssues,
   scrubFixFeedbackForIssues,
   runnersRoutes,
   type EnqueueIssueCommand,
@@ -207,6 +208,7 @@ export function createFeatures(
     cancelReviewDispatch: (commandTx, input, cancelOptions) =>
       enqueueCancelForDispatch(commandTx, input, cancelOptions),
     scrubFixFeedback: scrubFixFeedbackForIssues,
+    restoreFixDispatchCommands: restoreFixDispatchCommandsForIssues,
 
     evaluateQuestionDeadline: evaluateDeadline,
     onActivity: webhooks.enqueueForActivity,

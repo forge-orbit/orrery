@@ -2184,6 +2184,10 @@ export interface ProjectsDeps {
   scrubFixFeedback?:
     | ((tx: DbTransaction, issueIds: readonly string[]) => Promise<void>)
     | undefined;
+  /** Wired by the feature registry (#445): re-arm hidden fix commands on restore. */
+  restoreFixDispatchCommands?:
+    | ((tx: DbTransaction, issueIds: readonly string[]) => Promise<void>)
+    | undefined;
 
   evaluateQuestionDeadline?: ((tx: DbTransaction, issueId: string) => Promise<void>) | undefined;
   onActivity?: EnqueueWebhookActivity | undefined;
@@ -2708,6 +2712,7 @@ export function createProjectsService({
   cancelReviewAttemptsForProjectsHuman = async () => [],
   cancelReviewDispatch,
   scrubFixFeedback,
+  restoreFixDispatchCommands,
   evaluateQuestionDeadline,
   onActivity = async () => {},
   notifyActivity = async () => {},
@@ -4670,6 +4675,9 @@ export function createProjectsService({
           throw new ProjectsError("issue_purged");
         }
         trashMachine.assertTransition(trashState, "live");
+        if (restoreFixDispatchCommands !== undefined) {
+          await restoreFixDispatchCommands(tx, [issueId]);
+        }
         const [restored] = await tx
           .update(issues)
           .set({

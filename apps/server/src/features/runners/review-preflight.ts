@@ -76,6 +76,8 @@ export interface ReviewRunnerSnapshot {
   projectId: string;
   agentId: string;
   presence: RunnerPresence;
+  maxConcurrency: number;
+  activeSlotCount: number;
   revokedAt: Date | null;
   harnessCatalog: HarnessCatalog;
   hostHumanId: string;
@@ -374,6 +376,8 @@ export async function loadReviewRunner(
       projectId: runners.projectId,
       agentId: runners.agentId,
       presence: runnerPresenceSql,
+      maxConcurrency: runners.maxConcurrency,
+      activeSlotCount: runners.activeSlotCount,
       revokedAt: runners.revokedAt,
       harnessCatalog: runners.harnessCatalog,
       hostHumanId: runnerHosts.humanId,
