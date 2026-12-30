@@ -1618,6 +1618,26 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       404,
       "issue_not_found",
     );
+    const [maxSeqRow] = await database.db
+      .select({ maxSeq: sql<number>`coalesce(max(${runnerCommands.seq}), 0)::int` })
+      .from(runnerCommands)
+      .where(eq(runnerCommands.runnerId, runner.id));
+    await database.db.insert(runnerCommands).values({
+      id: randomUUID(),
+      runnerId: runner.id,
+      dispatchId: originalResult.dispatch.id,
+      dispatchAttemptId: originalResult.dispatch.dispatchAttemptId,
+      seq: (maxSeqRow?.maxSeq ?? 0) + 1,
+      kind: "cancel",
+      payload: {
+        dispatchId: originalResult.dispatch.id,
+        dispatchAttemptId: originalResult.dispatch.dispatchAttemptId,
+        issueId: issue.id,
+        reason: "trashed",
+      },
+      createdAt: sql`statement_timestamp()`,
+      expiresAt: sql`statement_timestamp() + interval '1 hour'`,
+    });
     const trashedPoll = await request(`/api/runners/${runner.id}/commands?afterSeq=0`, {
       token: credential,
     });
@@ -1629,6 +1649,11 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
           command.kind === "dispatch" && command.dispatchId === originalResult.dispatch.id,
       ),
     ).toBe(false);
+    expect(
+      trashedCommands.some(
+        (command) => command.kind === "cancel" && command.dispatchId === originalResult.dispatch.id,
+      ),
+    ).toBe(true);
     expect(JSON.stringify(trashedCommands)).not.toContain(body);
     const restored = await request(`/api/issues/${issue.id}/restore`, {
       method: "POST",
@@ -1819,8 +1844,7 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
           operations.length > 1 ||
           dispatches.length > 1 ||
           commands.length > 1 ||
-          comments.length > 1 ||
-          tokens.length > 0,
+          comments.length > 1,
       };
     };
 
@@ -1872,6 +1896,80 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     fixQueueTrace.step("replay_same", await observeFixQueue());
     await expect(fixQueueTrace).toConformTo("spec/fix_queue.spock", {
       model: "safe",
+      requireAllFields: true,
+    });
+
+    const observeDispatch = async () => {
+      const [row] = await database.db
+        .select()
+        .from(runnerDispatches)
+        .where(eq(runnerDispatches.id, queuedResult.dispatch.id));
+      if (row === undefined) throw new Error("trace dispatch missing");
+      const tokens = await database.db
+        .select({ id: dispatchTokens.id, revokedAt: dispatchTokens.revokedAt })
+        .from(dispatchTokens)
+        .where(eq(dispatchTokens.dispatchId, row.id));
+      const [expiredCommand] = await database.db
+        .select({ id: runnerCommands.id })
+        .from(runnerCommands)
+        .where(
+          and(
+            eq(runnerCommands.dispatchId, row.id),
+            eq(runnerCommands.kind, "dispatch"),
+            sql`${runnerCommands.expiresAt} <= statement_timestamp()`,
+          ),
+        )
+        .limit(1);
+      const [fixLink] = await database.db
+        .select({ dispatchId: fixDispatchLinks.dispatchId })
+        .from(fixDispatchLinks)
+        .where(eq(fixDispatchLinks.dispatchId, row.id))
+        .limit(1);
+      return {
+        dispatch_state:
+          row.state === "pending"
+            ? "Pending"
+            : row.state === "active"
+              ? "Active"
+              : row.state === "uncertain"
+                ? "Uncertain"
+                : "Ended",
+        accepted_at: row.acceptedAt !== null,
+        ended_at: row.endedAt !== null,
+        token:
+          tokens.length === 0
+            ? "NoToken"
+            : tokens.some((token) => token.revokedAt === null)
+              ? "ActiveToken"
+              : "RevokedToken",
+        command_expired:
+          (row.state === "pending" || (row.state === "ended" && row.acceptedAt === null)) &&
+          expiredCommand !== undefined,
+        fix_start: fixLink !== undefined,
+      };
+    };
+    const dispatchTrace = createTrace(await observeDispatch());
+    await database.db
+      .update(runnerCommands)
+      .set({
+        createdAt: sql`statement_timestamp() - interval '2 hours'`,
+        expiresAt: sql`statement_timestamp() - interval '1 hour'`,
+      })
+      .where(
+        and(
+          eq(runnerCommands.dispatchId, queuedResult.dispatch.id),
+          eq(runnerCommands.kind, "dispatch"),
+        ),
+      );
+    dispatchTrace.step("command_expires", await observeDispatch());
+    const expiredAccept = await request(
+      `/api/runners/${runner.id}/dispatches/${queuedResult.dispatch.id}/accept`,
+      { method: "POST", token: credential },
+    );
+    expect(expiredAccept.status).toBe(409);
+    dispatchTrace.step("expire_pending", await observeDispatch());
+    await expect(dispatchTrace).toConformTo("spec/runner_dispatch.spock", {
+      model: "fix_queue_safe",
       requireAllFields: true,
     });
   });

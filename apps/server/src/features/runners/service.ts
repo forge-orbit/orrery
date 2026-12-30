@@ -5372,25 +5372,10 @@ export function createRunnersService(deps: RunnersDeps) {
             mentionHandles,
           });
         }
-        const editActivityId = await recordFixActivity("issue_edited", {
+        await recordFixActivity("issue_edited", {
           kind: "issue_edited",
           changes: [{ kind: "status", from: "review", to: "todo" }],
         });
-        if (
-          deps.notifyActivity !== undefined &&
-          issue.assigneeHumanId !== null &&
-          issue.assigneeHumanId !== human.humanId
-        ) {
-          await deps.notifyActivity(tx, {
-            activityId: editActivityId,
-            projectId: issue.projectId,
-            issueId,
-            kind: "handoff",
-            summary: "Work sent back for changes",
-            actorHumanId: human.humanId,
-            actorAgentId: null,
-          });
-        }
         if (deps.attachmentSeams !== undefined) {
           await deps.attachmentSeams.syncReferences(tx, {
             holderType: "comment",
@@ -8379,15 +8364,18 @@ export function createRunnersService(deps: RunnersDeps) {
                 gt(runnerCommands.seq, afterSeq),
                 isNull(runnerCommands.ackedAt),
                 gt(runnerCommands.expiresAt, sql`statement_timestamp()`),
-                // #445: Trash hides feedback copied into a queued fix command
-                // from the Runner until the issue is restored; purge scrubs it.
-                sql`not exists (
-                  select 1 from "runner_dispatches" rd
-                  inner join "issues" i on i."id" = rd."issue_id"
-                  inner join "projects" p on p."id" = rd."project_id"
-                  where rd."id" = ${runnerCommands.dispatchId}
-                    and (i."deleted_at" is not null or i."purged_at" is not null or p."deleted_at" is not null)
-                )`,
+                // #445: Trash hides only fix feedback copied into a queued
+                // command, never ordinary cancel/input commands.
+                or(
+                  sql`${runnerCommands.kind} <> 'dispatch' or not (${runnerCommands.payload} ? 'feedback')`,
+                  sql`not exists (
+                    select 1 from "runner_dispatches" rd
+                    inner join "issues" i on i."id" = rd."issue_id"
+                    inner join "projects" p on p."id" = rd."project_id"
+                    where rd."id" = ${runnerCommands.dispatchId}
+                      and (i."deleted_at" is not null or i."purged_at" is not null or p."deleted_at" is not null)
+                  )`,
+                ),
               ),
             )
             .orderBy(asc(runnerCommands.seq))
