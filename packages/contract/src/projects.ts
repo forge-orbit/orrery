@@ -608,7 +608,10 @@ export const SendBackIssueRequest = z
       .string()
       .trim()
       .min(1, "Write a comment explaining what should change.")
-      .max(MAX_SEND_BACK_BODY_LENGTH),
+      .refine((value) => Array.from(value).length <= MAX_SEND_BACK_BODY_LENGTH, {
+        message: "Write at most 20,000 characters.",
+      })
+      .meta({ maxLength: MAX_SEND_BACK_BODY_LENGTH }),
     expectedReview: ExpectedReview.optional(),
   })
   .meta({ id: "SendBackIssueRequest" });

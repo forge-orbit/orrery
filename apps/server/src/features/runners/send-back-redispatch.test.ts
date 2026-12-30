@@ -445,7 +445,7 @@ async function seedOpenReviewDispatch(
       purpose: "review",
       state: "pending",
     });
-    return { dispatchId, attemptId };
+    return { dispatchId, attemptId, sessionId: null };
   }
   const runId = randomUUID();
   const sessionId = randomUUID();
@@ -484,7 +484,7 @@ async function seedOpenReviewDispatch(
       ? { disconnectedAt: sql`statement_timestamp()`, needsHumanResolution: true }
       : {}),
   });
-  return { dispatchId, attemptId };
+  return { dispatchId, attemptId, sessionId };
 }
 
 async function confirmFix(input: {
@@ -575,6 +575,48 @@ async function queueFix(
       ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
     },
   });
+}
+
+async function raceQueueFixPairWithHeldIssueLock(
+  issueId: string,
+  firstCall: () => Promise<Response>,
+  secondCall: () => Promise<Response>,
+) {
+  let releaseHolder!: () => void;
+  const release = new Promise<void>((resolve) => {
+    releaseHolder = resolve;
+  });
+  let holderLocked!: () => void;
+  const locked = new Promise<void>((resolve) => {
+    holderLocked = resolve;
+  });
+  const holder = database.sql.begin(async (tx) => {
+    await tx`select id from issues where id = ${issueId} for update`;
+    holderLocked();
+    await release;
+  });
+  try {
+    await locked;
+    const first = firstCall();
+    const second = secondCall();
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const [waiting] = await database.sql<{ count: number }[]>`
+        select count(*)::int as count from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'
+      `;
+      if ((waiting?.count ?? 0) >= 2) break;
+      if (Date.now() >= deadline)
+        throw new Error("timed out waiting for two queue-fix lock waiters");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    releaseHolder();
+    const [firstResult, secondResult] = await Promise.all([first, second, holder]);
+    return [firstResult, secondResult] as const;
+  } finally {
+    releaseHolder();
+    await holder.catch(() => {});
+  }
 }
 
 async function countsForIssue(issueId: string) {
@@ -1427,6 +1469,43 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     );
     expect(await countsForIssue(activeIssue.issue.id)).toEqual(beforeActiveRefusal);
     expect(beforeActiveRefusal.comments).toBe(0);
+
+    // #443 preview/confirm stays available while an attempt is open even when
+    // that occupies the only slot; queueing still refuses the open attempt.
+    const reviewRunner = await enrollRunner(adminCookie, {
+      name: "capacity-preflight-review-runner",
+      capable: true,
+      maxConcurrency: 1,
+    });
+    const reviewIssue = await createIssueInReview("capacity-preflight-review");
+    const reviewAttempt = await seedOpenReviewDispatch(
+      reviewIssue.issue.id,
+      reviewRunner.runner.id,
+      "active",
+    );
+    const reviewConfirmation = await confirmFix({
+      issueId: reviewIssue.issue.id,
+      visitId: reviewIssue.visit.id,
+      runnerId: reviewRunner.runner.id,
+      credential: reviewRunner.credential,
+      target: { kind: "manual", revision: HEAD_1 },
+      resolvedCommit: HEAD_1,
+    });
+    expect(reviewConfirmation.expectedReviewDispatchId).toBe(reviewAttempt.dispatchId);
+    const reviewState = await request(`/api/issues/${reviewIssue.issue.id}/fix-commit-preflight`, {
+      cookie: adminCookie,
+    });
+    expect(reviewState.status).toBe(200);
+    const beforeReviewQueue = await countsForIssue(reviewIssue.issue.id);
+    await expectProblem(
+      await queueFix(reviewIssue.issue.id, adminCookie, {
+        confirmationId: reviewConfirmation.id,
+        body: "Open review still blocks queueing.",
+      }),
+      409,
+      "review_attempt_active",
+    );
+    expect(await countsForIssue(reviewIssue.issue.id)).toEqual(beforeReviewQueue);
   });
 
   it("ignores expired pending reservations when checking runner capacity", async () => {
@@ -1561,6 +1640,50 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     expect(await countsForIssue(reviewIssue.issue.id)).toEqual(beforeReview);
   });
 
+  it("commits lazy expiry settlement before returning a stale confirmation conflict", async () => {
+    const { runner, credential } = await enrollRunner(adminCookie, {
+      name: "settle-stale-runner",
+      capable: true,
+    });
+    const { issue, visit } = await createIssueInReview("queue-settle-stale");
+    const confirmation = await confirmFix({
+      issueId: issue.id,
+      visitId: visit.id,
+      runnerId: runner.id,
+      credential,
+      target: { kind: "manual", revision: HEAD_1 },
+      resolvedCommit: HEAD_1,
+    });
+    const stale = await request(`/api/issues/${issue.id}`, {
+      method: "PATCH",
+      cookie: adminCookie,
+      body: { body: "Requirements changed after confirmation." },
+    });
+    expect(stale.status).toBe(200);
+    const attempt = await seedOpenReviewDispatch(issue.id, runner.id, "active");
+    if (attempt.sessionId === null) throw new Error("active review session missing");
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 minute'` })
+      .where(eq(workSessions.id, attempt.sessionId));
+    await expectProblem(
+      await queueFix(issue.id, adminCookie, {
+        confirmationId: confirmation.id,
+        body: "Stale confirmation must not queue.",
+      }),
+      409,
+      "fix_commit_confirmation_obsolete",
+    );
+    const [settled] = await database.db
+      .select({ state: runnerDispatches.state, endedAt: runnerDispatches.endedAt })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, attempt.dispatchId));
+    expect(settled?.state).toBe("ended");
+    expect(settled?.endedAt).toBeInstanceOf(Date);
+    const after = await countsForIssue(issue.id);
+    expect(after).toMatchObject({ comments: 0, operations: 0, links: 0 });
+  });
+
   it("reconciles concurrent identical submissions once and admits only one competing confirmation", async () => {
     const { runner, credential } = await enrollRunner(adminCookie, {
       name: "concurrency-runner",
@@ -1577,10 +1700,11 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     });
     const operationId = `op-${randomUUID()}`;
     const body = { confirmationId: confirmation.id, body: "Concurrent identical.", operationId };
-    const [first, second] = await Promise.all([
-      queueFix(issue.id, adminCookie, body),
-      queueFix(issue.id, adminCookie, body),
-    ]);
+    const [first, second] = await raceQueueFixPairWithHeldIssueLock(
+      issue.id,
+      () => queueFix(issue.id, adminCookie, body),
+      () => queueFix(issue.id, adminCookie, body),
+    );
     expect([first.status, second.status]).toEqual([201, 201]);
     const resultA = QueueFixResult.parse(await first.json());
     const resultB = QueueFixResult.parse(await second.json());
@@ -1611,16 +1735,19 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       target: { kind: "manual", revision: HEAD_2 },
       resolvedCommit: HEAD_2,
     });
-    const [raceA, raceB] = await Promise.all([
-      queueFix(competing.issue.id, adminCookie, {
-        confirmationId: confirmationOne.id,
-        body: "Race attempt one.",
-      }),
-      queueFix(competing.issue.id, adminCookie, {
-        confirmationId: confirmationTwo.id,
-        body: "Race attempt two.",
-      }),
-    ]);
+    const [raceA, raceB] = await raceQueueFixPairWithHeldIssueLock(
+      competing.issue.id,
+      () =>
+        queueFix(competing.issue.id, adminCookie, {
+          confirmationId: confirmationOne.id,
+          body: "Race attempt one.",
+        }),
+      () =>
+        queueFix(competing.issue.id, adminCookie, {
+          confirmationId: confirmationTwo.id,
+          body: "Race attempt two.",
+        }),
+    );
     expect([raceA.status, raceB.status].toSorted((a, b) => a - b)).toEqual([201, 409]);
     const loser = raceA.status === 201 ? raceB : raceA;
     expect(loser.headers.get("content-type")).toBe("application/problem+json");

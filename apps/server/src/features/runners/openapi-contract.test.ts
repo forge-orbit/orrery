@@ -1,4 +1,9 @@
-import { CreateDispatchRequest, Dispatch, DispatchFeedback } from "@orrery/contract";
+import {
+  CreateDispatchRequest,
+  Dispatch,
+  DispatchFeedback,
+  SendBackIssueRequest,
+} from "@orrery/contract";
 import { describe, expect, it } from "vitest";
 import { routes } from "../index.ts";
 import { openApiDocument } from "../../platform/openapi.ts";
@@ -38,6 +43,8 @@ describe("DispatchFeedback code-point bound (#445)", () => {
     const astral = "😀";
     expect(DispatchFeedback.safeParse(astral.repeat(20_000)).success).toBe(true);
     expect(DispatchFeedback.safeParse(astral.repeat(20_001)).success).toBe(false);
+    expect(SendBackIssueRequest.safeParse({ body: astral.repeat(20_000) }).success).toBe(true);
+    expect(SendBackIssueRequest.safeParse({ body: astral.repeat(20_001) }).success).toBe(false);
   });
 });
 

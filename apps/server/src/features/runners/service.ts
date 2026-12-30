@@ -5251,6 +5251,22 @@ export function createRunnersService(deps: RunnersDeps) {
         input.prompt === undefined || input.prompt.trim() === "" ? undefined : input.prompt.trim();
       const operationId = input.operationId;
       const requestHash = fixQueueRequestHash({ confirmationId, body, prompt });
+      // Lazy expiry settlement must commit independently of the atomic queue
+      // transaction so a stale/invalid confirmation 409 cannot roll it back.
+      await db.transaction(async (tx) => {
+        const visibleIssue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (
+          visibleIssue === null ||
+          !hasAccess(visibleIssue.accessLevel, "contribute", projectAccessAtLeast) ||
+          !fixCommitGateEnabled()
+        ) {
+          return;
+        }
+        await settleDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId), {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
+      });
       return db.transaction(async (tx) => {
         const visibleIssue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
         if (visibleIssue === null) throw new RunnersError("issue_not_found");
@@ -5483,6 +5499,7 @@ export function createRunnersService(deps: RunnersDeps) {
           gateEnabled: true,
           expected: { issueId, runnerId: confirmationPeek.runnerId },
           requireExecutionSupport: true,
+          requireCapacity: true,
         });
         if (!validation.valid) {
           throw new RunnersError(validation.code, undefined, validation.detail);

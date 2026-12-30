@@ -369,7 +369,12 @@ export async function assessReviewIssueEligibility(
 export async function loadReviewRunner(
   tx: DbTransaction,
   runnerId: string,
+  options: { excludeIssueId?: string | undefined } = {},
 ): Promise<ReviewRunnerSnapshot | undefined> {
+  const excludeIssue =
+    options.excludeIssueId === undefined
+      ? sql`true`
+      : sql`${runnerDispatches.issueId} <> ${options.excludeIssueId}`;
   const [row] = await tx
     .select({
       id: runners.id,
@@ -380,8 +385,8 @@ export async function loadReviewRunner(
       presence: runnerPresenceSql,
       maxConcurrency: runners.maxConcurrency,
       activeSlotCount: runners.activeSlotCount,
-      activeDispatchCount: sql<number>`(select count(*)::int from ${runnerDispatches} where ${runnerDispatches.runnerId} = ${runners.id} and ${runnerDispatches.state} in ('active', 'uncertain') and not (${dispatchDueCondition()}))`,
-      queuedDispatchCount: sql<number>`(select count(*)::int from ${runnerDispatches} where ${runnerDispatches.runnerId} = ${runners.id} and ${runnerDispatches.state} = 'pending' and not (${dispatchDueCondition()}))`,
+      activeDispatchCount: sql<number>`(select count(*)::int from ${runnerDispatches} where ${runnerDispatches.runnerId} = ${runners.id} and ${excludeIssue} and ${runnerDispatches.state} in ('active', 'uncertain') and not (${dispatchDueCondition()}))`,
+      queuedDispatchCount: sql<number>`(select count(*)::int from ${runnerDispatches} where ${runnerDispatches.runnerId} = ${runners.id} and ${excludeIssue} and ${runnerDispatches.state} = 'pending' and not (${dispatchDueCondition()}))`,
       revokedAt: runners.revokedAt,
       harnessCatalog: runners.harnessCatalog,
       hostHumanId: runnerHosts.humanId,

@@ -198,6 +198,9 @@ describe("send-back & re-dispatch storage migration upgrade (#445)", () => {
     // Same operation ID is independent for another human, with its own dispatch
     // and confirmation.
     await insertOperation("h2", "i1", "op-1", "c3", "m3", "d3");
+    await expect(insertOperation("h3", "i3", "op-2", "c4", "m4", "d1")).rejects.toThrow(
+      /one_fix_queue_operation_per_dispatch/,
+    );
     await database.sql`delete from fix_queue_operations`;
   });
 

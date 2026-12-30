@@ -335,7 +335,10 @@ export function assessFixCommitRunnerEligibility(
   issue: Pick<ReviewIssueSnapshot, "workspaceId" | "projectId">,
   runner: ReviewRunnerSnapshot,
   execution?: DispatchOptions | NormalizedExecutionOptions,
-  options: { requireExecutionSupport?: boolean | undefined } = {},
+  options: {
+    requireExecutionSupport?: boolean | undefined;
+    requireCapacity?: boolean | undefined;
+  } = {},
 ): FixCommitEligibilityAssessment {
   const reasons: FixCommitEligibilityReasonDetail[] = [];
   if (runner.hostHumanId !== humanId) {
@@ -349,8 +352,9 @@ export function assessFixCommitRunnerEligibility(
   ) {
     reasons.push(fixCommitEligibilityReasonDetail("runner_unavailable"));
   } else if (
+    options.requireCapacity === true &&
     Math.max(runner.activeSlotCount, runner.activeDispatchCount) + runner.queuedDispatchCount >=
-    runner.maxConcurrency
+      runner.maxConcurrency
   ) {
     reasons.push(
       fixCommitEligibilityReasonDetail("runner_unavailable", "This Runner is at capacity."),
@@ -536,6 +540,7 @@ export async function validateFixCommitConfirmation(
     gateEnabled: boolean;
     expected: FixCommitConfirmationExpectation;
     requireExecutionSupport?: boolean | undefined;
+    requireCapacity?: boolean | undefined;
     ignoreDispatchId?: string | undefined;
     ignoreWorkSessionId?: string | undefined;
   },
@@ -636,7 +641,11 @@ export async function validateFixCommitConfirmation(
     };
   }
 
-  const runner = await loadReviewRunner(tx, confirmation.runnerId);
+  const runner = await loadReviewRunner(
+    tx,
+    confirmation.runnerId,
+    input.requireCapacity === true ? { excludeIssueId: input.expected.issueId } : undefined,
+  );
   if (runner === undefined) {
     return { valid: false, code: "runner_unavailable", detail: undefined };
   }
@@ -677,7 +686,10 @@ export async function validateFixCommitConfirmation(
       model: confirmation.model,
       effort: confirmation.effort,
     },
-    { requireExecutionSupport: input.requireExecutionSupport },
+    {
+      requireExecutionSupport: input.requireExecutionSupport,
+      requireCapacity: input.requireCapacity,
+    },
   );
   if (!runnerAssessment.eligible) {
     const code = fixCommitRunnerFailureCode(runnerAssessment.reasons);
