@@ -79,8 +79,32 @@ impl State {
         }
     }
 
+    // Changed input under the same operation ID rejects without changing the
+    // stored outcome or duplicating any side effect.
+    action reject_changed_input(self) -> State {
+        require self.operation == Stored;
+        require self.dispatch == Pending;
+        Self { ..self }
+    }
+
+    // A failed enqueue rolls the whole transaction back to Fresh/Absent.
+    action fail_rollback(self) -> State {
+        require self.operation == Fresh;
+        require self.dispatch == Absent;
+        require self.token == NoToken;
+        require !self.command_queued;
+        require !self.feedback_posted;
+        require !self.reservation;
+        Self { ..self }
+    }
+
     action next(self) -> State {
-        any { self.queue_fix(), self.replay_same(), }
+        any {
+            self.queue_fix(),
+            self.replay_same(),
+            self.reject_changed_input(),
+            self.fail_rollback(),
+        }
     }
 
     fn queued_effects_are_atomic(self) -> Bool {

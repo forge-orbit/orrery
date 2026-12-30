@@ -1945,15 +1945,19 @@ export type NullableReviewHandoffCommit = z.infer<typeof NullableReviewHandoffCo
 /**
  * Full feedback delivered to a fix implementation (#438/#445). This stays
  * separate from the optional 16,000-character Dispatch instructions (`prompt`)
- * and uses the same 20,000-character bound as a posted comment. Trash hides
- * it with the issue; purge scrubs it from command payloads.
+ * and uses the same 20,000-character bound as a posted comment. The bound is
+ * measured in Unicode code points, the same unit as Postgres `char_length`,
+ * rather than Zod `.max`'s UTF-16 code units. Trash hides it with the issue;
+ * purge scrubs it from command payloads.
  */
 export const DispatchFeedback = z
   .string()
   .trim()
   .min(1, "Write feedback for the fix.")
-  .max(MAX_SEND_BACK_BODY_LENGTH)
-  .meta({ id: "DispatchFeedback" });
+  .refine((value) => Array.from(value).length <= MAX_SEND_BACK_BODY_LENGTH, {
+    message: `Use at most ${MAX_SEND_BACK_BODY_LENGTH.toLocaleString("en-US")} characters.`,
+  })
+  .meta({ id: "DispatchFeedback", maxLength: MAX_SEND_BACK_BODY_LENGTH });
 export type DispatchFeedback = z.infer<typeof DispatchFeedback>;
 
 /**

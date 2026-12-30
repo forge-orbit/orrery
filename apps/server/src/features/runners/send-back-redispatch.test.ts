@@ -1429,6 +1429,56 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     expect(beforeActiveRefusal.comments).toBe(0);
   });
 
+  it("ignores expired pending reservations when checking runner capacity", async () => {
+    const { runner, credential } = await enrollRunner(adminCookie, {
+      name: "expired-capacity-runner",
+      capable: true,
+      maxConcurrency: 1,
+    });
+    const first = await createIssueInReview("capacity-expired-first");
+    const second = await createIssueInReview("capacity-expired-second");
+    const firstConfirmation = await confirmFix({
+      issueId: first.issue.id,
+      visitId: first.visit.id,
+      runnerId: runner.id,
+      credential,
+      target: { kind: "manual", revision: HEAD_1 },
+      resolvedCommit: HEAD_1,
+    });
+    const secondConfirmation = await confirmFix({
+      issueId: second.issue.id,
+      visitId: second.visit.id,
+      runnerId: runner.id,
+      credential,
+      target: { kind: "manual", revision: HEAD_1 },
+      resolvedCommit: HEAD_1,
+    });
+    const firstQueued = await queueFix(first.issue.id, adminCookie, {
+      confirmationId: firstConfirmation.id,
+      body: "First queued fix.",
+    });
+    expect(firstQueued.status).toBe(201);
+    const firstResult = QueueFixResult.parse(await firstQueued.json());
+    await database.db
+      .update(runnerCommands)
+      .set({
+        createdAt: sql`statement_timestamp() - interval '2 hours'`,
+        expiresAt: sql`statement_timestamp() - interval '1 hour'`,
+      })
+      .where(
+        and(
+          eq(runnerCommands.dispatchId, firstResult.dispatch.id),
+          eq(runnerCommands.kind, "dispatch"),
+        ),
+      );
+    const secondQueued = await queueFix(second.issue.id, adminCookie, {
+      confirmationId: secondConfirmation.id,
+      body: "Second after expiry.",
+    });
+    expect(secondQueued.status).toBe(201);
+    expect(QueueFixResult.parse(await secondQueued.json()).outcome).toBe("queued");
+  });
+
   it("rejects reassignment, active work and an open review attempt appearing after confirmation without partial writes", async () => {
     const other = await createHuman("Other Assignee");
     const { runner, credential } = await enrollRunner(adminCookie, {
@@ -2148,6 +2198,13 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     expect(replayed.status).toBe(201);
     expect(QueueFixResult.parse(await replayed.json())).toEqual(queuedResult);
     fixQueueTrace.step("replay_same", await observeFixQueue());
+    const conflictingReplay = await queueFix(issue.id, adminCookie, {
+      confirmationId: confirmation.id,
+      body: "Changed feedback under the same operation ID.",
+      operationId,
+    });
+    await expectProblem(conflictingReplay, 409, "fix_queue_operation_conflict");
+    fixQueueTrace.step("reject_changed_input", await observeFixQueue());
     await expect(fixQueueTrace).toConformTo("spec/fix_queue.spock", {
       model: "safe",
       requireAllFields: true,

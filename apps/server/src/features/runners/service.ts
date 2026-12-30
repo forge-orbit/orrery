@@ -909,6 +909,30 @@ export async function scrubFixFeedbackForIssues(
   await lockRows(
     tx,
     tx
+      .select({ dispatchId: fixDispatchLinks.dispatchId })
+      .from(fixDispatchLinks)
+      .where(inArray(fixDispatchLinks.issueId, [...issueIds]))
+      .orderBy(asc(fixDispatchLinks.dispatchId)),
+    fixDispatchLinks,
+    { strength: "update", orderById: false },
+  );
+  await lockRows(
+    tx,
+    tx
+      .select({ operationId: fixQueueOperations.operationId })
+      .from(fixQueueOperations)
+      .where(inArray(fixQueueOperations.issueId, [...issueIds]))
+      .orderBy(
+        asc(fixQueueOperations.humanId),
+        asc(fixQueueOperations.issueId),
+        asc(fixQueueOperations.operationId),
+      ),
+    fixQueueOperations,
+    { strength: "update", orderById: false },
+  );
+  await lockRows(
+    tx,
+    tx
       .select({ id: runnerCommands.id })
       .from(runnerCommands)
       .where(inArray(runnerCommands.id, commandIds)),
