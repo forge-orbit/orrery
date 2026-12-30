@@ -79,17 +79,6 @@ impl State {
         }
     }
 
-    // #445: queueing a fix creates a pending implementation Dispatch with its
-    // dispatch command queued, no claim, session or Dispatch token yet.
-    action queue_fix(self) -> State {
-        require self.dispatch_state == Pending;
-        require !self.accepted_at;
-        require !self.ended_at;
-        require self.token == NoToken;
-        require !self.command_expired;
-        Self { ..self, }
-    }
-
     // #401/#411: local pre-claim revalidation refuses a pending Review
     // Dispatch before any Run/Work session exists; the token stays absent.
     action refuse_pending(self) -> State {
@@ -142,7 +131,6 @@ impl State {
             self.disconnect(),
             self.reconnect(),
             self.cancel_pending(),
-            self.queue_fix(),
             self.refuse_pending(),
             self.expire_pending(),
             self.cancel_active(),

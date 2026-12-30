@@ -45,6 +45,7 @@ import {
   readReviewInterruptions,
   enqueueCancelForDispatch,
   revokeWorkspaceRunnersForMember,
+  scrubFixFeedbackForIssues,
   runnersRoutes,
   type EnqueueIssueCommand,
 } from "./runners/index.ts";
@@ -205,6 +206,7 @@ export function createFeatures(
     cancelReviewAttemptsForProjectsHuman,
     cancelReviewDispatch: (commandTx, input, cancelOptions) =>
       enqueueCancelForDispatch(commandTx, input, cancelOptions),
+    scrubFixFeedback: scrubFixFeedbackForIssues,
 
     evaluateQuestionDeadline: evaluateDeadline,
     onActivity: webhooks.enqueueForActivity,

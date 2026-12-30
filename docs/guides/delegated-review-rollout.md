@@ -324,6 +324,30 @@ payload and `scripts/check-review-release.mjs` with a separate default-off gate:
 | `reviewRelease.protocolVersion === 1` and `sendBackRedispatch: { protocolVersion: 1, enabled: false }` | compatible build, gate off | `disabled` (passes `--protocol-only`, fails gate check) |
 | `reviewRelease.protocolVersion === 1` and `sendBackRedispatch: { protocolVersion: 1, enabled: true }` | compatible build, gate on | `ready` (passes protocol and gate checks) |
 
+### Queue-fix operation storage and retention (#445)
+
+The authenticated human action `POST /api/issues/{issueId}/send-back-and-redispatch` is
+available only on the same fleet-wide `ORRERY_SEND_BACK_REDISPATCH` gate. It queues one
+pending implementation Dispatch only after a caller-owned confirmation on a current idle
+Review visit with pinned-commit execution support advertised by the selected Runner.
+
+- **Operation ID:** `operationId` is scoped to the signed-in human and issue in
+  `fix_queue_operations` together with a SHA-256 hash of the normalized confirmation,
+  feedback and optional instructions and the exact queued result. Identical resubmission
+  returns that result after live Contribute access and non-Trash checks; changed input under
+  the same ID answers `409 fix_queue_operation_conflict`. The stored result contains no
+  Dispatch token; tokens are minted only on acceptance.
+- **Links and feedback:** `fix_dispatch_links` links one Dispatch to its confirmation,
+  exact feedback comment, fix starting commit and original comparison base when known. One
+  confirmation queues one Dispatch; retry may link a fresh confirmation/Dispatch to the same
+  original comment without reposting it. Full feedback is carried as separate command
+  `feedback` (up to 20,000 characters) from optional `prompt` instructions (up to 16,000).
+- **Trash and purge:** operation rows, links and comments stay with a trashed issue for
+  restore but are hidden from human and Runner reads while trashed; purge deletes the
+  comments/links/operations and scrubs `feedback` and `fix` from queued Runner command
+  payloads. Workspace hard deletion cascades the same rows. Ordinary Send back remains
+  available without a confirmation or Runner.
+
 ### Staged upgrade and rollback
 
 1. Upgrade every serving instance with `ORRERY_SEND_BACK_REDISPATCH` unset or `false`.

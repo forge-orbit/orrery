@@ -12,6 +12,7 @@ export {
   revokeRunnerHostsForHuman,
   revokeWorkspaceRunnersForMember,
   RUNNER_ONLINE_WINDOW_SECONDS,
+  scrubFixFeedbackForIssues,
 } from "./service.ts";
 export {
   buildReviewConflict,

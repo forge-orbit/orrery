@@ -1936,6 +1936,12 @@ export const FixCommitPreflightResultRequest = z
   .meta({ id: "FixCommitPreflightResultRequest" });
 export type FixCommitPreflightResultRequest = z.infer<typeof FixCommitPreflightResultRequest>;
 
+/** Nullable full commit component, so generated clients see `string | null`. */
+export const NullableReviewHandoffCommit = ReviewHandoffCommit.nullable().meta({
+  id: "NullableReviewHandoffCommit",
+});
+export type NullableReviewHandoffCommit = z.infer<typeof NullableReviewHandoffCommit>;
+
 /**
  * Full feedback delivered to a fix implementation (#438/#445). This stays
  * separate from the optional 16,000-character Dispatch instructions (`prompt`)
@@ -1961,7 +1967,7 @@ export const DispatchFixCommand = z
     commentId: z.string().min(1).max(200),
     confirmationId: z.string().min(1).max(200),
     startCommit: ReviewHandoffCommit,
-    originalBaseCommit: ReviewHandoffCommit.nullable(),
+    originalBaseCommit: NullableReviewHandoffCommit,
   })
   .meta({ id: "DispatchFixCommand" });
 export type DispatchFixCommand = z.infer<typeof DispatchFixCommand>;
@@ -2004,7 +2010,7 @@ export const FixQueueDispatchReference = z
     model: NullableDispatchModel,
     effort: NullableDispatchEffort,
     startCommit: ReviewHandoffCommit,
-    originalBaseCommit: ReviewHandoffCommit.nullable(),
+    originalBaseCommit: NullableReviewHandoffCommit,
   })
   .meta({ id: "FixQueueDispatchReference" });
 export type FixQueueDispatchReference = z.infer<typeof FixQueueDispatchReference>;

@@ -128,9 +128,9 @@ describe("send-back & re-dispatch storage migration upgrade (#445)", () => {
     await expect(
       insertLink("link-2", "confirm-1", "comment-2", "c".repeat(40), null),
     ).rejects.toThrow(/one_fix_dispatch_per_confirmation/);
-    await expect(
-      insertLink("link-2", "confirm-2", "comment-1", "c".repeat(40), null),
-    ).rejects.toThrow(/one_fix_dispatch_per_comment/);
+    // Retrying a Backlog fix reuses the original feedback comment under a
+    // fresh confirmation and Dispatch, so the comment link is not unique.
+    await insertLink("link-2", "confirm-2", "comment-1", "c".repeat(40), null);
 
     await database.sql`delete from fix_dispatch_links`;
   });

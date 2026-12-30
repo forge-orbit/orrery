@@ -864,6 +864,30 @@ async function retireExpiredWorkForIssue(
 }
 
 /**
+ * #445: purge scrubs copied fix feedback from queued Dispatch commands so no
+ * feedback or retry metadata survives beyond the issue lifecycle. Callers
+ * already hold the issue rows in the purge transaction.
+ */
+export async function scrubFixFeedbackForIssues(
+  tx: DbTransaction,
+  issueIds: readonly string[],
+): Promise<void> {
+  if (issueIds.length === 0) return;
+  await tx
+    .update(runnerCommands)
+    .set({ payload: sql`${runnerCommands.payload} - 'feedback' - 'fix'` })
+    .where(
+      inArray(
+        runnerCommands.dispatchId,
+        tx
+          .select({ id: runnerDispatches.id })
+          .from(runnerDispatches)
+          .where(inArray(runnerDispatches.issueId, [...issueIds])),
+      ),
+    );
+}
+
+/**
  * A resolve command is hidden from the poll after its expiry. Settle any such
  * pending preflight as failed in the same transaction so the partial
  * one-pending-preflight index cannot permanently block a retry.
@@ -8355,6 +8379,15 @@ export function createRunnersService(deps: RunnersDeps) {
                 gt(runnerCommands.seq, afterSeq),
                 isNull(runnerCommands.ackedAt),
                 gt(runnerCommands.expiresAt, sql`statement_timestamp()`),
+                // #445: Trash hides feedback copied into a queued fix command
+                // from the Runner until the issue is restored; purge scrubs it.
+                sql`not exists (
+                  select 1 from "runner_dispatches" rd
+                  inner join "issues" i on i."id" = rd."issue_id"
+                  inner join "projects" p on p."id" = rd."project_id"
+                  where rd."id" = ${runnerCommands.dispatchId}
+                    and (i."deleted_at" is not null or i."purged_at" is not null or p."deleted_at" is not null)
+                )`,
               ),
             )
             .orderBy(asc(runnerCommands.seq))

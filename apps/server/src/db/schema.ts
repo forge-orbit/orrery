@@ -2694,7 +2694,6 @@ export const fixDispatchLinks = pgTable(
   },
   (t) => [
     uniqueIndex("one_fix_dispatch_per_confirmation").on(t.confirmationId),
-    uniqueIndex("one_fix_dispatch_per_comment").on(t.commentId),
     check(
       "fix_dispatch_links_commit_format",
       sql`${t.startCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'

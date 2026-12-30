@@ -10867,7 +10867,7 @@
             "$ref": "#/components/schemas/ReviewHandoffCommit"
           },
           "originalBaseCommit": {
-            "$ref": "#/components/schemas/ReviewHandoffCommit"
+            "$ref": "#/components/schemas/NullableReviewHandoffCommit"
           }
         },
         "required": [
@@ -10883,6 +10883,13 @@
           "startCommit",
           "originalBaseCommit"
         ]
+      },
+      "NullableReviewHandoffCommit": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
       },
       "QueueFixRequest": {
         "type": "object",
@@ -11522,7 +11529,7 @@
             "$ref": "#/components/schemas/ReviewHandoffCommit"
           },
           "originalBaseCommit": {
-            "$ref": "#/components/schemas/ReviewHandoffCommit"
+            "$ref": "#/components/schemas/NullableReviewHandoffCommit"
           }
         },
         "required": [
@@ -26330,7 +26337,7 @@
     "/api/issues/{issueId}/send-back-and-redispatch": {
       "post": {
         "summary": "Send back feedback and queue a fix at the confirmed commit",
-        "description": "Human Contribute or Manage only, gated independently on ORRERY_SEND_BACK_REDISPATCH. On an idle Review visit with no open review attempt, validates the caller's own single-commit confirmation (including pinned-commit execution support), then atomically posts the trimmed feedback comment, closes the visit, moves Review to Todo without changing the assignee, preserves completed reports, creates one pending implementation Dispatch linked to the exact comment, fix start and original comparison base (when the confirmation came from a report or captured handoff), enqueues its Runner command carrying full feedback separately from optional instructions, and writes activity, webhook and notification intent. `operationId` is scoped to the signed-in human and issue: identical resubmission after a lost response returns the original queued outcome and non-secret dispatch reference; changed input under the same ID answers 409 `fix_queue_operation_conflict`. Retained with the live/trashed issue and removed on purge/deletion.",
+        "description": "Human Contribute or Manage only, gated independently on ORRERY_SEND_BACK_REDISPATCH. On an idle Review visit with no open review attempt, validates the caller's own single-commit confirmation (including pinned-commit execution support), then atomically posts the trimmed feedback comment, closes the visit, moves Review to Todo without changing the assignee, preserves completed reports, creates one pending implementation Dispatch linked to the exact comment, fix start and original comparison base (when available from a report, captured handoff or exact manual match), enqueues its Runner command carrying full feedback separately from optional instructions, and writes activity, webhook and notification intent. `operationId` is scoped to the signed-in human and issue: identical resubmission after a lost response returns the original queued outcome and non-secret dispatch reference; changed input under the same ID answers 409 `fix_queue_operation_conflict`. Retained with the live/trashed issue and removed on purge/deletion.",
         "parameters": [
           {
             "schema": {
@@ -26365,7 +26372,7 @@
             }
           },
           "400": {
-            "description": "The review preflight request is invalid",
+            "description": "The queue-fix request is invalid",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26385,7 +26392,7 @@
             }
           },
           "403": {
-            "description": "Only the Runner host owner may request or confirm a review comparison",
+            "description": "The caller lacks Contribute access or the fix confirmation belongs to another human",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26395,7 +26402,7 @@
             }
           },
           "404": {
-            "description": "No such issue is accessible to you",
+            "description": "No such issue or fix-commit confirmation is accessible",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26405,7 +26412,7 @@
             }
           },
           "409": {
-            "description": "The review rollout gate is closed, the issue or Runner is ineligible, or the confirmation is obsolete",
+            "description": "Send-back & re-dispatch is disabled, the issue is ineligible or not in an idle Review, an open review attempt or uncertain dispatch blocks it, the confirmation is stale, or the operation ID conflicts",
             "content": {
               "application/problem+json": {
                 "schema": {

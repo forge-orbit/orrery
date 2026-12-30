@@ -1179,6 +1179,64 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       "fix_commit_preflight_not_found",
     );
 
+    // The confirm endpoint also refuses an existing confirmation owned by
+    // another human rather than returning it across users.
+    const creatorIssue = await createIssueInReview("confirm-creator-guard");
+    const pendingRes = await request(`/api/issues/${creatorIssue.issue.id}/fix-commit-preflight`, {
+      method: "POST",
+      cookie: adminCookie,
+      body: { runnerId: runner.id, target: { kind: "manual", revision: HEAD_1 } },
+    });
+    expect(pendingRes.status).toBe(201);
+    const pending = FixCommitPreflight.parse(await pendingRes.json());
+    const settledRes = await request(
+      `/api/runners/${runner.id}/fix-commit-preflights/${pending.id}/result`,
+      {
+        method: "POST",
+        token: credential,
+        body: { state: "resolved", resolvedCommit: HEAD_1 },
+      },
+    );
+    expect(settledRes.status).toBe(200);
+    await database.db.insert(fixCommitConfirmations).values({
+      id: randomUUID(),
+      preflightId: pending.id,
+      workspaceId,
+      projectId,
+      issueId: creatorIssue.issue.id,
+      reviewVisitId: creatorIssue.visit.id,
+      requirementsRevisionId: creatorIssue.revision.id,
+      expectedReviewDispatchId: null,
+      expectedReviewAttemptId: null,
+      runnerId: runner.id,
+      agentId: defaultAgentId,
+      harness: null,
+      model: null,
+      effort: null,
+      confirmedByHumanId: contributor.id,
+      resolvedCommit: HEAD_1,
+    });
+    await expectProblem(
+      await request(
+        `/api/issues/${creatorIssue.issue.id}/fix-commit-preflight/${pending.id}/confirm`,
+        {
+          method: "POST",
+          cookie: adminCookie,
+          body: {
+            runnerId: runner.id,
+            agentId: defaultAgentId,
+            reviewVisitId: creatorIssue.visit.id,
+            requirementsRevisionId: creatorIssue.revision.id,
+            expectedReviewDispatchId: null,
+            expectedReviewAttemptId: null,
+            resolvedCommit: HEAD_1,
+          },
+        },
+      ),
+      403,
+      "fix_commit_confirmation_forbidden",
+    );
+
     // Unsupported execution runner: preflight can be confirmed, queueing cannot.
     const preflightOnly = await enrollRunner(adminCookie, {
       name: "preflight-only",
@@ -1560,6 +1618,18 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       404,
       "issue_not_found",
     );
+    const trashedPoll = await request(`/api/runners/${runner.id}/commands?afterSeq=0`, {
+      token: credential,
+    });
+    expect(trashedPoll.status).toBe(200);
+    const trashedCommands = RunnerCommandsResponse.parse(await trashedPoll.json()).commands;
+    expect(
+      trashedCommands.some(
+        (command) =>
+          command.kind === "dispatch" && command.dispatchId === originalResult.dispatch.id,
+      ),
+    ).toBe(false);
+    expect(JSON.stringify(trashedCommands)).not.toContain(body);
     const restored = await request(`/api/issues/${issue.id}/restore`, {
       method: "POST",
       cookie: adminCookie,
@@ -1621,24 +1691,56 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       const [row] = await database.db.select().from(issues).where(eq(issues.id, issue.id));
       if (row === undefined) throw new Error("trace issue missing");
       const sessions = await database.db
-        .select({ status: workSessions.status })
+        .select({
+          live: sql<boolean>`${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
+        })
         .from(workSessions)
         .where(eq(workSessions.issueId, issue.id));
       const openVisit = await database.db
-        .select({ id: issueReviewVisits.id })
+        .select({
+          id: issueReviewVisits.id,
+          requirementsRevisionId: issueReviewVisits.requirementsRevisionId,
+        })
         .from(issueReviewVisits)
         .where(
           and(eq(issueReviewVisits.issueId, issue.id), sql`${issueReviewVisits.exitedAt} is null`),
         );
+      const [latestRevision] = await database.db
+        .select({ id: issueRequirementsRevisions.id })
+        .from(issueRequirementsRevisions)
+        .where(eq(issueRequirementsRevisions.issueId, issue.id))
+        .orderBy(desc(issueRequirementsRevisions.revision))
+        .limit(1);
       const dispatches = await database.db
         .select({ state: runnerDispatches.state })
         .from(runnerDispatches)
         .where(eq(runnerDispatches.issueId, issue.id));
-      const reservation = dispatches.some((dispatch) => dispatch.state === "pending")
-        ? "PendingReservation"
-        : dispatches.some((dispatch) => dispatch.state === "uncertain")
+      const pending = dispatches.filter((dispatch) => dispatch.state === "pending").length;
+      const uncertain = dispatches.filter((dispatch) => dispatch.state === "uncertain").length;
+      if (pending > 1 || uncertain > 1 || (pending > 0 && uncertain > 0)) {
+        throw new Error("trace found simultaneous open dispatches");
+      }
+      const reservation =
+        uncertain === 1
           ? "UncertainReservation"
-          : "NoReservation";
+          : pending === 1
+            ? "PendingReservation"
+            : "NoReservation";
+      let answeredInTrash = false;
+      if (row.deletedAt !== null) {
+        const [answered] = await database.db
+          .select({ id: projectActivity.id })
+          .from(projectActivity)
+          .where(
+            and(
+              eq(projectActivity.issueId, issue.id),
+              eq(projectActivity.type, "issue_question_answered"),
+              sql`${projectActivity.createdAt} >= ${row.deletedAt}`,
+            ),
+          )
+          .limit(1);
+        answeredInTrash = answered !== undefined;
+      }
       return {
         status:
           row.status === "review"
@@ -1653,19 +1755,76 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
                     ? "Done"
                     : "Cancelled",
         needs_input: row.needsInput,
-        session: sessions.some((session) => session.status === "active")
-          ? "LiveSession"
-          : "NoSession",
+        session: sessions.some((session) => session.live) ? "LiveSession" : "NoSession",
         trashed: row.deletedAt !== null,
         purged: row.purgedAt !== null,
         closed_at: row.closedAt !== null,
-        answered_in_trash: false,
+        answered_in_trash: answeredInTrash,
         open_visit: openVisit.length === 1,
-        requirements_fresh: true,
+        requirements_fresh:
+          openVisit[0] === undefined || latestRevision?.id === openVisit[0].requirementsRevisionId,
         reservation,
       };
     };
 
+    const observeFixQueue = async () => {
+      const operations = await database.db
+        .select({ id: fixQueueOperations.dispatchId })
+        .from(fixQueueOperations)
+        .where(eq(fixQueueOperations.issueId, issue.id));
+      const dispatches = await database.db
+        .select({ id: runnerDispatches.id, state: runnerDispatches.state })
+        .from(runnerDispatches)
+        .where(eq(runnerDispatches.issueId, issue.id));
+      if (dispatches.some((dispatch) => dispatch.state !== "pending")) {
+        throw new Error("trace only models the queued pending dispatch");
+      }
+      const dispatchIds = dispatches.map((dispatch) => dispatch.id);
+      const commands =
+        dispatchIds.length === 0
+          ? []
+          : await database.db
+              .select({ id: runnerCommands.id })
+              .from(runnerCommands)
+              .where(
+                and(
+                  inArray(runnerCommands.dispatchId, dispatchIds),
+                  eq(runnerCommands.kind, "dispatch"),
+                ),
+              );
+      const tokens =
+        dispatchIds.length === 0
+          ? []
+          : await database.db
+              .select({ id: dispatchTokens.id })
+              .from(dispatchTokens)
+              .where(
+                and(
+                  inArray(dispatchTokens.dispatchId, dispatchIds),
+                  sql`${dispatchTokens.revokedAt} is null`,
+                ),
+              );
+      const comments = await database.db
+        .select({ id: issueComments.id })
+        .from(issueComments)
+        .where(eq(issueComments.issueId, issue.id));
+      return {
+        operation: operations.length > 0 ? "Stored" : "Fresh",
+        dispatch: dispatches.length > 0 ? "Pending" : "Absent",
+        token: tokens.length > 0 ? "ActiveToken" : "NoToken",
+        command_queued: commands.length > 0,
+        feedback_posted: comments.length > 0,
+        reservation: dispatches.length > 0,
+        duplicated:
+          operations.length > 1 ||
+          dispatches.length > 1 ||
+          commands.length > 1 ||
+          comments.length > 1 ||
+          tokens.length > 0,
+      };
+    };
+
+    const fixQueueTrace = createTrace(await observeFixQueue());
     const issueTrace = createTrace(await observeIssue());
     const moved = await request(`/api/issues/${issue.id}`, {
       method: "PATCH",
@@ -1689,55 +1848,29 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       target: { kind: "manual", revision: HEAD_1 },
       resolvedCommit: HEAD_1,
     });
+    const operationId = `op-${randomUUID()}`;
     const queued = await queueFix(issue.id, adminCookie, {
       confirmationId: confirmation.id,
       body: "Atomic queue trace.",
+      operationId,
     });
     expect(queued.status).toBe(201);
     const queuedResult = QueueFixResult.parse(await queued.json());
     issueTrace.step("queue_fix", await observeIssue());
+    fixQueueTrace.step("queue_fix", await observeFixQueue());
     await expect(issueTrace).toConformTo("spec/issue_lifecycle.spock", {
       model: "safe",
       requireAllFields: true,
     });
-
-    const observeDispatch = async () => {
-      const [row] = await database.db
-        .select()
-        .from(runnerDispatches)
-        .where(eq(runnerDispatches.id, queuedResult.dispatch.id));
-      if (row === undefined) throw new Error("trace dispatch missing");
-      const tokens = await database.db
-        .select({ id: dispatchTokens.id, revokedAt: dispatchTokens.revokedAt })
-        .from(dispatchTokens)
-        .where(eq(dispatchTokens.dispatchId, row.id));
-      const commands = await database.db
-        .select({ expiresAt: runnerCommands.expiresAt })
-        .from(runnerCommands)
-        .where(and(eq(runnerCommands.dispatchId, row.id), eq(runnerCommands.kind, "dispatch")));
-      return {
-        dispatch_state:
-          row.state === "pending"
-            ? "Pending"
-            : row.state === "active"
-              ? "Active"
-              : row.state === "uncertain"
-                ? "Uncertain"
-                : "Ended",
-        accepted_at: row.acceptedAt !== null,
-        ended_at: row.endedAt !== null,
-        token: tokens.some((token) => token.revokedAt === null)
-          ? "ActiveToken"
-          : tokens.length > 0
-            ? "RevokedToken"
-            : "NoToken",
-        command_expired:
-          commands.length > 0 && commands.every((command) => command.expiresAt <= new Date()),
-      };
-    };
-    const dispatchTrace = createTrace(await observeDispatch());
-    dispatchTrace.step("queue_fix", await observeDispatch());
-    await expect(dispatchTrace).toConformTo("spec/runner_dispatch.spock", {
+    const replayed = await queueFix(issue.id, adminCookie, {
+      confirmationId: confirmation.id,
+      body: "Atomic queue trace.",
+      operationId,
+    });
+    expect(replayed.status).toBe(201);
+    expect(QueueFixResult.parse(await replayed.json())).toEqual(queuedResult);
+    fixQueueTrace.step("replay_same", await observeFixQueue());
+    await expect(fixQueueTrace).toConformTo("spec/fix_queue.spock", {
       model: "safe",
       requireAllFields: true,
     });

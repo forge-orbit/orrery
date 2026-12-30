@@ -252,6 +252,7 @@ impl State {
         require !self.trashed && !self.purged;
         require self.session == NoSession;
         require self.reservation == NoReservation;
+        require self.requirements_fresh;
         Self {
             ..self,
             status: Todo,
