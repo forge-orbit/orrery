@@ -349,6 +349,13 @@ function requireAgent(actor: AgentActor | null): AgentIdentity {
   return actor.identity;
 }
 
+const dueQuestionCondition = (issueId: string) =>
+  and(
+    eq(questions.issueId, issueId),
+    eq(questions.status, "open"),
+    lte(questions.responseDeadlineAt, sql`statement_timestamp()`),
+  );
+
 const evaluateDeadline = async (
   tx: DbTransaction,
   issueId: string,
@@ -359,13 +366,7 @@ const evaluateDeadline = async (
   const [due] = await tx
     .select({ id: questions.id })
     .from(questions)
-    .where(
-      and(
-        eq(questions.issueId, issueId),
-        eq(questions.status, "open"),
-        lte(questions.responseDeadlineAt, sql`statement_timestamp()`),
-      ),
-    )
+    .where(dueQuestionCondition(issueId))
     .limit(1);
   if (due === undefined) return;
   const effectivePolicy = await effectiveFallbackPolicy(tx, issueId);
@@ -515,13 +516,7 @@ const hasDueQuestion: InboxService["hasDueQuestion"] = async (tx, issueId) => {
   const [due] = await tx
     .select({ id: questions.id })
     .from(questions)
-    .where(
-      and(
-        eq(questions.issueId, issueId),
-        eq(questions.status, "open"),
-        lte(questions.responseDeadlineAt, sql`statement_timestamp()`),
-      ),
-    )
+    .where(dueQuestionCondition(issueId))
     .limit(1);
   return due !== undefined;
 };

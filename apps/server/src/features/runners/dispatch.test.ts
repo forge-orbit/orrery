@@ -2991,6 +2991,13 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
       .from(workSessions)
       .where(eq(workSessions.id, priorSessionId));
     expect(sAfter?.status).toBe("released");
+    const dueCommands = await database.db
+      .select({ kind: runnerCommands.kind, ackedAt: runnerCommands.ackedAt })
+      .from(runnerCommands)
+      .where(eq(runnerCommands.dispatchId, dueDispatchId));
+    expect(dueCommands.length).toBeGreaterThan(0);
+    expect(dueCommands.every((row) => row.ackedAt !== null)).toBe(true);
+    expect(dueCommands.some((row) => row.kind === "cancel")).toBe(false);
 
     // 2. Deterministic mid-flight deadline crossing: verify inbox.evaluateDeadline
     // runs onRunnerCommand (runner_dispatches) BEFORE updating work_sessions.

@@ -287,11 +287,6 @@ export async function loadReviewIssueForHuman(
  * acceptance. A caller with only Read access was already filtered out as a
  * missing issue; Read-only project members see the refusal here.
  */
-/** Shared predicate for a Dispatch that lazily settles without a live session. */
-export function dispatchWithoutLiveSessionCondition() {
-  return dispatchDueCondition();
-}
-
 export async function assessReviewIssueEligibility(
   tx: DbTransaction,
   deps: ReviewEligibilityDeps,
@@ -354,7 +349,7 @@ export async function assessReviewIssueEligibility(
         and(
           eq(runnerDispatches.issueId, issue.id),
           inArray(runnerDispatches.state, ["pending", "active"]),
-          not(dispatchWithoutLiveSessionCondition()),
+          not(dispatchDueCondition()),
           ...(options.ignoreDispatchId === undefined
             ? []
             : [ne(runnerDispatches.id, options.ignoreDispatchId)]),

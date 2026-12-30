@@ -3859,6 +3859,8 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
 
     // A non-member human receives 404 project_not_found without settling anything.
     const outsiderId = randomUUID();
+    // The outsider is authenticated as a human but has no workspace membership.
+    // readyWork must answer missing rather than leaking project access.
     await database.db.insert(humans).values({
       id: outsiderId,
       email: `rw-outsider-${outsiderId}@example.com`,
@@ -3876,7 +3878,7 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
       },
     };
     expect(errorKind(await rejection(sessionsService.readyWork(outsider, f.projectId)))).toBe(
-      "insufficient_access",
+      "project_not_found",
     );
 
     // An unauthorized agent from another workspace also receives 404 without settling anything.
@@ -3952,9 +3954,8 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
     });
 
     // Simulate a question crossing its deadline strictly after deadlineCommitted
-    // and before lockIssue inside claim/reacquire. Track the transaction objects so
-    // we prove the deadline evaluation commits BEFORE any later attempt settles
-    // runner_dispatches.
+    // and before lockIssue inside claim/reacquire. The locked attempt sees the
+    // due question, resolves it, commits, and retries in a fresh transaction.
     const seen = new Map<string, number>();
     const deadlineResolved: string[] = [];
     const midFlightSessions = createSessionsFeature({
@@ -3968,7 +3969,9 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
       hasDueQuestion: async (_tx, issueId) => {
         const count = (seen.get(issueId) ?? 0) + 1;
         seen.set(issueId, count);
-        return count === 1;
+        // The first probe is deadlineCommitted's preflight (false); the second
+        // is the locked claim/reacquire attempt that must settle and retry.
+        return count === 2;
       },
       evaluateQuestionDeadline: async (tx, issueId) => {
         deadlineResolved.push(issueId);

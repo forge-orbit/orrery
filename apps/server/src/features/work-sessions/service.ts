@@ -1499,7 +1499,7 @@ function requireAccessArgs(
     const humanId = actor.kind === "human" ? actor.account.humanId : actor.identity.humanId;
 
     if (!(await humanStillHasWorkspaceAccess(tx, project.workspaceId, humanId))) {
-      throw new SessionsError("insufficient_access");
+      throw new SessionsError(missing);
     }
     const ceiling = await projectAccessCeiling(tx, project.workspaceId, humanId, [projectId]);
     const humanLevel = ceiling.get(projectId) ?? null;
@@ -1722,7 +1722,6 @@ export function dispatchDueCondition(): SQL {
 }
 
 export interface SettleDispatchesOptions {
-  dueCondition?: SQL | undefined;
   notifyActivity?: NotifyActivity | undefined;
   onActivity?: EnqueueWebhookActivity | undefined;
 }
@@ -1738,7 +1737,7 @@ export async function settleDispatchesWithoutLiveSession(
   where: SQL | undefined,
   options: SettleDispatchesOptions = {},
 ): Promise<void> {
-  const dueCondition = options.dueCondition ?? dispatchDueCondition();
+  const dueCondition = dispatchDueCondition();
   const notify = options.notifyActivity ?? noopNotifyActivity;
   const onActivity = options.onActivity ?? noopEnqueueActivity;
   const candidates = await tx
@@ -1770,7 +1769,7 @@ export async function settleDispatchesWithoutLiveSession(
     tx,
     tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, candidateIssueIds)),
     issues,
-    { strength: "update" },
+    { strength: "no key update" },
   );
   await lockRows(
     tx,
@@ -2147,13 +2146,35 @@ export function createSessionsService({
     }
   };
 
+  const findDueDispatchIssueIds = async (
+    where: SQL | undefined,
+    limit: number,
+  ): Promise<string[]> =>
+    db.transaction(
+      async (tx) => {
+        const rows = await tx
+          .selectDistinct({ issueId: runnerDispatches.issueId })
+          .from(runnerDispatches)
+          .innerJoin(issues, eq(runnerDispatches.issueId, issues.id))
+          .innerJoin(projects, eq(issues.projectId, projects.id))
+          .where(
+            and(
+              dispatchDueCondition(),
+              isNull(issues.deletedAt),
+              isNull(projects.deletedAt),
+              where,
+            ),
+          )
+          .orderBy(asc(runnerDispatches.issueId))
+          .limit(limit);
+        return rows.map((row) => row.issueId);
+      },
+      { accessMode: "read only" },
+    );
+
   const settleDueDispatchesCommitted = async (issueId: string) => {
-    const [due] = await db
-      .select({ id: runnerDispatches.id })
-      .from(runnerDispatches)
-      .where(and(eq(runnerDispatches.issueId, issueId), dispatchDueCondition()))
-      .limit(1);
-    if (due === undefined) return;
+    const due = await findDueDispatchIssueIds(eq(runnerDispatches.issueId, issueId), 1);
+    if (due.length === 0) return;
     await db.transaction(async (tx) => {
       const issue = await lockIssue(tx, issueId);
       await settleDueDispatchesForIssue(tx, issue.id, notifyActivity, onActivity);
@@ -2205,27 +2226,7 @@ export function createSessionsService({
   };
 
   const settleDueDispatchesForProject = async (projectId: string) => {
-    const dueIssues = await db.transaction(
-      async (tx) => {
-        const rows = await tx
-          .selectDistinct({ issueId: runnerDispatches.issueId })
-          .from(runnerDispatches)
-          .innerJoin(issues, eq(runnerDispatches.issueId, issues.id))
-          .innerJoin(projects, eq(issues.projectId, projects.id))
-          .where(
-            and(
-              eq(issues.projectId, projectId),
-              isNull(issues.deletedAt),
-              isNull(projects.deletedAt),
-              dispatchDueCondition(),
-            ),
-          )
-          .orderBy(asc(runnerDispatches.issueId))
-          .limit(100);
-        return rows.map((row) => row.issueId);
-      },
-      { accessMode: "read only" },
-    );
+    const dueIssues = await findDueDispatchIssueIds(eq(issues.projectId, projectId), 100);
     if (dueIssues.length === 0) return;
     // Settle each issue in separate phase transactions (matching sweep()) so
     // row locks never interleave backward across issues and no questions or
@@ -3604,22 +3605,7 @@ export function createSessionsService({
         },
         { accessMode: "read only" },
       );
-      const dueDispatches = await db.transaction(
-        async (tx) => {
-          const rows = await tx
-            .selectDistinct({ issueId: runnerDispatches.issueId })
-            .from(runnerDispatches)
-            .innerJoin(issues, eq(runnerDispatches.issueId, issues.id))
-            .innerJoin(projects, eq(issues.projectId, projects.id))
-            .where(
-              and(dispatchDueCondition(), isNull(issues.deletedAt), isNull(projects.deletedAt)),
-            )
-            .orderBy(runnerDispatches.issueId)
-            .limit(100);
-          return rows.map((row) => row.issueId);
-        },
-        { accessMode: "read only" },
-      );
+      const dueDispatches = await findDueDispatchIssueIds(undefined, 100);
       const due = await dueQuestionIssueIds();
       const issueIds = [...new Set([...stale, ...dueDispatches, ...due])].toSorted();
       for (const issueId of issueIds) {

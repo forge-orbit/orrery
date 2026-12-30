@@ -3765,11 +3765,6 @@ def extract_code_facts() -> dict[str, Any]:
         "/** The existing claim rules",
     )
     preflight_src = read_text("apps/server/src/features/runners/review-preflight.ts")
-    m45_due_fn = slice_between(
-        preflight_src,
-        "export function dispatchWithoutLiveSessionCondition(",
-        "export async function assessReviewIssueEligibility(",
-    )
     m45_shared_due_fn = slice_between(
         sess_src,
         "export function dispatchDueCondition(): SQL {",
@@ -3814,8 +3809,14 @@ def extract_code_facts() -> dict[str, Any]:
     m45_no_auto_settle = (
         'eq(runnerDispatches.state, "active")' in m45_shared_due_fn
         and 'inArray(runnerDispatches.state, ["active", "uncertain"])' not in m45_shared_due_fn
-        and "return dispatchDueCondition();" in m45_due_fn
-        and "dispatchWithoutLiveSessionCondition()" in m45_settle_fn
+        and "settleDispatchesWithoutLiveSession(tx, where," in m45_settle_fn
+        and 'inArray(runnerDispatches.state, ["pending", "active"])' in m45_shared_settle_fn
+        and '"uncertain"' not in m45_shared_settle_fn.split("update(runnerDispatches)", 1)[-1]
+        and "candidateIssueIds" in m45_shared_settle_fn
+        and "inArray(runnerCommands.id, commandIds)" in m45_shared_settle_fn
+        and "inArray(dispatchTokens.id, tokenIds)" in m45_shared_settle_fn
+        and "dispatchWithoutLiveSessionCondition" not in runners_src
+        and "not(dispatchDueCondition())" in preflight_src
         and 'if (dispatch.state !== "uncertain")' in m45_resolve_fn
         and m45_resolve_fn.find("dispatch_not_found") < m45_resolve_fn.find("dispatch_not_uncertain")
     )
@@ -3900,6 +3901,7 @@ def extract_code_facts() -> dict[str, Any]:
     m46_no_pending_dispatch = (
         'inArray(runnerDispatches.state, ["pending", "active", "uncertain"])' in m46_still_fn
         and 'inArray(runnerDispatches.state, ["pending", "active", "uncertain"])' in m46_auto_fn
+        and "not(dispatchDueCondition())" in m46_auto_fn
     )
     m46_no_open_blocker = (
         "notExists(" in m46_auto_fn
@@ -5772,7 +5774,7 @@ def extract_code_facts() -> dict[str, Any]:
         and 'enqueueCancel: enqueueCancelForDispatch,' in m45_resolve_fn
         and 'priorState: "uncertain",' in m45_resolve_fn
         and 'reason: "uncertain_resolved",' in m45_resolve_fn
-        and "not(dispatchWithoutLiveSessionCondition())" in preflight_src
+        and "not(dispatchDueCondition())" in preflight_src
     )
     m58_read_api_visibility = (
         'path: "/api/issues/{issueId}/work-sessions/report"' in m58_rest

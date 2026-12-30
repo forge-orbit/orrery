@@ -143,6 +143,7 @@ import { issueBoardOrder } from "../projects/index.ts";
 import { toRun } from "../runs/index.ts";
 import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
 import {
+  dispatchDueCondition,
   issueCarriesLabel,
   loadReviewReportStatus,
   reviewTerminationReasonForSession,
@@ -157,7 +158,6 @@ import { runnerPresenceSql } from "./presence.ts";
 import {
   assessReviewIssueEligibility,
   assessReviewRunnerEligibility,
-  dispatchWithoutLiveSessionCondition,
   eligibilityDetail,
   loadReviewIssueForHuman,
   loadReviewRunner,
@@ -748,7 +748,6 @@ async function endDispatchesWithoutLiveSession(
   options: EndDispatchesOptions = {},
 ): Promise<void> {
   await settleDispatchesWithoutLiveSession(tx, where, {
-    dueCondition: dispatchWithoutLiveSessionCondition(),
     notifyActivity: options.notifyActivity,
     onActivity: options.onActivity,
   });
@@ -4738,7 +4737,7 @@ export function createRunnersService(deps: RunnersDeps) {
               and(
                 eq(runnerDispatches.issueId, issues.id),
                 inArray(runnerDispatches.state, ["pending", "active", "uncertain"]),
-                not(dispatchWithoutLiveSessionCondition()),
+                not(dispatchDueCondition()),
               ),
             ),
         );
@@ -4802,9 +4801,7 @@ export function createRunnersService(deps: RunnersDeps) {
         const dueIssues = await tx
           .selectDistinct({ issueId: runnerDispatches.issueId })
           .from(runnerDispatches)
-          .where(
-            and(eq(runnerDispatches.runnerId, runnerId), dispatchWithoutLiveSessionCondition()),
-          );
+          .where(and(eq(runnerDispatches.runnerId, runnerId), dispatchDueCondition()));
         const locked = await lockRows(
           tx,
           tx
