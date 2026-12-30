@@ -471,7 +471,7 @@ export function expectedReviewMatches(
 
 export interface FixCommitConfirmationExpectation {
   issueId: string;
-  runnerId: string;
+  runnerId?: string | undefined;
   agentId?: string | undefined;
   reviewVisitId?: string | undefined;
   requirementsRevisionId?: string | undefined;
@@ -485,6 +485,7 @@ export interface FixCommitConfirmationExpectation {
 
 export type FixCommitConfirmationFailureCode =
   | "send_back_redispatch_unavailable"
+  | "fix_commit_confirmation_forbidden"
   | "fix_commit_preflight_not_found"
   | "fix_commit_target_mismatch"
   | "fix_commit_confirmation_obsolete"
@@ -548,8 +549,15 @@ export async function validateFixCommitConfirmation(
     return { valid: false, code: "fix_commit_preflight_not_found", detail: undefined };
   }
   const { confirmation, preflight } = row;
+  if (confirmation.confirmedByHumanId !== input.humanId) {
+    return {
+      valid: false,
+      code: "fix_commit_confirmation_forbidden",
+      detail: "This confirmation belongs to another human.",
+    };
+  }
   if (
-    confirmation.runnerId !== input.expected.runnerId ||
+    (input.expected.runnerId !== undefined && confirmation.runnerId !== input.expected.runnerId) ||
     (input.expected.agentId !== undefined && confirmation.agentId !== input.expected.agentId) ||
     (input.expected.resolvedCommit !== undefined &&
       confirmation.resolvedCommit !== input.expected.resolvedCommit) ||

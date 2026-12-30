@@ -340,6 +340,7 @@ export function createFeatures(
     sendBackRedispatchEnabled: config.ORRERY_SEND_BACK_REDISPATCH,
     notifyActivity: notifications.notifyActivity,
     onActivity: webhooks.enqueueForActivity,
+    attachmentSeams,
     hasDueQuestion,
     evaluateQuestionDeadline: evaluateDeadline,
     claimWorkSession: (tx, identity, input) =>

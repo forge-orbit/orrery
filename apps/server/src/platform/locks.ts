@@ -79,6 +79,8 @@ export const LOCK_ORDER = [
   "runners",
   "runner_hosts",
   "runner_dispatches",
+  "fix_dispatch_links",
+  "fix_queue_operations",
   "runner_commands",
   "dispatch_tokens",
   "runs",

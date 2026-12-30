@@ -53,6 +53,7 @@ import {
   SmtpSecurity,
   StoredObjectStatus,
   type PlanSteps,
+  type QueueFixResult,
   type StreamChunk,
 } from "@orrery/contract";
 import { sql } from "drizzle-orm";
@@ -2261,6 +2262,33 @@ export const runnerCommands = pgTable(
         and char_length(${t.payload} ->> 'revision') between 1 and 200
       )`,
     ),
+    check(
+      "runner_commands_fix_dispatch_payload",
+      sql`${t.kind} <> 'dispatch' or (
+        (${t.payload} ? 'fix') = (${t.payload} ? 'feedback')
+        and (
+          not (${t.payload} ? 'fix')
+          or (
+            jsonb_typeof(${t.payload} -> 'fix') = 'object'
+            and jsonb_typeof(${t.payload} -> 'feedback') = 'string'
+            and char_length(${t.payload} ->> 'feedback') between 1 and 20000
+            and coalesce(jsonb_typeof(${t.payload} -> 'fix' -> 'commentId'), '') = 'string'
+            and char_length(${t.payload} -> 'fix' ->> 'commentId') between 1 and 200
+            and coalesce(jsonb_typeof(${t.payload} -> 'fix' -> 'confirmationId'), '') = 'string'
+            and char_length(${t.payload} -> 'fix' ->> 'confirmationId') between 1 and 200
+            and coalesce(jsonb_typeof(${t.payload} -> 'fix' -> 'startCommit'), '') = 'string'
+            and (${t.payload} -> 'fix' ->> 'startCommit') ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'
+            and (
+              coalesce(jsonb_typeof(${t.payload} -> 'fix' -> 'originalBaseCommit'), '') = 'null'
+              or (
+                coalesce(jsonb_typeof(${t.payload} -> 'fix' -> 'originalBaseCommit'), '') = 'string'
+                and (${t.payload} -> 'fix' ->> 'originalBaseCommit') ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'
+              )
+            )
+          )
+        )
+      )`,
+    ),
     check("runner_commands_expires_after_created", sql`${t.expiresAt} > ${t.createdAt}`),
     index("runner_commands_runner_unacked")
       .on(t.runnerId, t.seq)
@@ -2629,6 +2657,99 @@ export const fixCommitConfirmations = pgTable(
     ),
     index("fix_commit_confirmations_issue_created").on(t.issueId, t.createdAt),
     index("fix_commit_confirmations_visit_created").on(t.reviewVisitId, t.createdAt),
+  ],
+);
+
+/**
+ * Link from a fix implementation Dispatch to the exact feedback comment,
+ * confirmation, pinned fix start and original comparison base (#438/#445).
+ * The link is immutable for the life of the dispatch and cascades away with
+ * its dispatch, confirmation or comment so purge and workspace deletion leave
+ * no feedback or retry data behind.
+ */
+export const fixDispatchLinks = pgTable(
+  "fix_dispatch_links",
+  {
+    dispatchId: text("dispatch_id")
+      .primaryKey()
+      .references(() => runnerDispatches.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    confirmationId: text("confirmation_id")
+      .notNull()
+      .references(() => fixCommitConfirmations.id, { onDelete: "cascade" }),
+    commentId: text("comment_id")
+      .notNull()
+      .references(() => issueComments.id, { onDelete: "cascade" }),
+    startCommit: text("start_commit").notNull(),
+    originalBaseCommit: text("original_base_commit"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("one_fix_dispatch_per_confirmation").on(t.confirmationId),
+    uniqueIndex("one_fix_dispatch_per_comment").on(t.commentId),
+    check(
+      "fix_dispatch_links_commit_format",
+      sql`${t.startCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'
+        and (${t.originalBaseCommit} is null or ${t.originalBaseCommit} ~ '^(?:[0-9a-f]{40}|[0-9a-f]{64})$')`,
+    ),
+    check(
+      "fix_dispatch_links_base_distinct",
+      sql`${t.originalBaseCommit} is null or ${t.originalBaseCommit} <> ${t.startCommit}`,
+    ),
+    index("fix_dispatch_links_issue_created").on(t.issueId, t.createdAt),
+  ],
+);
+
+/**
+ * Durable operation-ID reconciliation for queueing a fix (#438/#445). Scoped
+ * to one human and issue, storing a hash of the normalized request and the
+ * exact non-secret queued result. Identical resubmission returns the stored
+ * result after live access checks; changed input under the same ID conflicts.
+ * Rows live while the issue lives (hidden by Trash through issue access) and
+ * are deleted when the confirmation/comment is purged or the issue/workspace
+ * is deleted.
+ */
+export const fixQueueOperations = pgTable(
+  "fix_queue_operations",
+  {
+    humanId: text("human_id")
+      .notNull()
+      .references(() => humans.id),
+    issueId: text("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    operationId: text("operation_id").notNull(),
+    requestHash: text("request_hash").notNull(),
+    confirmationId: text("confirmation_id")
+      .notNull()
+      .references(() => fixCommitConfirmations.id, { onDelete: "cascade" }),
+    commentId: text("comment_id")
+      .notNull()
+      .references(() => issueComments.id, { onDelete: "cascade" }),
+    dispatchId: text("dispatch_id")
+      .notNull()
+      .references(() => runnerDispatches.id, { onDelete: "cascade" }),
+    result: jsonb("result").$type<QueueFixResult>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.humanId, t.issueId, t.operationId] }),
+    uniqueIndex("one_fix_queue_operation_per_confirmation").on(t.confirmationId),
+    uniqueIndex("one_fix_queue_operation_per_dispatch").on(t.dispatchId),
+    check(
+      "fix_queue_operations_operation_id_bounded",
+      sql`char_length(${t.operationId}) between 1 and 200`,
+    ),
+    check("fix_queue_operations_request_hash_format", sql`${t.requestHash} ~ '^[0-9a-f]{64}$'`),
+    index("fix_queue_operations_issue_created").on(t.issueId, t.createdAt),
   ],
 );
 

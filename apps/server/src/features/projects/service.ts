@@ -2506,6 +2506,19 @@ async function scrubPurgeTargets(
       .select({ id: issueComments.id })
       .from(issueComments)
       .where(inArray(issueComments.issueId, issueIdsToScrub));
+    // #445: feedback lives in the comment and in queued fix Dispatch command
+    // payloads; purge scrubs the copied text before the comment cascades away.
+    await tx.execute(sql`
+      update "runner_commands"
+      set "payload" = "payload" - 'feedback' - 'fix'
+      where "dispatch_id" in (
+        select "id" from "runner_dispatches"
+        where "issue_id" in (${sql.join(
+          issueIdsToScrub.map((id) => sql`${id}`),
+          sql`, `,
+        )})
+      )
+    `);
     await tx.delete(issueComments).where(inArray(issueComments.issueId, issueIdsToScrub));
     await deleteReviewContext(tx, issueIdsToScrub);
     attachmentHolders.push(

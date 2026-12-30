@@ -20,6 +20,8 @@ import {
   FixCommitPreflightParams,
   FixCommitPreflightResultRequest,
   FixCommitPreflightStateResponse,
+  QueueFixRequest,
+  QueueFixResult,
   RunnerFixCommitPreflightParams,
   ReviewPreflight,
   ReviewPreflightParams,
@@ -452,6 +454,28 @@ const confirmFixCommitPreflight = createRoute({
     200: {
       description: "The immutable confirmation for the verified fix commit",
       content: { "application/json": { schema: FixCommitConfirmation } },
+    },
+    ...reviewPreflightWriteErrors,
+  },
+});
+
+const queueFix = createRoute({
+  method: "post",
+  path: "/api/issues/{issueId}/send-back-and-redispatch",
+  summary: "Send back feedback and queue a fix at the confirmed commit",
+  description:
+    "Human Contribute or Manage only, gated independently on ORRERY_SEND_BACK_REDISPATCH. On an idle Review visit with no open review attempt, validates the caller's own single-commit confirmation (including pinned-commit execution support), then atomically posts the trimmed feedback comment, closes the visit, moves Review to Todo without changing the assignee, preserves completed reports, creates one pending implementation Dispatch linked to the exact comment, fix start and original comparison base (when the confirmation came from a report or captured handoff), enqueues its Runner command carrying full feedback separately from optional instructions, and writes activity, webhook and notification intent. `operationId` is scoped to the signed-in human and issue: identical resubmission after a lost response returns the original queued outcome and non-secret dispatch reference; changed input under the same ID answers 409 `fix_queue_operation_conflict`. Retained with the live/trashed issue and removed on purge/deletion.",
+  request: {
+    params: IssueParams,
+    body: {
+      content: { "application/json": { schema: QueueFixRequest } },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: "The queued fix outcome and non-secret pending Dispatch reference",
+      content: { "application/json": { schema: QueueFixResult } },
     },
     ...reviewPreflightWriteErrors,
   },
@@ -943,6 +967,9 @@ const statusFor = {
   fix_commit_preflight_conflict: 409,
   fix_commit_target_mismatch: 409,
   fix_commit_confirmation_obsolete: 409,
+  fix_commit_confirmation_forbidden: 403,
+  fix_queue_operation_conflict: 409,
+  review_attempt_active: 409,
 } as const satisfies Record<RunnersErrorKind, Status>;
 
 function runnersProblem<S extends Status>(c: Context, status: S, error: RunnersError) {
@@ -1038,6 +1065,7 @@ export const routes = [
   getFixCommitPreflightState,
   createFixCommitPreflight,
   confirmFixCommitPreflight,
+  queueFix,
   reportFixCommitPreflightResult,
   readDispatchRoute,
   acceptDispatch,
@@ -1268,6 +1296,18 @@ export function createRunnersRest(service: RunnersService, sessionReader: Sessio
           c.req.valid("json"),
         ),
         200,
+      );
+    } catch (error) {
+      return reviewPreflightFailure(c, error, isReviewPreflightWriteStatus);
+    }
+  });
+
+  app.openapi(queueFix, async (c) => {
+    try {
+      const { issueId } = c.req.valid("param");
+      return c.json(
+        await service.queueFix(await sessionReader(c), issueId, c.req.valid("json")),
+        201,
       );
     } catch (error) {
       return reviewPreflightFailure(c, error, isReviewPreflightWriteStatus);
