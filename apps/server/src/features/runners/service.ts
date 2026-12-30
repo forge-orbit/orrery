@@ -878,24 +878,43 @@ export async function scrubFixFeedbackForIssues(
     sql`${runnerCommands.payload} ? 'feedback'`,
     sql`${runnerCommands.payload} ? 'fix'`,
   );
-  const fixDispatches = await tx
-    .selectDistinct({ id: runnerDispatches.id })
+  const candidates = await tx
+    .select({ dispatchId: runnerDispatches.id, commandId: runnerCommands.id })
     .from(runnerDispatches)
     .innerJoin(runnerCommands, eq(runnerCommands.dispatchId, runnerDispatches.id))
     .where(and(inArray(runnerDispatches.issueId, [...issueIds]), fixPattern));
-  if (fixDispatches.length === 0) return;
-  const fixDispatchIds = fixDispatches.map((row) => row.id);
+  if (candidates.length === 0) return;
+  const dispatchIds = sortedLockIds(candidates.map((row) => row.dispatchId));
+  const commandIds = sortedLockIds(candidates.map((row) => row.commandId));
+  await lockRows(
+    tx,
+    tx
+      .select({ id: runnerDispatches.id })
+      .from(runnerDispatches)
+      .where(inArray(runnerDispatches.id, dispatchIds)),
+    runnerDispatches,
+    { strength: "update" },
+  );
+  await lockRows(
+    tx,
+    tx
+      .select({ id: runnerCommands.id })
+      .from(runnerCommands)
+      .where(inArray(runnerCommands.id, commandIds)),
+    runnerCommands,
+    { strength: "update" },
+  );
   await tx
     .update(runnerDispatches)
     .set({ prompt: null })
-    .where(inArray(runnerDispatches.id, fixDispatchIds));
+    .where(inArray(runnerDispatches.id, dispatchIds));
   await tx
     .update(runnerCommands)
     .set({
       payload: sql`${runnerCommands.payload} - 'feedback' - 'fix' - 'prompt'`,
       ackedAt: sql`coalesce(${runnerCommands.ackedAt}, statement_timestamp())`,
     })
-    .where(and(inArray(runnerCommands.dispatchId, fixDispatchIds), fixPattern));
+    .where(inArray(runnerCommands.id, commandIds));
 }
 
 /**
@@ -5329,7 +5348,7 @@ export function createRunnersService(deps: RunnersDeps) {
           confirmationId,
           humanId: human.humanId,
           gateEnabled: true,
-          expected: { issueId },
+          expected: { issueId, runnerId: confirmationPeek.runnerId },
           requireExecutionSupport: true,
         });
         if (!validation.valid) {

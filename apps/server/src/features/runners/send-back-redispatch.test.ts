@@ -1920,7 +1920,10 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
 
     const observeFixQueue = async () => {
       const operations = await database.db
-        .select({ id: fixQueueOperations.dispatchId })
+        .select({
+          dispatchId: fixQueueOperations.dispatchId,
+          commentId: fixQueueOperations.commentId,
+        })
         .from(fixQueueOperations)
         .where(eq(fixQueueOperations.issueId, issue.id));
       const dispatches = await database.db
@@ -1955,22 +1958,30 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
                   sql`${dispatchTokens.revokedAt} is null`,
                 ),
               );
-      const comments = await database.db
-        .select({ id: issueComments.id })
-        .from(issueComments)
-        .where(eq(issueComments.issueId, issue.id));
+      const queuedFeedbackCommentId = operations[0]?.commentId;
+      const feedbackComment =
+        queuedFeedbackCommentId === undefined
+          ? undefined
+          : (
+              await database.db
+                .select({ id: issueComments.id })
+                .from(issueComments)
+                .where(
+                  and(
+                    eq(issueComments.issueId, issue.id),
+                    eq(issueComments.id, queuedFeedbackCommentId),
+                  ),
+                )
+                .limit(1)
+            )[0];
       return {
         operation: operations.length > 0 ? "Stored" : "Fresh",
         dispatch: dispatches.length > 0 ? "Pending" : "Absent",
         token: tokens.length > 0 ? "ActiveToken" : "NoToken",
         command_queued: commands.length > 0,
-        feedback_posted: comments.length > 0,
+        feedback_posted: feedbackComment !== undefined,
         reservation: dispatches.length > 0,
-        duplicated:
-          operations.length > 1 ||
-          dispatches.length > 1 ||
-          commands.length > 1 ||
-          comments.length > 1,
+        duplicated: operations.length > 1 || dispatches.length > 1 || commands.length > 1,
       };
     };
 

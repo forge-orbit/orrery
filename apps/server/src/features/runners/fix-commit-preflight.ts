@@ -471,7 +471,7 @@ export function expectedReviewMatches(
 
 export interface FixCommitConfirmationExpectation {
   issueId: string;
-  runnerId?: string | undefined;
+  runnerId: string;
   agentId?: string | undefined;
   reviewVisitId?: string | undefined;
   requirementsRevisionId?: string | undefined;
@@ -557,7 +557,7 @@ export async function validateFixCommitConfirmation(
     };
   }
   if (
-    (input.expected.runnerId !== undefined && confirmation.runnerId !== input.expected.runnerId) ||
+    confirmation.runnerId !== input.expected.runnerId ||
     (input.expected.agentId !== undefined && confirmation.agentId !== input.expected.agentId) ||
     (input.expected.resolvedCommit !== undefined &&
       confirmation.resolvedCommit !== input.expected.resolvedCommit) ||
