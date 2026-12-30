@@ -96,7 +96,7 @@ describe("send-back & re-dispatch storage migration upgrade (#445)", () => {
     expect(operations).toEqual([]);
   });
 
-  it("enforces fix link commit shape, distinct base, unique confirmation and comment", async () => {
+  it("enforces fix link commit shape, distinct base and unique confirmation while retry may reuse the comment", async () => {
     const insertLink = (
       id: string,
       confirmation: string,

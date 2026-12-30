@@ -343,9 +343,11 @@ Review visit with pinned-commit execution support advertised by the selected Run
   original comment without reposting it. Full feedback is carried as separate command
   `feedback` (up to 20,000 characters) from optional `prompt` instructions (up to 16,000).
 - **Trash and purge:** operation rows, links and comments stay with a trashed issue for
-  restore but are hidden from human and Runner reads while trashed; purge deletes the
-  comments/links/operations and scrubs `feedback` and `fix` from queued Runner command
-  payloads. Workspace hard deletion cascades the same rows. Ordinary Send back remains
+  restore but are hidden from human and Runner reads while trashed; only feedback-bearing
+  Dispatch commands are hidden from the Runner poll, never cancel/input commands. Purge
+  deletes the comments/links/operations and scrubs `feedback` and `fix` from queued Runner
+  command payloads while acknowledging them so a purged fix command is never delivered
+  again. Workspace hard deletion cascades the same rows. Ordinary Send back remains
   available without a confirmation or Runner.
 
 ### Staged upgrade and rollback

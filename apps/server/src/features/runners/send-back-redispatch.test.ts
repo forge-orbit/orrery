@@ -1172,6 +1172,7 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
         })
       ).json(),
     );
+    expect(hiddenState.preflights.length).toBeGreaterThan(0);
     expect(hiddenState.preflights.every((preflight) => preflight.confirmation === null)).toBe(true);
     await expectProblem(
       await queueFix(issue.id, adminCookie, { confirmationId: randomUUID() }),
@@ -1690,13 +1691,33 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
         .where(eq(fixQueueOperations.issueId, issue.id)),
     ).toEqual([]);
     const remainingCommands = await database.db
-      .select({ payload: runnerCommands.payload })
+      .select({
+        kind: runnerCommands.kind,
+        ackedAt: runnerCommands.ackedAt,
+        payload: runnerCommands.payload,
+      })
       .from(runnerCommands)
       .where(inArray(runnerCommands.dispatchId, [originalResult.dispatch.id]));
+    const retiredDispatchCommand = remainingCommands.find((command) => command.kind === "dispatch");
+    expect(retiredDispatchCommand).toBeDefined();
+    expect(retiredDispatchCommand?.ackedAt).not.toBeNull();
+    expect(remainingCommands.length).toBeGreaterThan(0);
     for (const command of remainingCommands) {
       expect(JSON.stringify(command.payload)).not.toContain(body);
       expect(JSON.stringify(command.payload)).not.toContain("feedback");
     }
+    const purgedPoll = await request(`/api/runners/${runner.id}/commands?afterSeq=0`, {
+      token: credential,
+    });
+    expect(purgedPoll.status).toBe(200);
+    const purgedCommands = RunnerCommandsResponse.parse(await purgedPoll.json()).commands;
+    expect(
+      purgedCommands.some(
+        (command) =>
+          command.kind === "dispatch" && command.dispatchId === originalResult.dispatch.id,
+      ),
+    ).toBe(false);
+    expect(JSON.stringify(purgedCommands)).not.toContain(body);
   });
 
   it("matches issue lifecycle and runner dispatch Spock traces for the atomic queue_fix transition", async () => {

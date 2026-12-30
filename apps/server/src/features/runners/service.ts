@@ -83,6 +83,7 @@ import {
   WorkSessionPurpose,
   WorkSessionStatus,
   type DispatchCredentialRole,
+  type DispatchFixCommand,
   type ReviewCheckOutcome,
   type ReviewCheckRunSummary,
   type ReviewReportStatus,
@@ -875,14 +876,20 @@ export async function scrubFixFeedbackForIssues(
   if (issueIds.length === 0) return;
   await tx
     .update(runnerCommands)
-    .set({ payload: sql`${runnerCommands.payload} - 'feedback' - 'fix'` })
+    .set({
+      payload: sql`${runnerCommands.payload} - 'feedback' - 'fix'`,
+      ackedAt: sql`coalesce(${runnerCommands.ackedAt}, statement_timestamp())`,
+    })
     .where(
-      inArray(
-        runnerCommands.dispatchId,
-        tx
-          .select({ id: runnerDispatches.id })
-          .from(runnerDispatches)
-          .where(inArray(runnerDispatches.issueId, [...issueIds])),
+      and(
+        inArray(
+          runnerCommands.dispatchId,
+          tx
+            .select({ id: runnerDispatches.id })
+            .from(runnerDispatches)
+            .where(inArray(runnerDispatches.issueId, [...issueIds])),
+        ),
+        or(sql`${runnerCommands.payload} ? 'feedback'`, sql`${runnerCommands.payload} ? 'fix'`),
       ),
     );
 }
@@ -2414,10 +2421,7 @@ interface ReviewAttemptCreationContext {
 }
 
 interface FixDispatchCreationContext {
-  confirmationId: string;
-  commentId: string;
-  startCommit: string;
-  originalBaseCommit: string | null;
+  fix: DispatchFixCommand;
   feedback: string;
 }
 
@@ -2891,10 +2895,10 @@ async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput
       workspaceId: input.workspaceId,
       projectId: input.projectId,
       issueId: input.issueId,
-      confirmationId: input.fixContext.confirmationId,
-      commentId: input.fixContext.commentId,
-      startCommit: input.fixContext.startCommit,
-      originalBaseCommit: input.fixContext.originalBaseCommit,
+      confirmationId: input.fixContext.fix.confirmationId,
+      commentId: input.fixContext.fix.commentId,
+      startCommit: input.fixContext.fix.startCommit,
+      originalBaseCommit: input.fixContext.fix.originalBaseCommit,
       createdAt: sql`statement_timestamp()`,
     });
   }
@@ -2943,12 +2947,7 @@ async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput
       ? {}
       : {
           feedback: input.fixContext.feedback,
-          fix: {
-            commentId: input.fixContext.commentId,
-            confirmationId: input.fixContext.confirmationId,
-            startCommit: input.fixContext.startCommit,
-            originalBaseCommit: input.fixContext.originalBaseCommit,
-          },
+          fix: input.fixContext.fix,
         }),
   };
   return { row, payload };
@@ -5120,7 +5119,8 @@ export function createRunnersService(deps: RunnersDeps) {
           )
           .limit(1);
 
-        // Global lock order: humans -> agents -> projects -> issues -> runners.
+        // Global lock order: humans -> agents -> projects -> issues -> visits
+        // -> runners -> dispatches/commands/tokens -> attachments.
         const [activeHuman] = await lockRows(
           tx,
           tx
@@ -5205,6 +5205,84 @@ export function createRunnersService(deps: RunnersDeps) {
         if (confirmationPeek === undefined) {
           throw new RunnersError("fix_commit_preflight_not_found");
         }
+
+        // Lock the open visit before any higher-ranked runner/dispatch lock so
+        // closing it later cannot invert the canonical row-lock order.
+        await lockRows(
+          tx,
+          tx
+            .select({ id: issueReviewVisits.id })
+            .from(issueReviewVisits)
+            .where(and(eq(issueReviewVisits.issueId, issueId), isNull(issueReviewVisits.exitedAt))),
+          issueReviewVisits,
+          { strength: "update" },
+        );
+        const [issueText] = await tx
+          .select({ title: issues.title })
+          .from(issues)
+          .where(eq(issues.id, issueId))
+          .limit(1);
+        if (issueText === undefined) throw new RunnersError("issue_not_found");
+        const issueTitle = issueText.title;
+
+        // Lower-ranked feedback/activity/notification rows are written before
+        // runner/dispatch locks; validation failures still roll back the whole
+        // transaction so no partial write is ever observable.
+        const commentId = randomUUID();
+        const [createdComment] = await tx
+          .insert(issueComments)
+          .values({
+            id: commentId,
+            issueId,
+            body,
+            createdByHumanId: human.humanId,
+            createdByAgentId: null,
+            createdAt: sql`statement_timestamp()`,
+          })
+          .returning({ id: issueComments.id });
+        if (createdComment === undefined) throw new Error("the feedback comment was not created");
+
+        const recordFixActivity = async (
+          type: "issue_commented" | "issue_edited",
+          detail?: {
+            kind: "issue_edited";
+            changes: { kind: "status"; from: "review"; to: "todo" }[];
+          },
+        ): Promise<string> => {
+          const activityId = randomUUID();
+          await tx.insert(projectActivity).values({
+            id: activityId,
+            projectId: issue.projectId,
+            type,
+            actorHumanId: human.humanId,
+            actorAgentId: null,
+            issueId,
+            summary: issueTitle,
+            detail: detail ?? null,
+            createdAt: sql`statement_timestamp()`,
+          });
+          if (deps.onActivity !== undefined) await deps.onActivity(tx, activityId);
+          return activityId;
+        };
+        const mentionHandles = extractMentionHandles(body);
+        const commentActivityId = await recordFixActivity("issue_commented");
+        if (deps.notifyActivity !== undefined && mentionHandles.length > 0) {
+          await deps.notifyActivity(tx, {
+            activityId: commentActivityId,
+            projectId: issue.projectId,
+            issueId,
+            kind: "issue_mentioned",
+            summary: issueTitle,
+            actorHumanId: human.humanId,
+            actorAgentId: null,
+            mentionHandles,
+          });
+        }
+        await recordFixActivity("issue_edited", {
+          kind: "issue_edited",
+          changes: [{ kind: "status", from: "review", to: "todo" }],
+        });
+
         const [lockedRunner] = await lockRows(
           tx,
           tx
@@ -5247,13 +5325,6 @@ export function createRunnersService(deps: RunnersDeps) {
         }
         const confirmation = validation.confirmation;
         const preflight = validation.preflight;
-        const [issueText] = await tx
-          .select({ title: issues.title })
-          .from(issues)
-          .where(eq(issues.id, issueId))
-          .limit(1);
-        if (issueText === undefined) throw new RunnersError("issue_not_found");
-        const issueTitle = issueText.title;
 
         let originalBaseCommit: string | null = null;
         if (preflight.source === "report" && preflight.sourceReportId !== null) {
@@ -5310,20 +5381,6 @@ export function createRunnersService(deps: RunnersDeps) {
           }
         }
 
-        const commentId = randomUUID();
-        const [createdComment] = await tx
-          .insert(issueComments)
-          .values({
-            id: commentId,
-            issueId,
-            body,
-            createdByHumanId: human.humanId,
-            createdByAgentId: null,
-            createdAt: sql`statement_timestamp()`,
-          })
-          .returning({ id: issueComments.id });
-        if (createdComment === undefined) throw new Error("the feedback comment was not created");
-
         await tx
           .update(issues)
           .set({
@@ -5335,55 +5392,6 @@ export function createRunnersService(deps: RunnersDeps) {
           })
           .where(eq(issues.id, issueId));
         await closeReviewVisit(tx, issueId, "sent_back");
-
-        const recordFixActivity = async (
-          type: "issue_commented" | "issue_edited",
-          detail?: {
-            kind: "issue_edited";
-            changes: { kind: "status"; from: "review"; to: "todo" }[];
-          },
-        ): Promise<string> => {
-          const activityId = randomUUID();
-          await tx.insert(projectActivity).values({
-            id: activityId,
-            projectId: issue.projectId,
-            type,
-            actorHumanId: human.humanId,
-            actorAgentId: null,
-            issueId,
-            summary: issueTitle,
-            detail: detail ?? null,
-            createdAt: sql`statement_timestamp()`,
-          });
-          if (deps.onActivity !== undefined) await deps.onActivity(tx, activityId);
-          return activityId;
-        };
-        const mentionHandles = extractMentionHandles(body);
-        const commentActivityId = await recordFixActivity("issue_commented");
-        if (deps.notifyActivity !== undefined && mentionHandles.length > 0) {
-          await deps.notifyActivity(tx, {
-            activityId: commentActivityId,
-            projectId: issue.projectId,
-            issueId,
-            kind: "issue_mentioned",
-            summary: issueTitle,
-            actorHumanId: human.humanId,
-            actorAgentId: null,
-            mentionHandles,
-          });
-        }
-        await recordFixActivity("issue_edited", {
-          kind: "issue_edited",
-          changes: [{ kind: "status", from: "review", to: "todo" }],
-        });
-        if (deps.attachmentSeams !== undefined) {
-          await deps.attachmentSeams.syncReferences(tx, {
-            holderType: "comment",
-            holderId: commentId,
-            projectId: issue.projectId,
-            body,
-          });
-        }
 
         const { row, payload } = await insertDispatchRow(tx, {
           runnerId: confirmation.runnerId,
@@ -5398,18 +5406,14 @@ export function createRunnersService(deps: RunnersDeps) {
           model: confirmation.model ?? undefined,
           effort: confirmation.effort ?? undefined,
           fixContext: {
-            confirmationId: confirmation.id,
-            commentId,
-            startCommit: confirmation.resolvedCommit,
-            originalBaseCommit,
+            fix: {
+              commentId,
+              confirmationId: confirmation.id,
+              startCommit: confirmation.resolvedCommit,
+              originalBaseCommit,
+            },
             feedback: body,
           },
-        });
-        await enqueueRunnerCommand(tx, {
-          runnerId: confirmation.runnerId,
-          dispatch: { id: row.id, dispatchAttemptId: row.dispatchAttemptId },
-          kind: "dispatch",
-          payload,
         });
         const result: QueueFixResult = {
           outcome: "queued",
@@ -5441,6 +5445,20 @@ export function createRunnersService(deps: RunnersDeps) {
           result,
           createdAt: sql`statement_timestamp()`,
         });
+        await enqueueRunnerCommand(tx, {
+          runnerId: confirmation.runnerId,
+          dispatch: { id: row.id, dispatchAttemptId: row.dispatchAttemptId },
+          kind: "dispatch",
+          payload,
+        });
+        if (deps.attachmentSeams !== undefined) {
+          await deps.attachmentSeams.syncReferences(tx, {
+            holderType: "comment",
+            holderId: commentId,
+            projectId: issue.projectId,
+            body,
+          });
+        }
         return result;
       });
     },
@@ -8365,15 +8383,17 @@ export function createRunnersService(deps: RunnersDeps) {
                 isNull(runnerCommands.ackedAt),
                 gt(runnerCommands.expiresAt, sql`statement_timestamp()`),
                 // #445: Trash hides only fix feedback copied into a queued
-                // command, never ordinary cancel/input commands.
+                // command, never ordinary cancel/input commands. Drizzle has
+                // no joined correlated EXISTS for a runner_commands predicate,
+                // so keep this one atomic SQL condition with table references.
                 or(
                   sql`${runnerCommands.kind} <> 'dispatch' or not (${runnerCommands.payload} ? 'feedback')`,
                   sql`not exists (
-                    select 1 from "runner_dispatches" rd
-                    inner join "issues" i on i."id" = rd."issue_id"
-                    inner join "projects" p on p."id" = rd."project_id"
-                    where rd."id" = ${runnerCommands.dispatchId}
-                      and (i."deleted_at" is not null or i."purged_at" is not null or p."deleted_at" is not null)
+                    select 1 from ${runnerDispatches}
+                    inner join ${issues} on ${issues.id} = ${runnerDispatches.issueId}
+                    inner join ${projects} on ${projects.id} = ${runnerDispatches.projectId}
+                    where ${runnerDispatches.id} = ${runnerCommands.dispatchId}
+                      and (${issues.deletedAt} is not null or ${issues.purgedAt} is not null or ${projects.deletedAt} is not null)
                   )`,
                 ),
               ),

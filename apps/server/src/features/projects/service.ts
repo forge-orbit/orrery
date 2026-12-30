@@ -2511,11 +2511,12 @@ async function scrubPurgeTargets(
       .select({ id: issueComments.id })
       .from(issueComments)
       .where(inArray(issueComments.issueId, issueIdsToScrub));
-    // #445: feedback lives in the comment and in queued fix Dispatch command
-    // payloads; purge scrubs the copied text before the comment cascades away.
-    if (scrubFixFeedback !== undefined) await scrubFixFeedback(tx, issueIdsToScrub);
     await tx.delete(issueComments).where(inArray(issueComments.issueId, issueIdsToScrub));
     await deleteReviewContext(tx, issueIdsToScrub);
+    // #445: feedback lives in the comment and in queued fix Dispatch command
+    // payloads; purge scrubs and retires the copied command after lower-ranked
+    // comment/visit deletions, before attachment cleanup.
+    if (scrubFixFeedback !== undefined) await scrubFixFeedback(tx, issueIdsToScrub);
     attachmentHolders.push(
       ...issueIdsToScrub.map((issueId) => ({
         holderType: "issue" as const,
