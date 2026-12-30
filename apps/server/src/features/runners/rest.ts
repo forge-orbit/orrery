@@ -979,7 +979,6 @@ const statusFor = {
   fix_commit_preflight_conflict: 409,
   fix_commit_target_mismatch: 409,
   fix_commit_confirmation_obsolete: 409,
-  fix_commit_confirmation_forbidden: 403,
   fix_queue_operation_conflict: 409,
   review_attempt_active: 409,
 } as const satisfies Record<RunnersErrorKind, Status>;

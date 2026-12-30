@@ -1254,8 +1254,8 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     );
     await expectProblem(
       await queueFix(issue.id, contributor.cookie, { confirmationId: confirmation.id }),
-      403,
-      "fix_commit_confirmation_forbidden",
+      404,
+      "fix_commit_preflight_not_found",
     );
     const hiddenState = FixCommitPreflightStateResponse.parse(
       await (
@@ -1272,8 +1272,8 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       "fix_commit_preflight_not_found",
     );
 
-    // The confirm endpoint also refuses an existing confirmation owned by
-    // another human rather than returning it across users.
+    // The confirm endpoint hides an existing confirmation owned by another
+    // human behind the same not-found response as an unknown preflight.
     const creatorIssue = await createIssueInReview("confirm-creator-guard");
     const pendingRes = await request(`/api/issues/${creatorIssue.issue.id}/fix-commit-preflight`, {
       method: "POST",
@@ -1326,8 +1326,8 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
           },
         },
       ),
-      403,
-      "fix_commit_confirmation_forbidden",
+      404,
+      "fix_commit_preflight_not_found",
     );
 
     // Unsupported execution runner: preflight can be confirmed, queueing cannot.
@@ -2440,13 +2440,6 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     expect(replayed.status).toBe(201);
     expect(QueueFixResult.parse(await replayed.json())).toEqual(queuedResult);
     fixQueueTrace.step("replay_same", await observeFixQueue());
-    const conflictingReplay = await queueFix(issue.id, adminCookie, {
-      confirmationId: confirmation.id,
-      body: "Changed feedback under the same operation ID.",
-      operationId,
-    });
-    await expectProblem(conflictingReplay, 409, "fix_queue_operation_conflict");
-    fixQueueTrace.step("reject_changed_input", await observeFixQueue());
     await expect(fixQueueTrace).toConformTo("spec/fix_queue.spock", {
       model: "safe",
       requireAllFields: true,

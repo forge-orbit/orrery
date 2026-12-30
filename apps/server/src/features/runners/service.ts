@@ -323,7 +323,6 @@ export type RunnersErrorKind =
   | "fix_commit_preflight_conflict"
   | "fix_commit_target_mismatch"
   | "fix_commit_confirmation_obsolete"
-  | "fix_commit_confirmation_forbidden"
   | "fix_queue_operation_conflict"
   | "review_attempt_active";
 
@@ -419,7 +418,6 @@ const messages: Record<RunnersErrorKind, string> = {
     "The confirmation does not match the verified commit, Runner, Agent or execution settings.",
   fix_commit_confirmation_obsolete:
     "This confirmation is obsolete because the Review visit, requirements, open review attempt or Runner Agent changed.",
-  fix_commit_confirmation_forbidden: "This fix-commit confirmation belongs to another human.",
   fix_queue_operation_conflict:
     "This operation ID was already used with a different confirmation, feedback or instructions.",
   review_attempt_active:
@@ -5096,7 +5094,7 @@ export function createRunnersService(deps: RunnersDeps) {
           .limit(1);
         if (existing !== undefined) {
           if (existing.confirmedByHumanId !== human.humanId) {
-            throw new RunnersError("fix_commit_confirmation_forbidden");
+            throw new RunnersError("fix_commit_preflight_not_found");
           }
           return toFixCommitConfirmation(existing);
         }
