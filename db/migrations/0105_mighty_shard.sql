@@ -1,1 +1,0 @@
-DROP INDEX "one_fix_dispatch_per_comment";

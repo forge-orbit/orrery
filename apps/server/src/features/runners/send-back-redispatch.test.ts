@@ -972,6 +972,21 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     expect(replayRes.status).toBe(201);
     expect(QueueFixResult.parse(await replayRes.json())).toEqual(queued);
     expect(await countsForIssue(issue.id)).toEqual(beforeReplay);
+    await expectProblem(
+      await closedRequest(`/api/issues/${issue.id}/send-back-and-redispatch`, {
+        method: "POST",
+        cookie: adminCookie,
+        body: {
+          operationId,
+          confirmationId: confirmation.id,
+          body: feedback,
+          prompt: instructions,
+        },
+      }),
+      409,
+      "send_back_redispatch_unavailable",
+    );
+    expect(await countsForIssue(issue.id)).toEqual(beforeReplay);
     expect(beforeReplay).toEqual({
       comments: 2,
       dispatches: 1,
@@ -1077,6 +1092,39 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     expect(QueueFixResult.parse(await manualRes.json()).dispatch).toMatchObject({
       startCommit: HEAD_1,
       originalBaseCommit: BASE,
+    });
+
+    const ambiguousIssue = await createIssueInReview("queue-manual-ambiguous-base");
+    await seedReport(
+      ambiguousIssue.issue.id,
+      ambiguousIssue.visit.id,
+      ambiguousIssue.revision.id,
+      HEAD_1,
+      BASE,
+    );
+    await seedReport(
+      ambiguousIssue.issue.id,
+      ambiguousIssue.visit.id,
+      ambiguousIssue.revision.id,
+      HEAD_1,
+      "e".repeat(40),
+    );
+    const ambiguousConfirmation = await confirmFix({
+      issueId: ambiguousIssue.issue.id,
+      visitId: ambiguousIssue.visit.id,
+      runnerId: runner.id,
+      credential,
+      target: { kind: "manual", revision: HEAD_1 },
+      resolvedCommit: HEAD_1,
+    });
+    const ambiguousRes = await queueFix(ambiguousIssue.issue.id, adminCookie, {
+      confirmationId: ambiguousConfirmation.id,
+      body: "Ambiguous reports keep the base unset.",
+    });
+    expect(ambiguousRes.status).toBe(201);
+    expect(QueueFixResult.parse(await ambiguousRes.json()).dispatch).toMatchObject({
+      startCommit: HEAD_1,
+      originalBaseCommit: null,
     });
 
     const handoffIssue = await createIssueInReview("queue-from-handoff");
@@ -1557,9 +1605,11 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     });
     const operationId = `op-${randomUUID()}`;
     const body = "Sensitive feedback text for retention proof.";
+    const instructions = "Sensitive optional instructions for retention proof.";
     const original = await queueFix(issue.id, owner.cookie, {
       confirmationId: confirmation.id,
       body,
+      prompt: instructions,
       operationId,
     });
     expect(original.status).toBe(201);
@@ -1570,6 +1620,7 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       await queueFix(issue.id, owner.cookie, {
         confirmationId: confirmation.id,
         body,
+        prompt: instructions,
         operationId,
       }),
       403,
@@ -1580,6 +1631,7 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       await queueFix(issue.id, owner.cookie, {
         confirmationId: confirmation.id,
         body,
+        prompt: instructions,
         operationId,
       }),
       404,
@@ -1589,6 +1641,7 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     const recovered = await queueFix(issue.id, owner.cookie, {
       confirmationId: confirmation.id,
       body,
+      prompt: instructions,
       operationId,
     });
     expect(recovered.status).toBe(201);
@@ -1599,6 +1652,15 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       operations: 1,
       links: 1,
     });
+    expect(
+      await database.db.select().from(notifications).where(eq(notifications.issueId, issue.id)),
+    ).toEqual([
+      expect.objectContaining({
+        humanId: adminHumanId,
+        kind: "handoff",
+        summary: "Fix queued for implementation",
+      }),
+    ]);
 
     const deleted = await request(`/api/issues/${issue.id}`, {
       method: "DELETE",
@@ -1609,6 +1671,7 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       await queueFix(issue.id, owner.cookie, {
         confirmationId: confirmation.id,
         body,
+        prompt: instructions,
         operationId,
       }),
       404,
@@ -1623,22 +1686,42 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       .select({ maxSeq: sql<number>`coalesce(max(${runnerCommands.seq}), 0)::int` })
       .from(runnerCommands)
       .where(eq(runnerCommands.runnerId, runner.id));
-    await database.db.insert(runnerCommands).values({
-      id: randomUUID(),
-      runnerId: runner.id,
-      dispatchId: originalResult.dispatch.id,
-      dispatchAttemptId: originalResult.dispatch.dispatchAttemptId,
-      seq: (maxSeqRow?.maxSeq ?? 0) + 1,
-      kind: "cancel",
-      payload: {
+    await database.db.insert(runnerCommands).values([
+      {
+        id: randomUUID(),
+        runnerId: runner.id,
         dispatchId: originalResult.dispatch.id,
         dispatchAttemptId: originalResult.dispatch.dispatchAttemptId,
-        issueId: issue.id,
-        reason: "trashed",
+        seq: (maxSeqRow?.maxSeq ?? 0) + 1,
+        kind: "cancel",
+        payload: {
+          dispatchId: originalResult.dispatch.id,
+          dispatchAttemptId: originalResult.dispatch.dispatchAttemptId,
+          issueId: issue.id,
+          reason: "trashed",
+        },
+        createdAt: sql`statement_timestamp()`,
+        expiresAt: sql`statement_timestamp() + interval '1 hour'`,
       },
-      createdAt: sql`statement_timestamp()`,
-      expiresAt: sql`statement_timestamp() + interval '1 hour'`,
-    });
+      {
+        id: randomUUID(),
+        runnerId: runner.id,
+        dispatchId: originalResult.dispatch.id,
+        dispatchAttemptId: originalResult.dispatch.dispatchAttemptId,
+        seq: (maxSeqRow?.maxSeq ?? 0) + 2,
+        kind: "input_resolved",
+        payload: {
+          dispatchId: originalResult.dispatch.id,
+          dispatchAttemptId: originalResult.dispatch.dispatchAttemptId,
+          issueId: issue.id,
+          questionId: "question-1",
+          resolution: "answered",
+          answer: "done",
+        },
+        createdAt: sql`statement_timestamp()`,
+        expiresAt: sql`statement_timestamp() + interval '1 hour'`,
+      },
+    ]);
     const trashedPoll = await request(`/api/runners/${runner.id}/commands?afterSeq=0`, {
       token: credential,
     });
@@ -1655,7 +1738,14 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
         (command) => command.kind === "cancel" && command.dispatchId === originalResult.dispatch.id,
       ),
     ).toBe(true);
+    expect(
+      trashedCommands.some(
+        (command) =>
+          command.kind === "input_resolved" && command.dispatchId === originalResult.dispatch.id,
+      ),
+    ).toBe(true);
     expect(JSON.stringify(trashedCommands)).not.toContain(body);
+    expect(JSON.stringify(trashedCommands)).not.toContain(instructions);
     const restored = await request(`/api/issues/${issue.id}/restore`, {
       method: "POST",
       cookie: adminCookie,
@@ -1664,6 +1754,7 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     const restoredReplay = await queueFix(issue.id, owner.cookie, {
       confirmationId: confirmation.id,
       body,
+      prompt: instructions,
       operationId,
     });
     expect(restoredReplay.status).toBe(201);
@@ -1707,9 +1798,18 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     expect(retiredDispatchCommand?.ackedAt).not.toBeNull();
     expect(remainingCommands.length).toBeGreaterThan(0);
     for (const command of remainingCommands) {
-      expect(JSON.stringify(command.payload)).not.toContain(body);
-      expect(JSON.stringify(command.payload)).not.toContain("feedback");
+      const serialized = JSON.stringify(command.payload);
+      expect(serialized).not.toContain(body);
+      expect(serialized).not.toContain(instructions);
+      expect(serialized).not.toContain('"feedback"');
+      expect(serialized).not.toContain('"fix"');
+      expect(serialized).not.toContain('"prompt"');
     }
+    const [purgedDispatch] = await database.db
+      .select({ prompt: runnerDispatches.prompt })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, originalResult.dispatch.id));
+    expect(purgedDispatch?.prompt).toBeNull();
     const purgedPoll = await request(`/api/runners/${runner.id}/commands?afterSeq=0`, {
       token: credential,
     });
@@ -1722,6 +1822,7 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       ),
     ).toBe(false);
     expect(JSON.stringify(purgedCommands)).not.toContain(body);
+    expect(JSON.stringify(purgedCommands)).not.toContain(instructions);
   });
 
   it("matches issue lifecycle and runner dispatch Spock traces for the atomic queue_fix transition", async () => {

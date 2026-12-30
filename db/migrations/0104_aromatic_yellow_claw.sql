@@ -40,7 +40,6 @@ ALTER TABLE "fix_queue_operations" ADD CONSTRAINT "fix_queue_operations_confirma
 ALTER TABLE "fix_queue_operations" ADD CONSTRAINT "fix_queue_operations_comment_id_issue_comments_id_fk" FOREIGN KEY ("comment_id") REFERENCES "public"."issue_comments"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "fix_queue_operations" ADD CONSTRAINT "fix_queue_operations_dispatch_id_runner_dispatches_id_fk" FOREIGN KEY ("dispatch_id") REFERENCES "public"."runner_dispatches"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "one_fix_dispatch_per_confirmation" ON "fix_dispatch_links" USING btree ("confirmation_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "one_fix_dispatch_per_comment" ON "fix_dispatch_links" USING btree ("comment_id");--> statement-breakpoint
 CREATE INDEX "fix_dispatch_links_issue_created" ON "fix_dispatch_links" USING btree ("issue_id","created_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "one_fix_queue_operation_per_confirmation" ON "fix_queue_operations" USING btree ("confirmation_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "one_fix_queue_operation_per_dispatch" ON "fix_queue_operations" USING btree ("dispatch_id");--> statement-breakpoint

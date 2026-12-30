@@ -19,6 +19,7 @@ describe("send-back & re-dispatch storage migration upgrade (#445)", () => {
   let pg: StartedPostgreSqlContainer;
   let database: Database;
   let staged: string;
+  let migrationRollbackClean = false;
 
   beforeAll(async () => {
     pg = await new PostgreSqlContainer("postgres:18").start();
@@ -69,6 +70,28 @@ describe("send-back & re-dispatch storage migration upgrade (#445)", () => {
     });
 
     await stageFiles(staged, from445);
+    const migrationBody = await readFile(join(staged, from445[0]!), "utf8");
+    let rollbackError = "";
+    try {
+      await database.sql.begin(async (tx) => {
+        await tx.unsafe(migrationBody);
+        throw new Error("intentional migration rollback");
+      });
+    } catch (error) {
+      rollbackError = String(error);
+    }
+    const rolledBack = await database.sql<{ links: string | null; operations: string | null }[]>`
+      select to_regclass('fix_dispatch_links')::text as links,
+             to_regclass('fix_queue_operations')::text as operations
+    `;
+    const preservedAfterRollback = await database.sql<{ id: string }[]>`
+      select id from runner_dispatches where id = 'existing-dispatch'
+    `;
+    migrationRollbackClean =
+      rollbackError.includes("intentional migration rollback") &&
+      rolledBack[0]?.links === null &&
+      rolledBack[0]?.operations === null &&
+      preservedAfterRollback.length === 1;
     await migrate(database.sql, staged);
   }, 180_000);
 
@@ -76,6 +99,10 @@ describe("send-back & re-dispatch storage migration upgrade (#445)", () => {
     await database?.sql.end();
     await pg?.stop();
     if (staged !== undefined) await rm(staged, { recursive: true, force: true });
+  });
+
+  it("rolls back a failed migration transaction without losing existing dispatches", async () => {
+    expect(migrationRollbackClean).toBe(true);
   });
 
   it("preserves existing dispatches and commands after the additive upgrade", async () => {

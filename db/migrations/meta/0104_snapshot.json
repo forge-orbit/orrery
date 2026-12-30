@@ -1,5 +1,5 @@
 {
-  "id": "d9a188b5-b1a9-49f7-bc24-0147ebfcc547",
+  "id": "a5dbdbee-758a-4614-8495-cd441f93ba56",
   "prevId": "8bae19c3-86e2-4b78-9886-3d288f95d6d5",
   "version": "7",
   "dialect": "postgresql",
@@ -2148,21 +2148,6 @@
           "columns": [
             {
               "expression": "confirmation_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "one_fix_dispatch_per_comment": {
-          "name": "one_fix_dispatch_per_comment",
-          "columns": [
-            {
-              "expression": "comment_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

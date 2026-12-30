@@ -874,24 +874,28 @@ export async function scrubFixFeedbackForIssues(
   issueIds: readonly string[],
 ): Promise<void> {
   if (issueIds.length === 0) return;
+  const fixPattern = or(
+    sql`${runnerCommands.payload} ? 'feedback'`,
+    sql`${runnerCommands.payload} ? 'fix'`,
+  );
+  const fixDispatches = await tx
+    .selectDistinct({ id: runnerDispatches.id })
+    .from(runnerDispatches)
+    .innerJoin(runnerCommands, eq(runnerCommands.dispatchId, runnerDispatches.id))
+    .where(and(inArray(runnerDispatches.issueId, [...issueIds]), fixPattern));
+  if (fixDispatches.length === 0) return;
+  const fixDispatchIds = fixDispatches.map((row) => row.id);
+  await tx
+    .update(runnerDispatches)
+    .set({ prompt: null })
+    .where(inArray(runnerDispatches.id, fixDispatchIds));
   await tx
     .update(runnerCommands)
     .set({
-      payload: sql`${runnerCommands.payload} - 'feedback' - 'fix'`,
+      payload: sql`${runnerCommands.payload} - 'feedback' - 'fix' - 'prompt'`,
       ackedAt: sql`coalesce(${runnerCommands.ackedAt}, statement_timestamp())`,
     })
-    .where(
-      and(
-        inArray(
-          runnerCommands.dispatchId,
-          tx
-            .select({ id: runnerDispatches.id })
-            .from(runnerDispatches)
-            .where(inArray(runnerDispatches.issueId, [...issueIds])),
-        ),
-        or(sql`${runnerCommands.payload} ? 'feedback'`, sql`${runnerCommands.payload} ? 'fix'`),
-      ),
-    );
+    .where(and(inArray(runnerCommands.dispatchId, fixDispatchIds), fixPattern));
 }
 
 /**
@@ -5177,8 +5181,11 @@ export function createRunnersService(deps: RunnersDeps) {
           throw new RunnersError("insufficient_dispatch_access");
         }
 
+        if (!fixCommitGateEnabled()) throw new RunnersError("send_back_redispatch_unavailable");
+
         // Reconcile before requiring Review status: the original request
-        // already moved the issue to Todo. Live access was checked above.
+        // already moved the issue to Todo. Live access and the rollout gate
+        // are still checked above, so a disabled instance fails closed.
         const [existingOperation] = await tx
           .select()
           .from(fixQueueOperations)
@@ -5201,7 +5208,6 @@ export function createRunnersService(deps: RunnersDeps) {
           return QueueFixResult.parse(existingOperation.result);
         }
 
-        if (!fixCommitGateEnabled()) throw new RunnersError("send_back_redispatch_unavailable");
         if (confirmationPeek === undefined) {
           throw new RunnersError("fix_commit_preflight_not_found");
         }
@@ -5218,7 +5224,7 @@ export function createRunnersService(deps: RunnersDeps) {
           { strength: "update" },
         );
         const [issueText] = await tx
-          .select({ title: issues.title })
+          .select({ title: issues.title, createdByHumanId: issues.createdByHumanId })
           .from(issues)
           .where(eq(issues.id, issueId))
           .limit(1);
@@ -5278,10 +5284,26 @@ export function createRunnersService(deps: RunnersDeps) {
             mentionHandles,
           });
         }
-        await recordFixActivity("issue_edited", {
+        const editActivityId = await recordFixActivity("issue_edited", {
           kind: "issue_edited",
           changes: [{ kind: "status", from: "review", to: "todo" }],
         });
+        if (
+          deps.notifyActivity !== undefined &&
+          issue.assigneeHumanId === null &&
+          issueText.createdByHumanId !== null &&
+          issueText.createdByHumanId !== human.humanId
+        ) {
+          await deps.notifyActivity(tx, {
+            activityId: editActivityId,
+            projectId: issue.projectId,
+            issueId,
+            kind: "handoff",
+            summary: "Fix queued for implementation",
+            actorHumanId: human.humanId,
+            actorAgentId: null,
+          });
+        }
 
         const [lockedRunner] = await lockRows(
           tx,
@@ -5353,17 +5375,19 @@ export function createRunnersService(deps: RunnersDeps) {
             .from(issueReviewHandoffs)
             .where(eq(issueReviewHandoffs.visitId, confirmation.reviewVisitId))
             .limit(1);
-          if (
+          const handoffBase =
             handoff !== undefined &&
             handoff.state === "captured" &&
             handoff.headCommit === confirmation.resolvedCommit &&
             handoff.baseCommit !== null &&
             handoff.baseCommit !== confirmation.resolvedCommit
-          ) {
-            originalBaseCommit = handoff.baseCommit;
-          } else if (preflight.source === "manual") {
-            // A manual selection of the exact commit an existing report or
-            // handoff already compared has a known base; ambiguity stays null.
+              ? handoff.baseCommit
+              : null;
+          if (preflight.source === "manual") {
+            // A manual selection inherits a base only when every captured
+            // handoff or current-visit report for this exact head agrees.
+            const bases = new Set<string>();
+            if (handoffBase !== null) bases.add(handoffBase);
             const reportBases = await tx
               .selectDistinct({ baseSha: reviewReports.baseSha })
               .from(reviewReports)
@@ -5374,10 +5398,12 @@ export function createRunnersService(deps: RunnersDeps) {
                   eq(reviewReports.headSha, confirmation.resolvedCommit),
                 ),
               );
-            if (reportBases.length === 1) {
-              const baseSha = reportBases[0]!.baseSha;
-              if (baseSha !== confirmation.resolvedCommit) originalBaseCommit = baseSha;
+            for (const row of reportBases) {
+              if (row.baseSha !== confirmation.resolvedCommit) bases.add(row.baseSha);
             }
+            if (bases.size === 1) originalBaseCommit = [...bases][0]!;
+          } else if (handoffBase !== null) {
+            originalBaseCommit = handoffBase;
           }
         }
 
