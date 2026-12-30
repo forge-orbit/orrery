@@ -879,13 +879,24 @@ export async function scrubFixFeedbackForIssues(
     sql`${runnerCommands.payload} ? 'fix'`,
   );
   const candidates = await tx
-    .select({ dispatchId: runnerDispatches.id, commandId: runnerCommands.id })
+    .select({
+      dispatchId: runnerDispatches.id,
+      runnerId: runnerDispatches.runnerId,
+      commandId: runnerCommands.id,
+    })
     .from(runnerDispatches)
     .innerJoin(runnerCommands, eq(runnerCommands.dispatchId, runnerDispatches.id))
     .where(and(inArray(runnerDispatches.issueId, [...issueIds]), fixPattern));
   if (candidates.length === 0) return;
-  const dispatchIds = sortedLockIds(candidates.map((row) => row.dispatchId));
-  const commandIds = sortedLockIds(candidates.map((row) => row.commandId));
+  const runnerIds = sortedLockIds([...new Set(candidates.map((row) => row.runnerId))]);
+  const dispatchIds = sortedLockIds([...new Set(candidates.map((row) => row.dispatchId))]);
+  const commandIds = sortedLockIds([...new Set(candidates.map((row) => row.commandId))]);
+  await lockRows(
+    tx,
+    tx.select({ id: runners.id }).from(runners).where(inArray(runners.id, runnerIds)),
+    runners,
+    { strength: "update" },
+  );
   await lockRows(
     tx,
     tx
@@ -908,6 +919,14 @@ export async function scrubFixFeedbackForIssues(
     .update(runnerDispatches)
     .set({ prompt: null })
     .where(inArray(runnerDispatches.id, dispatchIds));
+  await tx
+    .update(runnerDispatches)
+    .set({
+      state: "ended",
+      endedAt: sql`statement_timestamp()`,
+      needsHumanResolution: false,
+    })
+    .where(and(inArray(runnerDispatches.id, dispatchIds), eq(runnerDispatches.state, "pending")));
   await tx
     .update(runnerCommands)
     .set({

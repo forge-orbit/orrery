@@ -78,6 +78,8 @@ export interface ReviewRunnerSnapshot {
   presence: RunnerPresence;
   maxConcurrency: number;
   activeSlotCount: number;
+  activeDispatchCount: number;
+  queuedDispatchCount: number;
   revokedAt: Date | null;
   harnessCatalog: HarnessCatalog;
   hostHumanId: string;
@@ -378,6 +380,8 @@ export async function loadReviewRunner(
       presence: runnerPresenceSql,
       maxConcurrency: runners.maxConcurrency,
       activeSlotCount: runners.activeSlotCount,
+      activeDispatchCount: sql<number>`(select count(*)::int from ${runnerDispatches} where ${runnerDispatches.runnerId} = ${runners.id} and ${runnerDispatches.state} in ('active', 'uncertain'))`,
+      queuedDispatchCount: sql<number>`(select count(*)::int from ${runnerDispatches} where ${runnerDispatches.runnerId} = ${runners.id} and ${runnerDispatches.state} = 'pending')`,
       revokedAt: runners.revokedAt,
       harnessCatalog: runners.harnessCatalog,
       hostHumanId: runnerHosts.humanId,

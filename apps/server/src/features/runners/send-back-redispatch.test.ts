@@ -1026,6 +1026,7 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     const { runner, credential } = await enrollRunner(adminCookie, {
       name: "base-runner",
       capable: true,
+      maxConcurrency: 4,
     });
 
     const reportIssue = await createIssueInReview("queue-from-report");
@@ -1363,32 +1364,69 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       capable: true,
       maxConcurrency: 1,
     });
-    const { issue, visit } = await createIssueInReview("queue-capacity");
-    const confirmation = await confirmFix({
-      issueId: issue.id,
-      visitId: visit.id,
+    const first = await createIssueInReview("queue-capacity-first");
+    const second = await createIssueInReview("queue-capacity-second");
+    const firstConfirmation = await confirmFix({
+      issueId: first.issue.id,
+      visitId: first.visit.id,
       runnerId: runner.id,
       credential,
       target: { kind: "manual", revision: HEAD_1 },
       resolvedCommit: HEAD_1,
     });
-    const before = await countsForIssue(issue.id);
-    const heartbeat = await request(`/api/runners/${runner.id}/heartbeat`, {
-      method: "POST",
-      token: credential,
-      body: { activeSlotCount: 1 },
+    const secondConfirmation = await confirmFix({
+      issueId: second.issue.id,
+      visitId: second.visit.id,
+      runnerId: runner.id,
+      credential,
+      target: { kind: "manual", revision: HEAD_1 },
+      resolvedCommit: HEAD_1,
     });
-    expect(heartbeat.status).toBe(200);
+    const firstQueued = await queueFix(first.issue.id, adminCookie, {
+      confirmationId: firstConfirmation.id,
+      body: "First queued fix.",
+    });
+    expect(firstQueued.status).toBe(201);
+    const beforeQueuedRefusal = await countsForIssue(second.issue.id);
     await expectProblem(
-      await queueFix(issue.id, adminCookie, {
-        confirmationId: confirmation.id,
-        body: "Capacity refusal.",
+      await queueFix(second.issue.id, adminCookie, {
+        confirmationId: secondConfirmation.id,
+        body: "Capacity refusal from queued dispatch.",
       }),
       409,
       "runner_unavailable",
     );
-    expect(await countsForIssue(issue.id)).toEqual(before);
-    expect(before.comments).toBe(0);
+    expect(await countsForIssue(second.issue.id)).toEqual(beforeQueuedRefusal);
+    expect(beforeQueuedRefusal.comments).toBe(0);
+
+    // An accepted dispatch counts even before its heartbeat reports a slot.
+    const activeRunner = await enrollRunner(adminCookie, {
+      name: "capacity-active-runner",
+      capable: true,
+      maxConcurrency: 1,
+    });
+    const activeIssue = await createIssueInReview("queue-capacity-active");
+    const activeConfirmation = await confirmFix({
+      issueId: activeIssue.issue.id,
+      visitId: activeIssue.visit.id,
+      runnerId: activeRunner.runner.id,
+      credential: activeRunner.credential,
+      target: { kind: "manual", revision: HEAD_1 },
+      resolvedCommit: HEAD_1,
+    });
+    const occupying = await createIssueInReview("queue-capacity-occupying");
+    await seedOpenReviewDispatch(occupying.issue.id, activeRunner.runner.id, "active");
+    const beforeActiveRefusal = await countsForIssue(activeIssue.issue.id);
+    await expectProblem(
+      await queueFix(activeIssue.issue.id, adminCookie, {
+        confirmationId: activeConfirmation.id,
+        body: "Capacity refusal from active dispatch.",
+      }),
+      409,
+      "runner_unavailable",
+    );
+    expect(await countsForIssue(activeIssue.issue.id)).toEqual(beforeActiveRefusal);
+    expect(beforeActiveRefusal.comments).toBe(0);
   });
 
   it("rejects reassignment, active work and an open review attempt appearing after confirmation without partial writes", async () => {
@@ -1869,10 +1907,16 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
       expect(serialized).not.toContain('"prompt"');
     }
     const [purgedDispatch] = await database.db
-      .select({ prompt: runnerDispatches.prompt })
+      .select({
+        prompt: runnerDispatches.prompt,
+        state: runnerDispatches.state,
+        endedAt: runnerDispatches.endedAt,
+      })
       .from(runnerDispatches)
       .where(eq(runnerDispatches.id, originalResult.dispatch.id));
     expect(purgedDispatch?.prompt).toBeNull();
+    expect(purgedDispatch?.state).toBe("ended");
+    expect(purgedDispatch?.endedAt).toBeInstanceOf(Date);
     const purgedPoll = await request(`/api/runners/${runner.id}/commands?afterSeq=0`, {
       token: credential,
     });
@@ -1901,15 +1945,15 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     expect(created.status).toBe(201);
     const issue = Issue.parse(await created.json());
 
-    const observeIssue = async () => {
-      const [row] = await database.db.select().from(issues).where(eq(issues.id, issue.id));
+    const observeIssue = async (targetIssueId = issue.id) => {
+      const [row] = await database.db.select().from(issues).where(eq(issues.id, targetIssueId));
       if (row === undefined) throw new Error("trace issue missing");
       const sessions = await database.db
         .select({
           live: sql<boolean>`${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
         })
         .from(workSessions)
-        .where(eq(workSessions.issueId, issue.id));
+        .where(eq(workSessions.issueId, targetIssueId));
       const openVisit = await database.db
         .select({
           id: issueReviewVisits.id,
@@ -1917,18 +1961,21 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
         })
         .from(issueReviewVisits)
         .where(
-          and(eq(issueReviewVisits.issueId, issue.id), sql`${issueReviewVisits.exitedAt} is null`),
+          and(
+            eq(issueReviewVisits.issueId, targetIssueId),
+            sql`${issueReviewVisits.exitedAt} is null`,
+          ),
         );
       const [latestRevision] = await database.db
         .select({ id: issueRequirementsRevisions.id })
         .from(issueRequirementsRevisions)
-        .where(eq(issueRequirementsRevisions.issueId, issue.id))
+        .where(eq(issueRequirementsRevisions.issueId, targetIssueId))
         .orderBy(desc(issueRequirementsRevisions.revision))
         .limit(1);
       const dispatches = await database.db
         .select({ state: runnerDispatches.state })
         .from(runnerDispatches)
-        .where(eq(runnerDispatches.issueId, issue.id));
+        .where(eq(runnerDispatches.issueId, targetIssueId));
       const pending = dispatches.filter((dispatch) => dispatch.state === "pending").length;
       const uncertain = dispatches.filter((dispatch) => dispatch.state === "uncertain").length;
       if (pending > 1 || uncertain > 1 || (pending > 0 && uncertain > 0)) {
@@ -1947,9 +1994,9 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
           .from(projectActivity)
           .where(
             and(
-              eq(projectActivity.issueId, issue.id),
+              eq(projectActivity.issueId, targetIssueId),
               eq(projectActivity.type, "issue_question_answered"),
-              sql`${projectActivity.createdAt} >= ${row.deletedAt}`,
+              sql`${projectActivity.createdAt} >= ${row.deletedAt.toISOString()}::timestamptz`,
             ),
           )
           .limit(1);
@@ -2177,6 +2224,63 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     dispatchTrace.step("expire_pending", await observeDispatch());
     await expect(dispatchTrace).toConformTo("spec/runner_dispatch.spock", {
       model: "fix_queue_safe",
+      requireAllFields: true,
+    });
+
+    const purgeCreated = await request(`/api/projects/${projectId}/issues`, {
+      method: "POST",
+      cookie: adminCookie,
+      body: { title: "queue-purge-trace", body: "Initial requirements" },
+    });
+    expect(purgeCreated.status).toBe(201);
+    const purgeIssue = Issue.parse(await purgeCreated.json());
+    const purgeTrace = createTrace(await observeIssue(purgeIssue.id));
+    const purgeMoved = await request(`/api/issues/${purgeIssue.id}`, {
+      method: "PATCH",
+      cookie: adminCookie,
+      body: { status: "review" },
+    });
+    expect(purgeMoved.status).toBe(200);
+    purgeTrace.step("manual_review", await observeIssue(purgeIssue.id));
+    const [purgeVisit] = await database.db
+      .select()
+      .from(issueReviewVisits)
+      .where(
+        and(
+          eq(issueReviewVisits.issueId, purgeIssue.id),
+          sql`${issueReviewVisits.exitedAt} is null`,
+        ),
+      );
+    if (purgeVisit === undefined) throw new Error("purge trace visit missing");
+    const purgeConfirmation = await confirmFix({
+      issueId: purgeIssue.id,
+      visitId: purgeVisit.id,
+      runnerId: runner.id,
+      credential,
+      target: { kind: "manual", revision: HEAD_1 },
+      resolvedCommit: HEAD_1,
+    });
+    const purgeQueued = await queueFix(purgeIssue.id, adminCookie, {
+      confirmationId: purgeConfirmation.id,
+      body: "Queued fix purged from Trash.",
+      operationId: `op-${randomUUID()}`,
+    });
+    expect(purgeQueued.status).toBe(201);
+    purgeTrace.step("queue_fix", await observeIssue(purgeIssue.id));
+    const purgeTrashed = await request(`/api/issues/${purgeIssue.id}`, {
+      method: "DELETE",
+      cookie: adminCookie,
+    });
+    expect(purgeTrashed.status).toBe(204);
+    purgeTrace.step("trash", await observeIssue(purgeIssue.id));
+    const purgedIssue = await request(`/api/issues/${purgeIssue.id}/purge`, {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    expect(purgedIssue.status).toBe(200);
+    purgeTrace.step("purge", await observeIssue(purgeIssue.id));
+    await expect(purgeTrace).toConformTo("spec/issue_lifecycle.spock", {
+      model: "safe",
       requireAllFields: true,
     });
   });
