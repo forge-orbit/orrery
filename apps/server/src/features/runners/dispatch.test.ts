@@ -2098,6 +2098,106 @@ async function createCompetitorAgent(name: string) {
   return String(field(await res.json(), "id"));
 }
 
+function reservationLabel(
+  states: readonly string[],
+  suffix: "Reserved" | "Reservation",
+):
+  | "UncertainReserved"
+  | "PendingReserved"
+  | "Unreserved"
+  | "UncertainReservation"
+  | "PendingReservation"
+  | "NoReservation" {
+  const uncertain = states.filter((state) => state === "uncertain").length;
+  const pending = states.filter((state) => state === "pending").length;
+  if (uncertain > 0 && pending > 0) {
+    throw new Error("trace found simultaneous pending and uncertain dispatches");
+  }
+  if (uncertain > 1 || pending > 1) throw new Error("trace found duplicate open dispatches");
+  if (suffix === "Reserved") {
+    return uncertain === 1 ? "UncertainReserved" : pending === 1 ? "PendingReserved" : "Unreserved";
+  }
+  return uncertain === 1
+    ? "UncertainReservation"
+    : pending === 1
+      ? "PendingReservation"
+      : "NoReservation";
+}
+
+function workSessionReservationObserver(input: { issueId: string; ownerAgentId: string }) {
+  let progressAtExpiry = 0;
+  return async () => {
+    const [clock] = await database.sql<{ now: string | Date }[]>`
+      select statement_timestamp() as now
+    `;
+    const now = clock === undefined ? Date.now() : new Date(clock.now).getTime();
+    const [row] = await database.db.select().from(issues).where(eq(issues.id, input.issueId));
+    if (row === undefined) throw new Error("trace issue missing");
+    const sessions = await database.db
+      .select()
+      .from(workSessions)
+      .where(eq(workSessions.issueId, input.issueId));
+    const latest = sessions.toSorted(
+      (left, right) => right.createdAt.getTime() - left.createdAt.getTime(),
+    )[0];
+    const sessionStatus =
+      latest === undefined
+        ? "NoSession"
+        : latest.status === "active"
+          ? "ActiveSession"
+          : latest.status === "expired"
+            ? "Expired"
+            : latest.status === "released"
+              ? "Released"
+              : latest.status === "completed"
+                ? "Completed"
+                : (() => {
+                    throw new Error(`unexpected trace session status: ${String(latest.status)}`);
+                  })();
+    const leaseLapsed = latest !== undefined && latest.leaseExpiresAt.getTime() <= now;
+    const progress =
+      latest === undefined || latest.progress === ""
+        ? 0
+        : (() => {
+            throw new Error(`unexpected trace progress: ${latest.progress}`);
+          })();
+    if (leaseLapsed) progressAtExpiry = progress;
+    const dispatches = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.issueId, input.issueId));
+    const sessionOwner =
+      latest === undefined
+        ? null
+        : latest.agentId === input.ownerAgentId
+          ? "a1"
+          : (() => {
+              throw new Error(`unexpected trace session owner: ${latest.agentId}`);
+            })();
+    return {
+      issue_status: row.status === "done" || row.status === "cancelled" ? "Closed" : "Open",
+      needs_input: row.needsInput,
+      session_status: sessionStatus,
+      session_owner: sessionOwner,
+      lease_lapsed: leaseLapsed,
+      progress,
+      progress_at_expiry: progressAtExpiry,
+      was_effectively_expired: leaseLapsed,
+      question_status: "NoQuestion",
+      deadline_passed: false,
+      has_follow_up: false,
+      member_active: [
+        ["a1", true],
+        ["a2", true],
+      ],
+      reservation: reservationLabel(
+        dispatches.map((dispatch) => dispatch.state),
+        "Reserved",
+      ),
+    };
+  };
+}
+
 describe("pending and uncertain dispatch reservations (#441)", () => {
   it("reserves an ordinary pending dispatch across REST/MCP, allows only the matching accept, and keeps assignee and Todo intact", async () => {
     const host = await enrollHost(adminCookie);
@@ -2507,11 +2607,10 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
         .select({ state: runnerDispatches.state })
         .from(runnerDispatches)
         .where(eq(runnerDispatches.issueId, issue.id));
-      const reservation = dispatches.some((d) => d.state === "uncertain")
-        ? "UncertainReservation"
-        : dispatches.some((d) => d.state === "pending")
-          ? "PendingReservation"
-          : "NoReservation";
+      const reservation = reservationLabel(
+        dispatches.map((dispatch) => dispatch.state),
+        "Reservation",
+      );
       return {
         status:
           row.status === "todo"
@@ -2604,51 +2703,10 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
     const { secret: competitorKey, runId: competitorRunId } =
       await issueAgentKeyAndRun(competitorAgentId);
 
-    const observe = async () => {
-      const [row] = await database.db.select().from(issues).where(eq(issues.id, issue.id));
-      if (row === undefined) throw new Error("trace issue missing");
-      const sessions = await database.db
-        .select()
-        .from(workSessions)
-        .where(eq(workSessions.issueId, issue.id));
-      const latest = sessions.at(-1);
-      const dispatches = await database.db
-        .select({ state: runnerDispatches.state })
-        .from(runnerDispatches)
-        .where(eq(runnerDispatches.issueId, issue.id));
-      const reservation = dispatches.some((d) => d.state === "uncertain")
-        ? "UncertainReserved"
-        : dispatches.some((d) => d.state === "pending")
-          ? "PendingReserved"
-          : "Unreserved";
-      return {
-        issue_status: row.status === "done" || row.status === "cancelled" ? "Closed" : "Open",
-        needs_input: row.needsInput,
-        session_status:
-          latest === undefined
-            ? "NoSession"
-            : latest.status === "active"
-              ? "ActiveSession"
-              : latest.status === "expired"
-                ? "Expired"
-                : latest.status === "released"
-                  ? "Released"
-                  : "Completed",
-        session_owner: latest === undefined ? null : "a1",
-        lease_lapsed: false,
-        progress: 0,
-        progress_at_expiry: 0,
-        was_effectively_expired: false,
-        question_status: "NoQuestion",
-        deadline_passed: false,
-        has_follow_up: false,
-        member_active: [
-          ["a1", true],
-          ["a2", true],
-        ],
-        reservation,
-      };
-    };
+    const observe = workSessionReservationObserver({
+      issueId: issue.id,
+      ownerAgentId: competitorAgentId,
+    });
 
     const trace = createTrace(await observe());
     const created = await createDispatch(issue.id, runner.id, adminCookie);
@@ -3090,51 +3148,10 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
 
     // 1. work_session_and_inbox: reserve_pending -> accept_pending
     const acceptIssue = await createIssue(`trace-accept-pending-${randomUUID()}`);
-    const observeWs = async () => {
-      const [row] = await database.db.select().from(issues).where(eq(issues.id, acceptIssue.id));
-      if (row === undefined) throw new Error("trace issue missing");
-      const sessions = await database.db
-        .select()
-        .from(workSessions)
-        .where(eq(workSessions.issueId, acceptIssue.id));
-      const latest = sessions.at(-1);
-      const dispatches = await database.db
-        .select({ state: runnerDispatches.state })
-        .from(runnerDispatches)
-        .where(eq(runnerDispatches.issueId, acceptIssue.id));
-      const reservation = dispatches.some((d) => d.state === "uncertain")
-        ? "UncertainReserved"
-        : dispatches.some((d) => d.state === "pending")
-          ? "PendingReserved"
-          : "Unreserved";
-      return {
-        issue_status: row.status === "done" || row.status === "cancelled" ? "Closed" : "Open",
-        needs_input: row.needsInput,
-        session_status:
-          latest === undefined
-            ? "NoSession"
-            : latest.status === "active"
-              ? "ActiveSession"
-              : latest.status === "expired"
-                ? "Expired"
-                : latest.status === "released"
-                  ? "Released"
-                  : "Completed",
-        session_owner: latest === undefined ? null : "a1",
-        lease_lapsed: false,
-        progress: 0,
-        progress_at_expiry: 0,
-        was_effectively_expired: false,
-        question_status: "NoQuestion",
-        deadline_passed: false,
-        has_follow_up: false,
-        member_active: [
-          ["a1", true],
-          ["a2", true],
-        ],
-        reservation,
-      };
-    };
+    const observeWs = workSessionReservationObserver({
+      issueId: acceptIssue.id,
+      ownerAgentId: runner.agentId,
+    });
 
     const wsTrace = createTrace(await observeWs());
     const acceptCreated = await createDispatch(acceptIssue.id, runner.id, adminCookie);
@@ -3176,11 +3193,10 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
         .select({ state: runnerDispatches.state })
         .from(runnerDispatches)
         .where(eq(runnerDispatches.issueId, cancelIssue.id));
-      const reservation = dispatches.some((d) => d.state === "uncertain")
-        ? "UncertainReservation"
-        : dispatches.some((d) => d.state === "pending")
-          ? "PendingReservation"
-          : "NoReservation";
+      const reservation = reservationLabel(
+        dispatches.map((dispatch) => dispatch.state),
+        "Reservation",
+      );
       return {
         status:
           row.status === "todo"
@@ -3231,55 +3247,10 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
     const host = await enrollHost(adminCookie);
     const runner = await registerRunner(host.credential);
     const issue = await createIssue(`trace-uncertain-${randomUUID()}`);
-    const observeWs = async () => {
-      const [row] = await database.db.select().from(issues).where(eq(issues.id, issue.id));
-      if (row === undefined) throw new Error("trace issue missing");
-      const [latest] = await database.db
-        .select({
-          status: workSessions.status,
-          leaseLapsed: sql<boolean>`${workSessions.leaseExpiresAt} <= statement_timestamp()`,
-        })
-        .from(workSessions)
-        .where(eq(workSessions.issueId, issue.id))
-        .limit(1);
-      const dispatches = await database.db
-        .select({ state: runnerDispatches.state })
-        .from(runnerDispatches)
-        .where(eq(runnerDispatches.issueId, issue.id));
-      const reservation = dispatches.some((d) => d.state === "uncertain")
-        ? "UncertainReserved"
-        : dispatches.some((d) => d.state === "pending")
-          ? "PendingReserved"
-          : "Unreserved";
-      const leaseLapsed = latest?.leaseLapsed ?? false;
-      return {
-        issue_status: row.status === "done" || row.status === "cancelled" ? "Closed" : "Open",
-        needs_input: row.needsInput,
-        session_status:
-          latest === undefined
-            ? "NoSession"
-            : latest.status === "active"
-              ? "ActiveSession"
-              : latest.status === "expired"
-                ? "Expired"
-                : latest.status === "released"
-                  ? "Released"
-                  : "Completed",
-        session_owner: latest === undefined ? null : "a1",
-        lease_lapsed: leaseLapsed,
-        progress: 0,
-        progress_at_expiry: 0,
-        was_effectively_expired: leaseLapsed,
-        question_status: "NoQuestion",
-        deadline_passed: false,
-        has_follow_up: false,
-        member_active: [
-          ["a1", true],
-          ["a2", true],
-        ],
-        reservation,
-      };
-    };
+    const observeWs = workSessionReservationObserver({
+      issueId: issue.id,
+      ownerAgentId: runner.agentId,
+    });
 
     const trace = createTrace(await observeWs());
     const created = await createDispatch(issue.id, runner.id, adminCookie);

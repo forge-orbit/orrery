@@ -1966,6 +1966,14 @@ export interface ClaimInTransactionDeps {
   onActivity: EnqueueWebhookActivity;
 }
 
+export interface ClaimWorkSessionInput {
+  issueId: string;
+  runId: string;
+  purpose: WorkSessionPurpose;
+  dispatchId?: string;
+  skipQuestionDeadline?: boolean;
+}
+
 const RETRY_DEADLINE = Symbol("retry_deadline");
 type ClaimAttemptResult = WorkSession | typeof RETRY_DEADLINE;
 
@@ -1973,13 +1981,7 @@ type ClaimAttemptResult = WorkSession | typeof RETRY_DEADLINE;
 export async function claimInTransaction(
   tx: DbTransaction,
   identity: AgentIdentity,
-  input: {
-    issueId: string;
-    runId: string;
-    purpose: WorkSessionPurpose;
-    dispatchId?: string;
-    skipQuestionDeadline?: boolean;
-  },
+  input: ClaimWorkSessionInput,
   deps: ClaimInTransactionDeps,
 ): Promise<WorkSession> {
   const result = await claimAttemptInTransaction(tx, identity, input, deps);
@@ -2001,13 +2003,7 @@ export async function claimInTransaction(
 async function claimAttemptInTransaction(
   tx: DbTransaction,
   identity: AgentIdentity,
-  input: {
-    issueId: string;
-    runId: string;
-    purpose: WorkSessionPurpose;
-    dispatchId?: string;
-    skipQuestionDeadline?: boolean;
-  },
+  input: ClaimWorkSessionInput,
   deps: ClaimInTransactionDeps,
 ): Promise<ClaimAttemptResult> {
   await lockAgentWorkspaceAccess(tx, identity);
@@ -2171,6 +2167,25 @@ export function createSessionsService({
       },
       { accessMode: "read only" },
     );
+
+  const authorizeAgentIssueAccess = async (
+    identity: AgentIdentity,
+    issueId: string,
+    runId: string,
+  ): Promise<void> => {
+    await db.transaction(async (tx) => {
+      await lockAgentWorkspaceAccess(tx, identity);
+      const issue = await lockIssue(tx, issueId);
+      const requireAccess = requireAccessArgs(tx, projectAccessCeiling, projectAccessAtLeast);
+      await requireAccess(
+        { kind: "agent", identity },
+        issue.projectId,
+        ProjectAccessLevel.enum.contribute,
+        "issue_not_found",
+      );
+      await requireRun(tx, identity, runId);
+    });
+  };
 
   const settleDueDispatchesCommitted = async (issueId: string) => {
     const due = await findDueDispatchIssueIds(eq(runnerDispatches.issueId, issueId), 1);
@@ -2358,6 +2373,7 @@ export function createSessionsService({
   return {
     async claim(actor, input) {
       const identity = requireAgent(actor);
+      await authorizeAgentIssueAccess(identity, input.issueId, input.runId);
       await deadlineCommitted(input.issueId);
       await settleDueDispatchesCommitted(input.issueId);
       await expireCommitted(input.issueId);
@@ -2977,6 +2993,7 @@ export function createSessionsService({
     async reacquire(actor, input) {
       const identity = requireAgent(actor);
 
+      await authorizeAgentIssueAccess(identity, input.issueId, input.runId);
       await deadlineCommitted(input.issueId);
       await settleDueDispatchesCommitted(input.issueId);
       await expireCommitted(input.issueId);

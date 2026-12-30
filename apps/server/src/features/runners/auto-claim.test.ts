@@ -1434,4 +1434,114 @@ describe("Runner --auto-claim and one-shot work (#202)", { timeout: 180_000 }, (
       .where(eq(runnerDispatches.id, raceOldDispatchId));
     expect(oldSettled?.state).toBe("ended");
   });
+
+  it("never locks a newly expired dispatch issue after the runner row in auto-claim (#441)", async () => {
+    const { projectId, runnerId } = await projectWithRunner(2);
+    const labelName = `race-lock-441-${randomUUID().slice(0, 8)}`;
+    const readyLabel = await createLabel(projectId, labelName);
+    const candidate = await makeIssue("auto-claim lock candidate", {
+      projectId,
+      assigneeHumanId: world.humanId,
+    });
+    await attachLabel(candidate.id, readyLabel);
+    const expiring = await makeIssue("auto-claim lock expiring", {
+      projectId,
+      assigneeHumanId: world.humanId,
+    });
+    const created = await api(`/api/issues/${expiring.id}/dispatches`, {
+      method: "POST",
+      cookie: world.cookie,
+      body: { runnerId },
+    });
+    expect(created.status).toBe(201);
+    const expiringDispatchId = str(field(created.body, "id"));
+
+    let markRunnerLocked!: () => void;
+    const runnerLocked = new Promise<void>((resolve) => {
+      markRunnerLocked = resolve;
+    });
+    let releaseRunner!: () => void;
+    const runnerGate = new Promise<void>((resolve) => {
+      releaseRunner = resolve;
+    });
+    const runnerHolder = database.sql.begin(async (tx) => {
+      await tx`select id from runners where id = ${runnerId} for update`;
+      markRunnerLocked();
+      await runnerGate;
+    });
+
+    let markIssueLocked!: () => void;
+    const issueLocked = new Promise<void>((resolve) => {
+      markIssueLocked = resolve;
+    });
+    let releaseIssue!: () => void;
+    const issueGate = new Promise<void>((resolve) => {
+      releaseIssue = resolve;
+    });
+    const issueHolder = database.sql.begin(async (tx) => {
+      await tx`select id from issues where id = ${expiring.id} for update`;
+      markIssueLocked();
+      await issueGate;
+    });
+
+    let autoClaim: ReturnType<typeof api> | undefined;
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      await Promise.all([runnerLocked, issueLocked]);
+      const pendingClaim = api(`/api/runners/${runnerId}/auto-claim`, {
+        method: "POST",
+        token: world.credential,
+        body: { filter: "assignedToMe", labels: [labelName] },
+      });
+      autoClaim = pendingClaim;
+      await until(async () => {
+        const [row] = await database.sql<{ count: number }[]>`
+          select count(*)::int as count
+          from pg_stat_activity
+          where wait_event_type = 'Lock'
+            and query ilike '%runners%'
+            and pid <> pg_backend_pid()
+        `;
+        return (row?.count ?? 0) > 0 ? true : undefined;
+      }, 10_000);
+      await database.db
+        .update(runnerCommands)
+        .set({
+          createdAt: sql`statement_timestamp() - interval '2 hours'`,
+          expiresAt: sql`statement_timestamp() - interval '1 second'`,
+        })
+        .where(eq(runnerCommands.dispatchId, expiringDispatchId));
+      releaseRunner();
+      const result = await Promise.race([
+        pendingClaim,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  "auto-claim attempted to lock a newly expired issue after the runner row",
+                ),
+              ),
+            5_000,
+          );
+        }),
+      ]);
+      expect(result.status).toBe(200);
+      const claimed = recordOf(field(result.body, "dispatch"));
+      expect(claimed).toBeDefined();
+      expect(field(claimed, "issueId")).toBe(candidate.id);
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+      releaseRunner();
+      releaseIssue();
+      await Promise.all([runnerHolder.catch(() => {}), issueHolder.catch(() => {})]);
+      if (autoClaim !== undefined) await autoClaim.catch(() => {});
+    }
+
+    const [stillPending] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, expiringDispatchId));
+    expect(stillPending?.state).toBe("pending");
+  });
 });

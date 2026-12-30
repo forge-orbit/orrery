@@ -3806,15 +3806,23 @@ def extract_code_facts() -> dict[str, Any]:
         and "lastSeq: durableSeq" in m45_reconnect_fn
         and "lastUpSeq: sql`greatest(" not in m45_reconnect_fn
     )
+    m45_shared_settle_squash = re.sub(r"\s+", " ", m45_shared_settle_fn)
+    m45_issue_lock = (
+        'await lockRows( tx, tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, candidateIssueIds)), issues, { strength: "no key update" }, );'
+    )
     m45_no_auto_settle = (
         'eq(runnerDispatches.state, "active")' in m45_shared_due_fn
         and 'inArray(runnerDispatches.state, ["active", "uncertain"])' not in m45_shared_due_fn
         and "settleDispatchesWithoutLiveSession(tx, where," in m45_settle_fn
         and 'inArray(runnerDispatches.state, ["pending", "active"])' in m45_shared_settle_fn
         and '"uncertain"' not in m45_shared_settle_fn.split("update(runnerDispatches)", 1)[-1]
-        and "candidateIssueIds" in m45_shared_settle_fn
-        and "inArray(runnerCommands.id, commandIds)" in m45_shared_settle_fn
-        and "inArray(dispatchTokens.id, tokenIds)" in m45_shared_settle_fn
+        and m45_issue_lock in m45_shared_settle_squash
+        and m45_shared_settle_squash.index("inArray(issues.id, candidateIssueIds)")
+        < m45_shared_settle_squash.index(
+            "inArray(runnerDispatches.id, sortedLockIds(candidates.map((row) => row.id)))"
+        )
+        < m45_shared_settle_squash.index("inArray(runnerCommands.id, commandIds)")
+        < m45_shared_settle_squash.index("inArray(dispatchTokens.id, tokenIds)")
         and "dispatchWithoutLiveSessionCondition" not in runners_src
         and "not(dispatchDueCondition())" in preflight_src
         and 'if (dispatch.state !== "uncertain")' in m45_resolve_fn

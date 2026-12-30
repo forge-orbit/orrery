@@ -3849,7 +3849,7 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
     expect(await activeCount(issue.id)).toBe(1);
   });
 
-  it("denies unauthorized readyWork callers before performing any dispatch settlement (#441)", async () => {
+  it("denies unauthorized readyWork, claim and reacquire callers before dispatch settlement (#441)", async () => {
     const f = await bootstrap();
     const issue = await humanIssue(f, "Unsettled expired pending");
     const { dispatchId } = await insertOrdinaryDispatch(f, issue.id, {
@@ -3910,6 +3910,47 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
     expect(errorKind(await rejection(sessionsService.readyWork(otherAgent, f.projectId)))).toBe(
       "project_not_found",
     );
+
+    const otherAgentIdentity = {
+      agentId: otherAgentId,
+      name: "ReadyWork other agent",
+      humanId: outsiderId,
+      keyId: randomUUID(),
+      workspaceId: otherWsId,
+      validity: "90" as const,
+      projects: [],
+    };
+    expect(
+      errorKind(
+        await rejection(
+          sessionsService.claim(
+            { kind: "agent", identity: otherAgentIdentity },
+            { issueId: issue.id, runId: randomUUID() },
+          ),
+        ),
+      ),
+    ).toBe("issue_not_found");
+    expect(
+      errorKind(
+        await rejection(
+          sessionsService.reacquire(
+            { kind: "agent", identity: otherAgentIdentity },
+            { issueId: issue.id, runId: randomUUID() },
+          ),
+        ),
+      ),
+    ).toBe("issue_not_found");
+    const authorizedIdentity = await identityFor(f.secret);
+    expect(
+      errorKind(
+        await rejection(
+          sessionsService.claim(
+            { kind: "agent", identity: authorizedIdentity },
+            { issueId: issue.id, runId: randomUUID() },
+          ),
+        ),
+      ),
+    ).toBe("run_not_found");
 
     const [dispatchAfter] = await database.db
       .select({ state: runnerDispatches.state, endedAt: runnerDispatches.endedAt })

@@ -29,6 +29,7 @@ export {
 } from "./service.ts";
 export type {
   ClaimInTransactionDeps,
+  ClaimWorkSessionInput,
   ReleaseIssueSessionsOptions,
   ReleaseOwnedSessionsOptions,
   ReviewCancelOptions,

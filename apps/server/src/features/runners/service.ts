@@ -152,6 +152,7 @@ import {
   SessionsError,
   toSession,
   wantedLabels,
+  type ClaimWorkSessionInput,
 } from "../work-sessions/index.ts";
 import { createCommandNotifier } from "./notifier.ts";
 import { runnerPresenceSql } from "./presence.ts";
@@ -388,13 +389,7 @@ export type ProjectAccessAtLeast = (
 export type ClaimWorkSession = (
   tx: DbTransaction,
   identity: AgentIdentity,
-  input: {
-    issueId: string;
-    runId: string;
-    purpose: WorkSessionPurpose;
-    dispatchId?: string;
-    skipQuestionDeadline?: boolean;
-  },
+  input: ClaimWorkSessionInput,
 ) => Promise<WorkSession>;
 
 export interface RunnersDeps {
@@ -4832,10 +4827,20 @@ export function createRunnersService(deps: RunnersDeps) {
           "contribute",
         );
         if (runner.agentId !== scannedAgentId) return { dispatch: null };
-        await endDispatchesWithoutLiveSession(tx, eq(runnerDispatches.runnerId, runnerId), {
-          notifyActivity: deps.notifyActivity,
-          onActivity: deps.onActivity,
-        });
+        const heldIssueIds = sortedLockIds([...held]);
+        if (heldIssueIds.length > 0) {
+          await endDispatchesWithoutLiveSession(
+            tx,
+            and(
+              eq(runnerDispatches.runnerId, runnerId),
+              inArray(runnerDispatches.issueId, heldIssueIds),
+            ),
+            {
+              notifyActivity: deps.notifyActivity,
+              onActivity: deps.onActivity,
+            },
+          );
+        }
 
         const [active] = await tx
           .select({ count: sql<number>`count(*)::int` })
