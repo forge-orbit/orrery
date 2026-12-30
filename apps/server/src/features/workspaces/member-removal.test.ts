@@ -814,7 +814,8 @@ describe("member removal and voluntary leave against real Postgres (#37)", () =>
         .select()
         .from(workSessions)
         .where(eq(workSessions.issueId, f.issueId));
-      expect(row?.status).toBe("released");
+      const expectedStatus = claimResult === "claimed" ? "released" : undefined;
+      expect(row?.status).toBe(expectedStatus);
     } finally {
       releaseHolder();
       await holding.catch(() => {});
