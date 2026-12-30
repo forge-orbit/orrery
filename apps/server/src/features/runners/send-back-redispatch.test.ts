@@ -1982,6 +1982,121 @@ describe("queue one fix from an idle Review (#445)", { timeout: 180_000 }, () =>
     expect(JSON.stringify(purgedCommands)).not.toContain(instructions);
   });
 
+  it("preserves an advanced cursor when a cumulative ack lands after restore", async () => {
+    const { runner, credential } = await enrollRunner(adminCookie, {
+      name: "restore-cursor-runner",
+      capable: true,
+    });
+    const first = await createIssueInReview("restore-cursor-first");
+    const firstConfirmation = await confirmFix({
+      issueId: first.issue.id,
+      visitId: first.visit.id,
+      runnerId: runner.id,
+      credential,
+      target: { kind: "manual", revision: HEAD_1 },
+      resolvedCommit: HEAD_1,
+    });
+    const second = await createIssueInReview("restore-cursor-second");
+    const secondConfirmation = await confirmFix({
+      issueId: second.issue.id,
+      visitId: second.visit.id,
+      runnerId: runner.id,
+      credential,
+      target: { kind: "manual", revision: HEAD_1 },
+      resolvedCommit: HEAD_1,
+    });
+    const firstQueued = await queueFix(first.issue.id, adminCookie, {
+      confirmationId: firstConfirmation.id,
+      body: "Hidden first fix feedback.",
+      operationId: `op-${randomUUID()}`,
+    });
+    expect(firstQueued.status).toBe(201);
+    const firstResult = QueueFixResult.parse(await firstQueued.json());
+    const deleted = await request(`/api/issues/${first.issue.id}`, {
+      method: "DELETE",
+      cookie: adminCookie,
+    });
+    expect(deleted.status).toBe(204);
+    const secondQueued = await queueFix(second.issue.id, adminCookie, {
+      confirmationId: secondConfirmation.id,
+      body: "Visible later fix.",
+      operationId: `op-${randomUUID()}`,
+    });
+    expect(secondQueued.status).toBe(201);
+    const secondResult = QueueFixResult.parse(await secondQueued.json());
+
+    const trashedPoll = await request(`/api/runners/${runner.id}/commands?afterSeq=0`, {
+      token: credential,
+    });
+    expect(trashedPoll.status).toBe(200);
+    const trashedCommands = RunnerCommandsResponse.parse(await trashedPoll.json()).commands;
+    expect(
+      trashedCommands.some(
+        (command) => command.kind === "dispatch" && command.dispatchId === firstResult.dispatch.id,
+      ),
+    ).toBe(false);
+    expect(
+      trashedCommands.filter(
+        (command) => command.kind === "dispatch" && command.dispatchId === secondResult.dispatch.id,
+      ),
+    ).toHaveLength(1);
+    const advancedSeq = Math.max(...trashedCommands.map((command) => command.seq));
+    expect(advancedSeq).toBeGreaterThan(0);
+
+    const restored = await request(`/api/issues/${first.issue.id}/restore`, {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    expect(restored.status).toBe(200);
+    const acked = await request(`/api/runners/${runner.id}/commands/ack`, {
+      method: "POST",
+      token: credential,
+      body: { upToSeq: advancedSeq },
+    });
+    expect(acked.status).toBe(200);
+    const [hiddenFix] = await database.db
+      .select({ ackedAt: runnerCommands.ackedAt, seq: runnerCommands.seq })
+      .from(runnerCommands)
+      .where(
+        and(
+          eq(runnerCommands.dispatchId, firstResult.dispatch.id),
+          eq(runnerCommands.kind, "dispatch"),
+        ),
+      );
+    expect(hiddenFix?.ackedAt).toBeNull();
+    expect(hiddenFix?.seq).toBeGreaterThan(advancedSeq);
+
+    const restoredPoll = await request(
+      `/api/runners/${runner.id}/commands?afterSeq=${advancedSeq}`,
+      { token: credential },
+    );
+    expect(restoredPoll.status).toBe(200);
+    const restoredCommands = RunnerCommandsResponse.parse(await restoredPoll.json()).commands;
+    const firstAfterRestore = restoredCommands.filter(
+      (command) => command.kind === "dispatch" && command.dispatchId === firstResult.dispatch.id,
+    );
+    expect(firstAfterRestore).toHaveLength(1);
+    expect(
+      restoredCommands.some(
+        (command) => command.kind === "dispatch" && command.dispatchId === secondResult.dispatch.id,
+      ),
+    ).toBe(false);
+    expect(JSON.stringify(firstAfterRestore[0]?.payload)).toContain("Hidden first fix feedback.");
+    const finalSeq = firstAfterRestore[0]?.seq;
+    if (finalSeq === undefined) throw new Error("restored fix command missing");
+    const finalAck = await request(`/api/runners/${runner.id}/commands/ack`, {
+      method: "POST",
+      token: credential,
+      body: { upToSeq: finalSeq },
+    });
+    expect(finalAck.status).toBe(200);
+    const emptyPoll = await request(`/api/runners/${runner.id}/commands?afterSeq=${finalSeq}`, {
+      token: credential,
+    });
+    expect(emptyPoll.status).toBe(200);
+    expect(RunnerCommandsResponse.parse(await emptyPoll.json()).commands).toEqual([]);
+  });
+
   it("matches issue lifecycle and runner dispatch Spock traces for the atomic queue_fix transition", async () => {
     const { runner, credential } = await enrollRunner(adminCookie, {
       name: "spock-trace-runner",
