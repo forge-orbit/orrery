@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Timestamp, WorkspaceKind } from "./common.ts";
 import {
+  MAX_SEND_BACK_BODY_LENGTH,
   ProjectAccessLevel,
   ReviewHandoffCommit,
   ReviewHandoffReason,
@@ -1935,6 +1936,100 @@ export const FixCommitPreflightResultRequest = z
   .meta({ id: "FixCommitPreflightResultRequest" });
 export type FixCommitPreflightResultRequest = z.infer<typeof FixCommitPreflightResultRequest>;
 
+/** Nullable full commit component, so generated clients see `string | null`. */
+export const NullableReviewHandoffCommit = ReviewHandoffCommit.nullable().meta({
+  id: "NullableReviewHandoffCommit",
+});
+export type NullableReviewHandoffCommit = z.infer<typeof NullableReviewHandoffCommit>;
+
+/**
+ * Full feedback delivered to a fix implementation (#438/#445). This stays
+ * separate from the optional 16,000-character Dispatch instructions (`prompt`)
+ * and uses the same 20,000-character bound as a posted comment. Trash hides
+ * it with the issue; purge scrubs it from command payloads.
+ */
+export const DispatchFeedback = z
+  .string()
+  .trim()
+  .min(1, "Write feedback for the fix.")
+  .max(MAX_SEND_BACK_BODY_LENGTH)
+  .meta({ id: "DispatchFeedback" });
+export type DispatchFeedback = z.infer<typeof DispatchFeedback>;
+
+/**
+ * Fixed metadata for an implementation Dispatch started from a confirmed fix
+ * revision (#438/#445). The exact start commit is stored separately from the
+ * original comparison base, which is null when no report or captured handoff
+ * supplied one.
+ */
+export const DispatchFixCommand = z
+  .object({
+    commentId: z.string().min(1).max(200),
+    confirmationId: z.string().min(1).max(200),
+    startCommit: ReviewHandoffCommit,
+    originalBaseCommit: NullableReviewHandoffCommit,
+  })
+  .meta({ id: "DispatchFixCommand" });
+export type DispatchFixCommand = z.infer<typeof DispatchFixCommand>;
+
+/** Scope a queue-fix operation ID to one human and issue (#438/#445). */
+export const FixQueueOperationId = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .meta({ id: "FixQueueOperationId" });
+export type FixQueueOperationId = z.infer<typeof FixQueueOperationId>;
+
+/**
+ * Human HTTP request to save feedback and queue one fresh implementation
+ * Dispatch at the confirmed fix commit. Identical resubmission with the same
+ * human, issue and operationId returns the original result; changed input
+ * under the same ID is a 409 Problem.
+ */
+export const QueueFixRequest = z
+  .object({
+    operationId: FixQueueOperationId,
+    confirmationId: z.string().trim().min(1).max(200),
+    body: DispatchFeedback,
+    prompt: DispatchPrompt.optional(),
+  })
+  .meta({ id: "QueueFixRequest" });
+export type QueueFixRequest = z.infer<typeof QueueFixRequest>;
+
+/** Non-secret reference to the pending implementation Dispatch a fix queued. */
+export const FixQueueDispatchReference = z
+  .object({
+    id: DispatchId,
+    dispatchAttemptId: DispatchAttemptId,
+    runnerId: RunnerId,
+    agentId: z.string().trim().min(1).max(200),
+    state: z.literal("pending"),
+    purpose: z.literal("implementation"),
+    harness: NullableDispatchHarness,
+    model: NullableDispatchModel,
+    effort: NullableDispatchEffort,
+    startCommit: ReviewHandoffCommit,
+    originalBaseCommit: NullableReviewHandoffCommit,
+  })
+  .meta({ id: "FixQueueDispatchReference" });
+export type FixQueueDispatchReference = z.infer<typeof FixQueueDispatchReference>;
+
+/**
+ * The durable outcome of queueing one fix. No Dispatch token is minted until
+ * the selected Runner accepts the pending Dispatch.
+ */
+export const QueueFixResult = z
+  .object({
+    outcome: z.literal("queued"),
+    issueId: z.string(),
+    commentId: z.string(),
+    confirmationId: z.string(),
+    dispatch: FixQueueDispatchReference,
+  })
+  .meta({ id: "QueueFixResult" });
+export type QueueFixResult = z.infer<typeof QueueFixResult>;
+
 /** Verify one explicit local revision inside the Runner checkout (#443). */
 export const ResolveFixCommitCommandPayload = z
   .object({
@@ -1990,6 +2085,10 @@ export const DispatchCommandPayload = z
     prompt: DispatchPrompt.optional(),
     /** Present on review-purpose commands; omitted on legacy implementation commands. */
     review: ReviewDispatchCommand.optional(),
+    /** Full posted feedback for a confirmed fix Dispatch, separate from `prompt` (#445). */
+    feedback: DispatchFeedback.optional(),
+    /** Pinned fix start and original comparison base metadata (#445). */
+    fix: DispatchFixCommand.optional(),
   })
   .extend(DispatchOptions.shape)
   .meta({ id: "DispatchCommandPayload" });

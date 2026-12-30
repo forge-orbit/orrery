@@ -30,6 +30,7 @@ import {
   projectAccessGrants,
   projectActivity,
   projects,
+  fixDispatchLinks,
   runnerCommands,
   runnerDeviceCodeAttempts,
   runnerDeviceCodes,
@@ -267,6 +268,7 @@ type DispatchTraceState = {
   ended_at: boolean;
   token: "NoToken" | "ActiveToken" | "RevokedToken";
   command_expired: boolean;
+  fix_start: boolean;
 };
 
 async function observeDispatch(dispatchId: string): Promise<DispatchTraceState> {
@@ -289,6 +291,11 @@ async function observeDispatch(dispatchId: string): Promise<DispatchTraceState> 
         sql`${runnerCommands.expiresAt} <= statement_timestamp()`,
       ),
     )
+    .limit(1);
+  const [fixLink] = await database.db
+    .select({ dispatchId: fixDispatchLinks.dispatchId })
+    .from(fixDispatchLinks)
+    .where(eq(fixDispatchLinks.dispatchId, dispatchId))
     .limit(1);
   const states: Record<string, DispatchTraceState["dispatch_state"]> = {
     pending: "Pending",
@@ -313,6 +320,7 @@ async function observeDispatch(dispatchId: string): Promise<DispatchTraceState> 
     command_expired:
       (row.state === "pending" || (row.state === "ended" && row.acceptedAt === null)) &&
       expiredCommand !== undefined,
+    fix_start: fixLink !== undefined,
   };
 }
 

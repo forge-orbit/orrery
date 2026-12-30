@@ -244,6 +244,24 @@ impl State {
         }
     }
 
+    // #445: one atomic transaction posts feedback, closes the visit, moves
+    // Review to Todo and reserves the confirmed implementation Dispatch. No
+    // intermediate Todo state without the pending reservation is exposed.
+    action queue_fix(self) -> State {
+        require self.status == Review;
+        require !self.trashed && !self.purged;
+        require self.session == NoSession;
+        require self.reservation == NoReservation;
+        require self.requirements_fresh;
+        Self {
+            ..self,
+            status: Todo,
+            open_visit: false,
+            requirements_fresh: true,
+            reservation: PendingReservation,
+        }
+    }
+
     action accept_review(self) -> State {
         require self.status == Review;
         require !self.trashed && !self.purged;
@@ -346,6 +364,7 @@ impl State {
             self.edit_requirements(),
             self.complete_done(),
             self.send_back(),
+            self.queue_fix(),
             self.accept_review(),
             self.cancel(),
             self.cancel_active(),

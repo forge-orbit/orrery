@@ -21,6 +21,9 @@ struct State {
     ended_at: Bool,
     token: TokenState,
     command_expired: Bool,
+    // #445: this pending Dispatch was queued by a confirmed fix; it carries
+    // the pinned start/feedback command and must stay tokenless while pending.
+    fix_start: Bool,
 }
 
 impl State {
@@ -31,6 +34,18 @@ impl State {
             ended_at: false,
             token: NoToken,
             command_expired: false,
+            fix_start: false,
+        }
+    }
+
+    action init_fix_pending() -> State {
+        State {
+            dispatch_state: Pending,
+            accepted_at: false,
+            ended_at: false,
+            token: NoToken,
+            command_expired: false,
+            fix_start: true,
         }
     }
 
@@ -171,6 +186,10 @@ impl State {
     fn never_accept_expired(self) -> Bool {
         self.command_expired ==> !self.accepted_at
     }
+
+    fn pending_fix_starts_without_token(self) -> Bool {
+        (self.dispatch_state == Pending && self.fix_start) ==> self.token == NoToken
+    }
 }
 
 model safe {
@@ -186,6 +205,27 @@ model safe {
         State::open_has_token,
         State::pending_has_no_token,
         State::never_accept_expired,
+        State::pending_fix_starts_without_token,
+    ];
+    expect = ok;
+}
+
+// #445: a fix queued from an idle Review is a pending implementation Dispatch
+// whose command can expire before acceptance, ending without a Run, session or token.
+model fix_queue_safe {
+    const REVOKE_TOKEN_ON_END = true;
+    const ALLOW_ACCEPT_EXPIRED = false;
+    init = State::init_fix_pending;
+    next = State::next;
+    terminal = State::is_ended;
+    invariants = [
+        State::ended_at_matches_state,
+        State::accepted_fields_match_state,
+        State::token_active_only_while_open,
+        State::open_has_token,
+        State::pending_has_no_token,
+        State::never_accept_expired,
+        State::pending_fix_starts_without_token,
     ];
     expect = ok;
 }

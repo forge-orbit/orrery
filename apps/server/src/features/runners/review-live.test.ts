@@ -24,6 +24,7 @@ import {
 } from "@orrery/contract";
 import {
   dispatchTokens,
+  fixDispatchLinks,
   notifications,
   projectActivity,
   reviewAttemptContexts,
@@ -385,6 +386,11 @@ async function observeDispatchTrace(row: Record<string, unknown>) {
     .select({ revokedAt: dispatchTokens.revokedAt })
     .from(dispatchTokens)
     .where(eq(dispatchTokens.dispatchId, dispatchId));
+  const [fixLink] = await world.database.db
+    .select({ dispatchId: fixDispatchLinks.dispatchId })
+    .from(fixDispatchLinks)
+    .where(eq(fixDispatchLinks.dispatchId, dispatchId))
+    .limit(1);
   return {
     dispatch_state: dispatchState,
     accepted_at: stored.acceptedAt !== null,
@@ -398,6 +404,7 @@ async function observeDispatchTrace(row: Record<string, unknown>) {
     command_expired:
       (stored.state === "pending" || (stored.state === "ended" && stored.acceptedAt === null)) &&
       expiredCommand !== undefined,
+    fix_start: fixLink !== undefined,
   };
 }
 

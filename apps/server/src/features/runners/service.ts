@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type {
   AckCommandsResponse,
   AgentIdentity,
@@ -27,6 +27,7 @@ import type {
   FixCommitPreflightResultRequest,
   FixCommitPreflightRunnerOption,
   FixCommitPreflightStateResponse,
+  QueueFixRequest,
   ReviewEligibilityReasonDetail,
   ReviewInstructionContext,
   ReviewPreflight,
@@ -77,10 +78,12 @@ import {
   RunnerCommand,
   SessionDiagnostic,
   Sha256Hex,
+  QueueFixResult,
   StreamChunk,
   WorkSessionPurpose,
   WorkSessionStatus,
   type DispatchCredentialRole,
+  type DispatchFixCommand,
   type ReviewCheckOutcome,
   type ReviewCheckRunSummary,
   type ReviewReportStatus,
@@ -113,13 +116,17 @@ import {
   dispatchTokens,
   fixCommitConfirmations,
   fixCommitPreflights,
+  fixDispatchLinks,
+  fixQueueOperations,
   humans,
+  issueComments,
   issueDependencies,
   issueLabels,
   issueRequirementsRevisions,
   issueReviewHandoffs,
   issueReviewVisits,
   issues,
+  projectActivity,
   projectLabels,
   projects,
   reviewAttemptContexts,
@@ -150,8 +157,9 @@ import type { ObjectStore } from "../../platform/storage.ts";
 import { tokenHash } from "../../platform/tokens.ts";
 import type { SessionAccount, SessionReader } from "../accounts/index.ts";
 import { newDispatchToken } from "../agents/index.ts";
-import type { NotifyActivity } from "../notifications/index.ts";
-import { issueBoardOrder } from "../projects/index.ts";
+import type { AttachmentSeams } from "../attachments/index.ts";
+import { extractMentionHandles, type NotifyActivity } from "../notifications/index.ts";
+import { closeReviewVisit, issueBoardOrder } from "../projects/index.ts";
 import { toRun } from "../runs/index.ts";
 import type { EnqueueWebhookActivity } from "../webhooks/index.ts";
 import {
@@ -179,6 +187,7 @@ import {
   loadFixCommitCandidates,
   normalizeExecutionOptions,
   readCurrentExpectedReviewAttempt,
+  validateFixCommitConfirmation,
   type FixCommitEligibilityAssessment,
 } from "./fix-commit-preflight.ts";
 import {
@@ -313,7 +322,10 @@ export type RunnersErrorKind =
   | "fix_commit_preflight_failed"
   | "fix_commit_preflight_conflict"
   | "fix_commit_target_mismatch"
-  | "fix_commit_confirmation_obsolete";
+  | "fix_commit_confirmation_obsolete"
+  | "fix_commit_confirmation_forbidden"
+  | "fix_queue_operation_conflict"
+  | "review_attempt_active";
 
 const messages: Record<RunnersErrorKind, string> = {
   not_signed_in: "Sign in to approve a Runner host.",
@@ -407,6 +419,11 @@ const messages: Record<RunnersErrorKind, string> = {
     "The confirmation does not match the verified commit, Runner, Agent or execution settings.",
   fix_commit_confirmation_obsolete:
     "This confirmation is obsolete because the Review visit, requirements, open review attempt or Runner Agent changed.",
+  fix_commit_confirmation_forbidden: "This fix-commit confirmation belongs to another human.",
+  fix_queue_operation_conflict:
+    "This operation ID was already used with a different confirmation, feedback or instructions.",
+  review_attempt_active:
+    "This issue has an open review attempt. Wait for it to finish or use Send back without re-dispatch.",
 };
 
 export class RunnersError extends Error {
@@ -473,6 +490,8 @@ export interface RunnersDeps {
   reviewVerificationEnabled?: boolean | undefined;
   /** #438/#442: separate production rollout guard for send-back & re-dispatch (ORRERY_SEND_BACK_REDISPATCH). */
   sendBackRedispatchEnabled?: boolean | undefined;
+  /** #445: sync attachment references for the feedback comment written in the queue-fix transaction. */
+  attachmentSeams?: AttachmentSeams | undefined;
 }
 
 const randomUserCode = () => {
@@ -843,6 +862,59 @@ async function retireExpiredWorkForIssue(
         expired.map((row) => row.id),
       ),
     );
+}
+
+/**
+ * #445: purge scrubs copied fix feedback from queued Dispatch commands so no
+ * feedback or retry metadata survives beyond the issue lifecycle. Callers
+ * already hold the issue rows in the purge transaction.
+ */
+export async function scrubFixFeedbackForIssues(
+  tx: DbTransaction,
+  issueIds: readonly string[],
+): Promise<void> {
+  if (issueIds.length === 0) return;
+  const fixPattern = or(
+    sql`${runnerCommands.payload} ? 'feedback'`,
+    sql`${runnerCommands.payload} ? 'fix'`,
+  );
+  const candidates = await tx
+    .select({ dispatchId: runnerDispatches.id, commandId: runnerCommands.id })
+    .from(runnerDispatches)
+    .innerJoin(runnerCommands, eq(runnerCommands.dispatchId, runnerDispatches.id))
+    .where(and(inArray(runnerDispatches.issueId, [...issueIds]), fixPattern));
+  if (candidates.length === 0) return;
+  const dispatchIds = sortedLockIds(candidates.map((row) => row.dispatchId));
+  const commandIds = sortedLockIds(candidates.map((row) => row.commandId));
+  await lockRows(
+    tx,
+    tx
+      .select({ id: runnerDispatches.id })
+      .from(runnerDispatches)
+      .where(inArray(runnerDispatches.id, dispatchIds)),
+    runnerDispatches,
+    { strength: "update" },
+  );
+  await lockRows(
+    tx,
+    tx
+      .select({ id: runnerCommands.id })
+      .from(runnerCommands)
+      .where(inArray(runnerCommands.id, commandIds)),
+    runnerCommands,
+    { strength: "update" },
+  );
+  await tx
+    .update(runnerDispatches)
+    .set({ prompt: null })
+    .where(inArray(runnerDispatches.id, dispatchIds));
+  await tx
+    .update(runnerCommands)
+    .set({
+      payload: sql`${runnerCommands.payload} - 'feedback' - 'fix' - 'prompt'`,
+      ackedAt: sql`coalesce(${runnerCommands.ackedAt}, statement_timestamp())`,
+    })
+    .where(inArray(runnerCommands.id, commandIds));
 }
 
 /**
@@ -2371,6 +2443,11 @@ interface ReviewAttemptCreationContext {
   catalogRevision: string | null;
 }
 
+interface FixDispatchCreationContext {
+  fix: DispatchFixCommand;
+  feedback: string;
+}
+
 interface DispatchCreationInput extends DispatchOptions {
   runnerId: string;
   issueId: string;
@@ -2381,6 +2458,7 @@ interface DispatchCreationInput extends DispatchOptions {
   prompt: string | undefined;
   purpose: WorkSessionPurpose;
   reviewContext?: ReviewAttemptCreationContext | undefined;
+  fixContext?: FixDispatchCreationContext | undefined;
 }
 
 /**
@@ -2834,6 +2912,19 @@ async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput
     })
     .returning({ id: runnerDispatches.id });
   const createdId = created!.id;
+  if (input.fixContext !== undefined) {
+    await tx.insert(fixDispatchLinks).values({
+      dispatchId: createdId,
+      workspaceId: input.workspaceId,
+      projectId: input.projectId,
+      issueId: input.issueId,
+      confirmationId: input.fixContext.fix.confirmationId,
+      commentId: input.fixContext.fix.commentId,
+      startCommit: input.fixContext.fix.startCommit,
+      originalBaseCommit: input.fixContext.fix.originalBaseCommit,
+      createdAt: sql`statement_timestamp()`,
+    });
+  }
   if (input.reviewContext !== undefined) {
     await tx.insert(reviewAttemptContexts).values({
       id: randomUUID(),
@@ -2874,6 +2965,12 @@ async function insertDispatchRow(tx: DbTransaction, input: DispatchCreationInput
             checkIds: input.reviewContext.checkIds,
             catalogRevision: input.reviewContext.catalogRevision,
           },
+        }),
+    ...(input.fixContext === undefined
+      ? {}
+      : {
+          feedback: input.fixContext.feedback,
+          fix: input.fixContext.fix,
         }),
   };
   return { row, payload };
@@ -3084,6 +3181,23 @@ type ReviewPreflightRow = typeof reviewPreflights.$inferSelect;
 type ReviewConfirmationRow = typeof reviewPreflightConfirmations.$inferSelect;
 type FixCommitPreflightRow = typeof fixCommitPreflights.$inferSelect;
 type FixCommitConfirmationRow = typeof fixCommitConfirmations.$inferSelect;
+
+function fixQueueRequestHash(input: {
+  confirmationId: string;
+  body: string;
+  prompt: string | undefined;
+}): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        version: 1,
+        confirmationId: input.confirmationId,
+        body: input.body,
+        prompt: input.prompt ?? null,
+      }),
+    )
+    .digest("hex");
+}
 
 function toFixCommitConfirmation(row: FixCommitConfirmationRow): FixCommitConfirmation {
   return {
@@ -4321,7 +4435,11 @@ export function createRunnersService(deps: RunnersDeps) {
                 model: row.preflight.model,
                 effort: row.preflight.effort,
               }).eligible;
+            const confirmation = byPreflight.get(row.preflight.id);
+            const ownConfirmation =
+              confirmation?.confirmedByHumanId === human.humanId ? confirmation : undefined;
             const confirmationIsCurrent =
+              ownConfirmation !== undefined &&
               issueAssessment.eligible &&
               runnerStillValid &&
               row.preflight.requirementsRevisionId === issue.currentRequirementsRevisionId &&
@@ -4336,7 +4454,7 @@ export function createRunnersService(deps: RunnersDeps) {
               toFixCommitPreflight(
                 row.preflight,
                 row.runnerDisplayName,
-                byPreflight.get(row.preflight.id),
+                ownConfirmation,
                 confirmationIsCurrent,
               ),
             );
@@ -4843,7 +4961,12 @@ export function createRunnersService(deps: RunnersDeps) {
           .from(fixCommitConfirmations)
           .where(eq(fixCommitConfirmations.preflightId, preflightId))
           .limit(1);
-        if (existing !== undefined) return toFixCommitConfirmation(existing);
+        if (existing !== undefined) {
+          if (existing.confirmedByHumanId !== human.humanId) {
+            throw new RunnersError("fix_commit_confirmation_forbidden");
+          }
+          return toFixCommitConfirmation(existing);
+        }
 
         const [created] = await tx
           .insert(fixCommitConfirmations)
@@ -4971,6 +5094,417 @@ export function createRunnersService(deps: RunnersDeps) {
           throw new RunnersError("fix_commit_preflight_conflict");
         }
         return toFixCommitPreflight(updated, auth.runner.displayName, undefined, false);
+      });
+    },
+
+    /**
+     * #438/#445: queue one implementation fix from an idle Review visit.
+     * Atomically posts the final feedback comment, closes the visit, moves the
+     * issue to Todo (assignee unchanged), links and inserts one pending
+     * implementation Dispatch at the confirmed commit, enqueues its Runner
+     * command, records activity/webhooks/notifications and stores the
+     * operation-ID reconciliation result. One open review attempt is refused
+     * here; #448 owns interrupting it.
+     */
+    async queueFix(
+      account: SessionAccount | null,
+      issueId: string,
+      input: QueueFixRequest,
+    ): Promise<QueueFixResult> {
+      const human = requireAccount(account);
+      const confirmationId = input.confirmationId;
+      const body = input.body;
+      const prompt =
+        input.prompt === undefined || input.prompt.trim() === "" ? undefined : input.prompt.trim();
+      const operationId = input.operationId;
+      const requestHash = fixQueueRequestHash({ confirmationId, body, prompt });
+      return db.transaction(async (tx) => {
+        const visibleIssue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (visibleIssue === null) throw new RunnersError("issue_not_found");
+        if (!hasAccess(visibleIssue.accessLevel, "contribute", projectAccessAtLeast)) {
+          throw new RunnersError("insufficient_dispatch_access");
+        }
+
+        // Unlocked peek only chooses the canonical lock rows; every decision
+        // below re-reads under lock.
+        const [confirmationPeek] = await tx
+          .select({
+            id: fixCommitConfirmations.id,
+            runnerId: fixCommitConfirmations.runnerId,
+            agentId: fixCommitConfirmations.agentId,
+          })
+          .from(fixCommitConfirmations)
+          .where(
+            and(
+              eq(fixCommitConfirmations.id, confirmationId),
+              eq(fixCommitConfirmations.issueId, issueId),
+            ),
+          )
+          .limit(1);
+
+        // Global lock order: humans -> agents -> projects -> issues -> visits
+        // -> runners -> dispatches/commands/tokens -> attachments.
+        const [activeHuman] = await lockRows(
+          tx,
+          tx
+            .select({ id: humans.id })
+            .from(humans)
+            .where(and(eq(humans.id, human.humanId), isNull(humans.deactivatedAt))),
+          humans,
+          { strength: "key share" },
+        );
+        if (activeHuman === undefined) throw new RunnersError("not_signed_in");
+        if (confirmationPeek !== undefined) {
+          await lockRows(
+            tx,
+            tx
+              .select({ id: agents.id })
+              .from(agents)
+              .where(eq(agents.id, confirmationPeek.agentId)),
+            agents,
+            { strength: "key share" },
+          );
+        }
+        const [activeProject] = await lockRows(
+          tx,
+          tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.id, visibleIssue.projectId),
+                eq(projects.workspaceId, visibleIssue.workspaceId),
+                isNull(projects.deletedAt),
+              ),
+            )
+            .limit(1),
+          projects,
+          { strength: "no key update" },
+        );
+        if (activeProject === undefined) throw new RunnersError("issue_not_found");
+        const [lockedIssue] = await lockRows(
+          tx,
+          tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(and(eq(issues.id, issueId), isNull(issues.deletedAt)))
+            .limit(1),
+          issues,
+          { strength: "update" },
+        );
+        if (lockedIssue === undefined) throw new RunnersError("issue_not_found");
+
+        const issue = await loadReviewIssueForHuman(tx, deps, human.humanId, issueId);
+        if (issue === null) throw new RunnersError("issue_not_found");
+        if (!hasAccess(issue.accessLevel, "contribute", projectAccessAtLeast)) {
+          throw new RunnersError("insufficient_dispatch_access");
+        }
+
+        if (!fixCommitGateEnabled()) throw new RunnersError("send_back_redispatch_unavailable");
+
+        // Reconcile before requiring Review status: the original request
+        // already moved the issue to Todo. Live access and the rollout gate
+        // are still checked above, so a disabled instance fails closed.
+        const [existingOperation] = await tx
+          .select()
+          .from(fixQueueOperations)
+          .where(
+            and(
+              eq(fixQueueOperations.humanId, human.humanId),
+              eq(fixQueueOperations.issueId, issueId),
+              eq(fixQueueOperations.operationId, operationId),
+            ),
+          )
+          .limit(1);
+        if (existingOperation !== undefined) {
+          if (existingOperation.requestHash !== requestHash) {
+            throw new RunnersError(
+              "fix_queue_operation_conflict",
+              undefined,
+              "Resend the original confirmation, feedback and instructions, or use a new operation ID.",
+            );
+          }
+          return QueueFixResult.parse(existingOperation.result);
+        }
+
+        if (confirmationPeek === undefined) {
+          throw new RunnersError("fix_commit_preflight_not_found");
+        }
+
+        // Lock the open visit before any higher-ranked runner/dispatch lock so
+        // closing it later cannot invert the canonical row-lock order.
+        await lockRows(
+          tx,
+          tx
+            .select({ id: issueReviewVisits.id })
+            .from(issueReviewVisits)
+            .where(and(eq(issueReviewVisits.issueId, issueId), isNull(issueReviewVisits.exitedAt))),
+          issueReviewVisits,
+          { strength: "update" },
+        );
+        const [issueText] = await tx
+          .select({ title: issues.title, createdByHumanId: issues.createdByHumanId })
+          .from(issues)
+          .where(eq(issues.id, issueId))
+          .limit(1);
+        if (issueText === undefined) throw new RunnersError("issue_not_found");
+        const issueTitle = issueText.title;
+
+        // Lower-ranked feedback/activity/notification rows are written before
+        // runner/dispatch locks; validation failures still roll back the whole
+        // transaction so no partial write is ever observable.
+        const commentId = randomUUID();
+        const [createdComment] = await tx
+          .insert(issueComments)
+          .values({
+            id: commentId,
+            issueId,
+            body,
+            createdByHumanId: human.humanId,
+            createdByAgentId: null,
+            createdAt: sql`statement_timestamp()`,
+          })
+          .returning({ id: issueComments.id });
+        if (createdComment === undefined) throw new Error("the feedback comment was not created");
+
+        const recordFixActivity = async (
+          type: "issue_commented" | "issue_edited",
+          detail?: {
+            kind: "issue_edited";
+            changes: { kind: "status"; from: "review"; to: "todo" }[];
+          },
+        ): Promise<string> => {
+          const activityId = randomUUID();
+          await tx.insert(projectActivity).values({
+            id: activityId,
+            projectId: issue.projectId,
+            type,
+            actorHumanId: human.humanId,
+            actorAgentId: null,
+            issueId,
+            summary: issueTitle,
+            detail: detail ?? null,
+            createdAt: sql`statement_timestamp()`,
+          });
+          if (deps.onActivity !== undefined) await deps.onActivity(tx, activityId);
+          return activityId;
+        };
+        const mentionHandles = extractMentionHandles(body);
+        const commentActivityId = await recordFixActivity("issue_commented");
+        if (deps.notifyActivity !== undefined && mentionHandles.length > 0) {
+          await deps.notifyActivity(tx, {
+            activityId: commentActivityId,
+            projectId: issue.projectId,
+            issueId,
+            kind: "issue_mentioned",
+            summary: issueTitle,
+            actorHumanId: human.humanId,
+            actorAgentId: null,
+            mentionHandles,
+          });
+        }
+        const editActivityId = await recordFixActivity("issue_edited", {
+          kind: "issue_edited",
+          changes: [{ kind: "status", from: "review", to: "todo" }],
+        });
+        if (
+          deps.notifyActivity !== undefined &&
+          issue.assigneeHumanId === null &&
+          issueText.createdByHumanId !== null &&
+          issueText.createdByHumanId !== human.humanId
+        ) {
+          await deps.notifyActivity(tx, {
+            activityId: editActivityId,
+            projectId: issue.projectId,
+            issueId,
+            kind: "handoff",
+            summary: "Fix queued for implementation",
+            actorHumanId: human.humanId,
+            actorAgentId: null,
+          });
+        }
+
+        const [lockedRunner] = await lockRows(
+          tx,
+          tx
+            .select({ id: runners.id })
+            .from(runners)
+            .where(eq(runners.id, confirmationPeek.runnerId))
+            .limit(1),
+          runners,
+          { strength: "update" },
+        );
+        if (lockedRunner === undefined) throw new RunnersError("runner_unavailable");
+
+        // Settle expired pending/active Dispatches (no work_sessions lock) so
+        // an expired review attempt leaves no open attempt behind, then
+        // validate the confirmation under the locked issue and Runner.
+        await settleDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId), {
+          notifyActivity: deps.notifyActivity,
+          onActivity: deps.onActivity,
+        });
+
+        const validation = await validateFixCommitConfirmation(tx, deps, {
+          confirmationId,
+          humanId: human.humanId,
+          gateEnabled: true,
+          expected: { issueId, runnerId: confirmationPeek.runnerId },
+          requireExecutionSupport: true,
+        });
+        if (!validation.valid) {
+          throw new RunnersError(validation.code, undefined, validation.detail);
+        }
+        if (
+          validation.expectedReview.dispatchId !== null ||
+          validation.expectedReview.attemptId !== null
+        ) {
+          throw new RunnersError(
+            "review_attempt_active",
+            undefined,
+            "Finish or cancel the open review attempt before queueing a fix, or use ordinary Send back.",
+          );
+        }
+        const confirmation = validation.confirmation;
+        const preflight = validation.preflight;
+
+        let originalBaseCommit: string | null = null;
+        if (preflight.source === "report" && preflight.sourceReportId !== null) {
+          const [report] = await tx
+            .select({ baseSha: reviewReports.baseSha })
+            .from(reviewReports)
+            .where(
+              and(
+                eq(reviewReports.id, preflight.sourceReportId),
+                eq(reviewReports.issueId, issueId),
+                eq(reviewReports.reviewVisitId, confirmation.reviewVisitId),
+              ),
+            )
+            .limit(1);
+          if (report !== undefined && report.baseSha !== confirmation.resolvedCommit) {
+            originalBaseCommit = report.baseSha;
+          }
+        }
+        if (originalBaseCommit === null) {
+          const [handoff] = await tx
+            .select({
+              state: issueReviewHandoffs.state,
+              baseCommit: issueReviewHandoffs.baseCommit,
+              headCommit: issueReviewHandoffs.headCommit,
+            })
+            .from(issueReviewHandoffs)
+            .where(eq(issueReviewHandoffs.visitId, confirmation.reviewVisitId))
+            .limit(1);
+          const handoffBase =
+            handoff !== undefined &&
+            handoff.state === "captured" &&
+            handoff.headCommit === confirmation.resolvedCommit &&
+            handoff.baseCommit !== null &&
+            handoff.baseCommit !== confirmation.resolvedCommit
+              ? handoff.baseCommit
+              : null;
+          if (preflight.source === "manual") {
+            // A manual selection inherits a base only when every captured
+            // handoff or current-visit report for this exact head agrees.
+            const bases = new Set<string>();
+            if (handoffBase !== null) bases.add(handoffBase);
+            const reportBases = await tx
+              .selectDistinct({ baseSha: reviewReports.baseSha })
+              .from(reviewReports)
+              .where(
+                and(
+                  eq(reviewReports.issueId, issueId),
+                  eq(reviewReports.reviewVisitId, confirmation.reviewVisitId),
+                  eq(reviewReports.headSha, confirmation.resolvedCommit),
+                ),
+              );
+            for (const row of reportBases) {
+              if (row.baseSha !== confirmation.resolvedCommit) bases.add(row.baseSha);
+            }
+            if (bases.size === 1) originalBaseCommit = [...bases][0]!;
+          } else if (handoffBase !== null) {
+            originalBaseCommit = handoffBase;
+          }
+        }
+
+        await tx
+          .update(issues)
+          .set({
+            status: "todo",
+            closedAt: null,
+            updatedByHumanId: human.humanId,
+            updatedByAgentId: null,
+            updatedAt: sql`statement_timestamp()`,
+          })
+          .where(eq(issues.id, issueId));
+        await closeReviewVisit(tx, issueId, "sent_back");
+
+        const { row, payload } = await insertDispatchRow(tx, {
+          runnerId: confirmation.runnerId,
+          issueId,
+          workspaceId: issue.workspaceId,
+          projectId: issue.projectId,
+          agentId: confirmation.agentId,
+          requestedByHumanId: human.humanId,
+          prompt,
+          purpose: WorkSessionPurpose.enum.implementation,
+          harness: confirmation.harness ?? undefined,
+          model: confirmation.model ?? undefined,
+          effort: confirmation.effort ?? undefined,
+          fixContext: {
+            fix: {
+              commentId,
+              confirmationId: confirmation.id,
+              startCommit: confirmation.resolvedCommit,
+              originalBaseCommit,
+            },
+            feedback: body,
+          },
+        });
+        const result: QueueFixResult = {
+          outcome: "queued",
+          issueId,
+          commentId,
+          confirmationId: confirmation.id,
+          dispatch: {
+            id: row.id,
+            dispatchAttemptId: row.dispatchAttemptId,
+            runnerId: confirmation.runnerId,
+            agentId: confirmation.agentId,
+            state: "pending",
+            purpose: "implementation",
+            harness: confirmation.harness,
+            model: confirmation.model,
+            effort: confirmation.effort,
+            startCommit: confirmation.resolvedCommit,
+            originalBaseCommit,
+          },
+        };
+        await tx.insert(fixQueueOperations).values({
+          humanId: human.humanId,
+          issueId,
+          operationId,
+          requestHash,
+          confirmationId: confirmation.id,
+          commentId,
+          dispatchId: row.id,
+          result,
+          createdAt: sql`statement_timestamp()`,
+        });
+        await enqueueRunnerCommand(tx, {
+          runnerId: confirmation.runnerId,
+          dispatch: { id: row.id, dispatchAttemptId: row.dispatchAttemptId },
+          kind: "dispatch",
+          payload,
+        });
+        if (deps.attachmentSeams !== undefined) {
+          await deps.attachmentSeams.syncReferences(tx, {
+            holderType: "comment",
+            holderId: commentId,
+            projectId: issue.projectId,
+            body,
+          });
+        }
+        return result;
       });
     },
 
@@ -7893,6 +8427,20 @@ export function createRunnersService(deps: RunnersDeps) {
                 gt(runnerCommands.seq, afterSeq),
                 isNull(runnerCommands.ackedAt),
                 gt(runnerCommands.expiresAt, sql`statement_timestamp()`),
+                // #445: Trash hides only fix feedback copied into a queued
+                // command, never ordinary cancel/input commands. Drizzle has
+                // no joined correlated EXISTS for a runner_commands predicate,
+                // so keep this one atomic SQL condition with table references.
+                or(
+                  sql`${runnerCommands.kind} <> 'dispatch' or not (${runnerCommands.payload} ? 'feedback')`,
+                  sql`not exists (
+                    select 1 from ${runnerDispatches}
+                    inner join ${issues} on ${issues.id} = ${runnerDispatches.issueId}
+                    inner join ${projects} on ${projects.id} = ${runnerDispatches.projectId}
+                    where ${runnerDispatches.id} = ${runnerCommands.dispatchId}
+                      and (${issues.deletedAt} is not null or ${issues.purgedAt} is not null or ${projects.deletedAt} is not null)
+                  )`,
+                ),
               ),
             )
             .orderBy(asc(runnerCommands.seq))

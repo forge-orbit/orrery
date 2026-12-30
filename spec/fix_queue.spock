@@ -1,0 +1,133 @@
+// Queue one implementation fix from an idle Review (#438/#445).
+// One atomic human action stores the operation result, posts feedback, queues
+// the pending Dispatch and reserves the Runner; an identical replay returns
+// the stored result without duplicating effects or minting a Dispatch token.
+
+const HONOR_ATOMIC_QUEUE: Bool;
+const HONOR_NO_TOKEN_BEFORE_ACCEPT: Bool;
+const HONOR_IDEMPOTENT_REPLAY: Bool;
+
+type OperationState =
+    Fresh
+    | Stored;
+
+type DispatchPresence =
+    Absent
+    | Pending;
+
+type TokenState =
+    NoToken
+    | ActiveToken;
+
+struct State {
+    operation: OperationState,
+    dispatch: DispatchPresence,
+    token: TokenState,
+    command_queued: Bool,
+    feedback_posted: Bool,
+    reservation: Bool,
+    duplicated: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            operation: Fresh,
+            dispatch: Absent,
+            token: NoToken,
+            command_queued: false,
+            feedback_posted: false,
+            reservation: false,
+            duplicated: false,
+        }
+    }
+
+    action queue_fix(self) -> State {
+        require self.operation == Fresh;
+        require self.dispatch == Absent;
+        require self.token == NoToken;
+        require !self.command_queued;
+        require !self.feedback_posted;
+        require !self.reservation;
+        let next_token = if HONOR_NO_TOKEN_BEFORE_ACCEPT {
+            TokenState::NoToken
+        } else {
+            TokenState::ActiveToken
+        };
+        let next_dispatch = if HONOR_ATOMIC_QUEUE {
+            DispatchPresence::Pending
+        } else {
+            DispatchPresence::Absent
+        };
+        let next_reservation = if HONOR_ATOMIC_QUEUE { true } else { false };
+        Self {
+            ..self,
+            operation: Stored,
+            dispatch: next_dispatch,
+            token: next_token,
+            command_queued: HONOR_ATOMIC_QUEUE,
+            feedback_posted: true,
+            reservation: next_reservation,
+        }
+    }
+
+    action replay_same(self) -> State {
+        require self.operation == Stored;
+        Self {
+            ..self,
+            duplicated: if HONOR_IDEMPOTENT_REPLAY { self.duplicated } else { true },
+        }
+    }
+
+    action next(self) -> State {
+        any { self.queue_fix(), self.replay_same(), }
+    }
+
+    fn queued_effects_are_atomic(self) -> Bool {
+        (self.operation == Stored)
+        ==> (
+            self.dispatch == Pending && self.command_queued && self.feedback_posted
+            && self.reservation
+        )
+    }
+
+    fn no_dispatch_token_before_accept(self) -> Bool {
+        self.dispatch == Pending ==> self.token == NoToken
+    }
+
+    fn identical_replay_has_no_duplicate_effects(self) -> Bool {
+        !self.duplicated
+    }
+}
+
+model safe {
+    const HONOR_ATOMIC_QUEUE = true;
+    const HONOR_NO_TOKEN_BEFORE_ACCEPT = true;
+    const HONOR_IDEMPOTENT_REPLAY = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::queued_effects_are_atomic,
+        State::no_dispatch_token_before_accept,
+        State::identical_replay_has_no_duplicate_effects,
+    ];
+    expect = ok;
+}
+
+model bug_partial_queue {
+    ..safe;
+    const HONOR_ATOMIC_QUEUE = false;
+    expect = invariant(State::queued_effects_are_atomic);
+}
+
+model bug_token_leak_while_pending {
+    ..safe;
+    const HONOR_NO_TOKEN_BEFORE_ACCEPT = false;
+    expect = invariant(State::no_dispatch_token_before_accept);
+}
+
+model bug_replay_duplicates_effects {
+    ..safe;
+    const HONOR_IDEMPOTENT_REPLAY = false;
+    expect = invariant(State::identical_replay_has_no_duplicate_effects);
+}

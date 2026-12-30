@@ -10795,6 +10795,136 @@
           "resolvedCommit"
         ]
       },
+      "QueueFixResult": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "queued"
+            ]
+          },
+          "issueId": {
+            "type": "string"
+          },
+          "commentId": {
+            "type": "string"
+          },
+          "confirmationId": {
+            "type": "string"
+          },
+          "dispatch": {
+            "$ref": "#/components/schemas/FixQueueDispatchReference"
+          }
+        },
+        "required": [
+          "outcome",
+          "issueId",
+          "commentId",
+          "confirmationId",
+          "dispatch"
+        ]
+      },
+      "FixQueueDispatchReference": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/DispatchId"
+          },
+          "dispatchAttemptId": {
+            "$ref": "#/components/schemas/DispatchAttemptId"
+          },
+          "runnerId": {
+            "$ref": "#/components/schemas/RunnerId"
+          },
+          "agentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending"
+            ]
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "implementation"
+            ]
+          },
+          "harness": {
+            "$ref": "#/components/schemas/NullableDispatchHarness"
+          },
+          "model": {
+            "$ref": "#/components/schemas/NullableDispatchModel"
+          },
+          "effort": {
+            "$ref": "#/components/schemas/NullableDispatchEffort"
+          },
+          "startCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "originalBaseCommit": {
+            "$ref": "#/components/schemas/NullableReviewHandoffCommit"
+          }
+        },
+        "required": [
+          "id",
+          "dispatchAttemptId",
+          "runnerId",
+          "agentId",
+          "state",
+          "purpose",
+          "harness",
+          "model",
+          "effort",
+          "startCommit",
+          "originalBaseCommit"
+        ]
+      },
+      "NullableReviewHandoffCommit": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+      },
+      "QueueFixRequest": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "$ref": "#/components/schemas/FixQueueOperationId"
+          },
+          "confirmationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "body": {
+            "$ref": "#/components/schemas/DispatchFeedback"
+          },
+          "prompt": {
+            "$ref": "#/components/schemas/DispatchPrompt"
+          }
+        },
+        "required": [
+          "operationId",
+          "confirmationId",
+          "body"
+        ]
+      },
+      "FixQueueOperationId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "DispatchFeedback": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20000
+      },
       "FixCommitPreflightResultRequest": {
         "oneOf": [
           {
@@ -11327,6 +11457,12 @@
           "review": {
             "$ref": "#/components/schemas/ReviewDispatchCommand"
           },
+          "feedback": {
+            "$ref": "#/components/schemas/DispatchFeedback"
+          },
+          "fix": {
+            "$ref": "#/components/schemas/DispatchFixCommand"
+          },
           "harness": {
             "$ref": "#/components/schemas/DispatchHarness"
           },
@@ -11374,6 +11510,33 @@
           "baseSha",
           "headSha",
           "mode"
+        ]
+      },
+      "DispatchFixCommand": {
+        "type": "object",
+        "properties": {
+          "commentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "confirmationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "startCommit": {
+            "$ref": "#/components/schemas/ReviewHandoffCommit"
+          },
+          "originalBaseCommit": {
+            "$ref": "#/components/schemas/NullableReviewHandoffCommit"
+          }
+        },
+        "required": [
+          "commentId",
+          "confirmationId",
+          "startCommit",
+          "originalBaseCommit"
         ]
       },
       "CancelRunnerCommand": {
@@ -26160,6 +26323,96 @@
           },
           "409": {
             "description": "The review rollout gate is closed, the issue or Runner is ineligible, or the confirmation is obsolete",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/issues/{issueId}/send-back-and-redispatch": {
+      "post": {
+        "summary": "Send back feedback and queue a fix at the confirmed commit",
+        "description": "Human Contribute or Manage only, gated independently on ORRERY_SEND_BACK_REDISPATCH. On an idle Review visit with no open review attempt, validates the caller's own single-commit confirmation (including pinned-commit execution support), then atomically posts the trimmed feedback comment, closes the visit, moves Review to Todo without changing the assignee, preserves completed reports, creates one pending implementation Dispatch linked to the exact comment, fix start and original comparison base (when available from a report, captured handoff or exact manual match), enqueues its Runner command carrying full feedback separately from optional instructions, and writes activity, webhook and notification intent. `operationId` is scoped to the signed-in human and issue: identical resubmission after a lost response returns the original queued outcome and non-secret dispatch reference; changed input under the same ID answers 409 `fix_queue_operation_conflict`. Retained with the live/trashed issue and removed on purge/deletion.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "name": "issueId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueFixRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The queued fix outcome and non-secret pending Dispatch reference",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueFixResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The queue-fix request is invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks Contribute access or the fix confirmation belongs to another human",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue or fix-commit confirmation is accessible",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Send-back & re-dispatch is disabled, the issue is ineligible or not in an idle Review, an open review attempt or uncertain dispatch blocks it, the confirmation is stale, or the operation ID conflicts",
             "content": {
               "application/problem+json": {
                 "schema": {

@@ -45,6 +45,7 @@ import {
   readReviewInterruptions,
   enqueueCancelForDispatch,
   revokeWorkspaceRunnersForMember,
+  scrubFixFeedbackForIssues,
   runnersRoutes,
   type EnqueueIssueCommand,
 } from "./runners/index.ts";
@@ -205,6 +206,7 @@ export function createFeatures(
     cancelReviewAttemptsForProjectsHuman,
     cancelReviewDispatch: (commandTx, input, cancelOptions) =>
       enqueueCancelForDispatch(commandTx, input, cancelOptions),
+    scrubFixFeedback: scrubFixFeedbackForIssues,
 
     evaluateQuestionDeadline: evaluateDeadline,
     onActivity: webhooks.enqueueForActivity,
@@ -340,6 +342,7 @@ export function createFeatures(
     sendBackRedispatchEnabled: config.ORRERY_SEND_BACK_REDISPATCH,
     notifyActivity: notifications.notifyActivity,
     onActivity: webhooks.enqueueForActivity,
+    attachmentSeams,
     hasDueQuestion,
     evaluateQuestionDeadline: evaluateDeadline,
     claimWorkSession: (tx, identity, input) =>
