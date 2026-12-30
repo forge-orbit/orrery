@@ -23,6 +23,7 @@ export interface InboxFeature extends Feature {
   service: InboxService;
 
   questionDeadline(tx: DbTransaction, issueId: string): Promise<Date | null>;
+  hasDueQuestion(tx: DbTransaction, issueId: string): Promise<boolean>;
   evaluateDeadline(tx: DbTransaction, issueId: string): Promise<void>;
   findDueQuestionIssueIds(): Promise<string[]>;
 }
@@ -44,6 +45,7 @@ export function createInboxFeature(deps: InboxFeatureDeps): InboxFeature {
     registerTools: createInboxMcp(service, deps.authenticate),
     service,
     questionDeadline: (tx, issueId) => service.questionDeadline(tx, issueId),
+    hasDueQuestion: (tx, issueId) => service.hasDueQuestion(tx, issueId),
     evaluateDeadline: (tx, issueId) => service.evaluateDeadline(tx, issueId),
     findDueQuestionIssueIds: () => service.findDueQuestionIssueIds(),
   };

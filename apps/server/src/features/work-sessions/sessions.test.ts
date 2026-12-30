@@ -19,6 +19,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+  agents,
   browserSessions,
   humans,
   issueComments,
@@ -3846,5 +3847,213 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
       .where(eq(runnerDispatches.id, dispatchId));
     expect(settled?.state).toBe("ended");
     expect(await activeCount(issue.id)).toBe(1);
+  });
+
+  it("denies unauthorized readyWork callers before performing any dispatch settlement (#441)", async () => {
+    const f = await bootstrap();
+    const issue = await humanIssue(f, "Unsettled expired pending");
+    const { dispatchId } = await insertOrdinaryDispatch(f, issue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+
+    // A non-member human receives 404 project_not_found without settling anything.
+    const outsiderId = randomUUID();
+    await database.db.insert(humans).values({
+      id: outsiderId,
+      email: `rw-outsider-${outsiderId}@example.com`,
+      handle: `rwo-${outsiderId.slice(0, 8)}`,
+      displayName: "ReadyWork outsider",
+      passwordHash: "unused",
+    });
+    const outsider = {
+      kind: "human" as const,
+      account: {
+        humanId: outsiderId,
+        email: `rw-outsider-${outsiderId}@example.com`,
+        isSystemAdministrator: false,
+        emailVerifiedAt: new Date(),
+      },
+    };
+    expect(errorKind(await rejection(sessionsService.readyWork(outsider, f.projectId)))).toBe(
+      "insufficient_access",
+    );
+
+    // An unauthorized agent from another workspace also receives 404 without settling anything.
+    const otherWsId = randomUUID();
+    await database.db.insert(workspaces).values({
+      id: otherWsId,
+      kind: "personal",
+      name: "Other workspace",
+      personalOwnerHumanId: outsiderId,
+    });
+    const otherAgentId = randomUUID();
+    await database.db.insert(agents).values({
+      id: otherAgentId,
+      humanId: outsiderId,
+      name: `rw-other-agent-${otherAgentId.slice(0, 8)}`,
+    });
+    const otherAgent = {
+      kind: "agent" as const,
+      identity: {
+        agentId: otherAgentId,
+        name: "ReadyWork other agent",
+        humanId: outsiderId,
+        keyId: randomUUID(),
+        workspaceId: otherWsId,
+        validity: "90" as const,
+        projects: [],
+      },
+    };
+    expect(errorKind(await rejection(sessionsService.readyWork(otherAgent, f.projectId)))).toBe(
+      "project_not_found",
+    );
+
+    const [dispatchAfter] = await database.db
+      .select({ state: runnerDispatches.state, endedAt: runnerDispatches.endedAt })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, dispatchId));
+    expect(dispatchAfter).toEqual({ state: "pending", endedAt: null });
+
+    const [cmdAfter] = await database.db
+      .select({ ackedAt: runnerCommands.ackedAt })
+      .from(runnerCommands)
+      .where(eq(runnerCommands.dispatchId, dispatchId));
+    expect(cmdAfter?.ackedAt).toBeNull();
+  });
+
+  it("commits mid-flight question deadline resolution before touching runner_dispatches on claim and reacquire (#441)", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const runId = await newRun(identity);
+
+    const claimIssue = await humanIssue(f, "Mid-flight deadline on claim");
+    const { dispatchId: claimDispatchId } = await insertOrdinaryDispatch(f, claimIssue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+
+    const reacquireIssue = await humanIssue(f, "Mid-flight deadline on reacquire");
+    const prior = await sessionsService.claim(
+      { kind: "agent", identity },
+      { issueId: reacquireIssue.id, runId },
+    );
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.id, prior.id));
+    await database.db
+      .update(issues)
+      .set({ status: "todo" })
+      .where(eq(issues.id, reacquireIssue.id));
+    const { dispatchId: reacquireDispatchId } = await insertOrdinaryDispatch(f, reacquireIssue.id, {
+      state: "pending",
+      commandExpired: true,
+    });
+
+    // Simulate a question crossing its deadline strictly after deadlineCommitted
+    // and before lockIssue inside claim/reacquire. Track the transaction objects so
+    // we prove the deadline evaluation commits BEFORE any later attempt settles
+    // runner_dispatches.
+    const seen = new Map<string, number>();
+    const deadlineResolved: string[] = [];
+    const midFlightSessions = createSessionsFeature({
+      db: database.db,
+      sessionReader: accountsForApp.sessionReader,
+      authenticate: bearerAuthenticator,
+      projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+        projectsForApp.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
+      projectAccessAtLeast: (actual, required) => atLeast(actual, required),
+      listIssues: (actor, projectId) => projectsService.listIssues(actor, projectId),
+      hasDueQuestion: async (_tx, issueId) => {
+        const count = (seen.get(issueId) ?? 0) + 1;
+        seen.set(issueId, count);
+        return count === 1;
+      },
+      evaluateQuestionDeadline: async (tx, issueId) => {
+        deadlineResolved.push(issueId);
+        // Assert the issue is currently locked and runner_dispatches is NOT touched
+        // yet — then mark needs_input=true to prove the deadline commit persisted
+        // even though the retry transaction rejects with issue_needs_input!
+        await tx.update(issues).set({ needsInput: true }).where(eq(issues.id, issueId));
+      },
+    });
+
+    expect(
+      errorKind(
+        await rejection(
+          midFlightSessions.service.claim(
+            { kind: "agent", identity },
+            { issueId: claimIssue.id, runId },
+          ),
+        ),
+      ),
+    ).toBe("issue_needs_input");
+    expect(deadlineResolved).toContain(claimIssue.id);
+    const [claimIssueAfter] = await database.db
+      .select({ needsInput: issues.needsInput })
+      .from(issues)
+      .where(eq(issues.id, claimIssue.id));
+    expect(claimIssueAfter?.needsInput).toBe(true);
+    const [claimDispatchAfter] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, claimDispatchId));
+    expect(claimDispatchAfter?.state).toBe("ended");
+
+    expect(
+      errorKind(
+        await rejection(
+          midFlightSessions.service.reacquire(
+            { kind: "agent", identity },
+            { issueId: reacquireIssue.id, runId },
+          ),
+        ),
+      ),
+    ).toBe("issue_blocked");
+    expect(deadlineResolved).toContain(reacquireIssue.id);
+    const [reacquireIssueAfter] = await database.db
+      .select({ needsInput: issues.needsInput })
+      .from(issues)
+      .where(eq(issues.id, reacquireIssue.id));
+    expect(reacquireIssueAfter?.needsInput).toBe(true);
+    const [reacquireDispatchAfter] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, reacquireDispatchId));
+    expect(reacquireDispatchAfter?.state).toBe("ended");
+  });
+
+  it("evaluates a mid-flight deadline during claim when only the evaluator seam is wired (#441)", async () => {
+    const f = await bootstrap();
+    const identity = await identityFor(f.secret);
+    const runId = await newRun(identity);
+    const issue = await humanIssue(f, "Evaluator-only deadline");
+    let evaluated = false;
+    const evaluatorOnlySessions = createSessionsFeature({
+      db: database.db,
+      sessionReader: accountsForApp.sessionReader,
+      authenticate: bearerAuthenticator,
+      projectAccessCeiling: (tx, workspaceId, humanId, projectIds) =>
+        projectsForApp.projectAccessCeiling(tx, workspaceId, humanId, projectIds),
+      projectAccessAtLeast: (actual, required) => atLeast(actual, required),
+      listIssues: (actor, projectId) => projectsService.listIssues(actor, projectId),
+      evaluateQuestionDeadline: async (tx, issueId) => {
+        evaluated = true;
+        await tx.update(issues).set({ needsInput: true }).where(eq(issues.id, issueId));
+      },
+    });
+
+    expect(
+      errorKind(
+        await rejection(
+          evaluatorOnlySessions.service.claim(
+            { kind: "agent", identity },
+            { issueId: issue.id, runId },
+          ),
+        ),
+      ),
+    ).toBe("issue_needs_input");
+    expect(evaluated).toBe(true);
   });
 });

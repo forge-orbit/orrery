@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { ProjectAccessLevel, PurgeResult, WorkspaceKind, projectTools } from "@orrery/contract";
 import type { AgentIdentity } from "@orrery/contract";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createTrace } from "vitest-spock";
 import {
@@ -20,6 +20,7 @@ import {
   projectAccessGrants,
   projectLabels,
   projects,
+  runnerDispatches,
   storedObjects,
   workspaceMemberships,
   workspaces,
@@ -1211,6 +1212,7 @@ describe("manual trash purge", () => {
         "closed_at",
         "open_visit",
         "requirements_fresh",
+        "reservation",
       ],
     });
   });
@@ -1237,6 +1239,20 @@ async function observeIssueLifecycle(issueId: string) {
     done: "Done",
     cancelled: "Cancelled",
   };
+  const dispatches = await database.db
+    .select({ state: runnerDispatches.state })
+    .from(runnerDispatches)
+    .where(
+      and(
+        eq(runnerDispatches.issueId, issueId),
+        inArray(runnerDispatches.state, ["pending", "uncertain"]),
+      ),
+    );
+  const reservation = dispatches.some((d) => d.state === "uncertain")
+    ? "UncertainReservation"
+    : dispatches.some((d) => d.state === "pending")
+      ? "PendingReservation"
+      : "NoReservation";
   return {
     status: statusMap[row.status] ?? row.status,
     needs_input: row.needsInput,
@@ -1248,5 +1264,6 @@ async function observeIssueLifecycle(issueId: string) {
     requirements_fresh:
       openVisit === undefined ||
       (latestRevision !== undefined && latestRevision.id === openVisit.requirementsRevisionId),
+    reservation,
   };
 }

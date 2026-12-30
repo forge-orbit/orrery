@@ -10,6 +10,7 @@ import {
   DispatchCommandPayload,
   HostCredentialResponse,
   Issue,
+  IssuesResponse,
   IssueReviewContext,
   KnowledgeEntry,
   Problem,
@@ -26,9 +27,11 @@ import {
   browserSessions,
   dispatchTokens,
   humans,
+  issueDependencies,
   issues,
   projectAccessGrants,
   projects,
+  questions,
   runnerCommands,
   runnerDispatches,
   runners,
@@ -397,6 +400,7 @@ afterEach(async () => {
       "attachment_references",
       "attachments",
       "knowledge_entries",
+      "issue_dependencies",
       "issues",
       "project_access_grants",
       "agent_api_key_projects",
@@ -2669,6 +2673,642 @@ describe("pending and uncertain dispatch reservations (#441)", () => {
     });
     expect(claimed.status).toBe(201);
     trace.step("claim", ["a1"], await observe());
+
+    await expect(trace).toConformTo("spec/work_session_and_inbox.spock", {
+      model: "two_agents",
+      requireAllFields: true,
+    });
+  });
+
+  it("enforces needsInput, assignee and blocker rules after host-revocation cancellation (#441)", async () => {
+    const competitorAgentId = await createCompetitorAgent(`comp-postcancel-${randomUUID()}`);
+    const { secret: competitorKey, runId: competitorRunId } =
+      await issueAgentKeyAndRun(competitorAgentId);
+
+    // 1. needsInput issue: cancel pending dispatch via host revoke, claim still refused.
+    const needsHost = await enrollHost(adminCookie);
+    const needsRunner = await registerRunner(
+      needsHost.credential,
+      defaultAgentId,
+      tokenHash(`/home/secret/needs-${randomUUID()}`),
+    );
+    const needsIssue = await createIssue(`postcancel-needs-${randomUUID()}`);
+    const needsDispatchRes = await createDispatch(needsIssue.id, needsRunner.id, adminCookie);
+    expect(needsDispatchRes.status).toBe(201);
+    const needsDispatch = Dispatch.parse(await needsDispatchRes.json());
+    await database.db.update(issues).set({ needsInput: true }).where(eq(issues.id, needsIssue.id));
+    expect(
+      (
+        await request(`/api/runner-hosts/${needsHost.hostId}/revoke`, {
+          method: "POST",
+          cookie: adminCookie,
+        })
+      ).status,
+    ).toBe(200);
+    const [needsEnded] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, needsDispatch.id));
+    expect(needsEnded?.state).toBe("ended");
+    await expectProblem(
+      await request(`/api/issues/${needsIssue.id}/work-sessions`, {
+        method: "POST",
+        body: { runId: competitorRunId },
+        token: competitorKey,
+      }),
+      409,
+      "issue_needs_input",
+    );
+
+    // 2. Other-human assignee issue: cancel pending dispatch via host revoke, claim refused.
+    const otherHumanId = randomUUID();
+    await database.db.insert(humans).values({
+      id: otherHumanId,
+      email: `postcancel-other-${otherHumanId}@example.com`,
+      handle: `pc-${otherHumanId.slice(0, 8)}`,
+      displayName: "Post-cancel other human",
+      passwordHash: "unused",
+    });
+    const otherHost = await enrollHost(adminCookie);
+    const otherRunner = await registerRunner(
+      otherHost.credential,
+      defaultAgentId,
+      tokenHash(`/home/secret/other-pc-${randomUUID()}`),
+    );
+    const otherIssue = await createIssue(`postcancel-other-${randomUUID()}`);
+    const otherDispatchRes = await createDispatch(otherIssue.id, otherRunner.id, adminCookie);
+    expect(otherDispatchRes.status).toBe(201);
+    const otherDispatch = Dispatch.parse(await otherDispatchRes.json());
+    await database.db
+      .update(issues)
+      .set({ assigneeHumanId: otherHumanId })
+      .where(eq(issues.id, otherIssue.id));
+    expect(
+      (
+        await request(`/api/runner-hosts/${otherHost.hostId}/revoke`, {
+          method: "POST",
+          cookie: adminCookie,
+        })
+      ).status,
+    ).toBe(200);
+    const [otherEnded] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, otherDispatch.id));
+    expect(otherEnded?.state).toBe("ended");
+    await expectProblem(
+      await request(`/api/issues/${otherIssue.id}/work-sessions`, {
+        method: "POST",
+        body: { runId: competitorRunId },
+        token: competitorKey,
+      }),
+      409,
+      "issue_assigned_to_other_human",
+    );
+
+    // 3. Open-blocker issue: cancel pending dispatch via host revoke, omitted from ready work.
+    const blockerIssue = await createIssue(`postcancel-blocker-${randomUUID()}`);
+    const blockedIssue = await createIssue(`postcancel-blocked-${randomUUID()}`);
+    const blockedHost = await enrollHost(adminCookie);
+    const blockedRunner = await registerRunner(
+      blockedHost.credential,
+      defaultAgentId,
+      tokenHash(`/home/secret/blocked-pc-${randomUUID()}`),
+    );
+    const blockedDispatchRes = await createDispatch(blockedIssue.id, blockedRunner.id, adminCookie);
+    expect(blockedDispatchRes.status).toBe(201);
+    const blockedDispatch = Dispatch.parse(await blockedDispatchRes.json());
+    await database.db.insert(issueDependencies).values({
+      id: randomUUID(),
+      issueId: blockedIssue.id,
+      blockedByIssueId: blockerIssue.id,
+      createdByHumanId: adminHumanId,
+      createdAt: sql`statement_timestamp()`,
+    });
+    expect(
+      (
+        await request(`/api/runner-hosts/${blockedHost.hostId}/revoke`, {
+          method: "POST",
+          cookie: adminCookie,
+        })
+      ).status,
+    ).toBe(200);
+    const [blockedEnded] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, blockedDispatch.id));
+    expect(blockedEnded?.state).toBe("ended");
+
+    const readyRes = await request(`/api/projects/${projectId}/ready-work`, {
+      token: competitorKey,
+    });
+    expect(readyRes.status).toBe(200);
+    const readyIds = IssuesResponse.parse(await readyRes.json()).map((i) => i.id);
+    expect(readyIds).toContain(blockerIssue.id);
+    expect(readyIds).not.toContain(needsIssue.id);
+    expect(readyIds).not.toContain(otherIssue.id);
+    expect(readyIds).not.toContain(blockedIssue.id);
+  });
+
+  it("settles an expired pending review dispatch to ended while keeping the issue in Review (#441)", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential);
+    const reviewIssue = await createIssue(`expired-pending-review-${randomUUID()}`);
+    await database.db.update(issues).set({ status: "review" }).where(eq(issues.id, reviewIssue.id));
+
+    const reviewDispatchId = randomUUID();
+    const attemptId = randomUUID();
+    await database.db.insert(runnerDispatches).values({
+      id: reviewDispatchId,
+      runnerId: runner.id,
+      workspaceId,
+      projectId,
+      issueId: reviewIssue.id,
+      requestedByHumanId: adminHumanId,
+      agentId: runner.agentId,
+      dispatchAttemptId: attemptId,
+      purpose: "review",
+      state: "pending",
+    });
+    await database.db.insert(runnerCommands).values({
+      id: randomUUID(),
+      runnerId: runner.id,
+      dispatchId: reviewDispatchId,
+      dispatchAttemptId: attemptId,
+      seq: 1,
+      kind: "dispatch",
+      payload: {
+        dispatchId: reviewDispatchId,
+        dispatchAttemptId: attemptId,
+        issueId: reviewIssue.id,
+        projectId,
+        workspaceId,
+        agentId: runner.agentId,
+        purpose: "review",
+      },
+      createdAt: sql`statement_timestamp() - interval '2 hours'`,
+      expiresAt: sql`statement_timestamp() - interval '1 second'`,
+    });
+
+    const sessionsFeature = features.find(isSessionsFeature);
+    await sessionsFeature?.service.sweep();
+
+    const [dispatchAfter] = await database.db
+      .select({ state: runnerDispatches.state, endedAt: runnerDispatches.endedAt })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, reviewDispatchId));
+    expect(dispatchAfter?.state).toBe("ended");
+    expect(dispatchAfter?.endedAt).not.toBeNull();
+
+    const [cmdAfter] = await database.db
+      .select({ ackedAt: runnerCommands.ackedAt })
+      .from(runnerCommands)
+      .where(eq(runnerCommands.dispatchId, reviewDispatchId));
+    expect(cmdAfter?.ackedAt).not.toBeNull();
+
+    const [issueAfter] = await database.db
+      .select({ status: issues.status })
+      .from(issues)
+      .where(eq(issues.id, reviewIssue.id));
+    expect(issueAfter?.status).toBe("review");
+  });
+
+  it("handles overdue require_human and fallback_allowed questions across claim, reacquire, acceptDispatch, readyWork and sweep without lock inversion (#441)", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential);
+    const competitorAgentId = await createCompetitorAgent(`comp-lock-${randomUUID()}`);
+    const { secret: competitorKey, runId: competitorRunId } =
+      await issueAgentKeyAndRun(competitorAgentId);
+
+    // 1. Overdue require_human question + live session + due dispatch.
+    const requireIssue = await createIssue(`lock-require-human-${randomUUID()}`);
+    await database.db
+      .update(issues)
+      .set({ fallbackPolicyOverride: "require_human", status: "in_progress", needsInput: true })
+      .where(eq(issues.id, requireIssue.id));
+    const priorSessionId = randomUUID();
+    await database.db.insert(workSessions).values({
+      id: priorSessionId,
+      agentId: competitorAgentId,
+      runId: competitorRunId,
+      workspaceId,
+      issueId: requireIssue.id,
+      status: "active",
+      leaseExpiresAt: sql`statement_timestamp() + interval '5 minutes'`,
+    });
+    const overdueQuestionId = randomUUID();
+    await database.db.insert(questions).values({
+      id: overdueQuestionId,
+      issueId: requireIssue.id,
+      projectId,
+      workspaceId,
+      agentId: competitorAgentId,
+      runId: competitorRunId,
+      sessionId: priorSessionId,
+      question: "Need human approval before continuing",
+      proposedFallback: "keep going",
+      status: "open",
+      createdAt: sql`statement_timestamp() - interval '2 hours'`,
+      responseDeadlineAt: sql`statement_timestamp() - interval '1 minute'`,
+    });
+    const dueDispatchId = randomUUID();
+    const dueAttemptId = randomUUID();
+    await database.db.insert(runnerDispatches).values({
+      id: dueDispatchId,
+      runnerId: runner.id,
+      workspaceId,
+      projectId,
+      issueId: requireIssue.id,
+      requestedByHumanId: adminHumanId,
+      agentId: runner.agentId,
+      dispatchAttemptId: dueAttemptId,
+      purpose: "implementation",
+      state: "pending",
+    });
+    await database.db.insert(runnerCommands).values({
+      id: randomUUID(),
+      runnerId: runner.id,
+      dispatchId: dueDispatchId,
+      dispatchAttemptId: dueAttemptId,
+      seq: 1,
+      kind: "dispatch",
+      payload: {
+        dispatchId: dueDispatchId,
+        dispatchAttemptId: dueAttemptId,
+        issueId: requireIssue.id,
+        projectId,
+        workspaceId,
+        agentId: runner.agentId,
+        purpose: "implementation",
+      },
+      createdAt: sql`statement_timestamp() - interval '2 hours'`,
+      expiresAt: sql`statement_timestamp() - interval '1 second'`,
+    });
+
+    // Exercise claim, reacquire, acceptDispatch, readyWork and sweep concurrently against
+    // the same overdue question and due dispatch — no 40P01 deadlock or lock inversion.
+    const sessionsFeature = features.find(isSessionsFeature);
+    const results = await Promise.all([
+      request(`/api/issues/${requireIssue.id}/work-sessions`, {
+        method: "POST",
+        body: { runId: competitorRunId },
+        token: competitorKey,
+      }),
+      request(`/api/issues/${requireIssue.id}/work-sessions/reacquire`, {
+        method: "POST",
+        body: { runId: competitorRunId },
+        token: competitorKey,
+      }),
+      request(`/api/runners/${runner.id}/dispatches/${dueDispatchId}/accept`, {
+        method: "POST",
+        token: host.credential,
+      }),
+      request(`/api/projects/${projectId}/ready-work`, {
+        token: competitorKey,
+      }),
+      sessionsFeature?.service.sweep(),
+    ]);
+    expect(results[0].status).toBe(409);
+    expect(results[1].status).toBe(409);
+    expect(results[2].status).toBe(409);
+    expect(results[3].status).toBe(200);
+
+    const [qAfter] = await database.db
+      .select({ status: questions.status })
+      .from(questions)
+      .where(eq(questions.id, overdueQuestionId));
+    expect(qAfter?.status).toBe("paused");
+    const [dAfter] = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(eq(runnerDispatches.id, dueDispatchId));
+    expect(dAfter?.state).toBe("ended");
+    const [sAfter] = await database.db
+      .select({ status: workSessions.status })
+      .from(workSessions)
+      .where(eq(workSessions.id, priorSessionId));
+    expect(sAfter?.status).toBe("released");
+
+    // 2. Deterministic mid-flight deadline crossing: verify inbox.evaluateDeadline
+    // runs onRunnerCommand (runner_dispatches) BEFORE updating work_sessions.
+    const fallbackIssue = await createIssue(`lock-fallback-${randomUUID()}`);
+    await database.db
+      .update(issues)
+      .set({ fallbackPolicyOverride: "fallback_allowed", status: "in_progress", needsInput: true })
+      .where(eq(issues.id, fallbackIssue.id));
+    const fallbackSessionId = randomUUID();
+    await database.db.insert(workSessions).values({
+      id: fallbackSessionId,
+      agentId: runner.agentId,
+      runId: competitorRunId,
+      workspaceId,
+      issueId: fallbackIssue.id,
+      status: "active",
+      leaseExpiresAt: sql`statement_timestamp() + interval '5 minutes'`,
+    });
+    const fallbackDispatchId = randomUUID();
+    const fallbackAttemptId = randomUUID();
+    await database.db.insert(runnerDispatches).values({
+      id: fallbackDispatchId,
+      runnerId: runner.id,
+      workspaceId,
+      projectId,
+      issueId: fallbackIssue.id,
+      requestedByHumanId: adminHumanId,
+      agentId: runner.agentId,
+      dispatchAttemptId: fallbackAttemptId,
+      purpose: "implementation",
+      state: "active",
+      runId: competitorRunId,
+      workSessionId: fallbackSessionId,
+      acceptedAt: sql`statement_timestamp() - interval '2 hours'`,
+    });
+    const fallbackQId = randomUUID();
+    await database.db.insert(questions).values({
+      id: fallbackQId,
+      issueId: fallbackIssue.id,
+      projectId,
+      workspaceId,
+      agentId: runner.agentId,
+      runId: competitorRunId,
+      sessionId: fallbackSessionId,
+      question: "Proceed with fallback?",
+      proposedFallback: "use default",
+      status: "open",
+      createdAt: sql`statement_timestamp() - interval '2 hours'`,
+      responseDeadlineAt: sql`statement_timestamp() - interval '1 minute'`,
+    });
+
+    // Lock runner_dispatches in tx A while evaluateDeadline runs in tx B, proving
+    // evaluateDeadline waits on runner_dispatches (48) before mutating work_sessions (54).
+    let releaseDispatchLock!: () => void;
+    const dispatchLocked = new Promise<void>((resolve) => {
+      releaseDispatchLock = resolve;
+    });
+    let txAHold!: () => void;
+    const txAHeld = new Promise<void>((resolve) => {
+      txAHold = resolve;
+    });
+    const txA = database.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select id from runner_dispatches where id = ${fallbackDispatchId} for update`,
+      );
+      txAHold();
+      await dispatchLocked;
+      // Now touch work_sessions (54) while still holding runner_dispatches (48) —
+      // this deadlocks (40P01) if evaluateDeadline locked work_sessions first.
+      await tx.execute(
+        sql`select id from work_sessions where id = ${fallbackSessionId} for update`,
+      );
+    });
+    await txAHeld;
+    const txB = sessionsFeature?.service.sweep();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    releaseDispatchLock();
+    await Promise.all([txA, txB]);
+
+    const [fbAfter] = await database.db
+      .select({ status: questions.status })
+      .from(questions)
+      .where(eq(questions.id, fallbackQId));
+    expect(fbAfter?.status).toBe("fallback_used");
+  });
+
+  it("conforms to work_session_and_inbox accept_pending and issue_lifecycle cancel_or_expire_pending traces (spock trace, #441)", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential);
+
+    // 1. work_session_and_inbox: reserve_pending -> accept_pending
+    const acceptIssue = await createIssue(`trace-accept-pending-${randomUUID()}`);
+    const observeWs = async () => {
+      const [row] = await database.db.select().from(issues).where(eq(issues.id, acceptIssue.id));
+      if (row === undefined) throw new Error("trace issue missing");
+      const sessions = await database.db
+        .select()
+        .from(workSessions)
+        .where(eq(workSessions.issueId, acceptIssue.id));
+      const latest = sessions.at(-1);
+      const dispatches = await database.db
+        .select({ state: runnerDispatches.state })
+        .from(runnerDispatches)
+        .where(eq(runnerDispatches.issueId, acceptIssue.id));
+      const reservation = dispatches.some((d) => d.state === "uncertain")
+        ? "UncertainReserved"
+        : dispatches.some((d) => d.state === "pending")
+          ? "PendingReserved"
+          : "Unreserved";
+      return {
+        issue_status: row.status === "done" || row.status === "cancelled" ? "Closed" : "Open",
+        needs_input: row.needsInput,
+        session_status:
+          latest === undefined
+            ? "NoSession"
+            : latest.status === "active"
+              ? "ActiveSession"
+              : latest.status === "expired"
+                ? "Expired"
+                : latest.status === "released"
+                  ? "Released"
+                  : "Completed",
+        session_owner: latest === undefined ? null : "a1",
+        lease_lapsed: false,
+        progress: 0,
+        progress_at_expiry: 0,
+        was_effectively_expired: false,
+        question_status: "NoQuestion",
+        deadline_passed: false,
+        has_follow_up: false,
+        member_active: [
+          ["a1", true],
+          ["a2", true],
+        ],
+        reservation,
+      };
+    };
+
+    const wsTrace = createTrace(await observeWs());
+    const acceptCreated = await createDispatch(acceptIssue.id, runner.id, adminCookie);
+    expect(acceptCreated.status).toBe(201);
+    const acceptDispatch = Dispatch.parse(await acceptCreated.json());
+    wsTrace.step("reserve_pending", await observeWs());
+
+    const accepted = await request(
+      `/api/runners/${runner.id}/dispatches/${acceptDispatch.id}/accept`,
+      {
+        method: "POST",
+        token: host.credential,
+      },
+    );
+    expect(accepted.status).toBe(200);
+    wsTrace.step("accept_pending", ["a1"], await observeWs());
+
+    await expect(wsTrace).toConformTo("spec/work_session_and_inbox.spock", {
+      model: "two_agents",
+      requireAllFields: true,
+    });
+
+    // 2. issue_lifecycle: reserve_pending -> cancel_or_expire_pending
+    const cancelHost = await enrollHost(adminCookie);
+    const cancelRunner = await registerRunner(
+      cancelHost.credential,
+      defaultAgentId,
+      tokenHash(`/home/secret/cancel-trace-${randomUUID()}`),
+    );
+    const cancelIssue = await createIssue(`trace-cancel-pending-${randomUUID()}`);
+    const observeLifecycle = async () => {
+      const [row] = await database.db.select().from(issues).where(eq(issues.id, cancelIssue.id));
+      if (row === undefined) throw new Error("trace issue missing");
+      const sessions = await database.db
+        .select({ status: workSessions.status })
+        .from(workSessions)
+        .where(eq(workSessions.issueId, cancelIssue.id));
+      const dispatches = await database.db
+        .select({ state: runnerDispatches.state })
+        .from(runnerDispatches)
+        .where(eq(runnerDispatches.issueId, cancelIssue.id));
+      const reservation = dispatches.some((d) => d.state === "uncertain")
+        ? "UncertainReservation"
+        : dispatches.some((d) => d.state === "pending")
+          ? "PendingReservation"
+          : "NoReservation";
+      return {
+        status:
+          row.status === "todo"
+            ? "Todo"
+            : row.status === "in_progress"
+              ? "InProgress"
+              : row.status === "backlog"
+                ? "Backlog"
+                : row.status === "review"
+                  ? "Review"
+                  : row.status === "done"
+                    ? "Done"
+                    : "Cancelled",
+        needs_input: row.needsInput,
+        session: sessions.some((s) => s.status === "active") ? "LiveSession" : "NoSession",
+        trashed: row.deletedAt !== null,
+        purged: row.purgedAt !== null,
+        closed_at: row.closedAt !== null,
+        answered_in_trash: false,
+        open_visit: false,
+        requirements_fresh: true,
+        reservation,
+      };
+    };
+
+    const lcTrace = createTrace(await observeLifecycle());
+    const cancelCreated = await createDispatch(cancelIssue.id, cancelRunner.id, adminCookie);
+    expect(cancelCreated.status).toBe(201);
+    lcTrace.step("reserve_pending", await observeLifecycle());
+
+    expect(
+      (
+        await request(`/api/runner-hosts/${cancelHost.hostId}/revoke`, {
+          method: "POST",
+          cookie: adminCookie,
+        })
+      ).status,
+    ).toBe(200);
+    lcTrace.step("cancel_or_expire_pending", await observeLifecycle());
+
+    await expect(lcTrace).toConformTo("spec/issue_lifecycle.spock", {
+      model: "safe",
+      requireAllFields: true,
+    });
+  });
+
+  it("conforms to work_session_and_inbox mark_uncertain and resolve_uncertain trace (spock trace, #441)", async () => {
+    const host = await enrollHost(adminCookie);
+    const runner = await registerRunner(host.credential);
+    const issue = await createIssue(`trace-uncertain-${randomUUID()}`);
+    const observeWs = async () => {
+      const [row] = await database.db.select().from(issues).where(eq(issues.id, issue.id));
+      if (row === undefined) throw new Error("trace issue missing");
+      const [latest] = await database.db
+        .select({
+          status: workSessions.status,
+          leaseLapsed: sql<boolean>`${workSessions.leaseExpiresAt} <= statement_timestamp()`,
+        })
+        .from(workSessions)
+        .where(eq(workSessions.issueId, issue.id))
+        .limit(1);
+      const dispatches = await database.db
+        .select({ state: runnerDispatches.state })
+        .from(runnerDispatches)
+        .where(eq(runnerDispatches.issueId, issue.id));
+      const reservation = dispatches.some((d) => d.state === "uncertain")
+        ? "UncertainReserved"
+        : dispatches.some((d) => d.state === "pending")
+          ? "PendingReserved"
+          : "Unreserved";
+      const leaseLapsed = latest?.leaseLapsed ?? false;
+      return {
+        issue_status: row.status === "done" || row.status === "cancelled" ? "Closed" : "Open",
+        needs_input: row.needsInput,
+        session_status:
+          latest === undefined
+            ? "NoSession"
+            : latest.status === "active"
+              ? "ActiveSession"
+              : latest.status === "expired"
+                ? "Expired"
+                : latest.status === "released"
+                  ? "Released"
+                  : "Completed",
+        session_owner: latest === undefined ? null : "a1",
+        lease_lapsed: leaseLapsed,
+        progress: 0,
+        progress_at_expiry: 0,
+        was_effectively_expired: leaseLapsed,
+        question_status: "NoQuestion",
+        deadline_passed: false,
+        has_follow_up: false,
+        member_active: [
+          ["a1", true],
+          ["a2", true],
+        ],
+        reservation,
+      };
+    };
+
+    const trace = createTrace(await observeWs());
+    const created = await createDispatch(issue.id, runner.id, adminCookie);
+    expect(created.status).toBe(201);
+    const dispatch = Dispatch.parse(await created.json());
+    trace.step("reserve_pending", await observeWs());
+
+    const accepted = await request(`/api/runners/${runner.id}/dispatches/${dispatch.id}/accept`, {
+      method: "POST",
+      token: host.credential,
+    });
+    expect(accepted.status).toBe(200);
+    trace.step("accept_pending", ["a1"], await observeWs());
+
+    const reconnected = await request(`/api/runners/${runner.id}/reconnect`, {
+      method: "POST",
+      token: host.credential,
+      body: { activeAttempts: [] },
+    });
+    expect(reconnected.status).toBe(200);
+    trace.step("mark_uncertain", await observeWs());
+
+    await database.db
+      .update(workSessions)
+      .set({ leaseExpiresAt: sql`statement_timestamp() - interval '1 second'` })
+      .where(eq(workSessions.issueId, issue.id));
+    trace.step("lease_lapses", await observeWs());
+
+    const sessionsFeature = features.find(isSessionsFeature);
+    await sessionsFeature?.service.sweep();
+    trace.step("expire_stale", await observeWs());
+
+    const resolved = await request(`/api/runners/dispatches/${dispatch.id}/resolve`, {
+      method: "POST",
+      body: { outcome: "released" },
+      cookie: adminCookie,
+    });
+    expect(resolved.status).toBe(200);
+    trace.step("resolve_uncertain", await observeWs());
 
     await expect(trace).toConformTo("spec/work_session_and_inbox.spock", {
       model: "two_agents",

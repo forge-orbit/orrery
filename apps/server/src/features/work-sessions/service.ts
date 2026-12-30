@@ -212,6 +212,7 @@ export interface SessionsDeps {
   questionLeaseDeadline?:
     | ((tx: DbTransaction, issueId: string) => Promise<Date | null>)
     | undefined;
+  hasDueQuestion?: ((tx: DbTransaction, issueId: string) => Promise<boolean>) | undefined;
   evaluateQuestionDeadline?: ((tx: DbTransaction, issueId: string) => Promise<void>) | undefined;
   /** Due-question discovery stays in the inbox feature; work-sessions never queries questions. */
   dueQuestionIssueIds?: (() => Promise<string[]>) | undefined;
@@ -1705,7 +1706,7 @@ async function requireActivityReadAccess(
  * dispatch command expired in database time. Uncertain dispatches are never
  * matched here; they stay protected until explicit human resolution.
  */
-function dispatchDueCondition(): SQL {
+export function dispatchDueCondition(): SQL {
   const condition = or(
     and(
       eq(runnerDispatches.state, "active"),
@@ -1720,25 +1721,81 @@ function dispatchDueCondition(): SQL {
   return condition;
 }
 
+export interface SettleDispatchesCandidate {
+  id: string;
+  issueId: string;
+  runnerId: string;
+  dispatchAttemptId: string;
+  purpose: WorkSessionPurpose;
+  state: "pending" | "active" | "uncertain" | "ended";
+  workSessionId: string | null;
+  agentId: string;
+  sessionStatus: string | null;
+  sessionLive: boolean | null;
+}
+
+export interface SettleDispatchesOptions {
+  dueCondition?: SQL | undefined;
+  lockReviewIssues?: boolean | undefined;
+  notifyActivity?: NotifyActivity | undefined;
+  onActivity?: EnqueueWebhookActivity | undefined;
+  reviewTerminationReason?:
+    | ((row: SettleDispatchesCandidate) => ReviewTerminationReason)
+    | undefined;
+}
+
 /**
- * Settle due dispatches for a locked issue in canonical lock order
- * (runner_dispatches -> runner_commands -> dispatch_tokens). Must be called
- * while the caller holds the issue FOR UPDATE lock. Never settles uncertain
- * dispatches.
+ * Single canonical settlement path for dispatches whose work session is no
+ * longer live or whose queued dispatch command expired in database time.
+ * Shared by work-sessions and runners so future recovery policies (#446) have
+ * one authoritative transition point. Never settles uncertain dispatches.
  */
-async function settleDueDispatchesForIssue(
+export async function settleDispatchesWithoutLiveSession(
   tx: DbTransaction,
-  issueId: string,
-  notify: NotifyActivity,
-  onActivity: EnqueueWebhookActivity,
+  where: SQL | undefined,
+  options: SettleDispatchesOptions = {},
 ): Promise<void> {
-  const dueCondition = dispatchDueCondition();
+  const dueCondition = options.dueCondition ?? dispatchDueCondition();
+  const notify = options.notifyActivity ?? noopNotifyActivity;
+  const onActivity = options.onActivity ?? noopEnqueueActivity;
   const candidates = await tx
-    .select({ id: runnerDispatches.id })
+    .select({
+      id: runnerDispatches.id,
+      issueId: runnerDispatches.issueId,
+      runnerId: runnerDispatches.runnerId,
+      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
+      purpose: runnerDispatches.purpose,
+      state: runnerDispatches.state,
+      workSessionId: runnerDispatches.workSessionId,
+      agentId: runnerDispatches.agentId,
+      sessionStatus: workSessions.status,
+      sessionLive: sql<
+        boolean | null
+      >`${workSessions.id} is not null and ${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
+    })
     .from(runnerDispatches)
-    .where(and(eq(runnerDispatches.issueId, issueId), dueCondition))
+    .leftJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
+    .where(and(where, dueCondition))
     .orderBy(asc(runnerDispatches.id));
   if (candidates.length === 0) return;
+
+  if (options.lockReviewIssues === true) {
+    const reviewIssueIds = sortedLockIds([
+      ...new Set(
+        candidates
+          .filter((row) => row.purpose === WorkSessionPurpose.enum.review)
+          .map((row) => row.issueId),
+      ),
+    ]);
+    if (reviewIssueIds.length > 0) {
+      await lockRows(
+        tx,
+        tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, reviewIssueIds)),
+        issues,
+        { strength: "update" },
+      );
+    }
+  }
 
   await lockRows(
     tx,
@@ -1783,12 +1840,14 @@ async function settleDueDispatchesForIssue(
 
   for (const row of due) {
     if (row.purpose !== WorkSessionPurpose.enum.review) continue;
-    const reason = reviewTerminationReasonForSession(
-      row.sessionStatus === null
-        ? null
-        : { status: row.sessionStatus, live: row.sessionLive === true },
-      { queuedCommandExpired: row.state === "pending" },
-    );
+    const reason =
+      options.reviewTerminationReason?.(row) ??
+      reviewTerminationReasonForSession(
+        row.sessionStatus === null
+          ? null
+          : { status: row.sessionStatus, live: row.sessionLive === true },
+        { queuedCommandExpired: row.state === "pending" },
+      );
     await settleReviewAttempt(tx, {
       dispatchId: row.id,
       issueId: row.issueId,
@@ -1841,6 +1900,18 @@ async function settleDueDispatchesForIssue(
     .where(and(inArray(dispatchTokens.dispatchId, dueIds), isNull(dispatchTokens.revokedAt)));
 }
 
+async function settleDueDispatchesForIssue(
+  tx: DbTransaction,
+  issueId: string,
+  notify: NotifyActivity,
+  onActivity: EnqueueWebhookActivity,
+): Promise<void> {
+  await settleDispatchesWithoutLiveSession(tx, eq(runnerDispatches.issueId, issueId), {
+    notifyActivity: notify,
+    onActivity,
+  });
+}
+
 /**
  * Enforce single-reservation semantics for an issue while its row lock is held.
  * Direct claims and reacquisition pass no dispatchId and are refused whenever
@@ -1873,22 +1944,72 @@ async function assertIssueNotReserved(
 export interface ClaimInTransactionDeps {
   projectAccessCeiling: SessionsProjectAccessCeiling;
   projectAccessAtLeast: SessionsProjectAccessAtLeast;
+  hasDueQuestion?: ((tx: DbTransaction, issueId: string) => Promise<boolean>) | undefined;
   evaluateQuestionDeadline: (tx: DbTransaction, issueId: string) => Promise<void>;
   notifyActivity: NotifyActivity;
   onActivity: EnqueueWebhookActivity;
 }
 
+const RETRY_DEADLINE = Symbol("retry_deadline");
+type ClaimAttemptResult = WorkSession | typeof RETRY_DEADLINE;
+
 /** The exact Orrery claim rules, callable inside a caller-owned transaction. */
 export async function claimInTransaction(
   tx: DbTransaction,
   identity: AgentIdentity,
-  input: { issueId: string; runId: string; purpose: WorkSessionPurpose; dispatchId?: string },
+  input: {
+    issueId: string;
+    runId: string;
+    purpose: WorkSessionPurpose;
+    dispatchId?: string;
+    skipQuestionDeadline?: boolean;
+  },
   deps: ClaimInTransactionDeps,
 ): Promise<WorkSession> {
+  const result = await claimAttemptInTransaction(tx, identity, input, deps);
+  if (result !== RETRY_DEADLINE) return result;
+  // A caller-owned transaction cannot commit mid-way to retry; preserve the
+  // existing contract by re-running the eligibility check directly after the
+  // deadline resolved. Callers that hold runner_dispatches (acceptDispatch)
+  // pre-check deadlines and pass skipQuestionDeadline: true.
+  const retry = await claimAttemptInTransaction(
+    tx,
+    identity,
+    { ...input, skipQuestionDeadline: true },
+    deps,
+  );
+  if (retry !== RETRY_DEADLINE) return retry;
+  throw new SessionsError("issue_claimed");
+}
+
+async function claimAttemptInTransaction(
+  tx: DbTransaction,
+  identity: AgentIdentity,
+  input: {
+    issueId: string;
+    runId: string;
+    purpose: WorkSessionPurpose;
+    dispatchId?: string;
+    skipQuestionDeadline?: boolean;
+  },
+  deps: ClaimInTransactionDeps,
+): Promise<ClaimAttemptResult> {
   await lockAgentWorkspaceAccess(tx, identity);
   const requireAccess = requireAccessArgs(tx, deps.projectAccessCeiling, deps.projectAccessAtLeast);
   const issue = await lockIssue(tx, input.issueId);
-  await deps.evaluateQuestionDeadline(tx, issue.id);
+  if (input.skipQuestionDeadline !== true) {
+    // If a question crossed its deadline between deadlineCommitted and lockIssue,
+    // settle it and commit immediately before touching runner_dispatches so
+    // work_sessions (54) is never held while locking runner_dispatches (48).
+    if (deps.hasDueQuestion !== undefined) {
+      if (await deps.hasDueQuestion(tx, issue.id)) {
+        await deps.evaluateQuestionDeadline(tx, issue.id);
+        return RETRY_DEADLINE;
+      }
+    } else {
+      await deps.evaluateQuestionDeadline(tx, issue.id);
+    }
+  }
   await settleDueDispatchesForIssue(tx, issue.id, deps.notifyActivity, deps.onActivity);
   await expireStale(tx, issue.id, deps.notifyActivity, deps.onActivity);
 
@@ -1909,7 +2030,9 @@ export async function claimInTransaction(
 
   const existing = await findActive(tx, issue.id);
   if (existing !== undefined) {
-    if (isSameRun(existing, identity, input.runId)) return toSession(existing);
+    if (isSameRun(existing, identity, input.runId)) {
+      return toSession(existing);
+    }
     throw new SessionsError("issue_claimed");
   }
 
@@ -1962,6 +2085,7 @@ export function createSessionsService({
   projectAccessAtLeast,
   listIssues,
   questionLeaseDeadline,
+  hasDueQuestion,
   evaluateQuestionDeadline,
   dueQuestionIssueIds: dueQuestionIssueIdsDep,
   notifyActivity: notifyActivityDep,
@@ -1982,6 +2106,7 @@ export function createSessionsService({
   log,
 }: SessionsDeps): SessionsService {
   const leaseDeadline = questionLeaseDeadline ?? (async () => null);
+  const checkHasDueQuestion = hasDueQuestion ?? (async () => false);
   const checkDeadline = evaluateQuestionDeadline ?? (async () => {});
   const dueQuestionIssueIds = dueQuestionIssueIdsDep ?? (async () => []);
   const notifyActivity: NotifyActivity = notifyActivityDep ?? (async () => {});
@@ -2044,10 +2169,12 @@ export function createSessionsService({
 
   const deadlineCommitted = async (issueId: string) => {
     if (evaluateQuestionDeadline === undefined) return;
-    const deadline = await db.transaction((tx) => leaseDeadline(tx, issueId), {
-      accessMode: "read only",
-    });
-    if (deadline === null) return;
+    if (hasDueQuestion !== undefined) {
+      const due = await db.transaction((tx) => hasDueQuestion(tx, issueId), {
+        accessMode: "read only",
+      });
+      if (!due) return;
+    }
     await db.transaction(async (tx) => {
       const [row] = await lockRows(
         tx,
@@ -2216,20 +2343,27 @@ export function createSessionsService({
       await deadlineCommitted(input.issueId);
       await settleDueDispatchesCommitted(input.issueId);
       await expireCommitted(input.issueId);
-      return db.transaction((tx) =>
-        claimInTransaction(
-          tx,
-          identity,
-          { ...input, purpose: WorkSessionPurpose.enum.implementation },
-          {
-            projectAccessCeiling,
-            projectAccessAtLeast,
-            evaluateQuestionDeadline: checkDeadline,
-            notifyActivity,
-            onActivity,
-          },
-        ),
-      );
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const result = await db.transaction((tx) =>
+          claimAttemptInTransaction(
+            tx,
+            identity,
+            { ...input, purpose: WorkSessionPurpose.enum.implementation },
+            {
+              projectAccessCeiling,
+              projectAccessAtLeast,
+              hasDueQuestion,
+              evaluateQuestionDeadline: checkDeadline,
+              notifyActivity,
+              onActivity,
+            },
+          ),
+        );
+        if (result !== RETRY_DEADLINE) return result;
+        await settleDueDispatchesCommitted(input.issueId);
+        await expireCommitted(input.issueId);
+      }
+      throw new SessionsError("issue_needs_input");
     },
 
     async renew(actor, issueId, sessionId, telemetry) {
@@ -2828,95 +2962,114 @@ export function createSessionsService({
       await deadlineCommitted(input.issueId);
       await settleDueDispatchesCommitted(input.issueId);
       await expireCommitted(input.issueId);
-      const reacquired = await db.transaction(async (tx) => {
-        await lockAgentWorkspaceAccess(tx, identity);
-        const requireAccess = requireAccessArgs(tx, projectAccessCeiling, projectAccessAtLeast);
-        const issue = await lockIssue(tx, input.issueId);
-        await checkDeadline(tx, issue.id);
-        await settleDueDispatchesForIssue(tx, issue.id, notifyActivity, onActivity);
-        await expireStale(tx, issue.id, notifyActivity, onActivity, undefined, trackExpired);
+      let reacquired: WorkSession | undefined;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const outcome = await db.transaction(async (tx): Promise<ClaimAttemptResult> => {
+          await lockAgentWorkspaceAccess(tx, identity);
+          const requireAccess = requireAccessArgs(tx, projectAccessCeiling, projectAccessAtLeast);
+          const issue = await lockIssue(tx, input.issueId);
+          if (hasDueQuestion !== undefined) {
+            if (await checkHasDueQuestion(tx, issue.id)) {
+              await checkDeadline(tx, issue.id);
+              return RETRY_DEADLINE;
+            }
+          } else {
+            await checkDeadline(tx, issue.id);
+          }
+          await settleDueDispatchesForIssue(tx, issue.id, notifyActivity, onActivity);
+          await expireStale(tx, issue.id, notifyActivity, onActivity, undefined, trackExpired);
 
-        const [fresh] = await tx
-          .select({ status: issues.status, needsInput: issues.needsInput })
-          .from(issues)
-          .where(eq(issues.id, issue.id))
-          .limit(1);
-        await requireAccess(
-          { kind: "agent", identity },
-          issue.projectId,
-          ProjectAccessLevel.enum.contribute,
-          "issue_not_found",
-        );
-        await requireRun(tx, identity, input.runId);
+          const [fresh] = await tx
+            .select({ status: issues.status, needsInput: issues.needsInput })
+            .from(issues)
+            .where(eq(issues.id, issue.id))
+            .limit(1);
+          await requireAccess(
+            { kind: "agent", identity },
+            issue.projectId,
+            ProjectAccessLevel.enum.contribute,
+            "issue_not_found",
+          );
+          await requireRun(tx, identity, input.runId);
 
-        assertClaimAssignee(issue.assigneeHumanId, identity.humanId);
+          assertClaimAssignee(issue.assigneeHumanId, identity.humanId);
 
-        const active = await findActive(tx, issue.id);
-        if (active !== undefined) {
-          if (isSameRun(active, identity, input.runId)) return toSession(active);
+          const active = await findActive(tx, issue.id);
+          if (active !== undefined) {
+            if (isSameRun(active, identity, input.runId)) {
+              return toSession(active);
+            }
+            throw new SessionsError("issue_claimed");
+          }
+
+          await assertIssueNotReserved(tx, issue.id);
+
+          const prior = await findLatestForRun(tx, issue.id, identity, input.runId);
+          if (prior !== undefined && prior.purpose !== WorkSessionPurpose.enum.implementation) {
+            // Reacquisition belongs to implementation work; review attempts are a
+            // fresh manual request and never revive an earlier review lease.
+            throw new SessionsError("review_unavailable");
+          }
+          const decision = decideReacquire(
+            prior?.status,
+            fresh?.status ?? issue.status,
+            fresh?.needsInput ?? issue.needsInput,
+          );
+          if (
+            prior === undefined ||
+            prior.status !== WorkSessionStatus.enum.expired ||
+            decision === "session_required"
+          ) {
+            throw new SessionsError("session_required");
+          }
+
+          if (
+            fresh?.status !== "todo" ||
+            (fresh?.needsInput ?? false) ||
+            decision === "issue_blocked"
+          ) {
+            throw new SessionsError("issue_blocked");
+          }
+
+          const created = await insertFreshSession(
+            tx,
+            issue.id,
+            {
+              id: randomUUID(),
+              agentId: identity.agentId,
+              runId: input.runId,
+              workspaceId: identity.workspaceId,
+              issueId: issue.id,
+              status: WorkSessionStatus.enum.active,
+              purpose: prior.purpose,
+              leaseExpiresAt: fiveMinutes,
+              progress: prior.progress,
+              progressUpdatedAt: prior.progressUpdatedAt,
+
+              createdAt: sql`statement_timestamp()`,
+              updatedAt: sql`statement_timestamp()`,
+            },
+            notifyActivity,
+            onActivity,
+          );
+          if (created !== undefined) {
+            await tx
+              .update(issues)
+              .set({ status: "in_progress", updatedAt: sql`statement_timestamp()` })
+              .where(and(eq(issues.id, issue.id), eq(issues.status, "todo")));
+            return toSession(created);
+          }
+
           throw new SessionsError("issue_claimed");
+        });
+        if (outcome !== RETRY_DEADLINE) {
+          reacquired = outcome;
+          break;
         }
-
-        await assertIssueNotReserved(tx, issue.id);
-
-        const prior = await findLatestForRun(tx, issue.id, identity, input.runId);
-        if (prior !== undefined && prior.purpose !== WorkSessionPurpose.enum.implementation) {
-          // Reacquisition belongs to implementation work; review attempts are a
-          // fresh manual request and never revive an earlier review lease.
-          throw new SessionsError("review_unavailable");
-        }
-        const decision = decideReacquire(
-          prior?.status,
-          fresh?.status ?? issue.status,
-          fresh?.needsInput ?? issue.needsInput,
-        );
-        if (
-          prior === undefined ||
-          prior.status !== WorkSessionStatus.enum.expired ||
-          decision === "session_required"
-        ) {
-          throw new SessionsError("session_required");
-        }
-
-        if (
-          fresh?.status !== "todo" ||
-          (fresh?.needsInput ?? false) ||
-          decision === "issue_blocked"
-        ) {
-          throw new SessionsError("issue_blocked");
-        }
-
-        const created = await insertFreshSession(
-          tx,
-          issue.id,
-          {
-            id: randomUUID(),
-            agentId: identity.agentId,
-            runId: input.runId,
-            workspaceId: identity.workspaceId,
-            issueId: issue.id,
-            status: WorkSessionStatus.enum.active,
-            purpose: prior.purpose,
-            leaseExpiresAt: fiveMinutes,
-            progress: prior.progress,
-            progressUpdatedAt: prior.progressUpdatedAt,
-
-            createdAt: sql`statement_timestamp()`,
-            updatedAt: sql`statement_timestamp()`,
-          },
-          notifyActivity,
-          onActivity,
-        );
-        if (created !== undefined) {
-          await tx
-            .update(issues)
-            .set({ status: "in_progress", updatedAt: sql`statement_timestamp()` })
-            .where(and(eq(issues.id, issue.id), eq(issues.status, "todo")));
-          return toSession(created);
-        }
-
-        throw new SessionsError("issue_claimed");
-      });
+        await settleDueDispatchesCommitted(input.issueId);
+        await expireCommitted(input.issueId);
+      }
+      if (reacquired === undefined) throw new SessionsError("issue_blocked");
       // expireCommitted above already flushed; this covers expiry seen here.
       await flushRollups();
       return reacquired;
@@ -3299,6 +3452,16 @@ export function createSessionsService({
 
     async readyWork(actorArg, projectId, filter = "all", labels = []) {
       const actor = requireActor(actorArg);
+
+      // Authorize BEFORE triggering any project-wide settlement writes so
+      // unauthorized callers never cause mutations on known project IDs.
+      await db.transaction(
+        async (tx) => {
+          const requireAccess = requireAccessArgs(tx, projectAccessCeiling, projectAccessAtLeast);
+          await requireAccess(actor, projectId, ProjectAccessLevel.enum.read, "project_not_found");
+        },
+        { accessMode: "read only" },
+      );
 
       await settleDueDispatchesForProject(projectId);
       await expireCommittedForProject(projectId);

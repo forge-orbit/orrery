@@ -372,7 +372,10 @@ async function observeDispatchTrace(row: Record<string, unknown>) {
     accepted_at: field(row, "acceptedAt") !== null,
     ended_at: field(row, "endedAt") !== null,
     token: "NoToken",
-    command_expired: expiredCommand !== undefined,
+    command_expired:
+      (str(field(row, "state")) === "pending" ||
+        (str(field(row, "state")) === "ended" && field(row, "acceptedAt") === null)) &&
+      expiredCommand !== undefined,
   };
 }
 

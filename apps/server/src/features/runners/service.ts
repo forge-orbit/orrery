@@ -146,6 +146,7 @@ import {
   issueCarriesLabel,
   loadReviewReportStatus,
   reviewTerminationReasonForSession,
+  settleDispatchesWithoutLiveSession,
   settleReviewAttempt,
   SessionsError,
   toSession,
@@ -387,7 +388,13 @@ export type ProjectAccessAtLeast = (
 export type ClaimWorkSession = (
   tx: DbTransaction,
   identity: AgentIdentity,
-  input: { issueId: string; runId: string; purpose: WorkSessionPurpose; dispatchId?: string },
+  input: {
+    issueId: string;
+    runId: string;
+    purpose: WorkSessionPurpose;
+    dispatchId?: string;
+    skipQuestionDeadline?: boolean;
+  },
 ) => Promise<WorkSession>;
 
 export interface RunnersDeps {
@@ -404,6 +411,8 @@ export interface RunnersDeps {
   projectAccessCeiling: ProjectAccessCeiling;
   projectAccessAtLeast: ProjectAccessAtLeast;
   claimWorkSession: ClaimWorkSession;
+  hasDueQuestion?: ((tx: DbTransaction, issueId: string) => Promise<boolean>) | undefined;
+  evaluateQuestionDeadline?: ((tx: DbTransaction, issueId: string) => Promise<void>) | undefined;
   notifyActivity?: NotifyActivity | undefined;
   onActivity?: EnqueueWebhookActivity | undefined;
   /**
@@ -738,149 +747,19 @@ async function endDispatchesWithoutLiveSession(
   where: SQL | undefined,
   options: EndDispatchesOptions = {},
 ): Promise<void> {
-  const dueCondition = dispatchWithoutLiveSessionCondition();
-  const candidates = await tx
-    .select({
-      id: runnerDispatches.id,
-      issueId: runnerDispatches.issueId,
-      runnerId: runnerDispatches.runnerId,
-      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
-      purpose: runnerDispatches.purpose,
-      state: runnerDispatches.state,
-      workSessionId: runnerDispatches.workSessionId,
-      agentId: runnerDispatches.agentId,
-      sessionStatus: workSessions.status,
-      sessionLive: sql<
-        boolean | null
-      >`${workSessions.id} is not null and ${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
-    })
-    .from(runnerDispatches)
-    .leftJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
-    .where(and(where, dueCondition))
-    .orderBy(asc(runnerDispatches.id));
-  if (candidates.length === 0) return;
-
-  // Lock affected review issues ascending before dispatch/token mutation so a
-  // concurrent report, stop or revocation serializes on the issue row.
-  const reviewIssueIds = sortedLockIds([
-    ...new Set(
-      candidates
-        .filter((row) => row.purpose === WorkSessionPurpose.enum.review)
-        .map((row) => row.issueId),
-    ),
-  ]);
-  if (reviewIssueIds.length > 0) {
-    await lockRows(
-      tx,
-      tx.select({ id: issues.id }).from(issues).where(inArray(issues.id, reviewIssueIds)),
-      issues,
-      { strength: "update" },
-    );
-  }
-  await lockDispatchRows(
-    tx,
-    candidates.map((row) => row.id),
-  );
-
-  // Re-read under the dispatch locks: only settle attempts still due.
-  const due = await tx
-    .select({
-      id: runnerDispatches.id,
-      issueId: runnerDispatches.issueId,
-      runnerId: runnerDispatches.runnerId,
-      dispatchAttemptId: runnerDispatches.dispatchAttemptId,
-      purpose: runnerDispatches.purpose,
-      state: runnerDispatches.state,
-      workSessionId: runnerDispatches.workSessionId,
-      agentId: runnerDispatches.agentId,
-      sessionStatus: workSessions.status,
-      sessionLive: sql<
-        boolean | null
-      >`${workSessions.id} is not null and ${workSessions.status} = 'active' and ${workSessions.leaseExpiresAt} > statement_timestamp()`,
-    })
-    .from(runnerDispatches)
-    .leftJoin(workSessions, eq(workSessions.id, runnerDispatches.workSessionId))
-    .where(
-      and(
-        inArray(
-          runnerDispatches.id,
-          candidates.map((row) => row.id),
-        ),
-        dueCondition,
+  await settleDispatchesWithoutLiveSession(tx, where, {
+    dueCondition: dispatchWithoutLiveSessionCondition(),
+    lockReviewIssues: true,
+    notifyActivity: options.notifyActivity,
+    onActivity: options.onActivity,
+    reviewTerminationReason: (row) =>
+      reviewTerminationReasonForSession(
+        row.sessionStatus === null
+          ? null
+          : { status: row.sessionStatus, live: row.sessionLive === true },
+        { queuedCommandExpired: row.state === "pending" },
       ),
-    )
-    .orderBy(asc(runnerDispatches.id));
-  if (due.length === 0) return;
-
-  for (const row of due) {
-    if (row.purpose !== WorkSessionPurpose.enum.review) continue;
-    const reason = reviewTerminationReasonForSession(
-      row.sessionStatus === null
-        ? null
-        : { status: row.sessionStatus, live: row.sessionLive === true },
-      { queuedCommandExpired: row.state === "pending" },
-    );
-    await settleReviewAttempt(tx, {
-      dispatchId: row.id,
-      issueId: row.issueId,
-      workSessionId: row.workSessionId,
-      agentId: row.agentId,
-      reason,
-      priorState: row.state,
-      cancel:
-        row.state === "pending"
-          ? {
-              runnerId: row.runnerId,
-              dispatchAttemptId: row.dispatchAttemptId,
-              reason: "dispatch_expired",
-            }
-          : undefined,
-      notify: options.notifyActivity,
-      onActivity: options.onActivity,
-    });
-  }
-  const expiredOrdinaryPendingIds = due
-    .filter((row) => row.purpose !== WorkSessionPurpose.enum.review && row.state === "pending")
-    .map((row) => row.id);
-  if (expiredOrdinaryPendingIds.length > 0) {
-    await tx
-      .update(runnerCommands)
-      .set({ ackedAt: sql`statement_timestamp()` })
-      .where(
-        and(
-          inArray(runnerCommands.dispatchId, expiredOrdinaryPendingIds),
-          eq(runnerCommands.kind, "dispatch"),
-          isNull(runnerCommands.ackedAt),
-        ),
-      );
-  }
-  await tx
-    .update(runnerDispatches)
-    .set({ state: "ended", endedAt: sql`statement_timestamp()` })
-    .where(
-      and(
-        inArray(
-          runnerDispatches.id,
-          due.map((row) => row.id),
-        ),
-        inArray(runnerDispatches.state, ["pending", "active"]),
-      ),
-    );
-  // Settling an accepted attempt must also fence its credential: a dispatch
-  // token is live only while its dispatch is open, so an ended dispatch must
-  // never keep an unrevoked secret that a hash-only consumer could accept.
-  await tx
-    .update(dispatchTokens)
-    .set({ revokedAt: sql`statement_timestamp()` })
-    .where(
-      and(
-        inArray(
-          dispatchTokens.dispatchId,
-          due.map((row) => row.id),
-        ),
-        isNull(dispatchTokens.revokedAt),
-      ),
-    );
+  });
 }
 
 /**
@@ -5565,8 +5444,9 @@ export function createRunnersService(deps: RunnersDeps) {
       runnerId: string,
       dispatchId: string,
     ): Promise<DispatchAcceptance> {
-      const outcome = await db.transaction(
-        async (tx): Promise<DispatchAcceptance | { error: RunnersError }> => {
+      type AcceptOutcome = DispatchAcceptance | { error: RunnersError } | { retryDeadline: true };
+      const attemptOnce = (): Promise<AcceptOutcome> =>
+        db.transaction(async (tx): Promise<AcceptOutcome> => {
           const host = await readHostByCredential(tx, credential);
           const [joined] = await tx
             .select({
@@ -5686,6 +5566,13 @@ export function createRunnersService(deps: RunnersDeps) {
             issues,
             { strength: "update" },
           );
+          // Resolve any overdue question BEFORE locking runners / runner_dispatches
+          // and commit immediately so questions (45) -> runners (46) ->
+          // runner_dispatches (48) -> work_sessions (54) is never inverted.
+          if (deps.hasDueQuestion !== undefined && (await deps.hasDueQuestion(tx, peek.issueId))) {
+            await deps.evaluateQuestionDeadline?.(tx, peek.issueId);
+            return { retryDeadline: true };
+          }
           // Lock the runner in global projects -> issues -> runners ->
           // runner_dispatches order and re-check revocation so a concurrent
           // host revocation or offline teardown cannot race token minting or
@@ -6078,6 +5965,7 @@ export function createRunnersService(deps: RunnersDeps) {
               runId: runRow.id,
               purpose: dispatch.purpose,
               dispatchId,
+              skipQuestionDeadline: true,
             });
           } catch (error) {
             if (error instanceof SessionsError) {
@@ -6159,8 +6047,13 @@ export function createRunnersService(deps: RunnersDeps) {
             session,
             dispatchToken: secret,
           };
-        },
-      );
+        });
+      let outcome: AcceptOutcome = { retryDeadline: true };
+      for (let attempt = 0; attempt < 3; attempt++) {
+        outcome = await attemptOnce();
+        if (!("retryDeadline" in outcome)) break;
+      }
+      if ("retryDeadline" in outcome) throw new RunnersError("issue_not_dispatchable");
       if ("error" in outcome) throw outcome.error;
       return outcome;
     },
@@ -6473,6 +6366,7 @@ export function createRunnersService(deps: RunnersDeps) {
           runId,
           purpose: WorkSessionPurpose.enum.review,
           dispatchId,
+          skipQuestionDeadline: true,
         });
         const scope: AttemptTokenScope = {
           runnerHostId: joined.runner.hostId,

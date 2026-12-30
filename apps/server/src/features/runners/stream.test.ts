@@ -306,7 +306,9 @@ async function observeDispatch(dispatchId: string): Promise<DispatchTraceState> 
         : tokens.some((token) => token.revokedAt === null)
           ? "ActiveToken"
           : "RevokedToken",
-    command_expired: expiredCommand !== undefined,
+    command_expired:
+      (row.state === "pending" || (row.state === "ended" && row.acceptedAt === null)) &&
+      expiredCommand !== undefined,
   };
 }
 
