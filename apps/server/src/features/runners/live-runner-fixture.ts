@@ -158,6 +158,8 @@ export interface StartLiveRunnerOptions {
   harness?: string;
   /** harnesses.json contents written into the enrollment config dir before start. */
   harnesses?: unknown;
+  /** Serving instance this runner connects to; defaults to the world's primary instance. */
+  instance?: LiveServerInstance;
 }
 
 /**
@@ -174,19 +176,22 @@ export class LiveRunnerProcess {
   output = "";
   runnerId = "";
   private readonly world: LiveRunnerWorld;
+  private readonly instance: LiveServerInstance;
 
   constructor(world: LiveRunnerWorld, options: StartLiveRunnerOptions) {
     this.world = world;
+    this.instance = options.instance ?? world.primary;
     this.checkout = options.checkout;
     this.enrollment = options.enrollment;
     this.name = options.name;
     this.marker = options.marker ?? join(world.root, `acp-${options.name}.jsonl`);
     this.modeFile = options.modeFile ?? join(world.root, `acp-mode-${options.name}.txt`);
+    const serverUrl = this.instance.baseUrl;
     const args = [
       RUNNER_MAIN,
       "start",
       "--server",
-      world.baseUrl,
+      serverUrl,
       "--workspace",
       world.workspaceId,
       "--project",
@@ -222,7 +227,7 @@ export class LiveRunnerProcess {
     this.child = spawn(process.execPath, args, {
       env: {
         ...inherited,
-        ORRERY_URL: world.baseUrl,
+        ORRERY_URL: serverUrl,
         ORRERY_RUNNER_CONFIG_DIR: options.enrollment.configDir,
         STUB_ACP_MODE_FILE: this.modeFile,
         STUB_ACP_MARKER: this.marker,
@@ -284,7 +289,7 @@ export class LiveRunnerProcess {
           `runner process exited with code ${this.exitDescription()}\n${this.output}`,
         );
       }
-      const found = (await this.world.fleet()).find(
+      const found = (await this.world.fleet(this.instance)).find(
         (item) => str(field(item, "id")) === this.runnerId,
       );
       return str(field(found, "presence")) === "online" &&
@@ -360,7 +365,7 @@ export class LiveRunnerProcess {
   async catalogEntry(id = "custom", timeoutMs = 20_000): Promise<Record<string, unknown>> {
     try {
       return await until(async () => {
-        const found = (await this.world.fleet()).find(
+        const found = (await this.world.fleet(this.instance)).find(
           (item) => str(field(item, "id")) === this.runnerId,
         );
         const catalog = recordOf(field(found, "harnessCatalog"));
@@ -403,99 +408,351 @@ export interface LivePendingReviewAttempt {
   readonly headSha: string;
 }
 
+/** Rollout gates passed through `loadConfig` for one serving instance. */
+export interface LiveRolloutPolicy {
+  /** Open the production review rollout gate (`ORRERY_REVIEW_INSPECTION`). */
+  readonly reviewInspection: boolean;
+  /** Open the separate verification rollout gate (`ORRERY_REVIEW_VERIFICATION`). */
+  readonly reviewVerification: boolean;
+  /** Open the send-back & re-dispatch rollout gate (`ORRERY_SEND_BACK_REDISPATCH`). */
+  readonly sendBackRedispatch: boolean;
+}
+
+export interface LiveServerInstanceOptions {
+  readonly name: string;
+  readonly databaseUrl: string;
+  readonly storageDir: string;
+  readonly policy: LiveRolloutPolicy;
+  readonly integrationReviewAttempts: boolean;
+}
+
+interface ActiveInstance {
+  readonly database: Database;
+  readonly features: Feature[];
+  readonly server: ReturnType<typeof serve>;
+}
+
+/**
+ * One real Orrery HTTP server process over a shared Postgres database.
+ * Each instance holds its own DB pool, feature graph, listener and rollout
+ * policy, and keeps its bound port stable across `stop()` and `restart()`.
+ * No production bypass exists for `ORRERY_SEND_BACK_REDISPATCH`; policy
+ * toggles always flow through `loadConfig`.
+ */
+export class LiveServerInstance {
+  readonly name: string;
+  readonly port: number;
+  readonly baseUrl: string;
+  private readonly databaseUrl: string;
+  private readonly storageDir: string;
+  private readonly integrationReviewAttempts: boolean;
+  private currentPolicy: LiveRolloutPolicy;
+  private active: ActiveInstance | undefined;
+
+  private constructor(port: number, options: LiveServerInstanceOptions) {
+    this.name = options.name;
+    this.port = port;
+    this.baseUrl = `http://127.0.0.1:${String(port)}`;
+    this.databaseUrl = options.databaseUrl;
+    this.storageDir = options.storageDir;
+    this.integrationReviewAttempts = options.integrationReviewAttempts;
+    this.currentPolicy = { ...options.policy };
+  }
+
+  static async start(options: LiveServerInstanceOptions): Promise<LiveServerInstance> {
+    const port = await freePort();
+    const instance = new LiveServerInstance(port, options);
+    await instance.boot(options.policy);
+    return instance;
+  }
+
+  get running(): boolean {
+    return this.active !== undefined;
+  }
+
+  get policy(): LiveRolloutPolicy {
+    return { ...this.currentPolicy };
+  }
+
+  get database(): Database {
+    if (this.active === undefined) {
+      throw new Error(`server instance '${this.name}' is stopped`);
+    }
+    return this.active.database;
+  }
+
+  get features(): Feature[] {
+    if (this.active === undefined) {
+      throw new Error(`server instance '${this.name}' is stopped`);
+    }
+    return this.active.features;
+  }
+
+  private async boot(policy: LiveRolloutPolicy): Promise<void> {
+    let database: Database | undefined;
+    let features: Feature[] | undefined;
+    let server: ReturnType<typeof serve> | undefined;
+    try {
+      const config = loadConfig({
+        DATABASE_URL: this.databaseUrl,
+        PUBLIC_URL: this.baseUrl,
+        BOOTSTRAP_SECRET,
+        LOG_LEVEL: "error",
+        // Keep local object storage out of the repository checkout.
+        ORRERY_DATA_DIR: this.storageDir,
+        ...(policy.reviewInspection ? { ORRERY_REVIEW_INSPECTION: "true" } : {}),
+        ...(policy.reviewVerification ? { ORRERY_REVIEW_VERIFICATION: "true" } : {}),
+        ...(policy.sendBackRedispatch ? { ORRERY_SEND_BACK_REDISPATCH: "true" } : {}),
+      });
+      database = createDb(config.DATABASE_URL);
+      await migrate(database.sql, MIGRATIONS);
+      const log = createLogger("error");
+      features = createFeatures(database, config, log, undefined, {
+        integrationReviewAttempts: this.integrationReviewAttempts,
+      });
+      const app = createApp({ features, publicUrl: this.baseUrl, log });
+      server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {
+        const started = serve({ fetch: app.fetch, port: this.port, hostname: "127.0.0.1" }, () => {
+          started.off("error", reject);
+          resolve(started);
+        });
+        started.once("error", reject);
+      });
+      this.active = { database, features, server };
+      await until(async () => {
+        try {
+          return (await fetch(`${this.baseUrl}/healthz`)).status === 200 ? true : undefined;
+        } catch {
+          return undefined;
+        }
+      });
+      this.currentPolicy = { ...policy };
+    } catch (error) {
+      this.active = undefined;
+      if (server !== undefined) {
+        await closeHttpServer(server).catch(() => {});
+      }
+      if (features !== undefined) {
+        await stopFeatures(features).catch(() => {});
+      }
+      await database?.sql.end({ timeout: 5 }).catch(() => {});
+      throw error;
+    }
+  }
+
+  /** Stop listening, close feature hooks (e.g. LISTEN notifiers) and drain the DB pool. */
+  async stop(): Promise<void> {
+    const active = this.active;
+    if (active === undefined) return;
+    this.active = undefined;
+    let firstError: unknown = undefined;
+    let hasError = false;
+    const capture = (error: unknown) => {
+      if (!hasError) {
+        hasError = true;
+        firstError = error;
+      }
+    };
+    try {
+      await closeHttpServer(active.server);
+    } catch (error) {
+      capture(error);
+    }
+    try {
+      await stopFeatures(active.features);
+    } catch (error) {
+      capture(error);
+    }
+    try {
+      await active.database.sql.end({ timeout: 5 });
+    } catch (error) {
+      capture(error);
+    }
+    if (hasError) throw firstError;
+  }
+
+  /** Stop (if running), optionally update rollout policy, and restart on the same port. */
+  async restart(policyOverrides?: Partial<LiveRolloutPolicy>): Promise<void> {
+    await this.stop();
+    const nextPolicy: LiveRolloutPolicy =
+      policyOverrides === undefined
+        ? this.currentPolicy
+        : { ...this.currentPolicy, ...policyOverrides };
+    await this.boot(nextPolicy);
+  }
+
+  async api(path: string, options: LiveApiOptions = {}): Promise<LiveApiResponse> {
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      method: options.method ?? "GET",
+      headers: {
+        ...(options.body === undefined ? {} : { "content-type": "application/json" }),
+        ...(options.cookie === undefined ? {} : { cookie: options.cookie }),
+        ...(options.token === undefined ? {} : { authorization: `Bearer ${options.token}` }),
+      },
+      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+    });
+    const body: unknown = await response.json().catch(() => ({}));
+    return { status: response.status, body };
+  }
+
+  async health(path: "/healthz" | "/readyz" = "/healthz"): Promise<LiveApiResponse> {
+    return await this.api(path);
+  }
+
+  async fleet(workspaceId: string, cookie: string): Promise<Array<Record<string, unknown>>> {
+    const response = await this.api(`/api/workspaces/${workspaceId}/runners`, { cookie });
+    if (response.status !== 200) {
+      throw new Error(`fleet read failed (${response.status}): ${JSON.stringify(response.body)}`);
+    }
+    return list(field(response.body, "hosts")).flatMap((host) =>
+      list(field(host, "runners")).map((runner) => recordOf(runner) ?? {}),
+    );
+  }
+}
+
+async function stopFeatures(features: readonly Feature[]): Promise<void> {
+  let firstError: unknown = undefined;
+  let hasError = false;
+  for (const feature of features) {
+    try {
+      await feature.stop?.();
+    } catch (error) {
+      if (!hasError) {
+        hasError = true;
+        firstError = error;
+      }
+    }
+  }
+  if (hasError) throw firstError;
+}
+
+export async function closeHttpServer(server: {
+  close(callback: () => void): unknown;
+  closeAllConnections?: () => void;
+}): Promise<void> {
+  await new Promise<void>((resolve) => {
+    server.close(() => {
+      resolve();
+    });
+    server.closeAllConnections?.();
+  });
+}
+
 /**
  * A disposable Orrery installation plus the checkouts and enrollments bound to
- * it. Every test file owns one; `close()` stops child runners, the HTTP server,
- * Postgres and the temporary directory.
+ * it. Every test file owns one; `close()` stops child runners, all serving
+ * instances, Postgres and the temporary directory.
  */
 export interface LiveRunnerWorldOptions {
   /** Open the production review rollout gate (ORRERY_REVIEW_INSPECTION). */
   reviewInspection?: boolean;
   /** Open the separate verification rollout gate (ORRERY_REVIEW_VERIFICATION). */
   reviewVerification?: boolean;
+  /** Open the send-back & re-dispatch rollout gate (ORRERY_SEND_BACK_REDISPATCH). */
+  sendBackRedispatch?: boolean;
   /** Enable legacy private fixture seeds (#408). Defaults to true. */
   integrationReviewAttempts?: boolean;
 }
 
 export class LiveRunnerWorld {
   readonly root: string;
-  readonly baseUrl: string;
-  readonly database: Database;
+  readonly primary: LiveServerInstance;
   cookie = "";
   adminHumanId = "";
   workspaceId = "";
   projectId = "";
   agentId = "";
   private readonly pg: StartedPostgreSqlContainer;
-  private readonly server: ReturnType<typeof serve>;
-  private readonly features: Feature[];
+  private readonly instances: LiveServerInstance[];
+  private readonly basePolicy: LiveRolloutPolicy;
+  private readonly integrationReviewAttempts: boolean;
   private readonly checkouts = new Map<string, LiveCheckout>();
   private readonly processes: LiveRunnerProcess[] = [];
 
   private constructor(
     root: string,
-    baseUrl: string,
-    database: Database,
     pg: StartedPostgreSqlContainer,
-    server: ReturnType<typeof serve>,
-    features: Feature[],
+    primary: LiveServerInstance,
+    basePolicy: LiveRolloutPolicy,
+    integrationReviewAttempts: boolean,
   ) {
     this.root = root;
-    this.baseUrl = baseUrl;
-    this.database = database;
     this.pg = pg;
-    this.server = server;
-    this.features = features;
+    this.primary = primary;
+    this.instances = [primary];
+    this.basePolicy = basePolicy;
+    this.integrationReviewAttempts = integrationReviewAttempts;
+  }
+
+  get baseUrl(): string {
+    return this.primary.baseUrl;
+  }
+
+  get database(): Database {
+    return this.primary.database;
+  }
+
+  private get features(): Feature[] {
+    return this.primary.features;
   }
 
   static async start(options: LiveRunnerWorldOptions = {}): Promise<LiveRunnerWorld> {
     const root = await mkdtemp(join(tmpdir(), "orrery-live-runner-"));
     let pg: StartedPostgreSqlContainer | undefined;
-    let database: Database | undefined;
-    let server: ReturnType<typeof serve> | undefined;
+    let primary: LiveServerInstance | undefined;
     try {
       pg = await new PostgreSqlContainer("postgres:18").start();
-      const baseUrl = `http://127.0.0.1:${await freePort()}`;
-      const config = loadConfig({
-        DATABASE_URL: pg.getConnectionUri(),
-        PUBLIC_URL: baseUrl,
-        BOOTSTRAP_SECRET,
-        LOG_LEVEL: "error",
-        // Keep local object storage out of the repository checkout.
-        ORRERY_DATA_DIR: join(root, "data"),
-        ...(options.reviewInspection === true ? { ORRERY_REVIEW_INSPECTION: "true" } : {}),
-        ...(options.reviewVerification === true ? { ORRERY_REVIEW_VERIFICATION: "true" } : {}),
-      });
-      database = createDb(config.DATABASE_URL);
-      await migrate(database.sql, MIGRATIONS);
-      const features = createFeatures(database, config, createLogger("error"), undefined, {
+      const basePolicy: LiveRolloutPolicy = {
+        reviewInspection: options.reviewInspection ?? false,
+        reviewVerification: options.reviewVerification ?? false,
+        sendBackRedispatch: options.sendBackRedispatch ?? false,
+      };
+      primary = await LiveServerInstance.start({
+        name: "primary",
+        databaseUrl: pg.getConnectionUri(),
+        storageDir: join(root, "data"),
+        policy: basePolicy,
         integrationReviewAttempts: options.integrationReviewAttempts ?? true,
       });
-      const app = createApp({ features, publicUrl: baseUrl, log: createLogger("error") });
-      server = serve({ fetch: app.fetch, port: Number(new URL(baseUrl).port) });
-      const world = new LiveRunnerWorld(root, baseUrl, database, pg, server, features);
+      const world = new LiveRunnerWorld(
+        root,
+        pg,
+        primary,
+        basePolicy,
+        options.integrationReviewAttempts ?? true,
+      );
       await world.bootstrap();
       return world;
     } catch (error) {
       // A half-started world must not leak a container, server, pool or temp
       // directory when `beforeAll` fails before a world is returned.
-      server?.close();
-      await database?.sql.end().catch(() => {});
+      await primary?.stop().catch(() => {});
       await pg?.stop().catch(() => {});
       await rm(root, { recursive: true, force: true }).catch(() => {});
       throw error;
     }
   }
 
-  private async bootstrap(): Promise<void> {
-    await until(async () => {
-      try {
-        return (await fetch(`${this.baseUrl}/healthz`)).status === 200 ? true : undefined;
-      } catch {
-        return undefined;
-      }
+  /**
+   * Start an additional serving instance backed by the same Postgres database
+   * and object-storage directory, with an independent rollout policy and port.
+   */
+  async startInstance(
+    name: string,
+    policyOverrides?: Partial<LiveRolloutPolicy>,
+  ): Promise<LiveServerInstance> {
+    const instance = await LiveServerInstance.start({
+      name,
+      databaseUrl: this.pg.getConnectionUri(),
+      storageDir: join(this.root, "data"),
+      policy: { ...this.basePolicy, ...policyOverrides },
+      integrationReviewAttempts: this.integrationReviewAttempts,
     });
+    this.instances.push(instance);
+    return instance;
+  }
 
+  private async bootstrap(): Promise<void> {
     const setup = await this.api("/api/setup/admin", {
       method: "POST",
       body: { secret: BOOTSTRAP_SECRET, email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
@@ -543,30 +800,14 @@ export class LiveRunnerWorld {
   }
 
   async api(path: string, options: LiveApiOptions = {}): Promise<LiveApiResponse> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method: options.method ?? "GET",
-      headers: {
-        ...(options.body === undefined ? {} : { "content-type": "application/json" }),
-        ...(options.cookie === undefined ? {} : { cookie: options.cookie }),
-        ...(options.token === undefined ? {} : { authorization: `Bearer ${options.token}` }),
-      },
-      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
-    const body: unknown = await response.json().catch(() => ({}));
-    return { status: response.status, body };
+    return await this.primary.api(path, options);
   }
 
   /** Every Runner row the Fleet exposes for this workspace. */
-  async fleet(): Promise<Array<Record<string, unknown>>> {
-    const response = await this.api(`/api/workspaces/${this.workspaceId}/runners`, {
-      cookie: this.cookie,
-    });
-    if (response.status !== 200) {
-      throw new Error(`fleet read failed (${response.status}): ${JSON.stringify(response.body)}`);
-    }
-    return list(field(response.body, "hosts")).flatMap((host) =>
-      list(field(host, "runners")).map((runner) => recordOf(runner) ?? {}),
-    );
+  async fleet(
+    instance: LiveServerInstance = this.primary,
+  ): Promise<Array<Record<string, unknown>>> {
+    return await instance.fleet(this.workspaceId, this.cookie);
   }
 
   /** Create an independent git repository checkout with an initial commit. */
@@ -637,13 +878,14 @@ export class LiveRunnerWorld {
   /** Enroll a real Runner host through the device-code flow. */
   async enroll(
     displayName: string,
-    options: { cookie?: string; humanId?: string } = {},
+    options: { cookie?: string; humanId?: string; instance?: LiveServerInstance } = {},
   ): Promise<LiveEnrollment> {
+    const instance = options.instance ?? this.primary;
     const configDir = join(this.root, `config-${displayName}`);
     const dataDir = join(configDir, "data");
     await mkdir(dataDir, { recursive: true });
     const verifier = randomBytes(32).toString("hex");
-    const created = await this.api("/api/runners/device-codes", {
+    const created = await instance.api("/api/runners/device-codes", {
       method: "POST",
       body: {
         hostDisplayName: displayName,
@@ -656,12 +898,12 @@ export class LiveRunnerWorld {
     }
     const deviceCode = str(field(created.body, "deviceCode"));
     const userCode = str(field(created.body, "userCode"));
-    const approved = await this.api(
+    const approved = await instance.api(
       `/api/runners/device-codes/${encodeURIComponent(userCode)}/approve`,
       { method: "POST", cookie: options.cookie ?? this.cookie },
     );
     if (approved.status !== 200) throw new Error(`device code approval failed: ${approved.status}`);
-    const exchanged = await this.api("/api/runners/device-codes/token", {
+    const exchanged = await instance.api("/api/runners/device-codes/token", {
       method: "POST",
       body: { deviceCode, verifier },
     });
@@ -676,7 +918,7 @@ export class LiveRunnerWorld {
     await writeFile(
       credentialPath,
       JSON.stringify({
-        server: this.baseUrl,
+        server: instance.baseUrl,
         hostId,
         credential,
         displayName,
@@ -930,14 +1172,14 @@ export class LiveRunnerWorld {
   }
 
   async close(): Promise<void> {
-    for (const runner of this.processes) await runner.stop();
-    await new Promise<void>((resolve) => {
-      this.server.close(() => {
-        resolve();
-      });
-    });
-    await this.database.sql.end();
-    await this.pg.stop();
-    await rm(this.root, { recursive: true, force: true });
+    try {
+      for (const runner of this.processes) await runner.stop().catch(() => {});
+    } finally {
+      for (const instance of this.instances.toReversed()) {
+        await instance.stop().catch(() => {});
+      }
+      await this.pg.stop().catch(() => {});
+      await rm(this.root, { recursive: true, force: true }).catch(() => {});
+    }
   }
 }

@@ -1,13 +1,11 @@
-export { sendBackIssue } from "../projects/index.ts";
+export { SendBackDialog, sendBackIssue, type SendBackDialogProps } from "../projects/index.ts";
 export { acceptReviewQueueIssues } from "./commands.ts";
 export {
   ReviewQueueBulkInterruptionWarning,
   ReviewQueueErrorState,
   ReviewQueueLoadingState,
   ReviewQueueView,
-  SendBackDialog,
   type ReviewQueueViewProps,
-  type SendBackDialogProps,
 } from "./components.tsx";
 export { ReviewQueueEvidenceSummary } from "./evidence.tsx";
 export {

@@ -3,6 +3,7 @@
 
 const GUARD_ANSWER_NOT_TRASHED: Bool;
 const CLEAR_NEEDS_INPUT_ON_PURGE: Bool;
+const GUARD_CLAIM_RESERVATION: Bool;
 
 type IssueStatus =
     | Backlog
@@ -16,6 +17,11 @@ type SessionPresence =
     | NoSession
     | LiveSession
 
+type DispatchReservation =
+    | NoReservation
+    | PendingReservation
+    | UncertainReservation
+
 struct State {
     status: IssueStatus,
     needs_input: Bool,
@@ -28,6 +34,9 @@ struct State {
     // or body makes that capture stale; it never moves the capture itself.
     open_visit: Bool,
     requirements_fresh: Bool,
+    // #441: pending and uncertain dispatches reserve Todo work against
+    // competing claims while keeping assignee and Todo status intact.
+    reservation: DispatchReservation,
 }
 
 fn is_terminal(s: IssueStatus) -> Bool {
@@ -47,6 +56,7 @@ impl State {
             answered_in_trash: false,
             open_visit: false,
             requirements_fresh: true,
+            reservation: NoReservation,
         }
     }
 
@@ -64,10 +74,63 @@ impl State {
         require self.status == Todo;
         require !self.needs_input;
         require self.session == NoSession;
+        require !GUARD_CLAIM_RESERVATION || self.reservation == NoReservation;
         Self {
             ..self,
             status: InProgress,
             session: LiveSession,
+        }
+    }
+
+    action reserve_pending(self) -> State {
+        require !self.trashed && !self.purged;
+        require self.status == Todo;
+        require !self.needs_input;
+        require self.session == NoSession;
+        require self.reservation == NoReservation;
+        Self {
+            ..self,
+            reservation: PendingReservation,
+        }
+    }
+
+    action accept_reserved(self) -> State {
+        require !self.trashed && !self.purged;
+        require self.status == Todo;
+        require !self.needs_input;
+        require self.session == NoSession;
+        require self.reservation == PendingReservation;
+        Self {
+            ..self,
+            status: InProgress,
+            session: LiveSession,
+            reservation: NoReservation,
+        }
+    }
+
+    action cancel_or_expire_pending(self) -> State {
+        require self.reservation == PendingReservation;
+        Self {
+            ..self,
+            reservation: NoReservation,
+        }
+    }
+
+    action mark_uncertain(self) -> State {
+        require self.status == InProgress;
+        require self.session == LiveSession;
+        require self.reservation == NoReservation;
+        Self {
+            ..self,
+            reservation: UncertainReservation,
+        }
+    }
+
+    action resolve_uncertain(self) -> State {
+        require self.reservation == UncertainReservation;
+        Self {
+            ..self,
+            reservation: NoReservation,
         }
     }
 
@@ -181,6 +244,25 @@ impl State {
         }
     }
 
+    // #445: one atomic transaction posts feedback, closes the visit, moves
+    // Review to Todo and reserves the confirmed implementation Dispatch. A
+    // refreshed confirmation binds the current requirements revision, so a
+    // stale visit capture alone does not block queueing. No intermediate Todo
+    // state without the pending reservation is exposed.
+    action queue_fix(self) -> State {
+        require self.status == Review;
+        require !self.trashed && !self.purged;
+        require self.session == NoSession;
+        require self.reservation == NoReservation;
+        Self {
+            ..self,
+            status: Todo,
+            open_visit: false,
+            requirements_fresh: true,
+            reservation: PendingReservation,
+        }
+    }
+
     action accept_review(self) -> State {
         require self.status == Review;
         require !self.trashed && !self.purged;
@@ -247,13 +329,20 @@ impl State {
 
     action purge(self) -> State {
         require self.trashed && !self.purged;
+        require self.reservation != UncertainReservation;
         let next_needs_input = if CLEAR_NEEDS_INPUT_ON_PURGE { false } else { self.needs_input };
+        let next_reservation = if self.reservation == PendingReservation {
+            NoReservation
+        } else {
+            self.reservation
+        };
         Self {
             ..self,
             purged: true,
             needs_input: next_needs_input,
             open_visit: false,
             requirements_fresh: true,
+            reservation: next_reservation,
         }
     }
 
@@ -261,6 +350,11 @@ impl State {
         any {
             self.refine(),
             self.claim(),
+            self.reserve_pending(),
+            self.accept_reserved(),
+            self.cancel_or_expire_pending(),
+            self.mark_uncertain(),
+            self.resolve_uncertain(),
             self.release(),
             self.expire(),
             self.ask(),
@@ -271,6 +365,7 @@ impl State {
             self.edit_requirements(),
             self.complete_done(),
             self.send_back(),
+            self.queue_fix(),
             self.accept_review(),
             self.cancel(),
             self.cancel_active(),
@@ -324,11 +419,20 @@ impl State {
     fn never_answered_after_trash(self) -> Bool {
         !self.answered_in_trash
     }
+
+    fn pending_reservation_has_no_session(self) -> Bool {
+        self.reservation == PendingReservation ==> self.session == NoSession
+    }
+
+    fn reserved_todo_has_no_session(self) -> Bool {
+        (self.reservation != NoReservation && self.status == Todo) ==> self.session == NoSession
+    }
 }
 
 model safe {
     const GUARD_ANSWER_NOT_TRASHED = true;
     const CLEAR_NEEDS_INPUT_ON_PURGE = true;
+    const GUARD_CLAIM_RESERVATION = true;
     init = State::init;
     next = State::next;
     terminal = State::is_purged;
@@ -343,6 +447,8 @@ model safe {
         State::never_answered_after_trash,
         State::review_visit_matches_status,
         State::no_visit_means_no_stale_capture,
+        State::pending_reservation_has_no_session,
+        State::reserved_todo_has_no_session,
     ];
     expect = ok;
 }
@@ -360,4 +466,11 @@ model bug_answer_in_trash {
     ..safe;
     const GUARD_ANSWER_NOT_TRASHED = false;
     expect = invariant(State::never_answered_after_trash);
+}
+
+// Sensitivity model capturing competing claim bypassing a pending reservation (#441).
+model bug_claim_ignores_reservation {
+    ..safe;
+    const GUARD_CLAIM_RESERVATION = false;
+    expect = invariant(State::pending_reservation_has_no_session);
 }

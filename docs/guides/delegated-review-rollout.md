@@ -296,3 +296,88 @@ the rollback remain in Postgres and reappear after re-upgrading and re-enabling.
 | Fleet protocol before gate | `node scripts/check-review-release.mjs --protocol-only --instance <url>...` |
 | Fleet inspection gate after opt-in | `node scripts/check-review-release.mjs --instance <url>...` |
 | Fleet verification gate after opt-in | `node scripts/check-review-release.mjs --verification --instance <url>...` |
+| Send-back & re-dispatch protocol before gate | `node scripts/check-review-release.mjs --send-back-redispatch --protocol-only --instance <url>...` |
+| Send-back & re-dispatch gate after opt-in | `node scripts/check-review-release.mjs --send-back-redispatch --instance <url>...` |
+
+## 6. Send-back & re-dispatch rollout
+
+Send-back & re-dispatch (#438/#442) reuses the `/healthz` and `/readyz` `reviewRelease`
+payload and `scripts/check-review-release.mjs` with a separate default-off gate:
+
+- **Environment flag:** `ORRERY_SEND_BACK_REDISPATCH` (defaults to `false`). No production
+  bypass exists; test fixtures opt in through the same `loadConfig` variable.
+- **Independent of AI review gates:** `ORRERY_SEND_BACK_REDISPATCH` does not require
+  `ORRERY_REVIEW_INSPECTION` or `ORRERY_REVIEW_VERIFICATION`, because manual handoffs can
+  re-dispatch from a confirmed local commit without an AI review. Existing `--instance`,
+  `--protocol-only`, and `--verification` checks keep their exact behaviour.
+- **Health contract:** `reviewRelease.protocolVersion` remains `1`. Newer servers add the
+  optional field `reviewRelease.sendBackRedispatch: { "protocolVersion": 1, "enabled": <bool> }`
+  on both `/healthz` and `/readyz`. `--send-back-redispatch` probes `/readyz` (not `/healthz`)
+  so an instance whose Postgres or object storage is unavailable fails closed as `unavailable`.
+  Because the field has no default, pre-#442 protocol-1 servers remain distinguishable from
+  servers with the gate off:
+
+| Instance state | `/readyz` observation | `sendBackRedispatch` check state |
+| --- | --- | --- |
+| Unreachable, non-200, or `status !== "ok"` | probe fails or degraded | `unavailable` (fails protocol and gate checks) |
+| Missing `reviewRelease`, missing/invalid `sendBackRedispatch`, wrong `protocolVersion`, or non-boolean `enabled` | pre-#415, pre-#442, or incompatible build | `incompatible` (`mixed-version refusal`; fails protocol and gate checks) |
+| `reviewRelease.protocolVersion === 1` and `sendBackRedispatch: { protocolVersion: 1, enabled: false }` | compatible build, gate off | `disabled` (passes `--protocol-only`, fails gate check) |
+| `reviewRelease.protocolVersion === 1` and `sendBackRedispatch: { protocolVersion: 1, enabled: true }` | compatible build, gate on | `ready` (passes protocol and gate checks) |
+
+### Queue-fix operation storage and retention (#445)
+
+The authenticated human action `POST /api/issues/{issueId}/send-back-and-redispatch` is
+available only on the same fleet-wide `ORRERY_SEND_BACK_REDISPATCH` gate. It queues one
+pending implementation Dispatch only after a caller-owned confirmation on a current idle
+Review visit with pinned-commit execution support advertised by the selected Runner.
+
+- **Operation ID:** `operationId` is scoped to the signed-in human and issue in
+  `fix_queue_operations` together with a SHA-256 hash of the normalized confirmation,
+  feedback and optional instructions and the exact queued result. Identical resubmission
+  returns that result after live Contribute access and non-Trash checks; changed input under
+  the same ID answers `409 fix_queue_operation_conflict`. The stored result contains no
+  Dispatch token; tokens are minted only on acceptance.
+- **Links and feedback:** `fix_dispatch_links` links one Dispatch to its confirmation,
+  exact feedback comment, fix starting commit and original comparison base when known. One
+  confirmation queues one Dispatch; retry may link a fresh confirmation/Dispatch to the same
+  original comment without reposting it. Full feedback is carried as separate command
+  `feedback` (up to 20,000 characters) from optional `prompt` instructions (up to 16,000).
+- **Trash and purge:** operation rows, links and comments stay with a trashed issue for
+  restore but are hidden from human and Runner reads while trashed; only feedback-bearing
+  Dispatch commands are hidden from the Runner poll, never cancel/input commands. Purge
+  deletes the comments/links/operations, clears the fix Dispatch's optional instructions,
+  and scrubs `feedback`, `fix` and `prompt` from queued Runner command payloads while
+  acknowledging them so a purged fix command is never delivered again. Workspace hard deletion cascades the same rows. Ordinary Send back remains
+  available without a confirmation or Runner.
+
+### Staged upgrade and rollback
+
+1. Upgrade every serving instance with `ORRERY_SEND_BACK_REDISPATCH` unset or `false`.
+   Ordinary **Send back** and Todo delegation remain available for current clients and older
+   Runners throughout rolling restarts.
+2. Verify every instance reports the compatible protocol before enabling the gate:
+
+   ```sh
+   node scripts/check-review-release.mjs --send-back-redispatch --protocol-only \
+     --instance https://orrery-a.example.com \
+     --instance https://orrery-b.example.com
+   ```
+
+3. Enable `ORRERY_SEND_BACK_REDISPATCH=true` on **every** serving instance together and
+   recreate/restart all of them, then verify the all-instance gate:
+
+   ```sh
+   node scripts/check-review-release.mjs --send-back-redispatch \
+     --instance https://orrery-a.example.com \
+     --instance https://orrery-b.example.com
+   ```
+
+   To verify both isolated review verification and send-back & re-dispatch together, pass
+   `--verification --send-back-redispatch`.
+4. To roll back, set `ORRERY_SEND_BACK_REDISPATCH=false` on every serving instance and
+   restart/recreate all of them. The gate check immediately reports `disabled` and fails
+   closed until re-enabled fleet-wide.
+
+> **Not yet enabled for production:** the #442 baseline establishes the rollout control,
+> health contract, release check, and multi-instance CI test fixture only. It does not
+> authorize enabling `ORRERY_SEND_BACK_REDISPATCH=true` in production.

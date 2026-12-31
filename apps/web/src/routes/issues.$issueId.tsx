@@ -1347,9 +1347,11 @@ function IssuePageContent({ issueId }: { issueId: string }) {
       {canContribute && (
         <>
           <SendBackDialog
+            key={issue.id}
             isOpen={sendBackOpen}
             onOpenChange={setSendBackOpen}
             issue={issue}
+            workspaceId={project.workspaceId}
             agentName={activeRun?.agentName}
             expectedReview={expectedReview}
             interruption={issue.status === "review" ? reviewContext.data?.interruption : undefined}

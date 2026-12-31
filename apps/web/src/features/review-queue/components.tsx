@@ -8,19 +8,18 @@ import { Icon } from "@astryxdesign/core/Icon";
 import { Kbd } from "@astryxdesign/core/Kbd";
 import { Stack, StackItem } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
-import { TextArea } from "@astryxdesign/core/TextArea";
 import {
-  MAX_SEND_BACK_BODY_LENGTH,
+  expectedReviewFor,
+  type Issue,
   type ReviewQueueItem,
   type ReviewQueueResponse,
 } from "@orrery/contract";
 import { CheckCheck, ChevronLeft, ChevronRight, PanelRightOpen } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, useId, useRef, useState } from "react";
+import { type KeyboardEvent, useRef, useState } from "react";
 import { EmptyState } from "../../lib/EmptyState.tsx";
 import { FeedbackBanner } from "../../lib/FeedbackBanner.tsx";
 import { Link } from "../../lib/Link.tsx";
 import { LoadingRows } from "../../lib/LoadingRows.tsx";
-import { OverlayDialog, OverlayDialogActions } from "../../lib/Overlay.tsx";
 import { PageFrame } from "../../lib/PageFrame.tsx";
 import { PageHeader } from "../../lib/PageHeader.tsx";
 import { PriorityBadge } from "../../lib/PriorityBadge.tsx";
@@ -29,8 +28,12 @@ import { StatusPill } from "../../lib/StatusPill.tsx";
 import { HumanAvatar } from "../../lib/avatar.tsx";
 import { formatFullDateTime, relativeTime } from "../../lib/time.ts";
 import { AgentBadge } from "../agents/index.ts";
-import { useReviewDecision, LabelGroup, ReviewInterruptionWarning } from "../projects/index.ts";
-import { SendBackFindings } from "../review-reports/index.ts";
+import {
+  LabelGroup,
+  ReviewInterruptionWarning,
+  SendBackDialog,
+  useReviewDecision,
+} from "../projects/index.ts";
 import { ReviewQueueEvidenceSummary } from "./evidence.tsx";
 import { ReviewQueueInspector } from "./inspector.tsx";
 import {
@@ -40,7 +43,6 @@ import {
   formatReviewPosition,
   formatReviewQueueProblem,
   formatReviewQueueSubtitle,
-  formatSendBackSubtitle,
   formatWaitingHeading,
   getAdjacentIssueId,
   getContinuationIssueId,
@@ -62,7 +64,11 @@ export interface ReviewQueueViewProps {
   workspaceId: string;
   queue: ReviewQueueResponse;
   onAcceptIssues: (issueIds: string[]) => Promise<void>;
-  onSendBackIssue: (issueId: string, body: string) => Promise<void>;
+}
+
+interface SendBackState {
+  snapshot: ReviewQueueItem;
+  followLive: boolean;
 }
 
 interface BannerErrorState {
@@ -84,7 +90,6 @@ export function ReviewQueueView({
   workspaceId,
   queue,
   onAcceptIssues,
-  onSendBackIssue,
 }: ReviewQueueViewProps) {
   const isDesktopSplit = useMediaQuery("(min-width: 68rem)");
   const [rawSelectedIds, setRawSelectedIds] = useState<Set<string>>(() => new Set());
@@ -93,15 +98,7 @@ export function ReviewQueueView({
   const [acceptingIds, setAcceptingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [isBulkAccepting, setIsBulkAccepting] = useState(false);
   const [bannerError, setBannerError] = useState<BannerErrorState | null>(null);
-  const [sendBackTargetId, setSendBackTargetId] = useState<string | null>(null);
-  const [sendBackSnapshot, setSendBackSnapshot] = useState<ReviewQueueItem | null>(null);
-  const [sendBackDrafts, setSendBackDrafts] = useState<Record<string, string>>({});
-  const [sendBackError, setSendBackError] = useState<{
-    title: string;
-    description?: string;
-  } | null>(null);
-  const [sendBackFieldError, setSendBackFieldError] = useState<string | null>(null);
-  const [isSendingBack, setIsSendingBack] = useState(false);
+  const [sendBackState, setSendBackState] = useState<SendBackState | null>(null);
 
   const rowRefs = useRef<Map<string, HTMLElement>>(new Map());
   const inspectorHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -127,14 +124,23 @@ export function ReviewQueueView({
   const selectedInterruptedItems = getSelectedInterruptedItems(orderedItems, selectedIds);
   const isBusy = isBulkAccepting || acceptingIds.size > 0;
 
-  // Resolve send-back target by stable ID from the live queue first, falling back to
-  // the snapshot captured when the dialog opened so concurrent refetches never lose context.
-  const sendBackTarget =
-    sendBackTargetId === null
+  // Keep the snapshot captured on open until a 409 review_conflict asks us to
+  // follow the refreshed live queue item, so background polls never silently
+  // replace the attempt the reviewer confirmed.
+  const liveSendBackItem =
+    sendBackState === null
       ? null
-      : (orderedItems.find((item) => item.id === sendBackTargetId) ??
-        (sendBackSnapshot?.id === sendBackTargetId ? sendBackSnapshot : null));
-  const sendBackBody = sendBackTargetId === null ? "" : (sendBackDrafts[sendBackTargetId] ?? "");
+      : (orderedItems.find((item) => item.id === sendBackState.snapshot.id) ?? null);
+  const sendBackTarget =
+    sendBackState === null
+      ? null
+      : sendBackState.followLive && liveSendBackItem !== null
+        ? liveSendBackItem
+        : sendBackState.snapshot;
+  const sendBackExpectedReview =
+    sendBackTarget === null
+      ? undefined
+      : expectedReviewFor(sendBackTarget.visitId ?? null, sendBackTarget.interruption ?? null);
 
   function registerRowRef(issueId: string, node: HTMLElement | null) {
     if (node === null) rowRefs.current.delete(issueId);
@@ -263,109 +269,59 @@ export function ReviewQueueView({
 
   function openSendBack(item: ReviewQueueItem, origin: "row" | "inspector") {
     setBannerError(null);
-    setSendBackSnapshot(item);
     sendBackOriginRef.current = origin;
     resumeDrawerAfterSendBackRef.current = !isDesktopSplit && isDrawerOpen;
     if (!isDesktopSplit && isDrawerOpen) {
       // Keep only one role="dialog" mounted at a time on mobile/tablet.
       setIsDrawerOpen(false);
     }
-    setSendBackTargetId(item.id);
-    setSendBackError(null);
-    setSendBackFieldError(null);
-  }
-
-  function clearSendBackDraft(issueId: string) {
-    setSendBackDrafts((prev) => {
-      if (!(issueId in prev)) return prev;
-      const next = { ...prev };
-      delete next[issueId];
-      return next;
-    });
+    setSendBackState({ snapshot: item, followLive: false });
   }
 
   function handleSendBackOpenChange(nextOpen: boolean) {
-    if (!nextOpen) {
-      const closingId = sendBackTargetId;
-      const shouldResumeDrawer = resumeDrawerAfterSendBackRef.current;
-      resumeDrawerAfterSendBackRef.current = false;
-      setSendBackSnapshot(null);
-      setSendBackTargetId(null);
-      setSendBackError(null);
-      setSendBackFieldError(null);
-      if (closingId !== null) clearSendBackDraft(closingId);
-      if (shouldResumeDrawer && closingId !== null && !isDesktopSplit) {
-        setRawActiveId(closingId);
-        setIsDrawerOpen(true);
-      } else if (closingId !== null) {
-        scheduleFocus(() => {
-          if (sendBackOriginRef.current === "inspector" && isDesktopSplit) {
-            inspectorHeadingRef.current?.focus();
-          } else {
-            focusRow(closingId);
-          }
-        });
-      }
+    if (nextOpen) return;
+    const closingId = sendBackState?.snapshot.id ?? null;
+    const shouldResumeDrawer = resumeDrawerAfterSendBackRef.current;
+    resumeDrawerAfterSendBackRef.current = false;
+    setSendBackState(null);
+    if (shouldResumeDrawer && closingId !== null && !isDesktopSplit) {
+      setRawActiveId(closingId);
+      setIsDrawerOpen(true);
+    } else if (closingId !== null) {
+      scheduleFocus(() => {
+        if (sendBackOriginRef.current === "inspector" && isDesktopSplit) {
+          inspectorHeadingRef.current?.focus();
+        } else {
+          focusRow(closingId);
+        }
+      });
     }
   }
 
-  function handleSendBackCommentChange(nextValue: string) {
-    if (sendBackTargetId === null) return;
-    setSendBackDrafts((prev) => ({ ...prev, [sendBackTargetId]: nextValue }));
-    if (sendBackFieldError !== null && nextValue.trim() !== "") {
-      setSendBackFieldError(null);
-    }
-  }
-
-  async function submitSendBack() {
-    if (sendBackTarget === null || isSendingBack) return;
-    const trimmed = sendBackBody.trim();
-    if (trimmed === "") {
-      setSendBackFieldError("Write a comment explaining what should change.");
-      return;
-    }
-    if (sendBackBody.length > MAX_SEND_BACK_BODY_LENGTH) {
-      setSendBackFieldError(
-        `Feedback is limited to ${MAX_SEND_BACK_BODY_LENGTH.toLocaleString("en-US")} characters.`,
-      );
-      return;
-    }
-    const targetId = sendBackTarget.id;
+  function handleSendBackSuccess(updated: Issue) {
+    const targetId = updated.id;
     const origin = sendBackOriginRef.current;
     const shouldResumeDrawer = resumeDrawerAfterSendBackRef.current;
     const continuationId = getContinuationIssueId(orderedItems, [targetId], activeIssueId);
-    setSendBackFieldError(null);
-    setSendBackError(null);
-    setIsSendingBack(true);
-    try {
-      await onSendBackIssue(targetId, trimmed);
-      setRawSelectedIds((prev) => {
-        const next = new Set(prev);
-        next.delete(targetId);
-        return next;
-      });
-      clearSendBackDraft(targetId);
-      resumeDrawerAfterSendBackRef.current = false;
-      setSendBackSnapshot(null);
-      setSendBackTargetId(null);
-      setRawActiveId(continuationId);
-      if (continuationId === null) {
-        setIsDrawerOpen(false);
-      } else if (shouldResumeDrawer && !isDesktopSplit) {
-        setIsDrawerOpen(true);
-      }
-      focusAfterAdvance(continuationId, origin);
-    } catch (cause) {
-      setSendBackError(
-        formatReviewQueueProblem(
-          cause,
-          "Could not send issue back",
-          "The comment was not posted and the issue status did not change.",
-        ),
-      );
-    } finally {
-      setIsSendingBack(false);
+    setRawSelectedIds((prev) => {
+      if (!prev.has(targetId)) return prev;
+      const next = new Set(prev);
+      next.delete(targetId);
+      return next;
+    });
+    resumeDrawerAfterSendBackRef.current = false;
+    setSendBackState(null);
+    setRawActiveId(continuationId);
+    if (continuationId === null) {
+      setIsDrawerOpen(false);
+    } else if (shouldResumeDrawer && !isDesktopSplit) {
+      setIsDrawerOpen(true);
     }
+    focusAfterAdvance(continuationId, origin);
+  }
+
+  function handleSendBackConflict() {
+    setSendBackState((prev) => (prev === null ? null : { ...prev, followLive: true }));
   }
 
   const breadcrumbs =
@@ -619,16 +575,24 @@ export function ReviewQueueView({
           </Stack>
         )}
 
-        <SendBackDialog
-          item={sendBackTarget}
-          comment={sendBackBody}
-          onCommentChange={handleSendBackCommentChange}
-          fieldError={sendBackFieldError}
-          error={sendBackError}
-          isSubmitting={isSendingBack}
-          onOpenChange={handleSendBackOpenChange}
-          onSubmit={() => void submitSendBack()}
-        />
+        {sendBackTarget !== null && (
+          <SendBackDialog
+            key={sendBackTarget.id}
+            isOpen
+            onOpenChange={handleSendBackOpenChange}
+            issue={{
+              id: sendBackTarget.id,
+              projectId: sendBackTarget.projectId,
+              identifier: sendBackTarget.identifier,
+            }}
+            workspaceId={workspaceId}
+            agentName={sendBackTarget.actor?.displayName ?? sendBackTarget.assignee?.displayName}
+            expectedReview={sendBackExpectedReview}
+            interruption={sendBackTarget.interruption}
+            onSuccess={handleSendBackSuccess}
+            onConflict={handleSendBackConflict}
+          />
+        )}
       </Stack>
     </PageFrame>
   );
@@ -1045,105 +1009,6 @@ function ReviewQueueRow({
         </>
       )}
     </Stack>
-  );
-}
-
-export interface SendBackDialogProps {
-  item: ReviewQueueItem | null;
-  comment: string;
-  onCommentChange: (value: string) => void;
-  fieldError: string | null;
-  error: { title: string; description?: string } | null;
-  isSubmitting: boolean;
-  onOpenChange: (isOpen: boolean) => void;
-  onSubmit: () => void;
-}
-
-export function SendBackDialog({
-  item,
-  comment,
-  onCommentChange,
-  fieldError,
-  error,
-  isSubmitting,
-  onOpenChange,
-  onSubmit,
-}: SendBackDialogProps) {
-  const formId = useId();
-  const isOpen = item !== null;
-  const isOverLimit = comment.length > MAX_SEND_BACK_BODY_LENGTH;
-
-  function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    onSubmit();
-  }
-
-  return (
-    <OverlayDialog
-      isOpen={isOpen}
-      onOpenChange={(open) => {
-        if (!isSubmitting) onOpenChange(open);
-      }}
-      title={item === null ? "Send back for changes" : `Send ${item.identifier} back for changes`}
-      {...(item === null ? {} : { subtitle: formatSendBackSubtitle(item) })}
-      purpose="form"
-      width="38rem"
-      isDirty={comment.trim().length > 0}
-      discardTitle="Discard feedback?"
-      discardDescription="Your feedback comment has not been sent yet."
-      keepEditingLabel="Keep editing"
-      discardLabel="Discard"
-      contentLabel="Send back issue form"
-      footer={
-        <OverlayDialogActions
-          confirmLabel={item?.interruption?.attempt ? "Send back and cancel review" : "Send back"}
-          cancelLabel="Cancel"
-          confirmType="submit"
-          confirmForm={formId}
-          confirmVariant="primary"
-          isConfirmLoading={isSubmitting}
-          isConfirmDisabled={isSubmitting || isOverLimit}
-        />
-      }
-    >
-      <form id={formId} onSubmit={handleFormSubmit} aria-label="Send back feedback form">
-        <Stack gap={3}>
-          {error !== null && (
-            <FeedbackBanner
-              status="error"
-              role="alert"
-              title={error.title}
-              {...(error.description === undefined ? {} : { description: error.description })}
-            />
-          )}
-          {item !== null && <ReviewInterruptionWarning interruption={item.interruption} />}
-          {item && (
-            <SendBackFindings
-              issueId={item.id}
-              body={comment}
-              onChange={onCommentChange}
-              isDisabled={isSubmitting}
-            />
-          )}
-          <TextArea
-            label="Feedback"
-            htmlName="body"
-            value={comment}
-            onChange={onCommentChange}
-            placeholder="e.g. Dark mode screenshot is clipped at bottom..."
-            rows={8}
-            isRequired
-            htmlMaxLength={MAX_SEND_BACK_BODY_LENGTH}
-            hasAutoFocus
-            isDisabled={isSubmitting}
-            {...(fieldError === null ? {} : { status: { type: "error", message: fieldError } })}
-          />
-          <Text type="supporting" size="xsm" color={isOverLimit ? "primary" : "secondary"}>
-            {`${comment.length.toLocaleString("en-US")} / ${MAX_SEND_BACK_BODY_LENGTH.toLocaleString("en-US")} characters`}
-          </Text>
-        </Stack>
-      </form>
-    </OverlayDialog>
   );
 }
 

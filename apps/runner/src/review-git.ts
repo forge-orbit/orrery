@@ -247,6 +247,11 @@ async function resolveCommit(repoPath: string, raw: string): Promise<string> {
   );
 }
 
+/** Resolve one local branch name or full commit id to a commit sha, or refuse it. */
+export async function resolveLocalCommit(repoPath: string, raw: string): Promise<string> {
+  return await resolveCommit(repoPath, raw);
+}
+
 export type ReviewFileStatus =
   | "added"
   | "modified"

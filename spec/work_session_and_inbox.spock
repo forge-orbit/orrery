@@ -5,6 +5,8 @@
 type Agent;
 
 const PRESERVE_EXPIRED_STATUS: Bool;
+const GUARD_PENDING_RESERVATION: Bool;
+const GUARD_UNCERTAIN_RESERVATION: Bool;
 
 type IssueState =
     | Open
@@ -24,6 +26,11 @@ type QuestionState =
     | QAnswered
     | QFallbackUsed
 
+type ReservationState =
+    | Unreserved
+    | PendingReserved
+    | UncertainReserved
+
 struct State {
     issue_status: IssueState,
     needs_input: Bool,
@@ -37,6 +44,7 @@ struct State {
     deadline_passed: Bool,
     has_follow_up: Bool,
     member_active: Map<Agent, Bool>,
+    reservation: ReservationState,
 }
 
 impl State {
@@ -70,6 +78,7 @@ impl State {
             deadline_passed: false,
             has_follow_up: false,
             member_active: {a -> true for a: Agent},
+            reservation: Unreserved,
         }
     }
 
@@ -106,12 +115,64 @@ impl State {
         require self.member_active[a];
         require !self.needs_input;
         require !self.any_live_session();
+        require !GUARD_PENDING_RESERVATION || self.reservation != PendingReserved;
+        require !GUARD_UNCERTAIN_RESERVATION || self.reservation != UncertainReserved;
         Self {
             ..self,
             session_status: ActiveSession,
             session_owner: Some(a),
             lease_lapsed: false,
             was_effectively_expired: false,
+        }
+    }
+
+    action reserve_pending(self) -> State {
+        require !self.needs_input;
+        require !self.any_live_session();
+        require self.reservation == Unreserved;
+        Self {
+            ..self,
+            reservation: PendingReserved,
+        }
+    }
+
+    action expire_or_cancel_pending(self) -> State {
+        require self.reservation == PendingReserved;
+        Self {
+            ..self,
+            reservation: Unreserved,
+        }
+    }
+
+    action accept_pending(self, a: Agent) -> State {
+        require self.member_active[a];
+        require !self.needs_input;
+        require !self.any_live_session();
+        require self.reservation == PendingReserved;
+        Self {
+            ..self,
+            session_status: ActiveSession,
+            session_owner: Some(a),
+            lease_lapsed: false,
+            was_effectively_expired: false,
+            reservation: Unreserved,
+        }
+    }
+
+    action mark_uncertain(self) -> State {
+        require self.any_live_session();
+        require self.reservation == Unreserved;
+        Self {
+            ..self,
+            reservation: UncertainReserved,
+        }
+    }
+
+    action resolve_uncertain(self) -> State {
+        require self.reservation == UncertainReserved;
+        Self {
+            ..self,
+            reservation: Unreserved,
         }
     }
 
@@ -162,6 +223,8 @@ impl State {
         require !self.needs_input;
         require self.effective_session_status() == Expired;
         require self.session_owner == Some(a);
+        require !GUARD_PENDING_RESERVATION || self.reservation != PendingReserved;
+        require !GUARD_UNCERTAIN_RESERVATION || self.reservation != UncertainReserved;
         Self {
             ..self,
             session_status: ActiveSession,
@@ -255,8 +318,13 @@ impl State {
             self.answer_question(),
             self.follow_up_fallback(),
             self.toggle_issue_status(),
+            self.reserve_pending(),
+            self.expire_or_cancel_pending(),
+            self.mark_uncertain(),
+            self.resolve_uncertain(),
             any a: Agent {
                 self.claim(a),
+                self.accept_pending(a),
                 self.renew(a),
                 self.report_progress(a),
                 self.stop_completed(a),
@@ -290,11 +358,22 @@ impl State {
     fn paused_question_no_live_session(self) -> Bool {
         self.question_status == QPaused ==> !self.any_live_session()
     }
+
+    fn pending_reservation_no_live_session(self) -> Bool {
+        self.reservation == PendingReserved ==> !self.any_live_session()
+    }
+
+    fn uncertain_blocks_claim(self, next: State) -> Bool {
+        (self.reservation == UncertainReserved && !self.any_live_session())
+        ==> !next.any_live_session()
+    }
 }
 
 model two_agents {
     type Agent = {a1, a2};
     const PRESERVE_EXPIRED_STATUS = true;
+    const GUARD_PENDING_RESERVATION = true;
+    const GUARD_UNCERTAIN_RESERVATION = true;
     init = State::init;
     next = State::next;
     invariants = [
@@ -303,7 +382,9 @@ model two_agents {
         State::removed_member_no_live_session,
         State::progress_monotonic,
         State::paused_question_no_live_session,
+        State::pending_reservation_no_live_session,
     ];
+    step_properties = [State::uncertain_blocks_claim,];
     symmetry = [Agent];
     deadlock = false;
     expect = ok;
@@ -315,4 +396,18 @@ model bug_clobber_expired_session {
     ..two_agents;
     const PRESERVE_EXPIRED_STATUS = false;
     expect = invariant(State::expired_session_never_clobbered);
+}
+
+// Sensitivity model: claim/reacquire ignoring pending dispatches (#441).
+model bug_claim_ignores_reservation {
+    ..two_agents;
+    const GUARD_PENDING_RESERVATION = false;
+    expect = invariant(State::pending_reservation_no_live_session);
+}
+
+// Sensitivity model: claim/reacquire ignoring uncertain dispatches after lease expiry (#441).
+model bug_claim_ignores_uncertain {
+    ..two_agents;
+    const GUARD_UNCERTAIN_RESERVATION = false;
+    expect = step_property(State::uncertain_blocks_claim);
 }

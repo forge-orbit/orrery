@@ -1,0 +1,494 @@
+// Single-commit fix preflight and confirmation (#438/#443).
+// Controlled independently by ORRERY_SEND_BACK_REDISPATCH (#442). A human asks
+// one eligible Runner to verify one exact local commit (captured handoff,
+// reviewed report target or explicit local revision) without requiring an AI
+// report or comparison base. Confirmation binds the issue, open Review visit,
+// latest requirements revision, expected open review attempt, Runner, Agent,
+// execution options and resolved commit. An unrelated comment alone leaves a
+// valid confirmation usable. Execution support is NOT advertised until #447.
+
+const HONOR_GATE: Bool;
+const HONOR_ELIGIBILITY: Bool;
+const HONOR_CAPABILITY: Bool;
+const REQUIRE_RESOLVED: Bool;
+const HONOR_BINDING: Bool;
+const HONOR_STALENESS: Bool;
+const HONOR_ATTEMPT_BINDING: Bool;
+const HONOR_AGENT_AND_OPTIONS: Bool;
+const HONOR_CONFIRM_GATE: Bool;
+const HONOR_CONFIRM_ELIGIBILITY: Bool;
+const INVALIDATE_ON_COMMENT: Bool;
+const ADVERTISE_FALSE_EXECUTION: Bool;
+const BLOCK_PREVIEW_AFTER_EDIT: Bool;
+const BLOCK_RETRY_AFTER_EXPIRY: Bool;
+
+type Preflight =
+    | NoPreflight
+    | Pending
+    | Resolved
+    | Failed
+
+type Confirmation =
+    | NoConfirmation
+    | Confirmed
+
+type RunnerKind =
+    | PreflightCapable
+    | OldRunner
+
+type IssuePlace =
+    | InReview
+    | LeftReview
+
+type VisitAge =
+    | SameVisit
+    | VisitChanged
+
+type RequirementsAge =
+    | SameRevision
+    | RevisionChanged
+
+type ReviewAttemptAge =
+    | SameAttempt
+    | AttemptChanged
+
+type OptionsAge =
+    | SameOptions
+    | OptionsChanged
+
+struct State {
+    preflight: Preflight,
+    confirmation: Confirmation,
+    runner_support: RunnerKind,
+    execution_advertised: Bool,
+    gate_open: Bool,
+    eligible: Bool,
+    binding_matches: Bool,
+    issue_place: IssuePlace,
+    visit_age: VisitAge,
+    requirements_age: RequirementsAge,
+    attempt_age: ReviewAttemptAge,
+    options_age: OptionsAge,
+    comment_added: Bool,
+    command_queued: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            preflight: NoPreflight,
+            confirmation: NoConfirmation,
+            runner_support: PreflightCapable,
+            execution_advertised: ADVERTISE_FALSE_EXECUTION,
+            gate_open: true,
+            eligible: true,
+            binding_matches: true,
+            issue_place: InReview,
+            visit_age: SameVisit,
+            requirements_age: SameRevision,
+            attempt_age: SameAttempt,
+            options_age: SameOptions,
+            comment_added: false,
+            command_queued: false,
+        }
+    }
+
+    action request_preview(self) -> State {
+        require self.preflight != Pending;
+        require self.preflight != Failed || !BLOCK_RETRY_AFTER_EXPIRY;
+        require self.issue_place == InReview;
+        require self.gate_open || !HONOR_GATE;
+        require self.eligible || !HONOR_ELIGIBILITY;
+        require self.runner_support == PreflightCapable || !HONOR_CAPABILITY;
+        require self.requirements_age == SameRevision || !BLOCK_PREVIEW_AFTER_EDIT;
+        Self {
+            ..self,
+            preflight: Pending,
+            confirmation: NoConfirmation,
+            requirements_age: SameRevision,
+            visit_age: SameVisit,
+            attempt_age: SameAttempt,
+            options_age: SameOptions,
+            comment_added: false,
+            command_queued: true,
+        }
+    }
+
+    action settle_resolved(self) -> State {
+        require self.preflight == Pending;
+        Self {
+            ..self,
+            preflight: Resolved,
+            command_queued: false,
+        }
+    }
+
+    action settle_failed(self) -> State {
+        require self.preflight == Pending;
+        Self {
+            ..self,
+            preflight: Failed,
+            command_queued: false,
+        }
+    }
+
+    action expire_command(self) -> State {
+        require self.preflight == Pending;
+        require self.command_queued;
+        Self {
+            ..self,
+            preflight: Failed,
+            confirmation: NoConfirmation,
+            command_queued: false,
+        }
+    }
+
+    action confirm(self) -> State {
+        require self.preflight == Resolved || !REQUIRE_RESOLVED;
+        require self.gate_open || !HONOR_CONFIRM_GATE;
+        require self.eligible || !HONOR_CONFIRM_ELIGIBILITY;
+        require self.runner_support == PreflightCapable || !HONOR_CAPABILITY;
+        require self.binding_matches || !HONOR_BINDING;
+        require (
+            self.issue_place == InReview && self.visit_age == SameVisit
+            && self.requirements_age == SameRevision
+        )
+        || !HONOR_STALENESS;
+        require self.attempt_age == SameAttempt || !HONOR_ATTEMPT_BINDING;
+        require self.options_age == SameOptions || !HONOR_AGENT_AND_OPTIONS;
+        require !self.comment_added || !INVALIDATE_ON_COMMENT;
+        Self {
+            ..self,
+            confirmation: Confirmed,
+        }
+    }
+
+    action add_unrelated_comment(self) -> State {
+        require !self.comment_added;
+        require !self.command_queued;
+        let confirmation = if INVALIDATE_ON_COMMENT {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            comment_added: true,
+            confirmation: confirmation,
+        }
+    }
+
+    action mismatch_binding(self) -> State {
+        require self.binding_matches;
+        require !self.command_queued;
+        let confirmation = if HONOR_BINDING {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            binding_matches: false,
+            confirmation: confirmation,
+        }
+    }
+
+    action change_requirements(self) -> State {
+        require self.requirements_age == SameRevision;
+        require !self.command_queued;
+        let confirmation = if HONOR_STALENESS {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            requirements_age: RevisionChanged,
+            confirmation: confirmation,
+        }
+    }
+
+    action change_visit(self) -> State {
+        require self.visit_age == SameVisit;
+        require !self.command_queued;
+        let confirmation = if HONOR_STALENESS {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            visit_age: VisitChanged,
+            confirmation: confirmation,
+        }
+    }
+
+    action change_review_attempt(self) -> State {
+        require self.attempt_age == SameAttempt;
+        require !self.command_queued;
+        let confirmation = if HONOR_ATTEMPT_BINDING {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            attempt_age: AttemptChanged,
+            confirmation: confirmation,
+        }
+    }
+
+    action change_agent_or_options(self) -> State {
+        require self.options_age == SameOptions;
+        require !self.command_queued;
+        let confirmation = if HONOR_AGENT_AND_OPTIONS {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            options_age: OptionsChanged,
+            confirmation: confirmation,
+        }
+    }
+
+    action leave_review(self) -> State {
+        require self.issue_place == InReview;
+        require !self.command_queued;
+        let confirmation = if HONOR_STALENESS {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            issue_place: LeftReview,
+            confirmation: confirmation,
+        }
+    }
+
+    action lose_eligibility(self) -> State {
+        require self.eligible;
+        require !self.command_queued;
+        let confirmation = if HONOR_CONFIRM_ELIGIBILITY {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            eligible: false,
+            confirmation: confirmation,
+        }
+    }
+
+    action close_gate(self) -> State {
+        require self.gate_open;
+        require !self.command_queued;
+        let confirmation = if HONOR_CONFIRM_GATE {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            gate_open: false,
+            confirmation: confirmation,
+        }
+    }
+
+    action use_old_runner(self) -> State {
+        require self.runner_support == PreflightCapable;
+        require !self.command_queued;
+        let confirmation = if HONOR_CAPABILITY {
+            Confirmation::NoConfirmation
+        } else {
+            self.confirmation
+        };
+        Self {
+            ..self,
+            runner_support: OldRunner,
+            confirmation: confirmation,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.request_preview(),
+            self.settle_resolved(),
+            self.settle_failed(),
+            self.expire_command(),
+            self.confirm(),
+            self.add_unrelated_comment(),
+            self.mismatch_binding(),
+            self.change_requirements(),
+            self.change_visit(),
+            self.change_review_attempt(),
+            self.change_agent_or_options(),
+            self.leave_review(),
+            self.lose_eligibility(),
+            self.close_gate(),
+            self.use_old_runner(),
+        }
+    }
+
+    fn command_requires_eligible_preview(self) -> Bool {
+        self.command_queued
+        ==> (
+            self.preflight == Pending && self.gate_open && self.eligible
+            && self.runner_support == PreflightCapable
+        )
+    }
+
+    fn no_false_execution_advertisement(self) -> Bool {
+        !self.execution_advertised
+    }
+
+    fn edited_requirements_still_allow_preview(self) -> Bool {
+        (
+            self.requirements_age == RevisionChanged
+            && self.issue_place == InReview
+            && self.gate_open
+            && self.eligible
+            && self.runner_support == PreflightCapable
+            && self.preflight != Pending
+            && !self.command_queued
+        )
+        ==> !BLOCK_PREVIEW_AFTER_EDIT
+    }
+
+    fn expired_preview_allows_retry(self) -> Bool {
+        (
+            self.preflight == Failed
+            && self.issue_place == InReview
+            && self.gate_open
+            && self.eligible
+            && self.runner_support == PreflightCapable
+            && !self.command_queued
+        )
+        ==> !BLOCK_RETRY_AFTER_EXPIRY
+    }
+
+    fn unrelated_comment_preserves_confirmation(self) -> Bool {
+        (
+            self.comment_added
+            && self.preflight == Resolved
+            && self.gate_open
+            && self.eligible
+            && self.runner_support == PreflightCapable
+            && self.binding_matches
+            && self.issue_place == InReview
+            && self.visit_age == SameVisit
+            && self.requirements_age == SameRevision
+            && self.attempt_age == SameAttempt
+            && self.options_age == SameOptions
+        )
+        ==> !INVALIDATE_ON_COMMENT
+    }
+
+    fn confirmation_binds_current_selection(self) -> Bool {
+        (self.confirmation == Confirmed)
+        ==> (
+            self.preflight == Resolved
+            && self.binding_matches
+            && self.gate_open
+            && self.eligible
+            && self.runner_support == PreflightCapable
+            && self.issue_place == InReview
+            && self.visit_age == SameVisit
+            && self.requirements_age == SameRevision
+            && self.attempt_age == SameAttempt
+            && self.options_age == SameOptions
+        )
+    }
+}
+
+model safe {
+    const HONOR_GATE = true;
+    const HONOR_ELIGIBILITY = true;
+    const HONOR_CAPABILITY = true;
+    const REQUIRE_RESOLVED = true;
+    const HONOR_BINDING = true;
+    const HONOR_STALENESS = true;
+    const HONOR_ATTEMPT_BINDING = true;
+    const HONOR_AGENT_AND_OPTIONS = true;
+    const HONOR_CONFIRM_GATE = true;
+    const HONOR_CONFIRM_ELIGIBILITY = true;
+    const INVALIDATE_ON_COMMENT = false;
+    const ADVERTISE_FALSE_EXECUTION = false;
+    const BLOCK_PREVIEW_AFTER_EDIT = false;
+    const BLOCK_RETRY_AFTER_EXPIRY = false;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::command_requires_eligible_preview,
+        State::no_false_execution_advertisement,
+        State::edited_requirements_still_allow_preview,
+        State::expired_preview_allows_retry,
+        State::unrelated_comment_preserves_confirmation,
+        State::confirmation_binds_current_selection,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+model bug_preview_without_gate {
+    ..safe;
+    const HONOR_GATE = false;
+    expect = invariant(State::command_requires_eligible_preview);
+}
+
+model bug_preview_without_eligibility {
+    ..safe;
+    const HONOR_ELIGIBILITY = false;
+    expect = invariant(State::command_requires_eligible_preview);
+}
+
+model bug_preview_without_capability {
+    ..safe;
+    const HONOR_CAPABILITY = false;
+    expect = invariant(State::command_requires_eligible_preview);
+}
+
+model bug_false_execution_advertisement {
+    ..safe;
+    const ADVERTISE_FALSE_EXECUTION = true;
+    expect = invariant(State::no_false_execution_advertisement);
+}
+
+model bug_confirm_stale_review_attempt {
+    ..safe;
+    const HONOR_ATTEMPT_BINDING = false;
+    expect = invariant(State::confirmation_binds_current_selection);
+}
+
+model bug_confirm_stale_agent_or_options {
+    ..safe;
+    const HONOR_AGENT_AND_OPTIONS = false;
+    expect = invariant(State::confirmation_binds_current_selection);
+}
+
+model bug_comment_invalidates_confirmation {
+    ..safe;
+    const INVALIDATE_ON_COMMENT = true;
+    expect = invariant(State::unrelated_comment_preserves_confirmation);
+}
+
+model bug_confirm_unresolved {
+    ..safe;
+    const REQUIRE_RESOLVED = false;
+    expect = invariant(State::confirmation_binds_current_selection);
+}
+
+model bug_confirm_wrong_binding {
+    ..safe;
+    const HONOR_BINDING = false;
+    expect = invariant(State::confirmation_binds_current_selection);
+}
+
+model bug_confirm_stale_visit_or_requirements {
+    ..safe;
+    const HONOR_STALENESS = false;
+    expect = invariant(State::confirmation_binds_current_selection);
+}

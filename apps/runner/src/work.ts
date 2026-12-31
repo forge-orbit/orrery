@@ -10,6 +10,8 @@ import { delay } from "./delay.ts";
 import { loadUserHarnesses, resolveDefaultHarness, validateExplicitHarness } from "./harnesses.ts";
 import { resolveCredentialedOrigin } from "./origin.ts";
 import { resolveWorkAgent } from "./resolution.ts";
+import { resolveFixCommitPreflight } from "./fix-commit-preflight.ts";
+import { detectPinnedCommitSupport, withPinnedCommitSupport } from "./pinned-commit-support.ts";
 import { resolveReviewPreflight } from "./review-preflight.ts";
 import { detectReviewSupport, withReviewSupport } from "./review-support.ts";
 import { SlotPool, type SlotController, type SupervisionOutcome } from "./slots.ts";
@@ -108,7 +110,14 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
       harnesses: [],
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
-    await client.putCatalog(runner.id, withReviewSupport(EMPTY_HARNESS_CATALOG, reviewSupport));
+    const pinnedCommitSupport = await detectPinnedCommitSupport(repoPath);
+    await client.putCatalog(
+      runner.id,
+      withPinnedCommitSupport(
+        withReviewSupport(EMPTY_HARNESS_CATALOG, reviewSupport),
+        pinnedCommitSupport,
+      ),
+    );
   } catch (error) {
     write(`Could not advertise review support: ${String(error)}`);
   }
@@ -234,6 +243,27 @@ export async function work(target: string, options: WorkOptions): Promise<Superv
                 `Input resolved for ${command.dispatchId} (${command.payload.resolution}); waking parked slot.`,
               );
               activeController?.requestResumeInput(command.payload);
+            }
+          } else if (command.kind === "resolve_fix_commit") {
+            const result = await resolveFixCommitPreflight(
+              options.repoPath ?? process.cwd(),
+              command.payload,
+            );
+            try {
+              await pollClient.reportFixCommitPreflightResult(
+                runner.id,
+                command.payload.preflightId,
+                result,
+              );
+            } catch (error) {
+              if (error instanceof RunnerRequestError && error.status === 401) {
+                activeController?.requestCancel("revoked");
+                sessionAbort.abort();
+                return;
+              }
+              write(`One-shot fix commit preflight report failed; retrying: ${String(error)}`);
+              reportBlocked = true;
+              break;
             }
           } else if (command.kind === "resolve_review_target") {
             // One-shot Runners advertise the same capabilities, so they must

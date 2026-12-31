@@ -5,6 +5,7 @@ import type {
   InputResolvedCommandPayload,
   ProbeCatalogCommandPayload,
   ProbeModelCommandPayload,
+  ResolveFixCommitCommandPayload,
   ResolveReviewTargetCommandPayload,
 } from "@orrery/contract";
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
@@ -64,6 +65,11 @@ export type EnqueueRunnerCommandInput = EnqueueCommon &
         dispatch?: undefined;
         kind: "resolve_review_target";
         payload: ResolveReviewTargetCommandPayload;
+      }
+    | {
+        dispatch?: undefined;
+        kind: "resolve_fix_commit";
+        payload: ResolveFixCommitCommandPayload;
       }
   );
 
@@ -181,6 +187,7 @@ export async function enqueueRunnerCommand(tx: DbTransaction, input: EnqueueRunn
 }
 
 const activeStates = ["pending", "active", "uncertain"] as const;
+const liveDispatchStates = ["active", "uncertain"] as const;
 
 /**
  * Settle every open dispatch on the given runners, inside the caller's
@@ -387,7 +394,7 @@ export async function enqueueCommandForIssue(tx: DbTransaction, input: IssueComm
     .where(
       and(
         eq(runnerDispatches.issueId, input.issueId),
-        inArray(runnerDispatches.state, [...activeStates]),
+        inArray(runnerDispatches.state, [...liveDispatchStates]),
       ),
     )
     .orderBy(desc(runnerDispatches.createdAt))
@@ -396,7 +403,8 @@ export async function enqueueCommandForIssue(tx: DbTransaction, input: IssueComm
 
   // Lock in the global order (runner, then dispatch) and re-read the state:
   // the unlocked select above may already be stale, and a just-ended dispatch
-  // must not receive a fresh cancel/input_resolved command.
+  // must not receive a fresh cancel/input_resolved command. Pending dispatches
+  // were never handed to the Runner, so they only carry their dispatch command.
   const seqs = await allocateCommandSeqs(tx, [dispatch.runnerId]);
   await lockDispatchRows(tx, [dispatch.id]);
   const [fresh] = await tx
@@ -404,7 +412,9 @@ export async function enqueueCommandForIssue(tx: DbTransaction, input: IssueComm
     .from(runnerDispatches)
     .where(eq(runnerDispatches.id, dispatch.id))
     .limit(1);
-  if (fresh === undefined || !(activeStates as readonly string[]).includes(fresh.state)) return;
+  if (fresh === undefined || !(liveDispatchStates as readonly string[]).includes(fresh.state)) {
+    return;
+  }
 
   if (input.kind === "cancel") {
     // A repeated Stop request must not produce a second unacknowledged cancel.

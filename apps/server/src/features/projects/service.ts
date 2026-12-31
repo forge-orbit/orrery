@@ -2180,6 +2180,14 @@ export interface ProjectsDeps {
   cancelReviewAttemptsForProjectHuman?: CancelReviewAttemptsForProjectHuman | undefined;
   cancelReviewAttemptsForProjectsHuman?: CancelReviewAttemptsForProjectsHuman | undefined;
   cancelReviewDispatch?: CancelReviewDispatch | undefined;
+  /** Wired by the feature registry (#445): scrub queued fix feedback on purge. */
+  scrubFixFeedback?:
+    | ((tx: DbTransaction, issueIds: readonly string[]) => Promise<void>)
+    | undefined;
+  /** Wired by the feature registry (#445): re-arm hidden fix commands on restore. */
+  restoreFixDispatchCommands?:
+    | ((tx: DbTransaction, issueIds: readonly string[]) => Promise<void>)
+    | undefined;
 
   evaluateQuestionDeadline?: ((tx: DbTransaction, issueId: string) => Promise<void>) | undefined;
   onActivity?: EnqueueWebhookActivity | undefined;
@@ -2428,6 +2436,7 @@ async function scrubPurgeTargets(
   tx: DbTransaction,
   targets: PurgeTargets,
   attachmentSeams: AttachmentSeams | undefined,
+  scrubFixFeedback: ((tx: DbTransaction, issueIds: readonly string[]) => Promise<void>) | undefined,
 ): Promise<PurgeResult> {
   const projectIds = targets.projects.map((row) => row.id);
   const projectIdSet = new Set(projectIds);
@@ -2506,6 +2515,10 @@ async function scrubPurgeTargets(
       .select({ id: issueComments.id })
       .from(issueComments)
       .where(inArray(issueComments.issueId, issueIdsToScrub));
+    // #445: feedback lives in the comment and in queued fix Dispatch command
+    // payloads; scrub locks runners/dispatches/links/operations/commands before
+    // comment hard-delete can cascade into later-ranked rows.
+    if (scrubFixFeedback !== undefined) await scrubFixFeedback(tx, issueIdsToScrub);
     await tx.delete(issueComments).where(inArray(issueComments.issueId, issueIdsToScrub));
     await deleteReviewContext(tx, issueIdsToScrub);
     attachmentHolders.push(
@@ -2698,6 +2711,8 @@ export function createProjectsService({
   cancelReviewAttemptsForProjectHuman = async () => [],
   cancelReviewAttemptsForProjectsHuman = async () => [],
   cancelReviewDispatch,
+  scrubFixFeedback,
+  restoreFixDispatchCommands,
   evaluateQuestionDeadline,
   onActivity = async () => {},
   notifyActivity = async () => {},
@@ -3563,6 +3578,7 @@ export function createProjectsService({
           tx,
           { projects: [project], issues: projectIssues, knowledge: projectKnowledge },
           attachmentSeams,
+          scrubFixFeedback,
         );
       });
     },
@@ -3629,6 +3645,7 @@ export function createProjectsService({
           tx,
           { projects: trashedProjects, issues: projectIssues, knowledge: projectKnowledge },
           attachmentSeams,
+          scrubFixFeedback,
         );
       });
     },
@@ -4658,6 +4675,9 @@ export function createProjectsService({
           throw new ProjectsError("issue_purged");
         }
         trashMachine.assertTransition(trashState, "live");
+        if (restoreFixDispatchCommands !== undefined) {
+          await restoreFixDispatchCommands(tx, [issueId]);
+        }
         const [restored] = await tx
           .update(issues)
           .set({
@@ -4742,6 +4762,7 @@ export function createProjectsService({
             knowledge: [],
           },
           attachmentSeams,
+          scrubFixFeedback,
         );
       });
     },
@@ -4821,6 +4842,7 @@ export function createProjectsService({
           tx,
           { projects: [], issues: lockedIssues, knowledge: lockedKnowledge },
           attachmentSeams,
+          scrubFixFeedback,
         );
       });
     },
@@ -4915,6 +4937,7 @@ export function createProjectsService({
           tx,
           { projects: expiredProjects, issues: lockedIssues, knowledge: lockedKnowledge },
           attachmentSeams,
+          scrubFixFeedback,
         );
         return counts.purgedProjects + counts.purgedIssues + counts.purgedKnowledge;
       });
@@ -6310,6 +6333,7 @@ export function createProjectsService({
             ],
           },
           attachmentSeams,
+          scrubFixFeedback,
         );
       });
     },

@@ -15,11 +15,13 @@ import { createSessionsRest, routes } from "./rest.ts";
 export { routes as sessionsRoutes };
 export {
   claimInTransaction,
+  dispatchDueCondition,
   issueCarriesLabel,
   releaseIssueWorkSessions,
   releaseMemberWorkSessions,
   releaseOwnedAgentWorkSessions,
   reviewTerminationReasonForSession,
+  settleDispatchesWithoutLiveSession,
   settleReviewAttempt,
   SessionsError,
   toSession,
@@ -27,11 +29,13 @@ export {
 } from "./service.ts";
 export type {
   ClaimInTransactionDeps,
+  ClaimWorkSessionInput,
   ReleaseIssueSessionsOptions,
   ReleaseOwnedSessionsOptions,
   ReviewCancelOptions,
   ReviewCancelCommand,
   ReviewSessionFacts,
+  SettleDispatchesOptions,
   SessionsErrorKind,
   SessionsService,
 } from "./service.ts";
@@ -78,6 +82,7 @@ export function createSessionsFeature(deps: SessionsFeatureDeps): SessionsFeatur
     projectAccessAtLeast: deps.projectAccessAtLeast,
     listIssues: deps.listIssues,
     questionLeaseDeadline: deps.questionLeaseDeadline,
+    hasDueQuestion: deps.hasDueQuestion,
     evaluateQuestionDeadline: deps.evaluateQuestionDeadline,
     dueQuestionIssueIds: deps.dueQuestionIssueIds,
     notifyActivity: deps.notifyActivity,

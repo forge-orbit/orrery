@@ -6,6 +6,7 @@ import {
   DeviceCodeResponse,
   Dispatch,
   DispatchAcceptance,
+  FixCommitPreflight,
   HostCredentialResponse,
   IssueResolveResponse,
   ReconnectResponse,
@@ -23,6 +24,7 @@ import {
   type CommandsQuery,
   type CreateDeviceCodeRequest,
   type ExchangeDeviceCodeRequest,
+  type FixCommitPreflightResultRequest,
   type HarnessCatalog,
   type HeartbeatRequest,
   type IssueResolveRequest,
@@ -163,6 +165,23 @@ export class OrreryClient {
         method: "PUT",
         body: JSON.stringify(input),
       }),
+    );
+  }
+
+  /** Report a single-commit fix preflight result (#443). */
+  async reportFixCommitPreflightResult(
+    runnerId: string,
+    preflightId: string,
+    input: FixCommitPreflightResultRequest,
+  ) {
+    return FixCommitPreflight.parse(
+      await this.request(
+        `/api/runners/${encodeURIComponent(runnerId)}/fix-commit-preflights/${encodeURIComponent(preflightId)}/result`,
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+      ),
     );
   }
 

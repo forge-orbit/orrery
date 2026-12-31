@@ -30,6 +30,7 @@ import {
   projectActivity,
   projectLabels,
   projects,
+  runnerDispatches,
   runs,
   webhookDeliveries,
   webhooks,
@@ -429,6 +430,20 @@ async function observeIssue(issueId: string) {
         sql`${workSessions.leaseExpiresAt} > statement_timestamp()`,
       ),
     );
+  const dispatches = await database.db
+    .select({ state: runnerDispatches.state })
+    .from(runnerDispatches)
+    .where(
+      and(
+        eq(runnerDispatches.issueId, issueId),
+        inArray(runnerDispatches.state, ["pending", "uncertain"]),
+      ),
+    );
+  const reservation = dispatches.some((d) => d.state === "uncertain")
+    ? "UncertainReservation"
+    : dispatches.some((d) => d.state === "pending")
+      ? "PendingReservation"
+      : "NoReservation";
   const statusMap: Record<string, string> = {
     backlog: "Backlog",
     todo: "Todo",
@@ -448,6 +463,7 @@ async function observeIssue(issueId: string) {
     requirements_fresh:
       openVisit === undefined ||
       (latestRevision !== undefined && latestRevision.id === openVisit.requirementsRevisionId),
+    reservation,
   };
 }
 
@@ -1362,6 +1378,7 @@ describe("issue lifecycle trace conformance", () => {
         "closed_at",
         "open_visit",
         "requirements_fresh",
+        "reservation",
       ],
     });
   });

@@ -282,7 +282,8 @@ test("a real Runner publishes a report; browser links, notification, editable se
     await draft.getByRole("button", { name: "Keep editing" }).click();
     await expect(draft.getByRole("textbox", { name: /^Feedback/ })).toHaveValue(/stub-finding/);
     await page.keyboard.press("Escape");
-    await draft.getByRole("button", { name: "Discard", exact: true }).click();
+    await draft.getByRole("button", { name: "Discard changes", exact: true }).click();
+    await expect(draft).toBeHidden();
     await row
       .locator("[data-review-row-main]")
       .getByText(/^[A-Z]+-\d+$/)

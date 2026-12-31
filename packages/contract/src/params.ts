@@ -78,6 +78,12 @@ export type ReviewPreflightParams = z.infer<typeof ReviewPreflightParams>;
 export const RunnerReviewPreflightParams = RunnerParams.extend({ preflightId: ResourceId });
 export type RunnerReviewPreflightParams = z.infer<typeof RunnerReviewPreflightParams>;
 
+export const FixCommitPreflightParams = IssueParams.extend({ preflightId: ResourceId });
+export type FixCommitPreflightParams = z.infer<typeof FixCommitPreflightParams>;
+
+export const RunnerFixCommitPreflightParams = RunnerParams.extend({ preflightId: ResourceId });
+export type RunnerFixCommitPreflightParams = z.infer<typeof RunnerFixCommitPreflightParams>;
+
 export const DispatchAcceptParams = z.object({ runnerId: RunnerId, dispatchId: DispatchId });
 export type DispatchAcceptParams = z.infer<typeof DispatchAcceptParams>;
 

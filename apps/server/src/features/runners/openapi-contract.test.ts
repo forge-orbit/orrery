@@ -1,4 +1,9 @@
-import { CreateDispatchRequest, Dispatch } from "@orrery/contract";
+import {
+  CreateDispatchRequest,
+  Dispatch,
+  DispatchFeedback,
+  SendBackIssueRequest,
+} from "@orrery/contract";
 import { describe, expect, it } from "vitest";
 import { routes } from "../index.ts";
 import { openApiDocument } from "../../platform/openapi.ts";
@@ -30,6 +35,16 @@ describe("generated OpenAPI Dispatch prompt schemas", () => {
       false,
     );
     expect(Dispatch.shape.prompt.safeParse(null).success).toBe(true);
+  });
+});
+
+describe("DispatchFeedback code-point bound (#445)", () => {
+  it("accepts 20,000 astral code points and rejects 20,001", () => {
+    const astral = "😀";
+    expect(DispatchFeedback.safeParse(astral.repeat(20_000)).success).toBe(true);
+    expect(DispatchFeedback.safeParse(astral.repeat(20_001)).success).toBe(false);
+    expect(SendBackIssueRequest.safeParse({ body: astral.repeat(20_000) }).success).toBe(true);
+    expect(SendBackIssueRequest.safeParse({ body: astral.repeat(20_001) }).success).toBe(false);
   });
 });
 

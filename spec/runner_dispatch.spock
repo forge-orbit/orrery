@@ -2,6 +2,7 @@
 // (M43-M45; apps/server/src/features/runners/state-machine.ts).
 
 const REVOKE_TOKEN_ON_END: Bool;
+const ALLOW_ACCEPT_EXPIRED: Bool;
 
 type DispatchState =
     | Pending
@@ -19,15 +20,47 @@ struct State {
     accepted_at: Bool,
     ended_at: Bool,
     token: TokenState,
+    command_expired: Bool,
+    // #445: this pending Dispatch was queued by a confirmed fix; it carries
+    // the pinned start/feedback command and must stay tokenless while pending.
+    fix_start: Bool,
 }
 
 impl State {
     action init() -> State {
-        State { dispatch_state: Pending, accepted_at: false, ended_at: false, token: NoToken, }
+        State {
+            dispatch_state: Pending,
+            accepted_at: false,
+            ended_at: false,
+            token: NoToken,
+            command_expired: false,
+            fix_start: false,
+        }
+    }
+
+    action init_fix_pending() -> State {
+        State {
+            dispatch_state: Pending,
+            accepted_at: false,
+            ended_at: false,
+            token: NoToken,
+            command_expired: false,
+            fix_start: true,
+        }
+    }
+
+    action command_expires(self) -> State {
+        require self.dispatch_state == Pending;
+        require !self.command_expired;
+        Self {
+            ..self,
+            command_expired: true,
+        }
     }
 
     action accept(self) -> State {
         require self.dispatch_state == Pending;
+        require ALLOW_ACCEPT_EXPIRED || !self.command_expired;
         Self {
             ..self,
             dispatch_state: Active,
@@ -72,6 +105,18 @@ impl State {
         }
     }
 
+    // #441: an expired pending command settles to Ended before any competing
+    // claim can be admitted, and never mints a Run, session or token.
+    action expire_pending(self) -> State {
+        require self.dispatch_state == Pending;
+        require self.command_expired;
+        Self {
+            ..self,
+            dispatch_state: Ended,
+            ended_at: true,
+        }
+    }
+
     action cancel_active(self) -> State {
         require self.dispatch_state == Active;
         let next_token = if REVOKE_TOKEN_ON_END { RevokedToken } else { self.token };
@@ -96,11 +141,13 @@ impl State {
 
     action next(self) -> State {
         any {
+            self.command_expires(),
             self.accept(),
             self.disconnect(),
             self.reconnect(),
             self.cancel_pending(),
             self.refuse_pending(),
+            self.expire_pending(),
             self.cancel_active(),
             self.resolve_uncertain(),
         }
@@ -135,10 +182,19 @@ impl State {
     fn pending_has_no_token(self) -> Bool {
         self.dispatch_state == Pending ==> self.token == NoToken
     }
+
+    fn never_accept_expired(self) -> Bool {
+        self.command_expired ==> !self.accepted_at
+    }
+
+    fn pending_fix_starts_without_token(self) -> Bool {
+        (self.dispatch_state == Pending && self.fix_start) ==> self.token == NoToken
+    }
 }
 
 model safe {
     const REVOKE_TOKEN_ON_END = true;
+    const ALLOW_ACCEPT_EXPIRED = false;
     init = State::init;
     next = State::next;
     terminal = State::is_ended;
@@ -148,6 +204,28 @@ model safe {
         State::token_active_only_while_open,
         State::open_has_token,
         State::pending_has_no_token,
+        State::never_accept_expired,
+        State::pending_fix_starts_without_token,
+    ];
+    expect = ok;
+}
+
+// #445: a fix queued from an idle Review is a pending implementation Dispatch
+// whose command can expire before acceptance, ending without a Run, session or token.
+model fix_queue_safe {
+    const REVOKE_TOKEN_ON_END = true;
+    const ALLOW_ACCEPT_EXPIRED = false;
+    init = State::init_fix_pending;
+    next = State::next;
+    terminal = State::is_ended;
+    invariants = [
+        State::ended_at_matches_state,
+        State::accepted_fields_match_state,
+        State::token_active_only_while_open,
+        State::open_has_token,
+        State::pending_has_no_token,
+        State::never_accept_expired,
+        State::pending_fix_starts_without_token,
     ];
     expect = ok;
 }
@@ -156,4 +234,10 @@ model bug_token_leaks_after_end {
     ..safe;
     const REVOKE_TOKEN_ON_END = false;
     expect = invariant(State::token_active_only_while_open);
+}
+
+model bug_accept_expired_pending {
+    ..safe;
+    const ALLOW_ACCEPT_EXPIRED = true;
+    expect = invariant(State::never_accept_expired);
 }

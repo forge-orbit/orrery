@@ -12,6 +12,8 @@ export {
   revokeRunnerHostsForHuman,
   revokeWorkspaceRunnersForMember,
   RUNNER_ONLINE_WINDOW_SECONDS,
+  restoreFixDispatchCommandsForIssues,
+  scrubFixFeedbackForIssues,
 } from "./service.ts";
 export {
   buildReviewConflict,
@@ -22,6 +24,29 @@ export {
 } from "./review-interruption.ts";
 export { enqueueCancelForDispatch, enqueueCommandForIssue } from "./outbox.ts";
 export type { IssueCommandInput } from "./outbox.ts";
+export {
+  assessFixCommitExecutionOptions,
+  assessFixCommitIssueEligibility,
+  assessFixCommitRunnerEligibility,
+  expectedReviewMatches,
+  fixCommitEligibilityDetail,
+  fixCommitEligibilityReasonDetail,
+  fixCommitPreflightFailureMessage,
+  fixCommitRunnerFailureCode,
+  loadFixCommitCandidates,
+  normalizeExecutionOptions,
+  readCurrentExpectedReviewAttempt,
+  validateFixCommitConfirmation,
+} from "./fix-commit-preflight.ts";
+export type {
+  ExpectedReviewAttemptSnapshot,
+  FixCommitConfirmationExpectation,
+  FixCommitConfirmationFailureCode,
+  FixCommitConfirmationValidation,
+  FixCommitEligibilityAssessment,
+  FixCommitRunnerFailureCode,
+  NormalizedExecutionOptions,
+} from "./fix-commit-preflight.ts";
 export {
   assessReviewIssueEligibility,
   assessReviewRunnerEligibility,

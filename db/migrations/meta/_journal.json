@@ -701,6 +701,41 @@
       "when": 1798395404620,
       "tag": "0099_review_check_evidence_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1798515566484,
+      "tag": "0100_fix_commit_preflights",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1798515567490,
+      "tag": "0101_fix_commit_preflight_immutability",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1798525886042,
+      "tag": "0102_runner_commands_resolve_fix_commit",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1798526351799,
+      "tag": "0103_fix_commit_preflight_status_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1798663204312,
+      "tag": "0104_aromatic_yellow_claw",
+      "breakpoints": true
     }
   ]
 }

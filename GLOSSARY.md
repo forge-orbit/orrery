@@ -120,6 +120,10 @@ _Avoid_: Tag, type, category
 Completing an implementation work session by moving the issue to Review for human inspection.
 _Avoid_: Close, release
 
+**Send back**:
+A human's decision to return an issue from Review to Todo with feedback about what needs to change. The human can send the issue back without choosing who will make the changes.
+_Avoid_: Reopen, re-dispatch
+
 **Trash**:
 The 30-day recovery period for soft-deleted items and projects before their content is scrubbed while preserving activity history and identifiers.
 _Avoid_: Hard delete, archive
@@ -147,6 +151,10 @@ _Avoid_: Worker, daemon, runner instance
 **Dispatch**:
 A server-issued instruction targeting an issue to a specific runner, optionally carrying behavioral instructions, harness, model, and reasoning effort, linked to the resulting work session once accepted without mutating the issue's assignee.
 _Avoid_: Job, execution, task
+
+**Re-dispatch**:
+A new dispatch for another attempt at the same issue. The runner starts a fresh work session when it accepts the dispatch.
+_Avoid_: Resume, send back
 
 **Harness catalog**:
 The list of harnesses, models, and supported reasoning effort levels that a live runner discovers locally and advertises to Orrery for delegation.

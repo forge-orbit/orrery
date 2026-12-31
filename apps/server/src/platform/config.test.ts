@@ -46,6 +46,18 @@ describe("loadConfig: delegated review verification gate", () => {
   });
 });
 
+describe("loadConfig: send-back & re-dispatch rollout gate", () => {
+  it("defaults off separately and accepts true", () => {
+    expect(loadConfig(baseEnv).ORRERY_SEND_BACK_REDISPATCH).toBe(false);
+    expect(
+      loadConfig({ ...baseEnv, ORRERY_SEND_BACK_REDISPATCH: "true" }).ORRERY_SEND_BACK_REDISPATCH,
+    ).toBe(true);
+    expect(() => loadConfig({ ...baseEnv, ORRERY_SEND_BACK_REDISPATCH: "maybe" })).toThrow(
+      /ORRERY_SEND_BACK_REDISPATCH/,
+    );
+  });
+});
+
 describe("loadConfig: object storage", () => {
   it("defaults to the local driver under a data directory", () => {
     const config = loadConfig(baseEnv);

@@ -9,7 +9,7 @@ import {
   type ProjectAccessLevel,
   type SmtpSettings,
 } from "@orrery/contract";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createTrace } from "vitest-spock";
@@ -653,6 +653,20 @@ function makeSessionInboxObserver(input: {
       const membership = memberships.find((row) => row.humanId === humanId);
       return membership !== undefined && membership.suspendedAt === null;
     };
+    const openDispatches = await database.db
+      .select({ state: runnerDispatches.state })
+      .from(runnerDispatches)
+      .where(
+        and(
+          eq(runnerDispatches.issueId, input.issueId),
+          inArray(runnerDispatches.state, ["pending", "uncertain"]),
+        ),
+      );
+    const reservation = openDispatches.some((row) => row.state === "uncertain")
+      ? "UncertainReserved"
+      : openDispatches.some((row) => row.state === "pending")
+        ? "PendingReserved"
+        : "Unreserved";
     return {
       issue_status: issue.status === "done" || issue.status === "cancelled" ? "Closed" : "Open",
       needs_input: issue.needsInput,
@@ -669,6 +683,7 @@ function makeSessionInboxObserver(input: {
         ["a1", memberActive(input.humanIds.a1)],
         ["a2", memberActive(input.humanIds.a2)],
       ],
+      reservation,
     };
   };
   return { observe };
@@ -799,7 +814,8 @@ describe("member removal and voluntary leave against real Postgres (#37)", () =>
         .select()
         .from(workSessions)
         .where(eq(workSessions.issueId, f.issueId));
-      expect(row?.status).toBe("released");
+      const expectedStatus = claimResult === "claimed" ? "released" : undefined;
+      expect(row?.status).toBe(expectedStatus);
     } finally {
       releaseHolder();
       await holding.catch(() => {});

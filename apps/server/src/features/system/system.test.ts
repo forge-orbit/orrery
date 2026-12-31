@@ -8,6 +8,7 @@ function appWith(
   storage: "up" | "down" = "up",
   reviewInspectionEnabled = false,
   reviewVerificationEnabled = false,
+  sendBackRedispatchEnabled = false,
 ) {
   const ping = db === "up" ? async () => {} : async () => Promise.reject(new Error("db down"));
   const checkStorage =
@@ -22,6 +23,7 @@ function appWith(
         checkStorage,
         reviewInspectionEnabled,
         reviewVerificationEnabled,
+        sendBackRedispatchEnabled,
       }),
     ],
     publicUrl: "http://orrery.test",
@@ -99,7 +101,23 @@ describe("health", () => {
         protocolVersion: 1,
         inspectionEnabled: false,
         verificationEnabled: false,
+        sendBackRedispatch: { protocolVersion: 1, enabled: false },
       },
     });
+  });
+
+  it("advertises send-back & re-dispatch independently of inspection and verification", async () => {
+    for (const path of ["/healthz", "/readyz"]) {
+      const res = await appWith("up", "up", false, false, true).request(path);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        reviewRelease: {
+          protocolVersion: 1,
+          inspectionEnabled: false,
+          verificationEnabled: false,
+          sendBackRedispatch: { protocolVersion: 1, enabled: true },
+        },
+      });
+    }
   });
 });

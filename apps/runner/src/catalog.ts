@@ -501,8 +501,11 @@ export function catalogWithProbedModel(
   };
   return {
     probedAt,
-    // A model refresh must not erase the Runner-level review capability either.
+    // A model refresh must not erase the Runner-level review or pinned-commit capability either.
     ...(catalog.reviewSupport === undefined ? {} : { reviewSupport: catalog.reviewSupport }),
+    ...(catalog.pinnedCommitSupport === undefined
+      ? {}
+      : { pinnedCommitSupport: catalog.pinnedCommitSupport }),
     harnesses: [...catalog.harnesses.filter((item) => item.id !== definition.id), entry],
   };
 }
@@ -580,6 +583,7 @@ function withoutReviewSupport(catalog: HarnessCatalog): HarnessCatalog {
     }),
   };
   delete stripped.reviewSupport;
+  delete stripped.pinnedCommitSupport;
   return stripped;
 }
 
